@@ -1,0 +1,7 @@
+[package]
+name = "pg-model"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-geometry.workspace = true

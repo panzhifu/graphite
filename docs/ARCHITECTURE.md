@@ -1,0 +1,253 @@
+# 架构设计
+
+## 1. 目标
+
+本项目是一个类 Project Graph 的 Rust 原生节点图工具，目标能力包括：
+
+- 在 Linux 上原生运行，不依赖 WebView、Electron 或 Tauri
+- 使用多 crate 工作区隔离纯逻辑、数据模型、渲染与平台入口
+- 第一阶段优先实现画布：相机、点阵背景、节点与连线绘制、基础交互
+- 后续逐步加入工程保存、撤销重做、多节点类型、主题与扩展能力
+
+当前阶段完成数据结构层与 `pg-app` 最小启动壳，尚未实现 GPUI 画布。
+
+## 2. 工作区结构
+
+```text
+prograph-rs/
+├── Cargo.toml                 # workspace 根配置
+├── rust-toolchain.toml        # nightly 工具链配置
+├── crates/
+│   ├── pg-geometry/           # 纯几何数据结构
+│   ├── pg-model/              # 图数据结构
+│   └── pg-app/                # GPUI 应用入口
+├── docs/                      # 架构与设计文档
+│   ├── ARCHITECTURE.md
+│   └── DATA_STRUCTURES.md
+└── examples/                  # 旧单 crate 示例，当前不参与构建
+```
+
+根 `Cargo.toml` 是纯 workspace 清单，不再包含根包。原 `src/` 演示入口已删除，应用入口统一在 `crates/pg-app`。
+
+工作区使用 `resolver = "3"`；所有 crate 通过 `edition.workspace = true` 继承 `edition = "2024"`。
+
+`default-members` 设置为 `["crates/pg-app"]`，因此在根目录直接执行 `cargo run` 会启动 `pg-app`。
+
+## 3. Crate 依赖方向
+
+```mermaid
+graph TD
+    pg_geometry[pg-geometry] --> pg_model[pg-model]
+    pg_geometry --> pg_camera[pg-camera 计划中]
+    pg_model --> pg_editor[pg-editor 计划中]
+    pg_camera --> pg_render[pg-render 计划中]
+    pg_model --> pg_render
+    pg_geometry --> pg_render
+    pg_camera --> pg_input[pg-input 计划中]
+    pg_render --> pg_app[pg-app 已实现最小入口]
+    pg_input --> pg_app
+    pg_editor --> pg_app
+    pg_model --> pg_storage[pg-storage 计划中]
+    pg_storage --> pg_app
+```
+
+依赖原则：
+
+- `pg-geometry` 不依赖任何上层 crate，也不依赖 GPUI
+- `pg-model` 只依赖 `pg-geometry`
+- `pg-camera` 只依赖 `pg-geometry`
+- `pg-render` 可以依赖 GPUI，但不应直接修改图数据
+- `pg-input` 只把平台事件翻译成画布命令，不持有业务数据
+- `pg-app` 是唯一组合所有 crates 的地方
+
+## 4. 各 Crate 职责
+
+### 4.1 pg-geometry
+
+纯几何基础层，提供：
+
+- `Point2D`
+- `Vector2D`
+- `Size2D`
+- `Rect`
+
+这一层负责坐标运算、矩形命中、包围盒计算，不关心节点业务含义。
+
+### 4.2 pg-model
+
+图数据模型层，提供：
+
+- `NodeId` / `EdgeId`
+- `Node` / `NodeKind`
+- `Edge` / `EdgeKind`
+- `Graph`
+- `GraphError`
+
+这一层维护节点、连线及其不变量，不依赖 GPUI、文件系统或 UI 状态。
+
+### 4.3 pg-camera（计划中）
+
+相机层，负责：
+
+- 世界坐标与屏幕坐标互转
+- 鼠标位置为中心的缩放
+- 平移
+- `zoom_to_fit`
+- 缩放范围约束
+
+### 4.4 pg-render（计划中）
+
+渲染层，负责：
+
+- 点阵背景
+- X/Y 轴略大、略亮的点
+- 节点矩形与文本
+- 连线与选中态
+- 视口裁剪与 LOD
+
+### 4.5 pg-input（计划中）
+
+输入层，负责把 GPUI 事件翻译成命令：
+
+```rust
+pub enum CanvasCommand {
+    Pan { delta: Vector2D },
+    ZoomAt { screen_point: Point2D, factor: f32 },
+    SelectNode { id: NodeId },
+    MoveNode { id: NodeId, delta: Vector2D },
+    CreateNode { world_position: Point2D },
+}
+```
+
+### 4.6 pg-editor（计划中）
+
+编辑器状态层，负责：
+
+- 当前选中集
+- 交互状态机
+- 命令执行
+- 撤销与重做
+
+### 4.7 pg-storage（计划中）
+
+工程持久化层，负责：
+
+- 工程文件读写
+- 版本迁移
+- 自动保存与备份
+- 后续 `.prg` 兼容导入器
+
+### 4.8 pg-app
+
+应用入口层，当前已实现：
+
+- 创建 GPUI application
+- 初始化 gpui-kit 资源与主题
+- 创建窗口
+- 持有一个示例 `Graph`
+- 提供 Add Node / Move First Node 两个按钮验证数据更新
+
+后续将负责：
+
+- 组合画布、菜单与后续 UI
+- 持有编辑器实例
+
+## 5. 数据结构原则
+
+详见 [DATA_STRUCTURES.md](DATA_STRUCTURES.md)。
+
+核心原则：
+
+- 坐标使用 `f32`，后续如发现精度问题可局部升级
+- `Rect` 原点在左上角，宽高非负
+- Node 与 Edge 使用单调递增 ID，删除后不复用
+- Edge 必须引用存在的 Node
+- 删除 Node 时自动删除关联 Edge
+- 图数据层不依赖任何 UI 框架
+
+## 6. 第一阶段画布计划
+
+第一阶段只做画布 MVP：
+
+1. 无限画布
+2. 点阵背景
+3. 相机平移与缩放
+4. 鼠标位置为中心缩放
+5. 创建文本节点
+6. 选中节点
+7. 拖拽节点
+8. 绘制节点与连线
+9. 删除节点
+10. 窗口 resize 自适应
+
+暂不实现：
+
+- `.prg` 文件兼容
+- 多节点类型
+- 撤销重做
+- 主题切换动画
+- Minimap
+- 历史树
+- 扩展系统
+
+## 7. 输入状态机
+
+画布交互使用明确状态，避免手势过程中模式跳变：
+
+```rust
+enum InteractionState {
+    Idle,
+    Panning { last_screen: Point2D },
+    DraggingNode { id: NodeId, offset: Vector2D },
+    BoxSelecting { start: Point2D, current: Point2D },
+}
+```
+
+计划输入规则：
+
+| 操作 | 行为 |
+| --- | --- |
+| 鼠标滚轮 | 以指针位置为中心缩放 |
+| 触控板双指滚动 | 平移 |
+| 触控板捏合 | 缩放，后续支持 |
+| 中键拖拽 | 平移 |
+| 空格 + 左键拖拽 | 平移 |
+| 左键点击节点 | 选中 |
+| 左键拖拽节点 | 移动节点 |
+| 双击空白 | 创建文本节点 |
+
+GPUI 的 `ScrollEvent` 可区分 `ScrollDelta::Lines` 与 `ScrollDelta::Pixels`，有利于把普通滚轮与精确触控板输入分开处理。
+
+## 8. Linux 原生注意事项
+
+当前 `gpui-kit 0.13.0` 默认包含：
+
+- `gpui-pre`
+- `x11`
+- `wayland`
+- `runtime_shaders`
+
+因此 Linux 原生绘制基础可用。但需要注意：
+
+- X11 与 Wayland 的滚轮精度可能不同
+- 触控板捏合行为需要在真实设备上验证
+- 中文字体与 emoji 渲染需要单独验证
+- 运行时 shader 编译依赖系统图形栈
+- 点阵与文本在高缩放比例下需要 LOD 或字体回退
+
+## 9. 验证策略
+
+当前已完成：
+
+- `pg-geometry` 单元测试
+- `pg-model` 单元测试
+- `pg-app` 编译与首次启动验证
+
+后续每新增一个 crate，应补充对应纯逻辑测试：
+
+- `pg-camera`：坐标转换往返、缩放锚点、边界缩放
+- `pg-input`：事件到命令映射
+- `pg-editor`：状态机与撤销重做
+- `pg-storage`：保存/读取与版本迁移
+
+GPUI 渲染与真实交互需要手动在 Linux 桌面环境验证。

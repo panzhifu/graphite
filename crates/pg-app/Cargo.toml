@@ -1,0 +1,10 @@
+[package]
+name = "pg-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+gpui-base.workspace = true
+pg-geometry.workspace = true
+pg-model.workspace = true

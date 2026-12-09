@@ -1,0 +1,19 @@
+[workspace]
+members = [
+    "crates/pg-geometry",
+    "crates/pg-model",
+    "crates/pg-app",
+]
+default-members = ["crates/pg-app"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+gpui-kit = "0.13.0"
+gpui-base = "0.13.0"
+pg-geometry = { path = "crates/pg-geometry" }
+pg-model = { path = "crates/pg-model" }
+
