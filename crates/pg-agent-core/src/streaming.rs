@@ -1,0 +1,25 @@
+use crate::loop_engine::{ModelResponse, TurnEndReason};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCallDelta {
+    pub index: usize,
+    pub name: Option<String>,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelStreamEvent {
+    TextDelta(String),
+    ToolCallDelta(ToolCallDelta),
+    Done(ModelResponse),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentStreamEvent {
+    TextDelta(String),
+    ToolCall {
+        name: String,
+        arguments: serde_json::Value,
+    },
+    TurnEnd(TurnEndReason),
+}

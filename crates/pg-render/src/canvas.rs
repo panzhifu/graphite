@@ -1,6 +1,5 @@
 use gpui_kit::*;
 use pg_camera::Camera;
-use pg_config::Theme;
 use pg_geometry::{Point2D, Rect, Size2D};
 use pg_model::{Graph, NodeId};
 
@@ -8,43 +7,16 @@ const BASE_GRID_STEP: f32 = 40.0;
 const MIN_GRID_SCREEN_STEP: f32 = 8.0;
 const MAX_GRID_SCREEN_STEP: f32 = 80.0;
 
-struct CanvasColors {
-    background: Hsla,
-    dot: Hsla,
-    axis: Hsla,
-    edge: Hsla,
-    draft_edge: Hsla,
-    node_border: Hsla,
-    node_selected: Hsla,
-    node_fill: Hsla,
-    text: Hsla,
-}
-
-fn colors(theme: Theme) -> CanvasColors {
-    match theme {
-        Theme::Light => CanvasColors {
-            background: hsla(0.0, 0.0, 0.985, 1.0),
-            dot: hsla(220.0, 0.08, 0.52, 0.38),
-            axis: hsla(150.0, 0.55, 0.42, 0.75),
-            edge: hsla(150.0, 0.55, 0.35, 0.95),
-            draft_edge: hsla(200.0, 0.80, 0.42, 0.95),
-            node_border: hsla(150.0, 0.55, 0.42, 1.0),
-            node_selected: hsla(150.0, 0.75, 0.38, 1.0),
-            node_fill: hsla(0.0, 0.0, 1.0, 1.0),
-            text: hsla(220.0, 0.12, 0.12, 1.0),
-        },
-        Theme::Dark => CanvasColors {
-            background: hsla(220.0, 0.14, 0.10, 1.0),
-            dot: hsla(220.0, 0.08, 0.62, 0.28),
-            axis: hsla(150.0, 0.50, 0.62, 0.60),
-            edge: hsla(150.0, 0.45, 0.60, 0.90),
-            draft_edge: hsla(200.0, 0.75, 0.68, 0.95),
-            node_border: hsla(150.0, 0.45, 0.55, 1.0),
-            node_selected: hsla(150.0, 0.75, 0.62, 1.0),
-            node_fill: hsla(220.0, 0.14, 0.16, 1.0),
-            text: hsla(0.0, 0.0, 0.92, 1.0),
-        },
-    }
+#[derive(Debug, Clone, Copy)]
+pub struct CanvasPalette {
+    pub background: Hsla,
+    pub dot: Hsla,
+    pub axis: Hsla,
+    pub edge: Hsla,
+    pub node_border: Hsla,
+    pub node_selected: Hsla,
+    pub node_fill: Hsla,
+    pub text: Hsla,
 }
 
 pub fn grid_world_step(scale: f32) -> f32 {
@@ -87,7 +59,7 @@ pub fn graph_view(
     graph: &Graph,
     selected_node: Option<NodeId>,
     editing_node: Option<NodeId>,
-    theme: Theme,
+    palette: CanvasPalette,
     draft_edge: Option<(NodeId, Point2D)>,
 ) -> AnyElement {
     let render_camera = camera.clone();
@@ -96,18 +68,12 @@ pub fn graph_view(
     let mut container = div().relative().size_full().child(
         canvas(
             move |_bounds: Bounds<Pixels>, _window: &mut Window, _cx: &mut App| {
-                (render_camera, render_graph, theme, draft_edge)
+                (render_camera, render_graph, palette)
             },
             move |bounds: Bounds<Pixels>,
-                  (camera, graph, theme, draft_edge): (
-                Camera,
-                Graph,
-                Theme,
-                Option<(NodeId, Point2D)>,
-            ),
+                  (camera, graph, palette): (Camera, Graph, CanvasPalette),
                   window,
                   _cx| {
-                let palette = colors(theme);
                 window.paint_quad(fill(bounds, palette.background));
 
                 let view_width = bounds.size.width.as_f32();
@@ -150,8 +116,9 @@ pub fn graph_view(
                         continue;
                     };
 
-                    let start = camera.world_to_view(from.rect().center());
-                    let end = camera.world_to_view(to.rect().center());
+                    let (start_world, end_world) = edge.endpoints(from, to);
+                    let start = camera.world_to_view(start_world);
+                    let end = camera.world_to_view(end_world);
                     let mut builder = PathBuilder::stroke(px(2.0));
                     builder.move_to(window_point(bounds.origin, start));
                     builder.line_to(window_point(bounds.origin, end));
@@ -163,13 +130,17 @@ pub fn graph_view(
                 if let Some((from_id, end_world)) = draft_edge
                     && let Some(from) = graph.node(from_id)
                 {
-                    let start = camera.world_to_view(from.rect().center());
+                    let from_rect = from.rect();
+                    let delta = end_world - from_rect.center();
+                    let start_world =
+                        pg_model::ConnectionSide::for_vector(delta.x, delta.y).point_on(from_rect);
+                    let start = camera.world_to_view(start_world);
                     let end = camera.world_to_view(end_world);
                     let mut builder = PathBuilder::stroke(px(2.0));
                     builder.move_to(window_point(bounds.origin, start));
                     builder.line_to(window_point(bounds.origin, end));
                     if let Ok(path) = builder.build() {
-                        window.paint_path(path, palette.draft_edge);
+                        window.paint_path(path, palette.edge);
                     }
 
                     let dot_size = px(6.0);
@@ -181,7 +152,7 @@ pub fn graph_view(
                             ),
                             size(dot_size, dot_size),
                         ),
-                        palette.draft_edge,
+                        palette.edge,
                     ));
                 }
 
@@ -211,7 +182,6 @@ pub fn graph_view(
     );
 
     let viewport = Rect::new(Point2D::ORIGIN, camera.viewport_size());
-    let text_color = colors(theme).text;
 
     for node in graph.nodes() {
         if Some(node.id) == editing_node {
@@ -237,7 +207,7 @@ pub fn graph_view(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(text_color)
+                .text_color(palette.text)
                 .child(node.text().to_owned()),
         );
     }

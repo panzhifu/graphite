@@ -9,7 +9,7 @@
 - 第一阶段优先实现画布：相机、点阵背景、节点与连线绘制、基础交互
 - 后续逐步加入工程保存、撤销重做、多节点类型、主题与扩展能力
 
-当前阶段已完成数据结构、相机、画布绘制、键盘输入和节点交互，并引入历史操作基础设施。
+当前阶段已完成数据结构、相机、画布绘制、键盘输入、节点交互、历史操作、工程存储、多标签页、统一主题，并已将 Agent 核心接入 `pg-app`。
 
 ## 2. 工作区结构
 
@@ -26,11 +26,14 @@ prograph-rs/
 │   ├── pg-history/            # 基于 GPUI UndoHistory 的历史封装
 │   ├── pg-error/              # 统一错误类型
 │   ├── pg-config/             # 配置读取与保存
+│   ├── pg-i18n/               # 多语言文本
 │   ├── pg-storage/            # 工程文件读写
+│   ├── pg-agent-core/         # Agent 核心运行时
 │   └── pg-app/                # GPUI 应用入口
 ├── docs/                      # 架构与设计文档
 │   ├── ARCHITECTURE.md
-│   └── DATA_STRUCTURES.md
+│   ├── DATA_STRUCTURES.md
+│   └── AGENT_CORE.md
 └── examples/                  # 旧单 crate 示例，当前不参与构建
 ```
 
@@ -138,7 +141,9 @@ graph TD
 | `Tab` | `CreateChildNode` | 从选中节点创建子节点并连线 |
 | `Alt+N` / `Alt+Tab` | `CreateSiblingNode` | 创建同级节点；若存在父节点则连到同一父节点 |
 | `Enter` | `EditNode` | 编辑选中节点 |
-| `Ctrl+T` | `ToggleTheme` | 切换浅色/深色主题 |
+| `Alt+T` | `ToggleTheme` | 切换浅色/深色主题 |
+| `Ctrl+T` | `NewTab` | 新建标签页 |
+| `Ctrl+L` | `ToggleLanguage` | 切换中文/英文 |
 | `Ctrl+0` | `ResetCamera` | 重置相机 |
 | `Ctrl+Shift+F` | `ZoomToFit` | 缩放到内容 |
 | `Ctrl+Z` | `Undo` | 撤销 |
@@ -147,8 +152,9 @@ graph TD
 | `Ctrl+S` | `SaveProject` | 保存工程 |
 | `Ctrl+Shift+S` | `SaveProjectAs` | 另存为 |
 | `Esc` | `CancelInteraction` | 取消当前交互 |
+| `Ctrl+Enter` | `RunAgent` | 用提示词运行 Agent |
 
-预留 Action：`DeleteSelection`、`Undo`、`Redo`。
+预留 Action：`DeleteSelection`。
 
 后续键盘输入可以扩展为命令层：
 
@@ -197,10 +203,12 @@ pub enum CanvasCommand {
 配置管理，已实现：
 
 - `AppConfig`
+  - `language`
   - `theme`
   - `wasd_speed`
   - `history_limit`
   - `autosave`
+  - `agent_model`
 - TOML 读取与保存
 - JSON 序列化与反序列化
 - 缺失配置时使用默认值
@@ -234,29 +242,65 @@ pub enum CanvasCommand {
 - `.prg` 兼容导入器
 - 二进制紧凑格式
 
-### 4.11 pg-app
+### 4.11 pg-agent-core
+
+Agent 核心运行时，当前已实现：
+
+- 基于 DeepSeek Harness 的 core 分层设计
+- append-only `Session` 事件日志
+- `SessionSeq` 单调递增序号
+- `SessionEvent` 事件模型
+- JSONL 会话持久化
+- `ToolRegistry` 工具注册与执行
+- `ModelAdapter` 模型端口
+- `MockModelAdapter` 测试适配器
+- `AgentLoop` 的 turn / step 主循环
+- `DeepSeekAdapter`：真实 DeepSeek Chat Completions 请求与 SSE 流解析
+- `AgentStreamEvent`：文本增量、工具调用与回合结束事件
+- `PermissionPolicy` / `ApprovalResolver`：基于工具风险的权限决策
+- `SessionStore`：多会话索引与 JSONL 持久化
+- `LocalSubAgentSpawner`：带父子会话和委派深度限制的子 Agent
+
+当前限制：
+
+- 工具集仍为空，尚未把画布操作暴露成 Agent 工具
+- 权限决策尚未提供 UI 审批弹窗
+- 尚无 MCP、上下文压缩、reasoning 记录
+
+详细设计见 [AGENT_CORE.md](AGENT_CORE.md)。
+
+### 4.12 pg-app
 
 应用入口层，当前已实现：
 
 - `main.rs`：应用启动、配置加载、窗口创建
 - `app_state.rs`：`AppState` 与命令处理
 - `app_view.rs`：`Render` 实现与画布/输入事件
+- `agent_panel.rs`：Agent 提示词与流式输出面板
 - `input.rs`：输入辅助函数
-- `title_bar.rs`：悬浮标题栏与主题切换按钮
+- `theme.rs`：gpui-kit 全局主题与画布调色板
+- `workspace.rs`：多标签页文档状态
+- `tab_bar.rs`：标题栏内标签页
+- `title_bar.rs`：Argus 风格标题栏与窗口控制按钮
 
 功能包括：
 
 - 创建 GPUI application
 - 加载 `AppConfig`
+- 切换并保存中文/英文语言
 - 切换并保存浅色/深色主题
 - 创建窗口
 - 持有当前 `Graph`
-- 提供画布、相机、节点交互与悬浮标题栏
+- 提供画布、相机、节点交互与 Argus 风格标题栏
+- 在右侧 Agent 面板中维护提示词、会话和流式输出
+- 使用后台线程运行 DeepSeek SSE 请求，避免阻塞 UI
+- 通过 `DEEPSEEK_API_KEY` 和 `AppConfig.agent_model` 创建模型适配器
 
 后续将负责：
 
-- 组合画布、菜单与后续 UI
-- 持有编辑器实例
+- 把画布操作暴露为 Agent 工具
+- 增加权限审批 UI
+- 组合菜单与更完整的编辑器 UI
 
 ## 5. 数据结构原则
 
@@ -323,6 +367,7 @@ enum InteractionState {
 | 左键拖拽节点 | 移动节点 |
 | `↑` / `↓` / `←` / `→` | 按 16px 步长移动选中节点 |
 | `Shift + 左键拖拽节点` | 从节点创建连线，释放到目标节点完成 |
+| 连线方向 | 按节点相对位置固定为右→左、左→右、下→上或上→下 |
 | 左键双击空白 | 创建文本节点 |
 | 右键按下并滑动经过节点 | 进入擦除模式并删除经过的节点 |
 | 双击节点 | 编辑节点文本 |
@@ -361,6 +406,8 @@ GPUI 的 `ScrollEvent` 可区分 `ScrollDelta::Lines` 与 `ScrollDelta::Pixels`�
 - `pg-history` 单元测试与编译验证
 - `pg-error` 单元测试与编译验证
 - `pg-config` 单元测试与编译验证
+- `pg-agent-core` 单元测试与编译验证
+- `pg-shortcuts` 单元测试与编译验证
 - `pg-app` 编译与首次启动验证
 
 后续每新增一个 crate，应补充对应纯逻辑测试：

@@ -2,4 +2,4 @@
 
 mod canvas;
 
-pub use canvas::{graph_view, grid_world_step};
+pub use canvas::{CanvasPalette, graph_view, grid_world_step};

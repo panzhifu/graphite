@@ -4,6 +4,7 @@ use std::{
 };
 
 use pg_error::{AppError, AppResult};
+use pg_i18n::Language;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -17,19 +18,28 @@ pub enum Theme {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub language: Language,
     pub theme: Theme,
     pub wasd_speed: f32,
     pub history_limit: usize,
     pub autosave: bool,
+    #[serde(default = "default_agent_model")]
+    pub agent_model: String,
+}
+
+fn default_agent_model() -> String {
+    "deepseek-chat".into()
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: Language::ZhCn,
             theme: Theme::Light,
             wasd_speed: 12.0,
             history_limit: 200,
             autosave: false,
+            agent_model: default_agent_model(),
         }
     }
 }
@@ -109,7 +119,9 @@ mod tests {
 
     #[test]
     fn default_config_is_valid() {
-        assert!(AppConfig::default().validate().is_ok());
+        let config = AppConfig::default();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.agent_model, "deepseek-chat");
     }
 
     #[test]
@@ -126,10 +138,12 @@ mod tests {
     fn save_then_load_round_trip() {
         let path = temp_config_path();
         let config = AppConfig {
+            language: Language::EnUs,
             theme: Theme::Dark,
             wasd_speed: 20.0,
             history_limit: 50,
             autosave: true,
+            agent_model: default_agent_model(),
         };
 
         config.save(&path).unwrap();
@@ -142,10 +156,12 @@ mod tests {
     #[test]
     fn json_round_trip() {
         let config = AppConfig {
+            language: Language::EnUs,
             theme: Theme::Dark,
             wasd_speed: 18.0,
             history_limit: 120,
             autosave: true,
+            agent_model: default_agent_model(),
         };
 
         let json = config.to_json().unwrap();

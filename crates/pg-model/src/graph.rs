@@ -2,7 +2,7 @@ use std::{collections::HashMap, error::Error, fmt};
 
 use pg_geometry::{Point2D, Rect, Size2D, Vector2D};
 
-use crate::{DEFAULT_NODE_SIZE, Edge, EdgeId, EdgeKind, Node, NodeId, NodeKind};
+use crate::{ConnectionSide, DEFAULT_NODE_SIZE, Edge, EdgeId, EdgeKind, Node, NodeId, NodeKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphError {
@@ -132,16 +132,20 @@ impl Graph {
         to: NodeId,
         kind: EdgeKind,
     ) -> Result<EdgeId, GraphError> {
-        if !self.nodes.contains_key(&from) {
+        let Some(from_node) = self.nodes.get(&from) else {
             return Err(GraphError::UnknownNode(from));
-        }
-        if !self.nodes.contains_key(&to) {
+        };
+        let Some(to_node) = self.nodes.get(&to) else {
             return Err(GraphError::UnknownNode(to));
-        }
+        };
+
+        let from_side = ConnectionSide::Auto.resolved(from_node.rect(), to_node.rect());
+        let to_side = from_side.opposite();
 
         let id = EdgeId::new(self.next_edge_id);
         self.next_edge_id += 1;
-        self.edges.insert(id, Edge::new(id, from, to, kind));
+        self.edges
+            .insert(id, Edge::with_sides(id, from, to, kind, from_side, to_side));
         Ok(id)
     }
 

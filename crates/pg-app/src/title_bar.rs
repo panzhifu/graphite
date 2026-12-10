@@ -1,6 +1,11 @@
-use gpui_kit::component::{Icon, IconName, Sizable};
+use crate::app_state::AppState;
+use crate::input::TITLE_ROW_HEIGHT;
+use crate::tab_bar::render_tab_bar;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable};
 use gpui_kit::*;
 use pg_config::Theme;
+use pg_i18n::{Language, TextKey, text};
 
 struct BarColors {
     background: Hsla,
@@ -8,127 +13,174 @@ struct BarColors {
     foreground: Hsla,
     hover: Hsla,
     active: Hsla,
-    theme_background: Hsla,
-    theme_foreground: Hsla,
+    close_hover: Hsla,
+    close_active: Hsla,
+    close_foreground: Hsla,
 }
 
-fn colors(theme: Theme) -> BarColors {
-    match theme {
-        Theme::Light => BarColors {
-            background: hsla(0.0, 0.0, 1.0, 0.96),
-            border: hsla(0.0, 0.0, 0.0, 0.08),
-            foreground: hsla(0.0, 0.0, 0.12, 1.0),
-            hover: hsla(0.0, 0.0, 0.0, 0.06),
-            active: hsla(0.0, 0.0, 0.0, 0.10),
-            theme_background: hsla(10.0, 0.9, 0.68, 1.0),
-            theme_foreground: hsla(8.0, 0.75, 0.42, 1.0),
-        },
-        Theme::Dark => BarColors {
-            background: hsla(220.0, 0.14, 0.14, 0.96),
-            border: hsla(0.0, 0.0, 1.0, 0.08),
-            foreground: hsla(0.0, 0.0, 0.88, 1.0),
-            hover: hsla(0.0, 0.0, 1.0, 0.08),
-            active: hsla(0.0, 0.0, 1.0, 0.14),
-            theme_background: hsla(220.0, 0.35, 0.32, 1.0),
-            theme_foreground: hsla(220.0, 0.30, 0.86, 1.0),
-        },
+fn colors(cx: &App) -> BarColors {
+    let theme = cx.theme();
+    BarColors {
+        background: theme.background,
+        border: theme.border,
+        foreground: theme.foreground,
+        hover: theme.secondary_hover,
+        active: theme.secondary_active,
+        close_hover: theme.danger,
+        close_active: theme.danger_active,
+        close_foreground: theme.danger_foreground,
     }
 }
 
-fn control_button(
+fn caption_button(
     id: &'static str,
     icon: IconName,
     area: WindowControlArea,
     palette: &BarColors,
+    close: bool,
 ) -> AnyElement {
+    let hover = if close {
+        palette.close_hover
+    } else {
+        palette.hover
+    };
+    let active = if close {
+        palette.close_active
+    } else {
+        palette.active
+    };
+    let foreground = palette.foreground;
+    let hover_foreground = if close {
+        palette.close_foreground
+    } else {
+        palette.foreground
+    };
+
     div()
         .id(id)
-        .w(px(34.0))
-        .h(px(30.0))
+        .w(px(46.0))
+        .h(px(32.0))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
-        .text_color(palette.foreground)
-        .hover(move |style| style.bg(palette.hover))
-        .active(move |style| style.bg(palette.active))
+        .text_color(foreground)
+        .hover(move |style| style.bg(hover).text_color(hover_foreground))
+        .active(move |style| style.bg(active).text_color(hover_foreground))
         .window_control_area(area)
         .child(Icon::new(icon).small())
         .into_any_element()
 }
 
-pub(crate) fn render_title_bar(
-    theme: Theme,
-    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+fn client_button(
+    id: &'static str,
+    icon: Option<IconName>,
+    label: Option<&'static str>,
+    tooltip: &'static str,
+    palette: &BarColors,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let palette = colors(theme);
-    let theme_icon = match theme {
+    let mut button = Button::new(id).tooltip(tooltip).small();
+    if let Some(icon) = icon {
+        button = button.icon(icon);
+    }
+    if let Some(label) = label {
+        button = button.label(label);
+    }
+
+    button
+        .text_color(palette.foreground)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .into_any_element()
+}
+
+pub(crate) fn render_title_bar(
+    state: &AppState,
+    window: &mut Window,
+    cx: &mut Context<AppState>,
+) -> AnyElement {
+    let palette = colors(cx);
+    let theme_icon = match state.config.theme {
         Theme::Light => IconName::Sun,
         Theme::Dark => IconName::Moon,
     };
+    let language_label: &'static str = match state.config.language {
+        Language::ZhCn => "EN",
+        Language::EnUs => "中",
+    };
 
     div()
-        .absolute()
-        .top(px(20.0))
-        .right(px(8.0))
-        .h(px(34.0))
+        .id("title-bar")
+        .w_full()
+        .h(px(TITLE_ROW_HEIGHT))
+        .flex_shrink_0()
         .flex()
+        .flex_row()
         .items_center()
-        .gap_1()
-        .px(px(6.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(palette.border)
         .bg(palette.background)
-        .text_color(palette.foreground)
         .child(
             div()
-                .id("theme-toggle")
-                .w(px(28.0))
-                .h(px(22.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(palette.theme_background)
-                .text_color(palette.theme_foreground)
-                .hover(move |style| style.bg(palette.theme_background))
-                .active(move |style| style.bg(palette.theme_background))
-                .on_click(on_toggle)
-                .child(Icon::new(theme_icon).small()),
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .window_control_area(WindowControlArea::Drag)
+                .child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(8.0))
+                        .min_w_0()
+                        .child(client_button(
+                            "theme-toggle",
+                            Some(theme_icon),
+                            None,
+                            text(state.config.language, TextKey::ThemeToggle),
+                            &palette,
+                            cx.listener(AppState::toggle_theme_click),
+                        ))
+                        .child(client_button(
+                            "language-toggle",
+                            None,
+                            Some(language_label),
+                            text(state.config.language, TextKey::LanguageToggle),
+                            &palette,
+                            cx.listener(AppState::toggle_language_click),
+                        ))
+                        .child(div().w(px(1.0)).h(px(18.0)).bg(palette.border))
+                        .child(render_tab_bar(state, cx)),
+                ),
         )
-        .child(
-            div()
-                .id("pin-window")
-                .w(px(24.0))
-                .h(px(24.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .text_color(palette.foreground)
-                .hover(move |style| style.bg(palette.hover))
-                .active(move |style| style.bg(palette.active))
-                .child(Icon::new(IconName::Check).small()),
-        )
-        .child(div().w(px(1.0)).h(px(18.0)).bg(palette.border))
-        .child(control_button(
+        .child(caption_button(
             "window-minimize",
             IconName::WindowMinimize,
             WindowControlArea::Min,
             &palette,
+            false,
         ))
-        .child(control_button(
-            "window-maximize",
-            IconName::WindowMaximize,
+        .child(caption_button(
+            if window.is_maximized() {
+                "window-restore"
+            } else {
+                "window-maximize"
+            },
+            if window.is_maximized() {
+                IconName::WindowRestore
+            } else {
+                IconName::WindowMaximize
+            },
             WindowControlArea::Max,
             &palette,
+            false,
         ))
-        .child(control_button(
+        .child(caption_button(
             "window-close",
             IconName::WindowClose,
             WindowControlArea::Close,
             &palette,
+            true,
         ))
         .into_any_element()
 }

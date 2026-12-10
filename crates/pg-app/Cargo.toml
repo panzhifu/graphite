@@ -14,3 +14,5 @@ pg-shortcuts.workspace = true
 pg-history.workspace = true
 pg-config.workspace = true
 pg-storage.workspace = true
+pg-i18n.workspace = true
+pg-agent-core.workspace = true
