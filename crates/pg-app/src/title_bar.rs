@@ -77,10 +77,8 @@ pub(crate) fn render_title_bar(
 
     let caption_buttons = div()
         .id("caption-buttons")
-        .absolute()
-        .right(px(0.0))
-        .top(px(0.0))
         .h_full()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .child(caption_button(
@@ -144,8 +142,8 @@ pub(crate) fn render_title_bar(
         .child(
             div()
                 .h_full()
-                .flex_1()
-                .min_w_0()
+                .w(px(69.0))
+                .flex_shrink_0()
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(caption_buttons)
