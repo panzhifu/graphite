@@ -1,8 +1,10 @@
 use std::ops::{Add, Sub};
 
+use serde::{Deserialize, Serialize};
+
 use crate::Vector2D;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point2D {
     pub x: f32,
     pub y: f32,

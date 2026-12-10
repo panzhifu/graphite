@@ -1,9 +1,10 @@
 use crate::NodeId;
 use pg_geometry::{Point2D, Rect, Size2D};
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_NODE_SIZE: Size2D = Size2D::new(160.0, 48.0);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
     Text { text: String },
 }
@@ -22,7 +23,7 @@ impl NodeKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
     pub position: Point2D,

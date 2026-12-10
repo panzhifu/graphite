@@ -5,6 +5,10 @@ members = [
     "crates/pg-camera",
     "crates/pg-render",
     "crates/pg-shortcuts",
+    "crates/pg-history",
+    "crates/pg-error",
+    "crates/pg-config",
+    "crates/pg-storage",
     "crates/pg-app",
 ]
 default-members = ["crates/pg-app"]
@@ -22,4 +26,13 @@ pg-model = { path = "crates/pg-model" }
 pg-camera = { path = "crates/pg-camera" }
 pg-render = { path = "crates/pg-render" }
 pg-shortcuts = { path = "crates/pg-shortcuts" }
+pg-history = { path = "crates/pg-history" }
+pg-config = { path = "crates/pg-config" }
+pg-error = { path = "crates/pg-error" }
+pg-storage = { path = "crates/pg-storage" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+dirs = "6"
+thiserror = "2"
+serde_json = "1"
 

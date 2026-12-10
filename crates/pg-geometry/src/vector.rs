@@ -1,8 +1,9 @@
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 use crate::Point2D;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Vector2D {
     pub x: f32,
     pub y: f32,
@@ -40,10 +41,7 @@ impl Vector2D {
     }
 
     pub fn clamp(self, min_x: f32, max_x: f32, min_y: f32, max_y: f32) -> Self {
-        Self::new(
-            self.x.clamp(min_x, max_x),
-            self.y.clamp(min_y, max_y),
-        )
+        Self::new(self.x.clamp(min_x, max_x), self.y.clamp(min_y, max_y))
     }
 
     pub fn is_finite(self) -> bool {

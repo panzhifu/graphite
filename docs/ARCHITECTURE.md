@@ -9,7 +9,7 @@
 - 第一阶段优先实现画布：相机、点阵背景、节点与连线绘制、基础交互
 - 后续逐步加入工程保存、撤销重做、多节点类型、主题与扩展能力
 
-当前阶段完成数据结构层与 `pg-app` 最小启动壳，尚未实现 GPUI 画布。
+当前阶段已完成数据结构、相机、画布绘制、键盘输入和节点交互，并引入历史操作基础设施。
 
 ## 2. 工作区结构
 
@@ -23,6 +23,10 @@ prograph-rs/
 │   ├── pg-camera/             # 相机与坐标变换
 │   ├── pg-render/             # GPUI 画布绘制
 │   ├── pg-shortcuts/          # 应用内键盘输入系统
+│   ├── pg-history/            # 基于 GPUI UndoHistory 的历史封装
+│   ├── pg-error/              # 统一错误类型
+│   ├── pg-config/             # 配置读取与保存
+│   ├── pg-storage/            # 工程文件读写
 │   └── pg-app/                # GPUI 应用入口
 ├── docs/                      # 架构与设计文档
 │   ├── ARCHITECTURE.md
@@ -61,6 +65,7 @@ graph TD
 - `pg-camera` 只依赖 `pg-geometry`
 - `pg-render` 可以依赖 GPUI，但不应直接修改图数据
 - `pg-shortcuts` 负责键盘 Action、keymap 和连续按键状态，不持有业务数据
+- `pg-config` 依赖 `pg-error` 统一配置错误处理
 - `pg-app` 是唯一组合所有 crates 的地方
 
 ## 4. 各 Crate 职责
@@ -122,6 +127,7 @@ graph TD
 - 通过 `Canvas` key context 绑定快捷键
 - `MovementKeys`：跟踪 W/A/S/D 按键状态
 - 将多个方向键合成为屏幕空间移动增量
+- `Enter` 编辑当前选中节点
 - `Esc` 清空当前交互和移动键状态
 
 当前快捷键：
@@ -129,8 +135,17 @@ graph TD
 | 快捷键 | Action | 行为 |
 | --- | --- | --- |
 | `Ctrl+N` | `AddNode` | 添加节点 |
+| `Tab` | `CreateChildNode` | 从选中节点创建子节点并连线 |
+| `Alt+N` / `Alt+Tab` | `CreateSiblingNode` | 创建同级节点；若存在父节点则连到同一父节点 |
+| `Enter` | `EditNode` | 编辑选中节点 |
+| `Ctrl+T` | `ToggleTheme` | 切换浅色/深色主题 |
 | `Ctrl+0` | `ResetCamera` | 重置相机 |
 | `Ctrl+Shift+F` | `ZoomToFit` | 缩放到内容 |
+| `Ctrl+Z` | `Undo` | 撤销 |
+| `Ctrl+Shift+Z` / `Ctrl+Y` | `Redo` | 重做 |
+| `Ctrl+O` | `OpenProject` | 打开工程 |
+| `Ctrl+S` | `SaveProject` | 保存工程 |
+| `Ctrl+Shift+S` | `SaveProjectAs` | 另存为 |
 | `Esc` | `CancelInteraction` | 取消当前交互 |
 
 预留 Action：`DeleteSelection`、`Undo`、`Redo`。
@@ -147,7 +162,54 @@ pub enum CanvasCommand {
 }
 ```
 
-### 4.6 pg-editor（计划中）
+### 4.6 pg-history
+
+撤销/重做历史基础设施，已实现：
+
+- 直接复用 `gpui_base::UndoHistory<T>`
+- 默认历史栈上限 `200`，实际使用 `AppConfig.history_limit`
+- 导出 `UndoHistory`
+- 提供 `create_history()` 工厂函数
+- `GraphChange` 图编辑命令：
+  - `AddNode`
+  - `RemoveNode`
+  - `MoveNode`
+  - `EditText`
+  - `AddEdge`
+  - `RemoveEdge`
+
+已接入创建节点、删除节点、移动节点、编辑文本、创建连线、右键擦除。
+
+### 4.7 pg-error
+
+统一错误类型，已实现：
+
+- 使用 `thiserror::Error` 自动生成 `Display` / `Error::source`
+- `AppError`
+  - `Io`
+  - `Config`
+  - `Other`
+- `AppResult<T>`
+- 从 `std::io::Error`、`String`、`&str` 自动转换
+
+### 4.8 pg-config
+
+配置管理，已实现：
+
+- `AppConfig`
+  - `theme`
+  - `wasd_speed`
+  - `history_limit`
+  - `autosave`
+- TOML 读取与保存
+- JSON 序列化与反序列化
+- 缺失配置时使用默认值
+- 配置校验
+- `default_config_path()`：基于 `dirs::config_dir()`
+
+已接入 `pg-app` 的主题和 WASD 速度配置。
+
+### 4.9 pg-editor（计划中）
 
 编辑器状态层，负责：
 
@@ -156,24 +218,40 @@ pub enum CanvasCommand {
 - 命令执行
 - 撤销与重做
 
-### 4.7 pg-storage（计划中）
+### 4.10 pg-storage
 
-工程持久化层，负责：
+工程持久化层，当前已实现：
 
-- 工程文件读写
-- 版本迁移
+- `.pg.json` 工程读写
+- `FORMAT_VERSION = 1`
+- 保存节点、连线、相机位置与缩放
+- 加载时校验版本与连线端点
+- 使用 `serde_json`，保持可读、便于调试
+
+暂未实现：
+
 - 自动保存与备份
-- 后续 `.prg` 兼容导入器
+- `.prg` 兼容导入器
+- 二进制紧凑格式
 
-### 4.8 pg-app
+### 4.11 pg-app
 
 应用入口层，当前已实现：
 
+- `main.rs`：应用启动、配置加载、窗口创建
+- `app_state.rs`：`AppState` 与命令处理
+- `app_view.rs`：`Render` 实现与画布/输入事件
+- `input.rs`：输入辅助函数
+- `title_bar.rs`：悬浮标题栏与主题切换按钮
+
+功能包括：
+
 - 创建 GPUI application
-- 初始化 gpui-kit 资源与主题
+- 加载 `AppConfig`
+- 切换并保存浅色/深色主题
 - 创建窗口
-- 持有一个示例 `Graph`
-- 提供 Add Node / Move First Node 两个按钮验证数据更新
+- 持有当前 `Graph`
+- 提供画布、相机、节点交互与悬浮标题栏
 
 后续将负责：
 
@@ -243,10 +321,14 @@ enum InteractionState {
 | 空格 + 左键拖拽 | 平移 |
 | 左键点击节点 | 选中 |
 | 左键拖拽节点 | 移动节点 |
+| `↑` / `↓` / `←` / `→` | 按 16px 步长移动选中节点 |
+| `Shift + 左键拖拽节点` | 从节点创建连线，释放到目标节点完成 |
 | 左键双击空白 | 创建文本节点 |
-| 长按右键并滑动经过节点 | 删除经过的节点 |
+| 右键按下并滑动经过节点 | 进入擦除模式并删除经过的节点 |
 | 双击节点 | 编辑节点文本 |
 | `Enter` / 输入框失焦 | 提交文本编辑 |
+| `Shift + Enter` | 节点文本换行 |
+| 文本变化 | 节点尺寸自动适应文本 |
 
 GPUI 的 `ScrollEvent` 可区分 `ScrollDelta::Lines` 与 `ScrollDelta::Pixels`，有利于把普通滚轮与精确触控板输入分开处理。
 
@@ -276,6 +358,9 @@ GPUI 的 `ScrollEvent` 可区分 `ScrollDelta::Lines` 与 `ScrollDelta::Pixels`�
 - `pg-camera` 单元测试
 - `pg-render` 单元测试
 - `pg-shortcuts` 单元测试与编译验证
+- `pg-history` 单元测试与编译验证
+- `pg-error` 单元测试与编译验证
+- `pg-config` 单元测试与编译验证
 - `pg-app` 编译与首次启动验证
 
 后续每新增一个 crate，应补充对应纯逻辑测试：

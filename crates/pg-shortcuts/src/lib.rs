@@ -3,5 +3,9 @@
 mod keymap;
 mod movement;
 
-pub use keymap::{register_default_shortcuts, AddNode, CancelInteraction, ResetCamera, ZoomToFit};
-pub use movement::{is_movement_key, MovementKeys};
+pub use keymap::{
+    AddNode, CancelInteraction, CreateChildNode, CreateSiblingNode, EditNode, MoveNodeDown,
+    MoveNodeLeft, MoveNodeRight, MoveNodeUp, OpenProject, Redo, ResetCamera, SaveProject,
+    SaveProjectAs, ToggleTheme, Undo, ZoomToFit, register_default_shortcuts,
+};
+pub use movement::{MovementKeys, is_movement_key};

@@ -11,3 +11,6 @@ pg-model.workspace = true
 pg-camera.workspace = true
 pg-render.workspace = true
 pg-shortcuts.workspace = true
+pg-history.workspace = true
+pg-config.workspace = true
+pg-storage.workspace = true

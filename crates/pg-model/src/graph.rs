@@ -2,7 +2,7 @@ use std::{collections::HashMap, error::Error, fmt};
 
 use pg_geometry::{Point2D, Rect, Size2D, Vector2D};
 
-use crate::{Edge, EdgeId, EdgeKind, Node, NodeId, NodeKind, DEFAULT_NODE_SIZE};
+use crate::{DEFAULT_NODE_SIZE, Edge, EdgeId, EdgeKind, Node, NodeId, NodeKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphError {
@@ -67,6 +67,23 @@ impl Graph {
             .map(|node| node.id)
     }
 
+    pub fn clear(&mut self) {
+        self.nodes.clear();
+        self.edges.clear();
+        self.next_node_id = 1;
+        self.next_edge_id = 1;
+    }
+
+    pub fn restore(&mut self, nodes: Vec<Node>, edges: Vec<Edge>) {
+        self.clear();
+        for node in nodes {
+            self.insert_node(node);
+        }
+        for edge in edges {
+            self.insert_edge(edge);
+        }
+    }
+
     pub fn edge(&self, id: EdgeId) -> Option<&Edge> {
         self.edges.get(&id)
     }
@@ -79,23 +96,13 @@ impl Graph {
         self.edges.values()
     }
 
-    pub fn add_node(
-        &mut self,
-        position: Point2D,
-        size: Size2D,
-        text: impl Into<String>,
-    ) -> NodeId {
+    pub fn add_node(&mut self, position: Point2D, size: Size2D, text: impl Into<String>) -> NodeId {
         let id = NodeId::new(self.next_node_id);
         self.next_node_id += 1;
 
         self.nodes.insert(
             id,
-            Node::new(
-                id,
-                position,
-                size,
-                NodeKind::Text { text: text.into() },
-            ),
+            Node::new(id, position, size, NodeKind::Text { text: text.into() }),
         );
         id
     }
@@ -160,11 +167,17 @@ impl Graph {
         Ok(())
     }
 
-    pub fn set_node_text(
-        &mut self,
-        id: NodeId,
-        text: impl Into<String>,
-    ) -> Result<(), GraphError> {
+    pub fn insert_node(&mut self, node: Node) {
+        self.next_node_id = self.next_node_id.max(node.id.get() + 1);
+        self.nodes.insert(node.id, node);
+    }
+
+    pub fn insert_edge(&mut self, edge: Edge) {
+        self.next_edge_id = self.next_edge_id.max(edge.id.get() + 1);
+        self.edges.insert(edge.id, edge);
+    }
+
+    pub fn set_node_text(&mut self, id: NodeId, text: impl Into<String>) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.set_text(text);
         Ok(())
@@ -183,7 +196,10 @@ impl Graph {
         Some(rects.fold(first, |acc, rect| {
             Rect::from_min_max(
                 Point2D::new(acc.left().min(rect.left()), acc.top().min(rect.top())),
-                Point2D::new(acc.right().max(rect.right()), acc.bottom().max(rect.bottom())),
+                Point2D::new(
+                    acc.right().max(rect.right()),
+                    acc.bottom().max(rect.bottom()),
+                ),
             )
         }))
     }
@@ -265,6 +281,23 @@ mod tests {
             .unwrap();
 
         assert_eq!(graph.node(id).unwrap().position, Point2D::new(30.0, 40.0));
+    }
+
+    #[test]
+    fn insert_node_and_edge_restore_exact_ids() {
+        let mut graph = Graph::new();
+        let node = Node::text_node(NodeId::new(9), Point2D::ORIGIN, "restored");
+        let edge = Edge::new(EdgeId::new(7), node.id, node.id, EdgeKind::Line);
+
+        graph.insert_node(node.clone());
+        graph.insert_edge(edge.clone());
+
+        assert_eq!(graph.node(NodeId::new(9)), Some(&node));
+        assert_eq!(graph.edge(EdgeId::new(7)), Some(&edge));
+        assert_eq!(
+            graph.add_text_node(Point2D::ORIGIN, "next"),
+            NodeId::new(10)
+        );
     }
 
     #[test]

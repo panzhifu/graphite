@@ -1,0 +1,11 @@
+[package]
+name = "pg-storage"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-error.workspace = true
+pg-geometry.workspace = true
+pg-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true

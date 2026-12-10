@@ -1,0 +1,11 @@
+[package]
+name = "pg-config"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-error.workspace = true
+serde.workspace = true
+toml.workspace = true
+dirs.workspace = true
+serde_json.workspace = true

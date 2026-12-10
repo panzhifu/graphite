@@ -1,0 +1,9 @@
+[package]
+name = "pg-history"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gpui-base.workspace = true
+pg-geometry.workspace = true
+pg-model.workspace = true

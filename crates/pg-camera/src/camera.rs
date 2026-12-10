@@ -44,6 +44,15 @@ impl Camera {
         self.viewport_size
     }
 
+    pub fn restore_state(&mut self, location: Point2D, scale: f32) {
+        if !location.is_finite() || !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        self.location = location;
+        self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+        self.target_scale = self.scale;
+    }
+
     pub fn set_viewport(&mut self, size: Size2D) {
         if size.is_finite() {
             self.viewport_size = size;
@@ -118,7 +127,10 @@ impl Camera {
     }
 
     fn viewport_center(&self) -> Point2D {
-        Point2D::new(self.viewport_size.width * 0.5, self.viewport_size.height * 0.5)
+        Point2D::new(
+            self.viewport_size.width * 0.5,
+            self.viewport_size.height * 0.5,
+        )
     }
 }
 

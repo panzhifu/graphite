@@ -77,14 +77,8 @@ impl Rect {
 
         Some(points.fold(Self::new(first, Size2D::ZERO), |acc, point| {
             Self::from_min_max(
-                Point2D::new(
-                    acc.left().min(point.x),
-                    acc.top().min(point.y),
-                ),
-                Point2D::new(
-                    acc.right().max(point.x),
-                    acc.bottom().max(point.y),
-                ),
+                Point2D::new(acc.left().min(point.x), acc.top().min(point.y)),
+                Point2D::new(acc.right().max(point.x), acc.bottom().max(point.y)),
             )
         }))
     }

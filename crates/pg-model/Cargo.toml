@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 pg-geometry.workspace = true
+serde.workspace = true
