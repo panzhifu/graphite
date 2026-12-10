@@ -1,9 +1,11 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_panel;
 mod app_state;
 mod app_view;
+mod file_dock;
 mod input;
+mod settings_view;
 mod tab_bar;
 mod theme;
 mod title_bar;
@@ -38,13 +40,16 @@ fn main() {
 
             apply_theme(config.theme, None, cx);
 
+            let bounds = Bounds::centered(None, size(px(900.0), px(600.0)), cx);
             let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: None,
                 ..TitleBar::window_options()
             };
 
             gpui_kit::open_window(options, cx, |window, cx| {
                 let view = cx.new(|cx| AppState::new(window, cx, config, config_path));
+                view.update(cx, |app, cx| app.attach_dock_center(window, cx));
                 let focus_handle = view.read(cx).focus_handle.clone();
                 window.focus(&focus_handle, cx);
                 view

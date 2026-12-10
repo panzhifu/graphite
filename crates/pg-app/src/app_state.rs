@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, DeepSeekAdapter, DeepSeekConfig, Session, SessionId, ToolRegistry,
@@ -16,13 +16,15 @@ use pg_history::GraphChange;
 use pg_i18n::{Language, TextKey, text};
 use pg_model::{DEFAULT_NODE_SIZE, EdgeKind, Node, NodeId};
 use pg_shortcuts::{
-    AddNode, CancelInteraction, CloseTab, CreateChildNode, CreateSiblingNode, EditNode,
-    MovementKeys, NewTab, NextTab, OpenProject, PreviousTab, Redo, ResetCamera, RunAgent,
-    SaveProject, SaveProjectAs, ToggleLanguage, ToggleTheme, Undo, ZoomToFit,
+    AddNode, CancelInteraction, CloseTab, CreateChildNode, CreateSiblingNode, DeleteSelection,
+    EditNode, MovementKeys, NewTab, NextTab, OpenProject, PreviousTab, Redo, ResetCamera, RunAgent,
+    SaveProject, SaveProjectAs, ToggleLanguage, ToggleSettings, ToggleTheme, Undo, ZoomToFit,
 };
 use pg_storage::{CameraState, load_project, save_project};
 
+use crate::file_dock::FileDock;
 use crate::input::pointer_position;
+use crate::settings_view::SettingsPage;
 use crate::theme;
 use crate::workspace::{DocumentState, EdgeDraft, TabId, TextEdit};
 
@@ -43,7 +45,10 @@ pub(crate) struct AppState {
     pub(crate) agent_status: String,
     pub(crate) agent_running: bool,
     pub(crate) agent_session: Session,
-    _agent_events: Subscription,
+    pub(crate) file_dock: Entity<FileDock>,
+    pub(crate) settings_open: bool,
+    pub(crate) settings_page: SettingsPage,
+    pub(crate) settings_model_input: Entity<InputState>,
 }
 
 fn child_node_position(parent: &Node, child_index: usize) -> Point2D {
@@ -100,16 +105,11 @@ impl AppState {
         let language = config.language;
         let agent_status = agent_status_text(language, &config.agent_model);
         let agent_prompt = cx.new(|cx| TextareaState::new(window, cx).rows(2).auto_grow(2, 5));
-        let agent_events =
-            cx.subscribe_in(&agent_prompt, window, |this, input, event, _window, cx| {
-                if let InputEvent::PressEnter {
-                    secondary: true, ..
-                } = event
-                {
-                    let prompt = input.read(cx).value().to_string();
-                    this.run_agent(prompt, cx);
-                }
-            });
+        let settings_model_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(config.agent_model.clone()));
+        let file_dock = cx.new(|cx| FileDock::new(window, cx));
+        let initial_root = std::env::current_dir().unwrap_or_default();
+        file_dock.update(cx, |dock, cx| dock.set_root(&initial_root, cx));
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -124,7 +124,10 @@ impl AppState {
             agent_status,
             agent_running: false,
             agent_session: Session::new(SessionId::generate()),
-            _agent_events: agent_events,
+            file_dock,
+            settings_open: false,
+            settings_page: SettingsPage::General,
+            settings_model_input,
         }
     }
 
@@ -142,6 +145,95 @@ impl AppState {
         {
             eprintln!("failed to save config {}: {error}", path.display());
         }
+    }
+
+    pub(crate) fn toggle_settings_action(
+        &mut self,
+        _: &ToggleSettings,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_open = !self.settings_open;
+        cx.notify();
+    }
+
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn select_settings_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.settings_page = page;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_autosave(&mut self, cx: &mut Context<Self>) {
+        self.config.autosave = !self.config.autosave;
+        self.save_config();
+        cx.notify();
+    }
+
+    pub(crate) fn adjust_speed(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.config.wasd_speed = (self.config.wasd_speed + delta).clamp(1.0, 120.0);
+        self.save_config();
+        cx.notify();
+    }
+
+    pub(crate) fn adjust_history_limit(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let next = self.config.history_limit as i32 + delta;
+        self.config.history_limit = next.clamp(10, 2000) as usize;
+        self.save_config();
+        cx.notify();
+    }
+
+    pub(crate) fn settings_toggle_theme(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_theme(window, cx);
+    }
+
+    pub(crate) fn settings_toggle_language(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_language(cx);
+    }
+
+    pub(crate) fn save_agent_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.settings_model_input.read(cx).value().to_string();
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            return;
+        }
+        self.config.agent_model = model;
+        self.agent_status = agent_status_text(self.config.language, &self.config.agent_model);
+        self.settings_model_input.update(cx, |input, cx| {
+            input.set_value(self.config.agent_model.clone(), window, cx);
+        });
+        self.save_config();
+        cx.notify();
+    }
+
+    pub(crate) fn reset_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config = AppConfig::default();
+        theme::apply(self.config.theme, Some(window), cx);
+        self.agent_status = agent_status_text(self.config.language, &self.config.agent_model);
+        let untitled: SharedString = text(self.config.language, TextKey::Untitled).into();
+        for doc in &mut self.documents {
+            if doc.current_path.is_none() {
+                doc.title = untitled.clone();
+            }
+        }
+        self.settings_model_input.update(cx, |input, cx| {
+            input.set_value(self.config.agent_model.clone(), window, cx);
+        });
+        self.save_config();
+        cx.notify();
     }
 
     fn create_deepseek_adapter(&self) -> Result<DeepSeekAdapter, String> {
@@ -643,6 +735,23 @@ impl AppState {
         true
     }
 
+    pub(crate) fn delete_selected_node_action(
+        &mut self,
+        _: &DeleteSelection,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.active_doc().selected_node else {
+            return;
+        };
+
+        let pos = self.active_doc().graph.node(id).map(|node| node.position);
+        if let Some(pos) = pos {
+            self.delete_node_at(pos);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn start_edge_draft(&mut self, from: NodeId, end: Point2D) {
         let doc = self.active_doc_mut();
         doc.selected_node = Some(from);
@@ -817,6 +926,8 @@ impl AppState {
                 doc.dirty = false;
                 self.documents.push(doc);
                 self.active_tab = self.documents.len() - 1;
+                let dock = self.file_dock.clone();
+                dock.update(cx, |dock, cx| dock.set_root(path, cx));
             }
             Err(error) => eprintln!("failed to load project {}: {error}", path.display()),
         }
@@ -1058,15 +1169,6 @@ impl AppState {
         }
     }
 
-    pub(crate) fn toggle_theme_click(
-        &mut self,
-        _: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.toggle_theme(window, cx);
-    }
-
     pub(crate) fn toggle_theme_action(
         &mut self,
         _: &ToggleTheme,
@@ -1084,15 +1186,6 @@ impl AppState {
         theme::apply(self.config.theme, Some(window), cx);
         self.save_config();
         cx.notify();
-    }
-
-    pub(crate) fn toggle_language_click(
-        &mut self,
-        _: &ClickEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.toggle_language(cx);
     }
 
     pub(crate) fn toggle_language_action(
@@ -1123,6 +1216,12 @@ impl AppState {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            self.settings_open = false;
+            cx.notify();
+            return;
+        }
+
         let doc = self.active_doc_mut();
         doc.panning = false;
         doc.last_pointer = None;

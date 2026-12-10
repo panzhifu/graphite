@@ -1,15 +1,12 @@
 use crate::app_state::AppState;
 use crate::input::TITLE_ROW_HEIGHT;
 use crate::tab_bar::render_tab_bar;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_kit::component::Icon;
+use gpui_kit::component::{ActiveTheme, IconName, Sizable};
 use gpui_kit::*;
-use pg_config::Theme;
-use pg_i18n::{Language, TextKey, text};
 
 struct BarColors {
     background: Hsla,
-    border: Hsla,
     foreground: Hsla,
     hover: Hsla,
     active: Hsla,
@@ -22,7 +19,6 @@ fn colors(cx: &App) -> BarColors {
     let theme = cx.theme();
     BarColors {
         background: theme.background,
-        border: theme.border,
         foreground: theme.foreground,
         hover: theme.secondary_hover,
         active: theme.secondary_active,
@@ -72,43 +68,12 @@ fn caption_button(
         .into_any_element()
 }
 
-fn client_button(
-    id: &'static str,
-    icon: Option<IconName>,
-    label: Option<&'static str>,
-    tooltip: &'static str,
-    palette: &BarColors,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let mut button = Button::new(id).tooltip(tooltip).small();
-    if let Some(icon) = icon {
-        button = button.icon(icon);
-    }
-    if let Some(label) = label {
-        button = button.label(label);
-    }
-
-    button
-        .text_color(palette.foreground)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
-        .into_any_element()
-}
-
 pub(crate) fn render_title_bar(
     state: &AppState,
     window: &mut Window,
     cx: &mut Context<AppState>,
 ) -> AnyElement {
     let palette = colors(cx);
-    let theme_icon = match state.config.theme {
-        Theme::Light => IconName::Sun,
-        Theme::Dark => IconName::Moon,
-    };
-    let language_label: &'static str = match state.config.language {
-        Language::ZhCn => "EN",
-        Language::EnUs => "中",
-    };
 
     div()
         .id("title-bar")
@@ -133,23 +98,6 @@ pub(crate) fn render_title_bar(
                         .gap_2()
                         .px(px(8.0))
                         .min_w_0()
-                        .child(client_button(
-                            "theme-toggle",
-                            Some(theme_icon),
-                            None,
-                            text(state.config.language, TextKey::ThemeToggle),
-                            &palette,
-                            cx.listener(AppState::toggle_theme_click),
-                        ))
-                        .child(client_button(
-                            "language-toggle",
-                            None,
-                            Some(language_label),
-                            text(state.config.language, TextKey::LanguageToggle),
-                            &palette,
-                            cx.listener(AppState::toggle_language_click),
-                        ))
-                        .child(div().w(px(1.0)).h(px(18.0)).bg(palette.border))
                         .child(render_tab_bar(state, cx)),
                 ),
         )

@@ -1,5 +1,6 @@
 use gpui_base::v_flex;
 use gpui_kit::component::input::Textarea;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use pg_geometry::{Point2D, Size2D};
 use pg_render::graph_view;
@@ -7,11 +8,22 @@ use pg_render::graph_view;
 use crate::agent_panel::render_agent_panel;
 use crate::app_state::AppState;
 use crate::input::TITLE_ROW_HEIGHT;
+use crate::settings_view::render_settings;
 use crate::theme;
 use crate::title_bar::render_title_bar;
 
-impl Render for AppState {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl AppState {
+    pub(crate) fn attach_dock_center(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = cx.entity().downgrade();
+        let dock = self.file_dock.clone();
+        dock.update(cx, |dock, cx| dock.attach_center(app, window, cx));
+    }
+
+    pub(crate) fn render_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let viewport = window.viewport_size();
         let canvas_height = (viewport.height.as_f32() - TITLE_ROW_HEIGHT).max(0.0);
         self.active_doc_mut()
@@ -27,36 +39,8 @@ impl Render for AppState {
             window.request_animation_frame();
         }
 
-        let root = v_flex()
-            .size_full()
-            .track_focus(&self.focus_handle)
-            .key_context("Canvas")
-            .on_action(cx.listener(Self::add_node_action))
-            .on_action(cx.listener(Self::create_child_node_action))
-            .on_action(cx.listener(Self::create_sibling_node_action))
-            .on_action(cx.listener(Self::new_tab_action))
-            .on_action(cx.listener(Self::close_tab_action))
-            .on_action(cx.listener(Self::next_tab_action))
-            .on_action(cx.listener(Self::previous_tab_action))
-            .on_action(cx.listener(Self::move_node_up_action))
-            .on_action(cx.listener(Self::move_node_down_action))
-            .on_action(cx.listener(Self::move_node_left_action))
-            .on_action(cx.listener(Self::move_node_right_action))
-            .on_action(cx.listener(Self::edit_node_action))
-            .on_action(cx.listener(Self::toggle_theme_action))
-            .on_action(cx.listener(Self::toggle_language_action))
-            .on_action(cx.listener(Self::open_project_action))
-            .on_action(cx.listener(Self::save_project_action))
-            .on_action(cx.listener(Self::save_project_as_action))
-            .on_action(cx.listener(Self::reset_camera_action))
-            .on_action(cx.listener(Self::zoom_to_fit_action))
-            .on_action(cx.listener(Self::undo_action))
-            .on_action(cx.listener(Self::redo_action))
-            .on_action(cx.listener(Self::cancel_interaction_action))
-            .on_action(cx.listener(Self::run_agent_action))
-            .child(render_title_bar(self, window, cx));
-
         let mut canvas = div()
+            .key_context("Canvas")
             .relative()
             .flex_1()
             .min_h(px(0.0))
@@ -200,12 +184,57 @@ impl Render for AppState {
             );
         }
 
-        let content = gpui_base::h_flex()
+        gpui_base::h_flex()
             .size_full()
             .min_h(px(0.0))
             .child(canvas)
-            .child(render_agent_panel(self, cx));
+            .child(render_agent_panel(self, cx))
+            .into_any_element()
+    }
+}
 
-        root.child(content)
+impl Render for AppState {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dock = self.file_dock.clone();
+
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .key_context("App")
+            .on_action(cx.listener(Self::add_node_action))
+            .on_action(cx.listener(Self::create_child_node_action))
+            .on_action(cx.listener(Self::create_sibling_node_action))
+            .on_action(cx.listener(Self::new_tab_action))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::next_tab_action))
+            .on_action(cx.listener(Self::previous_tab_action))
+            .on_action(cx.listener(Self::move_node_up_action))
+            .on_action(cx.listener(Self::move_node_down_action))
+            .on_action(cx.listener(Self::move_node_left_action))
+            .on_action(cx.listener(Self::move_node_right_action))
+            .on_action(cx.listener(Self::edit_node_action))
+            .on_action(cx.listener(Self::delete_selected_node_action))
+            .on_action(cx.listener(Self::toggle_theme_action))
+            .on_action(cx.listener(Self::toggle_language_action))
+            .on_action(cx.listener(Self::open_project_action))
+            .on_action(cx.listener(Self::save_project_action))
+            .on_action(cx.listener(Self::save_project_as_action))
+            .on_action(cx.listener(Self::reset_camera_action))
+            .on_action(cx.listener(Self::zoom_to_fit_action))
+            .on_action(cx.listener(Self::undo_action))
+            .on_action(cx.listener(Self::redo_action))
+            .on_action(cx.listener(Self::cancel_interaction_action))
+            .on_action(cx.listener(Self::run_agent_action))
+            .on_action(cx.listener(Self::toggle_settings_action))
+            .child(render_title_bar(self, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(dock.read(cx).area.clone()),
+            )
+            .when(self.settings_open, |this| {
+                this.child(render_settings(self, window, cx))
+            })
     }
 }

@@ -16,7 +16,6 @@ fn label(language: Language, zh: &'static str, en: &'static str) -> &'static str
 pub(crate) fn render_agent_panel(state: &AppState, cx: &mut Context<AppState>) -> AnyElement {
     let theme = cx.theme();
     let background = theme.background;
-    let border = theme.border;
     let foreground = theme.foreground;
     let muted = theme.muted_foreground;
     let accent = theme.accent;
@@ -59,14 +58,13 @@ pub(crate) fn render_agent_panel(state: &AppState, cx: &mut Context<AppState>) -
 
     gpui_base::v_flex()
         .id("agent-panel")
+        .key_context("AgentPanel")
         .w(px(360.0))
         .h_full()
         .flex_shrink_0()
         .flex()
         .flex_col()
         .bg(background)
-        .border_1()
-        .border_color(border)
         .child(
             div()
                 .flex()
@@ -80,18 +78,13 @@ pub(crate) fn render_agent_panel(state: &AppState, cx: &mut Context<AppState>) -
         )
         .child(output)
         .child(
-            div()
-                .px(px(8.0))
-                .py(px(8.0))
-                .border_1()
-                .border_color(border)
-                .child(
-                    Textarea::new(&state.agent_prompt)
-                        .appearance(false)
-                        .bordered(false)
-                        .w_full()
-                        .h(px(84.0)),
-                ),
+            div().px(px(8.0)).py(px(8.0)).child(
+                Textarea::new(&state.agent_prompt)
+                    .appearance(false)
+                    .bordered(false)
+                    .w_full()
+                    .h(px(84.0)),
+            ),
         )
         .child(
             gpui_base::h_flex()
