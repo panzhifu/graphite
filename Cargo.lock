@@ -4964,8 +4964,18 @@ version = "0.1.0"
 dependencies = [
  "gpui-base",
  "gpui-kit",
+ "pg-camera",
  "pg-geometry",
  "pg-model",
+ "pg-render",
+ "pg-shortcuts",
+]
+
+[[package]]
+name = "pg-camera"
+version = "0.1.0"
+dependencies = [
+ "pg-geometry",
 ]
 
 [[package]]
@@ -4976,6 +4986,24 @@ version = "0.1.0"
 name = "pg-model"
 version = "0.1.0"
 dependencies = [
+ "pg-geometry",
+]
+
+[[package]]
+name = "pg-render"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "pg-camera",
+ "pg-geometry",
+ "pg-model",
+]
+
+[[package]]
+name = "pg-shortcuts"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
  "pg-geometry",
 ]
 

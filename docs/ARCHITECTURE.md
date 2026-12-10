@@ -20,6 +20,9 @@ prograph-rs/
 ├── crates/
 │   ├── pg-geometry/           # 纯几何数据结构
 │   ├── pg-model/              # 图数据结构
+│   ├── pg-camera/             # 相机与坐标变换
+│   ├── pg-render/             # GPUI 画布绘制
+│   ├── pg-shortcuts/          # 应用内键盘输入系统
 │   └── pg-app/                # GPUI 应用入口
 ├── docs/                      # 架构与设计文档
 │   ├── ARCHITECTURE.md
@@ -40,12 +43,12 @@ graph TD
     pg_geometry[pg-geometry] --> pg_model[pg-model]
     pg_geometry --> pg_camera[pg-camera 计划中]
     pg_model --> pg_editor[pg-editor 计划中]
-    pg_camera --> pg_render[pg-render 计划中]
+    pg_camera --> pg_render[pg-render]
     pg_model --> pg_render
     pg_geometry --> pg_render
-    pg_camera --> pg_input[pg-input 计划中]
-    pg_render --> pg_app[pg-app 已实现最小入口]
-    pg_input --> pg_app
+    pg_geometry --> pg_shortcuts[pg-shortcuts]
+    pg_render --> pg_app[pg-app]
+    pg_shortcuts --> pg_app
     pg_editor --> pg_app
     pg_model --> pg_storage[pg-storage 计划中]
     pg_storage --> pg_app
@@ -57,7 +60,7 @@ graph TD
 - `pg-model` 只依赖 `pg-geometry`
 - `pg-camera` 只依赖 `pg-geometry`
 - `pg-render` 可以依赖 GPUI，但不应直接修改图数据
-- `pg-input` 只把平台事件翻译成画布命令，不持有业务数据
+- `pg-shortcuts` 负责键盘 Action、keymap 和连续按键状态，不持有业务数据
 - `pg-app` 是唯一组合所有 crates 的地方
 
 ## 4. 各 Crate 职责
@@ -85,29 +88,54 @@ graph TD
 
 这一层维护节点、连线及其不变量，不依赖 GPUI、文件系统或 UI 状态。
 
-### 4.3 pg-camera（计划中）
+### 4.3 pg-camera
 
-相机层，负责：
+相机层，已实现：
 
 - 世界坐标与屏幕坐标互转
 - 鼠标位置为中心的缩放
-- 平移
+- 屏幕增量平移
 - `zoom_to_fit`
 - 缩放范围约束
+- 无效输入保护
 
-### 4.4 pg-render（计划中）
+第一版为直接缩放，`target_scale` 字段保留给后续平滑动画使用。
 
-渲染层，负责：
+### 4.4 pg-render
+
+渲染层，已实现：
 
 - 点阵背景
 - X/Y 轴略大、略亮的点
 - 节点矩形与文本
-- 连线与选中态
-- 视口裁剪与 LOD
+- 连线绘制
+- 基于缩放的点阵 LOD
 
-### 4.5 pg-input（计划中）
+尚未实现：选中态、视口裁剪。
 
-输入层，负责把 GPUI 事件翻译成命令：
+### 4.5 pg-shortcuts
+
+应用内键盘输入系统，已实现：
+
+- 定义 `pg` namespace 下的 Action
+- 注册默认 keymap
+- 通过 `Canvas` key context 绑定快捷键
+- `MovementKeys`：跟踪 W/A/S/D 按键状态
+- 将多个方向键合成为屏幕空间移动增量
+- `Esc` 清空当前交互和移动键状态
+
+当前快捷键：
+
+| 快捷键 | Action | 行为 |
+| --- | --- | --- |
+| `Ctrl+N` | `AddNode` | 添加节点 |
+| `Ctrl+0` | `ResetCamera` | 重置相机 |
+| `Ctrl+Shift+F` | `ZoomToFit` | 缩放到内容 |
+| `Esc` | `CancelInteraction` | 取消当前交互 |
+
+预留 Action：`DeleteSelection`、`Undo`、`Redo`。
+
+后续键盘输入可以扩展为命令层：
 
 ```rust
 pub enum CanvasCommand {
@@ -210,11 +238,15 @@ enum InteractionState {
 | 鼠标滚轮 | 以指针位置为中心缩放 |
 | 触控板双指滚动 | 平移 |
 | 触控板捏合 | 缩放，后续支持 |
+| `W` / `A` / `S` / `D` | 持续移动相机 |
 | 中键拖拽 | 平移 |
 | 空格 + 左键拖拽 | 平移 |
 | 左键点击节点 | 选中 |
 | 左键拖拽节点 | 移动节点 |
-| 双击空白 | 创建文本节点 |
+| 左键双击空白 | 创建文本节点 |
+| 长按右键并滑动经过节点 | 删除经过的节点 |
+| 双击节点 | 编辑节点文本 |
+| `Enter` / 输入框失焦 | 提交文本编辑 |
 
 GPUI 的 `ScrollEvent` 可区分 `ScrollDelta::Lines` 与 `ScrollDelta::Pixels`，有利于把普通滚轮与精确触控板输入分开处理。
 
@@ -241,12 +273,15 @@ GPUI 的 `ScrollEvent` 可区分 `ScrollDelta::Lines` 与 `ScrollDelta::Pixels`�
 
 - `pg-geometry` 单元测试
 - `pg-model` 单元测试
+- `pg-camera` 单元测试
+- `pg-render` 单元测试
+- `pg-shortcuts` 单元测试与编译验证
 - `pg-app` 编译与首次启动验证
 
 后续每新增一个 crate，应补充对应纯逻辑测试：
 
 - `pg-camera`：坐标转换往返、缩放锚点、边界缩放
-- `pg-input`：事件到命令映射
+- `pg-shortcuts`：后续 keymap 自定义与命令映射
 - `pg-editor`：状态机与撤销重做
 - `pg-storage`：保存/读取与版本迁移
 

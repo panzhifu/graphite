@@ -2,6 +2,9 @@
 members = [
     "crates/pg-geometry",
     "crates/pg-model",
+    "crates/pg-camera",
+    "crates/pg-render",
+    "crates/pg-shortcuts",
     "crates/pg-app",
 ]
 default-members = ["crates/pg-app"]
@@ -16,4 +19,7 @@ gpui-kit = "0.13.0"
 gpui-base = "0.13.0"
 pg-geometry = { path = "crates/pg-geometry" }
 pg-model = { path = "crates/pg-model" }
+pg-camera = { path = "crates/pg-camera" }
+pg-render = { path = "crates/pg-render" }
+pg-shortcuts = { path = "crates/pg-shortcuts" }
 

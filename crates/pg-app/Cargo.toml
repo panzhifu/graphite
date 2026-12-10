@@ -8,3 +8,6 @@ gpui-kit.workspace = true
 gpui-base.workspace = true
 pg-geometry.workspace = true
 pg-model.workspace = true
+pg-camera.workspace = true
+pg-render.workspace = true
+pg-shortcuts.workspace = true

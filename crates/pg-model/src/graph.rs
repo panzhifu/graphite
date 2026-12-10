@@ -59,6 +59,14 @@ impl Graph {
         self.nodes.get_mut(&id)
     }
 
+    pub fn node_at(&self, point: Point2D) -> Option<NodeId> {
+        self.nodes
+            .values()
+            .filter(|node| node.rect().contains_point(point))
+            .max_by_key(|node| node.id)
+            .map(|node| node.id)
+    }
+
     pub fn edge(&self, id: EdgeId) -> Option<&Edge> {
         self.edges.get(&id)
     }
@@ -137,6 +145,12 @@ impl Graph {
     pub fn move_node(&mut self, id: NodeId, delta: Vector2D) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.position = node.position.translate(delta);
+        Ok(())
+    }
+
+    pub fn set_node_position(&mut self, id: NodeId, position: Point2D) -> Result<(), GraphError> {
+        let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
+        node.position = position;
         Ok(())
     }
 
@@ -228,6 +242,29 @@ mod tests {
         assert_eq!(rect.top(), 0.0);
         assert_eq!(rect.right(), 70.0);
         assert_eq!(rect.bottom(), 70.0);
+    }
+
+    #[test]
+    fn node_at_returns_topmost_hit_node() {
+        let mut graph = Graph::new();
+        let lower = graph.add_node(Point2D::ORIGIN, Size2D::new(50.0, 50.0), "lower");
+        let upper = graph.add_node(Point2D::ORIGIN, Size2D::new(50.0, 50.0), "upper");
+
+        assert_eq!(graph.node_at(Point2D::new(10.0, 10.0)), Some(upper));
+        assert_eq!(graph.node_at(Point2D::new(100.0, 100.0)), None);
+        assert!(lower < upper);
+    }
+
+    #[test]
+    fn set_node_position_updates_position() {
+        let mut graph = Graph::new();
+        let id = graph.add_text_node(Point2D::ORIGIN, "node");
+
+        graph
+            .set_node_position(id, Point2D::new(30.0, 40.0))
+            .unwrap();
+
+        assert_eq!(graph.node(id).unwrap().position, Point2D::new(30.0, 40.0));
     }
 
     #[test]
