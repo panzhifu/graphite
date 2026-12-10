@@ -11,6 +11,7 @@ members = [
     "crates/pg-i18n",
     "crates/pg-storage",
     "crates/pg-agent-core",
+    "crates/pg-log",
     "crates/pg-app",
 ]
 default-members = ["crates/pg-app"]
@@ -34,7 +35,10 @@ pg-i18n = { path = "crates/pg-i18n" }
 pg-error = { path = "crates/pg-error" }
 pg-storage = { path = "crates/pg-storage" }
 pg-agent-core = { path = "crates/pg-agent-core" }
+pg-log = { path = "crates/pg-log" }
 serde = { version = "1", features = ["derive"] }
+log = { version = "0.4", features = ["std"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 toml = "0.8"
 dirs = "6"
 thiserror = "2"

@@ -10,10 +10,11 @@ use gpui_kit::*;
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, DeepSeekAdapter, DeepSeekConfig, Session, SessionId, ToolRegistry,
 };
-use pg_config::{AppConfig, Theme};
+use pg_config::{AppConfig, ConfigStore, Theme, Unsaved};
 use pg_geometry::{Point2D, Size2D, Vector2D};
 use pg_history::GraphChange;
 use pg_i18n::{Language, TextKey, text};
+use pg_log::safe_path;
 use pg_model::{DEFAULT_NODE_SIZE, EdgeKind, Node, NodeId};
 use pg_shortcuts::{
     AddNode, CancelInteraction, CloseTab, CreateChildNode, CreateSiblingNode, DeleteSelection,
@@ -35,7 +36,7 @@ const AGENT_OUTPUT_LIMIT: usize = 12_000;
 pub(crate) struct AppState {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) config: AppConfig,
-    pub(crate) config_path: Option<PathBuf>,
+    pub(crate) config_store: Arc<ConfigStore>,
     pub(crate) movement_keys: MovementKeys,
     pub(crate) documents: Vec<DocumentState>,
     pub(crate) active_tab: usize,
@@ -99,7 +100,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
         config: AppConfig,
-        config_path: Option<PathBuf>,
+        config_store: Arc<ConfigStore>,
     ) -> Self {
         let history_limit = config.history_limit;
         let language = config.language;
@@ -114,7 +115,7 @@ impl AppState {
         Self {
             focus_handle: cx.focus_handle(),
             config,
-            config_path,
+            config_store,
             movement_keys: MovementKeys::new(),
             documents: vec![DocumentState::new(1, language, history_limit)],
             active_tab: 0,
@@ -139,12 +140,14 @@ impl AppState {
         &mut self.documents[self.active_tab]
     }
 
-    fn save_config(&self) {
-        if let Some(path) = &self.config_path
-            && let Err(error) = self.config.save(path)
-        {
-            eprintln!("failed to save config {}: {error}", path.display());
-        }
+    fn persist_config(&self, change: Unsaved, cx: &mut Context<Self>) {
+        let store = self.config_store.clone();
+        cx.background_spawn(async move {
+            if let Err(error) = store.save(&change) {
+                log::warn!("failed to save settings: {error}");
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn toggle_settings_action(
@@ -169,20 +172,32 @@ impl AppState {
 
     pub(crate) fn toggle_autosave(&mut self, cx: &mut Context<Self>) {
         self.config.autosave = !self.config.autosave;
-        self.save_config();
+        let autosave = self.config.autosave;
+        let change = self
+            .config_store
+            .change(move |config| config.autosave = autosave);
+        self.persist_config(change, cx);
         cx.notify();
     }
 
     pub(crate) fn adjust_speed(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.config.wasd_speed = (self.config.wasd_speed + delta).clamp(1.0, 120.0);
-        self.save_config();
+        let speed = self.config.wasd_speed;
+        let change = self
+            .config_store
+            .change(move |config| config.wasd_speed = speed);
+        self.persist_config(change, cx);
         cx.notify();
     }
 
     pub(crate) fn adjust_history_limit(&mut self, delta: i32, cx: &mut Context<Self>) {
         let next = self.config.history_limit as i32 + delta;
         self.config.history_limit = next.clamp(10, 2000) as usize;
-        self.save_config();
+        let limit = self.config.history_limit;
+        let change = self
+            .config_store
+            .change(move |config| config.history_limit = limit);
+        self.persist_config(change, cx);
         cx.notify();
     }
 
@@ -210,18 +225,22 @@ impl AppState {
         if model.is_empty() {
             return;
         }
-        self.config.agent_model = model;
+        self.config.agent_model = model.clone();
         self.agent_status = agent_status_text(self.config.language, &self.config.agent_model);
         self.settings_model_input.update(cx, |input, cx| {
-            input.set_value(self.config.agent_model.clone(), window, cx);
+            input.set_value(model.clone(), window, cx);
         });
-        self.save_config();
+        let change = self
+            .config_store
+            .change(move |config| config.agent_model = model.clone());
+        self.persist_config(change, cx);
         cx.notify();
     }
 
     pub(crate) fn reset_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config = AppConfig::default();
         theme::apply(self.config.theme, Some(window), cx);
+        theme::apply_locale(self.config.language);
         self.agent_status = agent_status_text(self.config.language, &self.config.agent_model);
         let untitled: SharedString = text(self.config.language, TextKey::Untitled).into();
         for doc in &mut self.documents {
@@ -229,10 +248,15 @@ impl AppState {
                 doc.title = untitled.clone();
             }
         }
+        let model = self.config.agent_model.clone();
         self.settings_model_input.update(cx, |input, cx| {
-            input.set_value(self.config.agent_model.clone(), window, cx);
+            input.set_value(model.clone(), window, cx);
         });
-        self.save_config();
+        let defaults = self.config.clone();
+        let change = self
+            .config_store
+            .change(move |config| *config = defaults.clone());
+        self.persist_config(change, cx);
         cx.notify();
     }
 
@@ -906,8 +930,13 @@ impl AppState {
             Ok(()) => {
                 self.active_doc_mut().set_title_from_path(path);
                 self.active_doc_mut().dirty = false;
+                log::info!(target: "pg_app", "project saved; path={}", safe_path(path));
             }
-            Err(error) => eprintln!("failed to save project {}: {error}", path.display()),
+            Err(error) => log::error!(
+                target: "pg_app",
+                "failed to save project; path={} error={error}",
+                safe_path(path)
+            ),
         }
         cx.notify();
     }
@@ -928,8 +957,13 @@ impl AppState {
                 self.active_tab = self.documents.len() - 1;
                 let dock = self.file_dock.clone();
                 dock.update(cx, |dock, cx| dock.set_root(path, cx));
+                log::info!(target: "pg_app", "project opened; path={}", safe_path(path));
             }
-            Err(error) => eprintln!("failed to load project {}: {error}", path.display()),
+            Err(error) => log::error!(
+                target: "pg_app",
+                "failed to load project; path={} error={error}",
+                safe_path(path)
+            ),
         }
         cx.notify();
     }
@@ -1184,7 +1218,11 @@ impl AppState {
             Theme::Dark => Theme::Light,
         };
         theme::apply(self.config.theme, Some(window), cx);
-        self.save_config();
+        let selected = self.config.theme;
+        let change = self
+            .config_store
+            .change(move |config| config.theme = selected);
+        self.persist_config(change, cx);
         cx.notify();
     }
 
@@ -1199,6 +1237,7 @@ impl AppState {
 
     fn toggle_language(&mut self, cx: &mut Context<Self>) {
         self.config.language = self.config.language.toggle();
+        theme::apply_locale(self.config.language);
         self.agent_status = agent_status_text(self.config.language, &self.config.agent_model);
         let untitled: SharedString = text(self.config.language, TextKey::Untitled).into();
         for doc in &mut self.documents {
@@ -1206,7 +1245,11 @@ impl AppState {
                 doc.title = untitled.clone();
             }
         }
-        self.save_config();
+        let language = self.config.language;
+        let change = self
+            .config_store
+            .change(move |config| config.language = language);
+        self.persist_config(change, cx);
         cx.notify();
     }
 

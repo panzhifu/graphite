@@ -16,3 +16,10 @@ pg-config.workspace = true
 pg-storage.workspace = true
 pg-i18n.workspace = true
 pg-agent-core.workspace = true
+pg-log.workspace = true
+log.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
+resvg = "0.44"
+image = { version = "0.25", default-features = false, features = ["png"] }

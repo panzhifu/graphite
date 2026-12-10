@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ProGraph icon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0F172A"/>
+      <stop offset="1" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#60A5FA"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#020617" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+
+  <g filter="url(#shadow)">
+    <path d="M74 180 L74 78 L150 78" fill="none" stroke="url(#edge)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M150 78 C190 78 190 128 150 128 L74 128" fill="none" stroke="url(#edge)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <circle cx="74" cy="180" r="18" fill="#34D399" stroke="#ECFDF5" stroke-width="6"/>
+    <circle cx="74" cy="78" r="18" fill="#F8FAFC" stroke="#BFDBFE" stroke-width="6"/>
+    <circle cx="150" cy="78" r="18" fill="#60A5FA" stroke="#DBEAFE" stroke-width="6"/>
+    <circle cx="150" cy="128" r="18" fill="#22D3EE" stroke="#CFFAFE" stroke-width="6"/>
+  </g>
+</svg>

@@ -15,6 +15,7 @@ pub(crate) enum SettingsPage {
     Appearance,
     Agent,
     Shortcuts,
+    Diagnostics,
 }
 
 fn label(language: Language, zh: &'static str, en: &'static str) -> &'static str {
@@ -93,6 +94,12 @@ pub(crate) fn render_settings(
                 SettingsPage::Shortcuts,
                 gpui_kit::assets::IconName::Keyboard,
             ),
+            nav_item(
+                "settings-diagnostics",
+                label(language, "诊断", "Diagnostics"),
+                SettingsPage::Diagnostics,
+                gpui_kit::assets::IconName::Activity,
+            ),
         ]));
 
     let mut content = div()
@@ -116,6 +123,7 @@ pub(crate) fn render_settings(
                     SettingsPage::Appearance => label(language, "外观", "Appearance"),
                     SettingsPage::Agent => "Agent",
                     SettingsPage::Shortcuts => label(language, "快捷键", "Shortcuts"),
+                    SettingsPage::Diagnostics => label(language, "诊断", "Diagnostics"),
                 }))
                 .child(
                     Button::new("settings-close")
@@ -134,6 +142,9 @@ pub(crate) fn render_settings(
         SettingsPage::Shortcuts => {
             content.child(render_shortcuts(language, foreground, muted, border))
         }
+        SettingsPage::Diagnostics => content.child(render_diagnostics(
+            state, language, foreground, muted, border,
+        )),
     };
 
     div()
@@ -480,6 +491,70 @@ fn render_shortcuts(
     }
 
     list
+}
+
+fn render_diagnostics(
+    state: &AppState,
+    language: Language,
+    foreground: Hsla,
+    muted: Hsla,
+    border: Hsla,
+) -> impl IntoElement {
+    let config_path = state.config_store.path().to_string_lossy().to_string();
+    let config_status = if state.config_store.unread() {
+        label(
+            language,
+            "启动读取失败，本次未写回配置",
+            "Unread at startup; not saved this run",
+        )
+    } else {
+        label(language, "正常", "OK")
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .p(px(20.0))
+        .child(section_title(
+            foreground,
+            label(language, "路径与状态", "Paths & status"),
+        ))
+        .child(
+            div()
+                .border_1()
+                .border_color(border)
+                .rounded(px(8.0))
+                .px(px(14.0))
+                .child(setting_row(
+                    foreground,
+                    muted,
+                    label(language, "配置文件", "Config file"),
+                    config_path,
+                    div(),
+                ))
+                .child(setting_row(
+                    foreground,
+                    muted,
+                    label(language, "配置状态", "Config status"),
+                    config_status,
+                    div(),
+                ))
+                .child(setting_row(
+                    foreground,
+                    muted,
+                    label(language, "日志文件", "Log file"),
+                    label(
+                        language,
+                        "应用数据目录下的 logs/prograph.log",
+                        "logs/prograph.log under the application data directory",
+                    ),
+                    div(),
+                )),
+        )
 }
 
 fn section_title(color: Hsla, text: impl IntoElement) -> impl IntoElement {

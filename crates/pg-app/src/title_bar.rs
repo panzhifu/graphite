@@ -75,32 +75,14 @@ pub(crate) fn render_title_bar(
 ) -> AnyElement {
     let palette = colors(cx);
 
-    div()
-        .id("title-bar")
-        .w_full()
-        .h(px(TITLE_ROW_HEIGHT))
-        .flex_shrink_0()
+    let caption_buttons = div()
+        .id("caption-buttons")
+        .absolute()
+        .right(px(0.0))
+        .top(px(0.0))
+        .h_full()
         .flex()
-        .flex_row()
         .items_center()
-        .bg(palette.background)
-        .child(
-            div()
-                .h_full()
-                .flex_1()
-                .min_w_0()
-                .window_control_area(WindowControlArea::Drag)
-                .child(
-                    div()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px(px(8.0))
-                        .min_w_0()
-                        .child(render_tab_bar(state, cx)),
-                ),
-        )
         .child(caption_button(
             "window-minimize",
             IconName::WindowMinimize,
@@ -129,6 +111,43 @@ pub(crate) fn render_title_bar(
             WindowControlArea::Close,
             &palette,
             true,
-        ))
+        ));
+
+    div()
+        .id("title-bar")
+        .relative()
+        .w_full()
+        .h(px(TITLE_ROW_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .bg(palette.background)
+        .child(
+            div()
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(
+            div()
+                .h_full()
+                .w(px(420.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(WindowControlArea::Drag)
+                .child(render_tab_bar(state, cx)),
+        )
+        .child(
+            div()
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(caption_buttons)
         .into_any_element()
 }

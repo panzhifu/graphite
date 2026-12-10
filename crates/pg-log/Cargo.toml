@@ -1,0 +1,9 @@
+[package]
+name = "pg-log"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-error.workspace = true
+log.workspace = true
+time.workspace = true
