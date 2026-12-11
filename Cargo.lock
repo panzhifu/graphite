@@ -5093,6 +5093,7 @@ dependencies = [
  "gpui-base",
  "pg-geometry",
  "pg-model",
+ "serde_json",
 ]
 
 [[package]]

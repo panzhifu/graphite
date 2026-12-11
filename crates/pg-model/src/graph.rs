@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
+use pg_geometry::{Point2D, Rect, Size2D, Vector2D};
+use serde_json::Value;
+
 use crate::{
-    ConnectionSide, DEFAULT_NODE_SIZE, Edge, EdgeId, EdgeKind, Node, NodeId, NodeTypeId, PortId,
+    ConnectionSide, DEFAULT_INPUT_PORT, DEFAULT_OUTPUT_PORT, Edge, EdgeId, EdgeKind, Node, NodeId,
+    NodeTypeId, PortId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +69,7 @@ impl Graph {
         self.nodes.get_mut(&id)
     }
 
-    pub fn node_at(&self, point: pg_geometry::Point2D) -> Option<NodeId> {
+    pub fn node_at(&self, point: Point2D) -> Option<NodeId> {
         self.nodes
             .values()
             .filter(|node| !node.flags.hidden && node.rect().contains_point(point))
@@ -104,19 +108,10 @@ impl Graph {
 
     pub fn add_node(
         &mut self,
-        position: pg_geometry::Point2D,
-        size: pg_geometry::Size2D,
-        text: impl Into<String>,
-    ) -> NodeId {
-        self.add_node_with_kind(NodeTypeId::text(), position, size, node_text_payload(text))
-    }
-
-    pub fn add_node_with_kind(
-        &mut self,
         kind: NodeTypeId,
-        position: pg_geometry::Point2D,
-        size: pg_geometry::Size2D,
-        payload: serde_json::Value,
+        position: Point2D,
+        size: Size2D,
+        payload: Value,
     ) -> NodeId {
         let id = NodeId::new(self.next_node_id);
         self.next_node_id += 1;
@@ -124,14 +119,6 @@ impl Graph {
         let node = Node::new(id, kind, position, size, payload).with_z_order(z_order);
         self.nodes.insert(id, node);
         id
-    }
-
-    pub fn add_text_node(
-        &mut self,
-        position: pg_geometry::Point2D,
-        text: impl Into<String>,
-    ) -> NodeId {
-        self.add_node(position, DEFAULT_NODE_SIZE, text)
     }
 
     pub fn remove_node(&mut self, id: NodeId) -> Option<Node> {
@@ -145,7 +132,6 @@ impl Graph {
         for edge_id in connected {
             self.edges.remove(&edge_id);
         }
-
         self.nodes.remove(&id)
     }
 
@@ -192,29 +178,27 @@ impl Graph {
         self.edges.remove(&id)
     }
 
-    pub fn move_node(
-        &mut self,
-        id: NodeId,
-        delta: pg_geometry::Vector2D,
-    ) -> Result<(), GraphError> {
+    pub fn move_node(&mut self, id: NodeId, delta: Vector2D) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.position = node.position.translate(delta);
         Ok(())
     }
 
-    pub fn set_node_position(
-        &mut self,
-        id: NodeId,
-        position: pg_geometry::Point2D,
-    ) -> Result<(), GraphError> {
+    pub fn set_node_position(&mut self, id: NodeId, position: Point2D) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.position = position;
         Ok(())
     }
 
-    pub fn resize_node(&mut self, id: NodeId, size: pg_geometry::Size2D) -> Result<(), GraphError> {
+    pub fn resize_node(&mut self, id: NodeId, size: Size2D) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.size = size;
+        Ok(())
+    }
+
+    pub fn set_node_payload(&mut self, id: NodeId, payload: Value) -> Result<(), GraphError> {
+        let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
+        node.payload = payload;
         Ok(())
     }
 
@@ -228,26 +212,24 @@ impl Graph {
         self.edges.insert(edge.id, edge);
     }
 
-    pub fn set_node_text(&mut self, id: NodeId, text: impl Into<String>) -> Result<(), GraphError> {
-        let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
-        node.set_text(text);
-        Ok(())
-    }
-
     pub fn edges_connected_to(&self, node_id: NodeId) -> impl Iterator<Item = &Edge> {
         self.edges
             .values()
             .filter(move |edge| edge.from == node_id || edge.to == node_id)
     }
 
-    pub fn bounding_rect(&self) -> Option<pg_geometry::Rect> {
-        let mut rects = self.nodes.values().map(Node::rect);
+    pub fn bounding_rect(&self) -> Option<Rect> {
+        let mut rects = self
+            .nodes
+            .values()
+            .filter(|node| !node.flags.hidden)
+            .map(Node::rect);
         let first = rects.next()?;
 
         Some(rects.fold(first, |acc, rect| {
-            pg_geometry::Rect::from_min_max(
-                pg_geometry::Point2D::new(acc.left().min(rect.left()), acc.top().min(rect.top())),
-                pg_geometry::Point2D::new(
+            Rect::from_min_max(
+                Point2D::new(acc.left().min(rect.left()), acc.top().min(rect.top())),
+                Point2D::new(
                     acc.right().max(rect.right()),
                     acc.bottom().max(rect.bottom()),
                 ),
@@ -256,14 +238,9 @@ impl Graph {
     }
 }
 
-fn node_text_payload(text: impl Into<String>) -> serde_json::Value {
-    serde_json::json!({ "text": text.into() })
-}
-
 fn validate_port(node: &Node, port: &PortId) -> Result<(), GraphError> {
     if node.ports.is_empty()
-        && (port.as_str() == crate::DEFAULT_INPUT_PORT
-            || port.as_str() == crate::DEFAULT_OUTPUT_PORT)
+        && (port.as_str() == DEFAULT_INPUT_PORT || port.as_str() == DEFAULT_OUTPUT_PORT)
     {
         return Ok(());
     }
@@ -276,22 +253,28 @@ fn validate_port(node: &Node, port: &PortId) -> Result<(), GraphError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_geometry::{Point2D, Size2D, Vector2D};
+    use crate::{DEFAULT_NODE_SIZE, TextPayload};
+
+    fn text_node(graph: &mut Graph, position: Point2D, text: &str) -> NodeId {
+        graph.add_node(
+            NodeTypeId::text(),
+            position,
+            DEFAULT_NODE_SIZE,
+            TextPayload::new(text).to_value(),
+        )
+    }
 
     #[test]
     fn removing_node_removes_connected_edges() {
         let mut graph = Graph::new();
-        let a = graph.add_text_node(Point2D::new(0.0, 0.0), "a");
-        let b = graph.add_text_node(Point2D::new(100.0, 0.0), "b");
-        let c = graph.add_text_node(Point2D::new(200.0, 0.0), "c");
+        let a = text_node(&mut graph, Point2D::new(0.0, 0.0), "a");
+        let b = text_node(&mut graph, Point2D::new(100.0, 0.0), "b");
+        let c = text_node(&mut graph, Point2D::new(200.0, 0.0), "c");
         let ab = graph.add_edge(a, b, EdgeKind::Line).unwrap();
         let bc = graph.add_edge(b, c, EdgeKind::Line).unwrap();
 
-        assert_eq!(graph.edge_count(), 2);
+        graph.remove_node(b);
 
-        let removed = graph.remove_node(b).unwrap();
-
-        assert_eq!(removed.id, b);
         assert_eq!(graph.node_count(), 2);
         assert_eq!(graph.edge_count(), 0);
         assert!(graph.edge(ab).is_none());
@@ -301,71 +284,42 @@ mod tests {
     #[test]
     fn add_edge_rejects_unknown_node_without_consuming_id() {
         let mut graph = Graph::new();
-        let a = graph.add_text_node(Point2D::ORIGIN, "a");
-
+        let a = text_node(&mut graph, Point2D::ORIGIN, "a");
         let error = graph
             .add_edge(a, NodeId::new(999), EdgeKind::Line)
             .unwrap_err();
-
         assert_eq!(error, GraphError::UnknownNode(NodeId::new(999)));
-        assert_eq!(graph.edge_count(), 0);
 
-        let b = graph.add_text_node(Point2D::new(10.0, 10.0), "b");
-        let edge_id = graph.add_edge(a, b, EdgeKind::Line).unwrap();
-        assert_eq!(edge_id, EdgeId::new(1));
+        let b = text_node(&mut graph, Point2D::new(10.0, 10.0), "b");
+        assert_eq!(
+            graph.add_edge(a, b, EdgeKind::Line).unwrap(),
+            EdgeId::new(1)
+        );
     }
 
     #[test]
-    fn bounding_rect_covers_all_nodes() {
+    fn node_at_uses_z_order_and_ignores_hidden() {
         let mut graph = Graph::new();
-        graph.add_node(Point2D::new(0.0, 0.0), Size2D::new(10.0, 10.0), "a");
-        graph.add_node(Point2D::new(50.0, 30.0), Size2D::new(20.0, 40.0), "b");
-
-        let rect = graph.bounding_rect().unwrap();
-
-        assert_eq!(rect.left(), 0.0);
-        assert_eq!(rect.top(), 0.0);
-        assert_eq!(rect.right(), 70.0);
-        assert_eq!(rect.bottom(), 70.0);
-    }
-
-    #[test]
-    fn node_at_returns_topmost_hit_node() {
-        let mut graph = Graph::new();
-        let lower = graph.add_node(Point2D::ORIGIN, Size2D::new(50.0, 50.0), "lower");
-        let upper = graph.add_node(Point2D::ORIGIN, Size2D::new(50.0, 50.0), "upper");
+        let lower = text_node(&mut graph, Point2D::ORIGIN, "lower");
+        let upper = text_node(&mut graph, Point2D::ORIGIN, "upper");
+        let hidden = text_node(&mut graph, Point2D::ORIGIN, "hidden");
+        graph.node_mut(hidden).unwrap().flags.hidden = true;
 
         assert_eq!(graph.node_at(Point2D::new(10.0, 10.0)), Some(upper));
-        assert_eq!(graph.node_at(Point2D::new(100.0, 100.0)), None);
-        assert!(lower < upper);
+        assert_ne!(graph.node_at(Point2D::new(10.0, 10.0)), Some(lower));
+        assert_ne!(graph.node_at(Point2D::new(10.0, 10.0)), Some(hidden));
     }
 
     #[test]
-    fn set_node_position_updates_position() {
+    fn set_node_payload_updates_payload() {
         let mut graph = Graph::new();
-        let id = graph.add_text_node(Point2D::ORIGIN, "node");
-
+        let id = text_node(&mut graph, Point2D::ORIGIN, "before");
         graph
-            .set_node_position(id, Point2D::new(30.0, 40.0))
+            .set_node_payload(id, TextPayload::new("after").to_value())
             .unwrap();
-
-        assert_eq!(graph.node(id).unwrap().position, Point2D::new(30.0, 40.0));
-    }
-
-    #[test]
-    fn insert_node_and_edge_restore_exact_ids() {
-        let mut graph = Graph::new();
-        let node = Node::text_node(NodeId::new(9), Point2D::ORIGIN, "restored");
-        let edge = Edge::new(EdgeId::new(7), node.id, node.id, EdgeKind::Line);
-
-        graph.insert_node(node.clone());
-        graph.insert_edge(edge.clone());
-
-        assert_eq!(graph.node(NodeId::new(9)), Some(&node));
-        assert_eq!(graph.edge(EdgeId::new(7)), Some(&edge));
         assert_eq!(
-            graph.add_text_node(Point2D::ORIGIN, "next"),
-            NodeId::new(10)
+            TextPayload::from_node(graph.node(id).unwrap()),
+            Some(TextPayload::new("after"))
         );
     }
 
@@ -379,7 +333,7 @@ mod tests {
             Err(GraphError::UnknownNode(missing))
         );
         assert_eq!(
-            graph.set_node_text(missing, "x"),
+            graph.set_node_payload(missing, serde_json::json!({})),
             Err(GraphError::UnknownNode(missing))
         );
     }

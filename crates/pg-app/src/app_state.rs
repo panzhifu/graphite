@@ -15,7 +15,7 @@ use pg_geometry::{Point2D, Size2D, Vector2D};
 use pg_history::GraphChange;
 use pg_i18n::{Language, TextKey, text};
 use pg_log::safe_path;
-use pg_model::{DEFAULT_NODE_SIZE, EdgeKind, Node, NodeId};
+use pg_model::{DEFAULT_NODE_SIZE, EdgeKind, Node, NodeId, NodeTypeId, TextPayload};
 use pg_shortcuts::{
     AddNode, CancelInteraction, CloseTab, CreateChildNode, CreateSiblingNode, DeleteSelection,
     EditNode, MovementKeys, NewTab, NextTab, OpenProject, PreviousTab, Redo, ResetCamera, RunAgent,
@@ -452,10 +452,12 @@ impl AppState {
 
     pub(crate) fn add_node_at(&mut self, world_position: Point2D) -> NodeId {
         let label = format!("新想法 {}", self.active_doc().graph.node_count() + 1);
-        let id = self
-            .active_doc_mut()
-            .graph
-            .add_text_node(world_position, label);
+        let id = self.active_doc_mut().graph.add_node(
+            NodeTypeId::text(),
+            world_position,
+            DEFAULT_NODE_SIZE,
+            TextPayload::new(label).to_value(),
+        );
         if let Some(node) = self.active_doc().graph.node(id).cloned() {
             self.active_doc_mut()
                 .history
@@ -622,7 +624,9 @@ impl AppState {
         let Some(node) = self.active_doc().graph.node(id) else {
             return;
         };
-        let value = node.text().to_string();
+        let value = TextPayload::from_node(node)
+            .map(|payload| payload.text)
+            .unwrap_or_default();
         let original_size = node.size;
 
         let input = cx.new(|cx| {
@@ -689,11 +693,13 @@ impl AppState {
             return;
         }
 
-        let from_text = self
+        let from_payload = self
             .active_doc()
             .graph
             .node(id)
-            .map(|node| node.text().to_string());
+            .and_then(TextPayload::from_node)
+            .map(TextPayload::to_value);
+        let to_payload = TextPayload::new(text.clone()).to_value();
         let to_size = self
             .active_doc()
             .graph
@@ -701,17 +707,22 @@ impl AppState {
             .map(|node| node.size)
             .unwrap_or(original_size);
 
-        let _ = self.active_doc_mut().graph.set_node_text(id, text.clone());
-        if let Some(from_text) = from_text
-            && (from_text != text || original_size != to_size)
+        let _ = self
+            .active_doc_mut()
+            .graph
+            .set_node_payload(id, to_payload.clone());
+        if let Some(from_payload) = from_payload
+            && (from_payload != to_payload || original_size != to_size)
         {
-            self.active_doc_mut().history.push(GraphChange::EditText {
-                id,
-                from: from_text,
-                to: text,
-                from_size: original_size,
-                to_size,
-            });
+            self.active_doc_mut()
+                .history
+                .push(GraphChange::EditPayload {
+                    id,
+                    from: from_payload,
+                    to: to_payload,
+                    from_size: original_size,
+                    to_size,
+                });
             self.mark_dirty();
         }
 

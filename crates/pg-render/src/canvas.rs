@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use pg_camera::Camera;
 use pg_geometry::{Point2D, Rect, Size2D};
-use pg_model::{Graph, NodeId};
+use pg_model::{Graph, NodeId, TextPayload};
 
 const BASE_GRID_STEP: f32 = 40.0;
 const MIN_GRID_SCREEN_STEP: f32 = 8.0;
@@ -208,7 +208,11 @@ pub fn graph_view(
                 .items_center()
                 .justify_center()
                 .text_color(palette.text)
-                .child(node.text().to_owned()),
+                .child(
+                    TextPayload::from_node(node)
+                        .map(|payload| payload.text)
+                        .unwrap_or_default(),
+                ),
         );
     }
 

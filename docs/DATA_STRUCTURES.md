@@ -1,7 +1,7 @@
 # 数据结构设计
 
-> 状态：当前实现 + 平台化目标  
-> 目标：定义 ProGraph 作为基础画布软件时的核心数据结构、不变量和演进路线。
+> 状态：当前实现 + 平台化设计  
+> 当前代码已采用 `NodeTypeId + payload` 模型，不再保留文本节点兼容 API。
 
 ## 0. 设计定位
 
@@ -23,15 +23,13 @@ ProGraph 的数据结构分为三层：
 - 数据结构层不依赖 GPUI
 - 数据结构层不依赖文件系统
 - 数据结构层不依赖 UI 状态
-- 运行时状态由命令总线修改
 - 查询 API 只返回只读快照
-- 持久化格式必须版本化
+- 节点类型通过字符串 ID 扩展
+- 节点内容通过 payload 表达
 
 ---
 
 # 1. pg-geometry
-
-`pg-geometry` 是纯几何基础层。
 
 ## 1.1 Point2D
 
@@ -49,16 +47,6 @@ pub struct Point2D {
 - 节点位置
 - 矩形角点
 
-提供操作：
-
-- `new`
-- `distance_to`
-- `translate`
-- `vector_to`
-- `is_finite`
-- `Point2D - Point2D -> Vector2D`
-- `Point2D + Vector2D -> Point2D`
-
 ## 1.2 Vector2D
 
 ```rust
@@ -75,20 +63,6 @@ pub struct Vector2D {
 - 拖拽增量
 - 相机平移量
 
-提供操作：
-
-- `new`
-- `from_points`
-- `length_squared`
-- `length`
-- `normalize`
-- `dot`
-- `clamp`
-- `is_finite`
-- 加减、取反、数乘、数除、`AddAssign`、`SubAssign`
-
-`normalize()` 在零向量或非有限长度时返回 `Vector2D::ZERO`。
-
 ## 1.3 Size2D
 
 ```rust
@@ -104,8 +78,6 @@ pub struct Size2D {
 - 视口尺寸
 - 矩形尺寸
 
-`is_empty()` 在宽度或高度小于等于零时返回 `true`。
-
 ## 1.4 Rect
 
 ```rust
@@ -118,21 +90,9 @@ pub struct Rect {
 约定：
 
 - `origin` 是左上角
-- `size.width` 和 `size.height` 非负
+- `size` 非负
 - 边界判断使用闭区间
 - `from_min_max` 会规范化反序角点
-
-提供操作：
-
-- `from_min_max`
-- `left` / `top` / `right` / `bottom`
-- `center`
-- `contains_point`
-- `intersects`
-- `translated`
-- `expanded`
-- `bounding`
-- `is_finite`
 
 ---
 
@@ -152,196 +112,42 @@ pub struct EdgeId(u64);
 - `Hash`
 - `Ord`
 - `Display`
+- 单调递增
+- 删除后不复用
 
-ID 由 `Graph` 单调递增生成，删除后不复用。
-
-## 2.2 NodeKind
-
-当前实现：
-
-```rust
-pub enum NodeKind {
-    Text { text: String },
-}
-```
-
-当前第一阶段只有文本节点。
-
-## 2.3 Node
-
-```rust
-pub struct Node {
-    pub id: NodeId,
-    pub position: Point2D,
-    pub size: Size2D,
-    pub kind: NodeKind,
-}
-```
-
-提供操作：
-
-- `new`
-- `text_node`
-- `rect`
-- `text`
-- `set_text`
-
-默认节点尺寸：
-
-```rust
-pub const DEFAULT_NODE_SIZE: Size2D = Size2D::new(160.0, 48.0);
-```
-
-## 2.4 ConnectionSide
-
-```rust
-pub enum ConnectionSide {
-    Left,
-    Right,
-    Top,
-    Bottom,
-    Auto,
-}
-```
-
-用途：
-
-- 自动连线方向
-- 端口位置解析
-- 边的起止点计算
-
-## 2.5 EdgeKind
-
-```rust
-pub enum EdgeKind {
-    Line,
-    Bezier { curvature: f32 },
-}
-```
-
-当前支持：
-
-- 直线
-- 简单贝塞尔曲线
-
-## 2.6 Edge
-
-当前实现：
-
-```rust
-pub struct Edge {
-    pub id: EdgeId,
-    pub from: NodeId,
-    pub to: NodeId,
-    pub kind: EdgeKind,
-    pub from_side: ConnectionSide,
-    pub to_side: ConnectionSide,
-}
-```
-
-`connects(a, b)` 是对称判断，因此 `from -> to` 与 `to -> from` 都会返回 `true`。
-
-## 2.7 Graph
-
-```rust
-pub struct Graph {
-    nodes: HashMap<NodeId, Node>,
-    edges: HashMap<EdgeId, Edge>,
-    next_node_id: u64,
-    next_edge_id: u64,
-}
-```
-
-提供操作：
-
-- `new`
-- `node_count`
-- `edge_count`
-- `node`
-- `node_mut`
-- `edge`
-- `nodes`
-- `edges`
-- `add_node`
-- `add_text_node`
-- `remove_node`
-- `add_edge`
-- `remove_edge`
-- `move_node`
-- `resize_node`
-- `set_node_text`
-- `edges_connected_to`
-- `bounding_rect`
-
----
-
-# 3. 当前不变量
-
-## 3.1 ID 不复用
-
-`Graph` 内部维护 `next_node_id` 和 `next_edge_id`，从 1 开始递增。删除节点或边不会回滚计数器。
-
-## 3.2 Edge 必须引用存在的 Node
-
-`add_edge` 会检查 `from` 和 `to` 是否存在。任一不存在时返回：
-
-```rust
-GraphError::UnknownNode
-```
-
-且不消耗 `EdgeId`。
-
-## 3.3 删除 Node 时删除关联 Edge
-
-`remove_node` 先收集所有关联边并删除，再删除节点。这样可以避免图中残留悬空边。
-
-## 3.4 Rect 边界规范
-
-`Rect::from_min_max` 会规范化输入，因此即使传入反序角点，也会生成非负宽高的矩形。
-
----
-
-# 4. 平台化目标数据结构
-
-当前结构足够支撑文本节点画布，但不足以支撑多类型节点、插件和 Agent。目标结构如下。
-
-## 4.1 NodeTypeId
-
-目标：
+## 2.2 NodeTypeId
 
 ```rust
 pub struct NodeTypeId(String);
 ```
 
-节点类型不再使用封闭 enum，而使用稳定字符串 ID。实际实现使用 owned String，以便插件在运行时注册新类型。
+节点类型使用字符串 ID，不再使用封闭 enum。
 
-内置节点：
+内置常量：
 
 ```text
 node.text
-node.markdown
-node.image
-node.group
-node.agent_task
-node.file_ref
+node.unknown
 ```
 
-插件节点：
+API：
 
-```text
-plugin.outline.card
-plugin.flow.condition
-plugin.ai.prompt
+```rust
+NodeTypeId::text()
+NodeTypeId::unknown()
+NodeTypeId::new(...)
+node_type.as_str()
+node_type.is_text()
+node_type.is_unknown()
 ```
 
-原因：
+使用 owned `String` 的原因：
 
-- 插件可以注册新节点类型
-- 数据格式稳定
+- 插件可以在运行时注册节点类型
+- 序列化后是普通字符串
 - 不要求修改核心 enum
-- 兼容性更好
 
-## 4.2 目标 Node
+## 2.3 Node
 
 ```rust
 pub struct Node {
@@ -357,21 +163,96 @@ pub struct Node {
 }
 ```
 
-字段说明：
+所有节点统一为：
 
-| 字段 | 说明 |
-| --- | --- |
-| `id` | 稳定节点 ID |
-| `kind` | 节点类型 ID |
-| `position` | 世界坐标位置 |
-| `size` | 节点尺寸 |
-| `title` | 可显示标题 |
-| `payload` | 节点类型自定义数据 |
-| `ports` | 端口列表 |
-| `flags` | 行为标志 |
-| `z_order` | 绘制层级 |
+```text
+稳定字段 + kind + payload
+```
 
-## 4.3 NodeFlags
+不再存在：
+
+```text
+NodeKind::Text
+node.text()
+node.set_text()
+Node::text_node()
+Node::text_node_with_size()
+```
+
+默认节点尺寸：
+
+```rust
+pub const DEFAULT_NODE_SIZE: Size2D = Size2D::new(160.0, 48.0);
+```
+
+## 2.4 TextPayload
+
+文本节点是内置节点类型，不再通过 `Node` 的特殊方法访问。
+
+```rust
+pub struct TextPayload {
+    pub text: String,
+}
+```
+
+API：
+
+```rust
+TextPayload::new(text)
+TextPayload::from_value(&value)
+TextPayload::from_node(&node)
+TextPayload::to_value()
+```
+
+文本节点结构：
+
+```json
+{
+  "kind": "node.text",
+  "payload": {
+    "text": "hello"
+  }
+}
+```
+
+## 2.5 PortId / Port
+
+```rust
+pub struct PortId(String);
+```
+
+默认端口：
+
+```text
+in
+out
+```
+
+```rust
+pub enum PortDirection {
+    Input,
+    Output,
+}
+
+pub enum PortDataType {
+    Any,
+    Text,
+    Number,
+    Boolean,
+    Asset,
+    Custom(String),
+}
+
+pub struct Port {
+    pub id: PortId,
+    pub name: String,
+    pub direction: PortDirection,
+    pub data_type: PortDataType,
+    pub side: ConnectionSide,
+}
+```
+
+## 2.6 NodeFlags
 
 ```rust
 pub struct NodeFlags {
@@ -382,73 +263,42 @@ pub struct NodeFlags {
 }
 ```
 
-用途：
+默认：
 
-- 锁定节点
-- 临时隐藏
-- 禁止删除核心节点
-- 控制是否允许缩放
+```text
+locked: false
+hidden: false
+deletable: true
+resizable: true
+```
 
-## 4.4 Port
+## 2.7 ConnectionSide
 
 ```rust
-pub struct Port {
-    pub id: PortId,
-    pub name: String,
-    pub direction: PortDirection,
-    pub data_type: PortDataType,
-    pub side: ConnectionSide,
+pub enum ConnectionSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Auto,
 }
 ```
 
-```rust
-pub enum PortDirection {
-    Input,
-    Output,
-}
-```
+提供：
+
+- `opposite`
+- `for_vector`
+- `resolved`
+- `point_on`
+
+## 2.8 EdgeKind / EdgeStyle
 
 ```rust
-pub enum PortDataType {
-    Any,
-    Text,
-    Number,
-    Boolean,
-    Asset,
-    Custom(String),
+pub enum EdgeKind {
+    Line,
+    Bezier { curvature: f32 },
 }
 ```
-
-端口系统支撑：
-
-- 工作流节点
-- Agent 节点
-- 类型检查
-- 精确连线
-
-## 4.5 目标 Edge
-
-```rust
-pub struct Edge {
-    pub id: EdgeId,
-    pub from: NodeId,
-    pub from_port: PortId,
-    pub to: NodeId,
-    pub to_port: PortId,
-    pub kind: EdgeKind,
-    pub style: EdgeStyle,
-    pub metadata: serde_json::Value,
-}
-```
-
-当前边只记录 `from / to / side`。目标结构加入端口和元数据，以支持：
-
-- 多端口节点
-- 工作流语义
-- 插件自定义边属性
-- 边标签
-
-## 4.6 EdgeStyle
 
 ```rust
 pub struct EdgeStyle {
@@ -459,285 +309,169 @@ pub struct EdgeStyle {
 }
 ```
 
-样式数据存在图模型中，具体绘制由 `pg-render` 决定。
+## 2.9 Edge
+
+```rust
+pub struct Edge {
+    pub id: EdgeId,
+    pub from: NodeId,
+    pub from_port: PortId,
+    pub to: NodeId,
+    pub to_port: PortId,
+    pub kind: EdgeKind,
+    pub from_side: ConnectionSide,
+    pub to_side: ConnectionSide,
+    pub style: EdgeStyle,
+    pub metadata: serde_json::Value,
+}
+```
+
+默认端口：
+
+```text
+from_port = out
+to_port = in
+```
+
+## 2.10 Graph
+
+```rust
+pub struct Graph {
+    nodes: HashMap<NodeId, Node>,
+    edges: HashMap<EdgeId, Edge>,
+    next_node_id: u64,
+    next_edge_id: u64,
+}
+```
+
+主要 API：
+
+```rust
+add_node(kind, position, size, payload)
+remove_node(id)
+add_edge(from, to, kind)
+add_edge_with_ports(...)
+set_node_payload(id, payload)
+set_node_position(id, position)
+resize_node(id, size)
+node_at(point)
+bounding_rect()
+```
 
 ---
 
-# 5. 运行态数据结构
+# 3. 当前不变量
 
-运行态数据不属于 `pg-model`，应放在 `pg-runtime`。
+## 3.1 ID 不复用
 
-## 5.1 Document
+`Graph` 维护单调递增 ID，删除节点或边不会回滚。
+
+## 3.2 Edge 必须引用存在的 Node
+
+`add_edge` 会检查 `from` 和 `to` 是否存在，不存在时返回：
 
 ```rust
-pub struct Document {
-    pub id: DocumentId,
-    pub title: String,
-    pub graph: Graph,
-    pub camera: CameraState,
-    pub metadata: ProjectMetadata,
-    pub dirty: bool,
-}
+GraphError::UnknownNode
 ```
+
+不消耗 EdgeId。
+
+## 3.3 端口校验
+
+`add_edge_with_ports` 会检查端口：
+
+- 节点定义了端口：必须匹配其中一个
+- 节点没有端口：允许默认 `in` / `out`
+
+## 3.4 删除 Node 时删除关联 Edge
+
+避免悬空边。
+
+## 3.5 命中检测
+
+`Graph::node_at(point)`：
+
+- 使用世界坐标
+- 忽略 hidden 节点
+- 使用矩形命中
+- 优先 `z_order`
+- 再比较 `NodeId`
+
+## 3.6 包围盒
+
+`Graph::bounding_rect()`：
+
+- 忽略 hidden 节点
+- 使用所有可见节点的 `Rect`
+- 取最小 left/top 和最大 right/bottom
 
 用途：
 
-- 一个标签页对应一个 Document
-- 多文档运行时管理
-- 保存、打开、关闭都以 Document 为单位
-
-## 5.2 CameraState
-
-```rust
-pub struct CameraState {
-    pub location: Point2D,
-    pub scale: f32,
-}
-```
-
-不变量：
-
-- `scale > 0`
-- `scale.is_finite()`
-- `location` 必须有限
-
-## 5.3 SelectionState
-
-```rust
-pub struct SelectionState {
-    pub nodes: Vec<NodeId>,
-    pub edges: Vec<EdgeId>,
-}
-```
-
-第一阶段可只用单选，但结构预留多选。
-
-## 5.4 InteractionState
-
-```rust
-pub enum InteractionState {
-    Idle,
-    Panning { last_screen: Point2D },
-    DraggingNode { id: NodeId, offset: Vector2D },
-    Connecting { from: NodeId, from_port: PortId, current: Point2D },
-    Erasing,
-    EditingText { id: NodeId },
-}
-```
-
-用途：
-
-- 明确交互状态机
-- 防止手势间状态跳变
-- 插件可读取当前交互状态
-- 输入层不持有业务数据
-
-## 5.5 RuntimeSnapshot
-
-```rust
-pub struct RuntimeSnapshot {
-    pub document: Document,
-    pub selection: SelectionState,
-    pub interaction: InteractionState,
-}
-```
-
-查询 API 返回快照，避免暴露内部可变引用。
+- `zoom_to_fit`
+- 导出范围
+- 多选区域
+- 小地图
 
 ---
 
-# 6. 持久化数据结构
+# 4. 工程存储结构
 
-## 6.1 当前工程格式
-
-当前实现：
-
-```text
-.pg.json
-```
-
-当前代码已支持：
-
-- `FORMAT_VERSION = 2` 保存
-- 读取 `version = 1` 旧工程并迁移到 v2
-- v2 保存新节点结构、端口、payload、flags、z_order
-
-保存：
-
-```text
-version
-nodes
-edges
-camera
-```
-
-## 6.2 目标项目包
-
-```text
-my-project.pgproj/
-├── project.json
-├── graph.json
-├── camera.json
-├── settings.json
-├── plugins/
-│   ├── outline/state.json
-│   └── agent/session.json
-└── assets/
-    └── image-001.png
-```
-
-## 6.3 project.json
+当前版本：
 
 ```rust
-pub struct ProjectManifest {
-    pub schema_version: u32,
-    pub name: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub app_version: String,
-}
+pub const FORMAT_VERSION: u32 = 2;
 ```
 
-## 6.4 图文件
-
 ```rust
-pub struct GraphFile {
-    pub schema_version: u32,
+pub struct ProjectFile {
+    pub version: u32,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    pub camera: CameraState,
 }
 ```
 
-## 6.5 迁移规则
+```rust
+pub struct ProjectData {
+    pub graph: Graph,
+    pub camera: CameraState,
+}
+```
+
+当前只接受：
 
 ```text
-.pg.json v1
-  ↓
-project.json v2
-graph.json
-camera.json
+version = 2
 ```
 
-规则：
-
-- 保留旧文件
-- 新版本只向前迁移
-- 未知版本拒绝覆盖
-- 插件状态缺失时使用默认值
-- 非法文件归档为 `.bad`
+旧版本文件不再在运行时迁移，直接拒绝并报错。
 
 ---
 
-# 7. 运行时事件数据
-
-事件数据用于插件、Agent、日志和自动保存。
+# 5. 历史记录结构
 
 ```rust
-pub enum CanvasEvent {
-    NodeAdded { id: NodeId, kind: NodeTypeId },
-    NodeRemoved { id: NodeId },
-    NodeMoved { id: NodeId, from: Point2D, to: Point2D },
-    NodeResized { id: NodeId, from: Size2D, to: Size2D },
-    NodeTextChanged { id: NodeId, text: String },
-    EdgeAdded { id: EdgeId },
-    EdgeRemoved { id: EdgeId },
-    SelectionChanged { nodes: Vec<NodeId>, edges: Vec<EdgeId> },
-    CameraChanged { camera: CameraState },
-    DocumentOpened { path: PathBuf },
-    DocumentSaved { path: PathBuf },
+pub enum GraphChange {
+    AddNode { node: Node },
+    RemoveNode { node: Node, edges: Vec<Edge> },
+    MoveNode { id, from, to },
+    EditPayload { id, from, to, from_size, to_size },
+    AddEdge { edge },
+    RemoveEdge { edge },
 }
 ```
 
-事件只描述“已经发生了什么”，不用于修改状态。
+文本编辑被表达为 payload 修改：
+
+```text
+EditPayload
+  from = TextPayload::new("before").to_value()
+  to   = TextPayload::new("after").to_value()
+```
 
 ---
 
-# 8. 命令数据
-
-命令用于表达“要做什么”。
-
-```rust
-pub enum CanvasCommand {
-    AddNode {
-        kind: NodeTypeId,
-        position: Point2D,
-        payload: serde_json::Value,
-    },
-    RemoveNode { id: NodeId },
-    MoveNode { id: NodeId, from: Point2D, to: Point2D },
-    ResizeNode { id: NodeId, from: Size2D, to: Size2D },
-    EditText { id: NodeId, text: String },
-    AddEdge {
-        from: NodeId,
-        from_port: PortId,
-        to: NodeId,
-        to_port: PortId,
-    },
-    RemoveEdge { id: EdgeId },
-    SetCamera { camera: CameraState },
-}
-```
-
-命令要求：
-
-- 可验证
-- 可执行
-- 可撤销
-- 可记录
-- 可事件化
-
----
-
-# 9. 兼容策略
-
-## 9.1 当前到目标
-
-当前 `NodeKind::Text { text }` 迁移为目标结构：
-
-```json
-{
-  "id": 1,
-  "kind": "node.text",
-  "position": { "x": 0, "y": 0 },
-  "size": { "width": 160, "height": 48 },
-  "title": "",
-  "payload": {
-    "text": "hello"
-  },
-  "ports": [],
-  "flags": {
-    "locked": false,
-    "hidden": false,
-    "deletable": true,
-    "resizable": true
-  },
-  "z_order": 0
-}
-```
-
-## 9.2 字段缺省
-
-新增字段必须支持缺省：
-
-```rust
-#[serde(default)]
-```
-
-## 9.3 未知节点类型
-
-加载时如果遇到未知 `NodeTypeId`：
-
-- 不删除节点
-- 用 `node.unknown` 占位渲染
-- 保留原始 payload
-- 记录日志
-- 保存时不丢失数据
-
----
-
-# 10. 错误类型
-
-当前：
+# 6. 错误类型
 
 ```rust
 pub enum GraphError {
@@ -748,49 +482,80 @@ pub enum GraphError {
 }
 ```
 
-目标扩展：
+---
 
-```rust
-pub enum GraphError {
-    UnknownNode(NodeId),
-    UnknownEdge(EdgeId),
-    UnknownNodeType(NodeTypeId),
-    UnknownPort(PortId),
-    IncompatiblePort { from: PortId, to: PortId },
-    CycleDetected,
-    InvalidPayload { node: NodeId, message: String },
-    VersionMismatch { expected: u32, found: u32 },
-}
+# 7. 平台化待实现结构
+
+以下结构仍在设计中，尚未落地代码：
+
+```text
+CanvasApi
+DocumentApi
+CommandApi
+QueryApi
+HistoryApi
+ViewportApi
+SelectionApi
+NodeTypeApi
+EventApi
+ValidationApi
+```
+
+以及：
+
+```text
+CanvasCommand
+CanvasEvent
+RuntimeSnapshot
+Document
+SelectionState
+InteractionState
+NodeTypeRegistry
+NodeRendererRegistry
+Plugin
+PluginManifest
+PluginContext
+PluginContribution
 ```
 
 ---
 
-# 11. 测试策略
+# 8. 测试覆盖
 
-必须覆盖：
+当前测试覆盖：
 
-- ID 单调递增
-- 删除后 ID 不复用
-- Edge 不引用不存在 Node
-- 删除 Node 清理关联 Edge
-- Rect 边界规范
-- Camera scale 合法
-- Node payload 缺失字段使用默认值
-- 未知 NodeType 占位
-- v1 到 v2 迁移
-- 命令执行后事件数量正确
-- 命令撤销后状态一致
+- NodeTypeId 序列化
+- TextPayload 往返
+- 节点 payload 更新
+- 节点 z_order 命中
+- hidden 节点不参与命中
+- 删除节点清理关联边
+- 边端口默认值
+- 未知节点错误
+- 端口校验
+- 历史 payload 修改撤销重做
+- 工程保存和读取
+- 不支持版本拒绝加载
+
+验证命令：
+
+```bash
+cargo test -p pg-model
+cargo test -p pg-history -p pg-storage
+```
 
 ---
 
-# 12. 下一阶段
+# 9. 下一阶段
 
-下一阶段应先把当前 `pg-model` 迁移到目标结构：
+下一阶段应实现：
 
-1. 引入 `NodeTypeId`
-2. 引入 `Port` / `PortId`
-3. 引入 `NodeFlags`
-4. `NodeKind` 改为 `kind + payload`
-5. `Edge` 加入端口字段
-6. 增加 v1 → v2 迁移
-7. 增加未知节点类型占位
+```text
+1. pg-runtime
+2. CanvasCommand
+3. CanvasEvent
+4. NodeTypeRegistry
+5. CanvasApi
+```
+
+这些会把当前数据结构接入统一的命令总线和插件 API。
