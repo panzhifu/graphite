@@ -71,9 +71,13 @@ pub fn graph_view(
                 (render_camera, render_graph, palette)
             },
             move |bounds: Bounds<Pixels>,
-                  (camera, graph, palette): (Camera, Graph, CanvasPalette),
+                  (mut camera, graph, palette): (Camera, Graph, CanvasPalette),
                   window,
                   _cx| {
+                camera.set_viewport(Size2D::new(
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                ));
                 window.paint_quad(fill(bounds, palette.background));
 
                 let view_width = bounds.size.width.as_f32();

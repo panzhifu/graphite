@@ -2,9 +2,14 @@
 
 mod agent_panel;
 mod app_state;
+mod app_state_impl;
+mod app_state_input;
+mod app_state_interaction;
+mod app_state_project;
 mod app_view;
 mod file_dock;
 mod input;
+mod runtime_state;
 mod settings_view;
 mod tab_bar;
 mod theme;

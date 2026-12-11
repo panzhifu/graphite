@@ -1,4 +1,4 @@
-# ProGraph 开发规则
+# Graphite 开发规则
 
 ## 测试规则
 
@@ -176,6 +176,27 @@ cargo test -p <changed-crate>
 
 ```bash
 cargo test --workspace
+```
+
+## 单文件行数上限
+
+单个 Rust 源文件不得超过 800 行。
+
+检查命令：
+
+```bash
+python -I scripts/check_file_lines.py
+```
+
+超限时按职责拆分，不要用移动代码块的方式制造新的巨型文件。拆分后的模块必须各自声明、各自导入，并由 `mod` 正确接入。
+
+最终验证时把该检查加入：
+
+```bash
+cargo fmt --all -- --check
+python -I scripts/check_file_lines.py
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p <changed-crate>
 ```
 
 ## 代码组织规则

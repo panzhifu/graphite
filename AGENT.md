@@ -1,9 +1,9 @@
-# ProGraph Agent 阅读指南
+# Graphite Agent 阅读与执行规范
 
 本文件给 AI Agent 使用。  
-在开始修改 ProGraph 代码前，请先按下面顺序阅读文档。
+在开始修改 Graphite 代码前，先按下面顺序阅读文档，并按 `docs/AI_WORKFLOW.md` 的规范执行。
 
-## 1. 必读顺序
+## 1. 必读文档
 
 1. `AGENTS.md`
    - 项目开发规则
@@ -11,35 +11,104 @@
    - Clippy / fmt 规则
    - crate 职责边界
 
-2. `docs/ARCHITECTURE.md`
-   - 当前 workspace 结构
+2. `AGENT.md`
+   - Agent 阅读与执行规范总入口
+
+3. `docs/ARCHITECTURE.md`
+   - workspace 结构
    - crate 依赖关系
    - 当前实现状态
 
-3. `docs/API_PRINCIPLES.md`
+4. `docs/API_PRINCIPLES.md`
    - 公共 API 设计原则
    - 命名规范
    - 稳定性与兼容性规则
    - 架构禁令
 
-4. `docs/CANVAS_API.md`
+5. `docs/CANVAS_API.md`
    - 画布 API 设计
    - Document / Command / Query / Event / Viewport 等 API 分组
    - 插件和 Agent 调用画布的标准方式
 
-5. `docs/PLATFORM_DESIGN.md`
+6. `docs/PLATFORM_DESIGN.md`
    - 平台化总方案
    - `pg-runtime` 设计
    - 插件系统设计
    - 多类型节点设计
    - 存储格式升级路线
 
-6. 按任务阅读专项文档
-   - Agent：`docs/AGENT_CORE.md`
-   - 数据结构：`docs/DATA_STRUCTURES.md`
-   - 配置与日志：查看 `crates/pg-config`、`crates/pg-log` 和 `docs/ARCHITECTURE.md`
+7. `docs/DATA_STRUCTURES.md`
+   - 几何与图模型数据结构
+   - 当前不变量
+   - 持久化格式
 
-## 2. 修改前检查
+8. `docs/AGENT_CORE.md`
+   - Agent 核心运行时
+
+9. `docs/AI_WORKFLOW.md`
+   - pstack 适配后的开发规范
+   - skill / principle / playbook 使用方式
+
+按任务追加阅读：
+
+- 修改画布 API：`docs/CANVAS_API.md`
+- 修改数据结构或工程格式：`docs/DATA_STRUCTURES.md`
+- 修改错误处理：`docs/ERROR_HANDLING.md`
+- 修改日志：`docs/LOGGING.md`
+- 新增节点类型、插件、Agent 工具：`docs/EXTENSIBILITY.md`
+- 判断文档中的实现状态：`docs/STATUS_CONVENTIONS.md`
+
+## 2. 已安装 Skills
+
+项目级 skills 在：
+
+```text
+.agents/skills/
+```
+
+Claude Code 项目级注册入口在：
+
+```text
+.claude/skills/
+```
+
+`.claude/skills/<name>/SKILL.md` 是 `.agents/skills/<name>/SKILL.md` 的真实副本。
+不要使用符号链接或 junction，新版 Claude Code 会跳过它们。
+新增、删除或重命名 skill 后，必须同步更新 `.claude/skills/` 中的副本。
+
+非平凡任务必须先使用：
+
+```text
+/pstack-poteto-mode
+```
+
+按任务类型使用：
+
+```text
+/pstack-architect
+/pstack-feature
+/pstack-bug-fix
+/pstack-refactoring
+/pstack-verification
+/pstack-prove-it-works
+/pstack-no-comments
+/pstack-fix-root-causes
+/pstack-boundary-discipline
+/pstack-type-system-discipline
+/pstack-migrate-callers
+/pstack-tdd
+/pstack-benchmark-checklist
+/pstack-correct
+/pstack-show-me-your-work
+/pstack-figure-it-out
+/pstack-blast-radius
+/pstack-no-prose
+/pstack-how
+/pstack-why
+/pstack-recall
+```
+
+## 3. 修改前检查
 
 修改代码前必须确认：
 
@@ -58,7 +127,7 @@ docs/CANVAS_API.md
 docs/PLATFORM_DESIGN.md
 ```
 
-## 3. 编码约束
+## 4. 编码约束
 
 - `pg-app` 只做 UI 组合和交互状态，不写复杂业务逻辑
 - 纯逻辑放在 `pg-geometry`、`pg-model`、`pg-camera`
@@ -70,8 +139,9 @@ docs/PLATFORM_DESIGN.md
 - Agent 核心放在 `pg-agent-core`
 - 渲染层 `pg-render` 不修改业务数据
 - 输入层 `pg-shortcuts` 不持有业务数据
+- 插件和 Agent 不接收 GPUI 内部类型
 
-## 4. API 变更约束
+## 5. API 变更约束
 
 公共 API 变更必须满足：
 
@@ -85,7 +155,7 @@ docs/PLATFORM_DESIGN.md
 - 数据格式带 `schema_version`
 - 错误用 `AppResult<T>` 或明确 `Option<T>`
 
-## 5. 验证顺序
+## 6. 验证顺序
 
 修改 Rust 文件后：
 
@@ -95,13 +165,16 @@ cargo clippy -p <changed-crate> --all-targets -- -D warnings
 cargo test -p <changed-crate>
 ```
 
-涉及多个 crate 或公共 API 时：
+涉及多个 crate 或公共 API：
 
 ```bash
 cargo fmt --all -- --check
+python -I scripts/check_file_lines.py
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p <changed-crate> -p <direct-dependent-crate>
 ```
+
+单个 Rust 源文件不得超过 800 行。超限时按职责拆分模块。
 
 不要默认运行：
 
@@ -111,7 +184,7 @@ cargo test --workspace
 
 除非用户明确要求、发布前、或跨 crate 大范围重构。
 
-## 6. 文档维护
+## 7. 文档维护
 
 以下变更必须同步更新文档：
 
@@ -119,27 +192,15 @@ cargo test --workspace
 | --- | --- |
 | 新增公共 API | `docs/CANVAS_API.md` 或对应专项文档 |
 | API 设计原则变化 | `docs/API_PRINCIPLES.md` |
+| 文档状态标签或写法变化 | `docs/STATUS_CONVENTIONS.md` |
 | crate 依赖变化 | `docs/ARCHITECTURE.md` |
 | 数据结构变化 | `docs/DATA_STRUCTURES.md` |
+| 错误类型或错误码变化 | `docs/ERROR_HANDLING.md` |
+| 日志级别、target 或脱敏变化 | `docs/LOGGING.md` |
+| 扩展点或插件路线变化 | `docs/EXTENSIBILITY.md` |
 | Agent 能力变化 | `docs/AGENT_CORE.md` |
 | 平台架构变化 | `docs/PLATFORM_DESIGN.md` |
-
-## 7. 当前平台方向
-
-ProGraph 正在从“画布应用”演进为“基础画布平台”。
-
-目标架构关键词：
-
-```text
-稳定核心
-命令总线
-只读查询
-事件观察
-节点类型注册
-插件扩展
-Agent 工具化
-版本化存储
-```
+| 开发流程变化 | `docs/AI_WORKFLOW.md` |
 
 ## 8. 用户协作偏好
 

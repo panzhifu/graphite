@@ -1,11 +1,12 @@
 # 数据结构设计
 
-> 状态：当前实现 + 平台化设计  
-> 当前代码已采用 `NodeTypeId + payload` 模型，不再保留文本节点兼容 API。
+> 状态：当前实现 + 目标设计  
+> 当前代码已采用 `NodeTypeId + payload` 模型，不再保留文本节点兼容 API。  
+> 状态标签定义见 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)。
 
-## 0. 设计定位
+## 0. 设计定位 [已实现 + 设计中]
 
-ProGraph 的数据结构分为三层：
+Graphite 的数据结构分为三层：
 
 ```text
 几何基础层
@@ -15,7 +16,7 @@ ProGraph 的数据结构分为三层：
   pg-model
 
 运行时状态层
-  pg-runtime（设计中）
+  pg-runtime（已实现）
 ```
 
 原则：
@@ -29,7 +30,7 @@ ProGraph 的数据结构分为三层：
 
 ---
 
-# 1. pg-geometry
+# 1. pg-geometry [已实现]
 
 ## 1.1 Point2D
 
@@ -96,7 +97,7 @@ pub struct Rect {
 
 ---
 
-# 2. pg-model 当前实现
+# 2. pg-model 当前实现 [已实现]
 
 ## 2.1 NodeId / EdgeId
 
@@ -360,7 +361,7 @@ bounding_rect()
 
 ---
 
-# 3. 当前不变量
+# 3. 当前不变量 [已实现]
 
 ## 3.1 ID 不复用
 
@@ -414,13 +415,15 @@ GraphError::UnknownNode
 
 ---
 
-# 4. 工程存储结构
+# 4. 工程存储结构 [已实现]
 
 当前版本：
 
 ```rust
 pub const FORMAT_VERSION: u32 = 2;
 ```
+
+旧版本文件不再在运行时迁移，直接拒绝并报错。
 
 ```rust
 pub struct ProjectFile {
@@ -444,11 +447,9 @@ pub struct ProjectData {
 version = 2
 ```
 
-旧版本文件不再在运行时迁移，直接拒绝并报错。
-
 ---
 
-# 5. 历史记录结构
+# 5. 历史记录结构 [已实现]
 
 ```rust
 pub enum GraphChange {
@@ -471,7 +472,9 @@ EditPayload
 
 ---
 
-# 6. 错误类型
+# 6. 错误类型 [已实现]
+
+错误模型详见 [ERROR_HANDLING.md](ERROR_HANDLING.md)。
 
 ```rust
 pub enum GraphError {
@@ -484,9 +487,9 @@ pub enum GraphError {
 
 ---
 
-# 7. 平台化待实现结构
+# 7. 平台化待实现结构 [设计中]
 
-以下结构仍在设计中，尚未落地代码：
+以下结构中，`pg-runtime`、`Document`、`CanvasCommand`、`CanvasEvent`、`GraphSnapshot` 与 `CanvasApi` 已落地；其余仍为设计目标，详见 [EXTENSIBILITY.md](EXTENSIBILITY.md)。
 
 ```text
 CanvasApi
@@ -520,7 +523,7 @@ PluginContribution
 
 ---
 
-# 8. 测试覆盖
+# 8. 测试覆盖 [已实现]
 
 当前测试覆盖：
 
@@ -546,7 +549,7 @@ cargo test -p pg-history -p pg-storage
 
 ---
 
-# 9. 下一阶段
+# 9. 下一阶段 [第一阶段]
 
 下一阶段应实现：
 

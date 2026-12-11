@@ -1,11 +1,12 @@
-# ProGraph API 设计原则
+# Graphite API 设计原则
 
 > 状态：项目规范  
-> 适用范围：`pg-runtime`、`pg-node-api`、`pg-plugin-api`、`pg-canvas-sdk` 以及所有对外公共 API。
+> 适用范围：`pg-runtime`、`pg-node-api`、`pg-plugin-api`、`pg-canvas-sdk` 以及所有对外公共 API。  
+> 文档状态标签见 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)，错误处理见 [ERROR_HANDLING.md](ERROR_HANDLING.md)。
 
 ## 1. 参考来源
 
-本规范参考了以下公开 API 设计原则，并结合 ProGraph 的 Rust / GPUI / 插件化场景做了取舍：
+本规范参考了以下公开 API 设计原则，并结合 Graphite 的 Rust / GPUI / 插件化场景做了取舍：
 
 - Rust API Guidelines  
   https://rust-lang.github.io/api-guidelines/
@@ -16,7 +17,7 @@
 - Microsoft Framework Design Guidelines - General Naming Conventions  
   https://learn.microsoft.com/en-us/dotnet/standard/design-guidelines/general-naming-conventions
 
-这些来源是指导原则，不是强制法律。ProGraph 以“稳定、可组合、可演化、易二次开发”为主要取舍标准。
+这些来源是指导原则，不是强制法律。Graphite 以“稳定、可组合、可演化、易二次开发”为主要取舍标准。
 
 ## 2. 当前 API 遵循的原则
 
@@ -209,7 +210,7 @@ fn save(&self, path: &Path) -> AppResult<()>;
 优先用类型表达约束：
 
 ```rust
-pub struct NodeTypeId(&'static str);
+pub struct NodeTypeId(String);
 pub struct DocumentId(u64);
 ```
 
@@ -479,7 +480,7 @@ major 版本删除
 
 ## 10. 总结
 
-ProGraph API 设计的核心一句话：
+Graphite API 设计的核心一句话：
 
 ```text
  stable core, explicit commands, readonly queries, observable events, versioned data, capability-based extensions.

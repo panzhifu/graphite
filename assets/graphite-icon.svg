@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Graphite icon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1120"/>
+      <stop offset="0.55" stop-color="#111C2E"/>
+      <stop offset="1" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#38BDF8"/>
+      <stop offset="0.5" stop-color="#60A5FA"/>
+      <stop offset="1" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="edgeBack" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#334155"/>
+      <stop offset="1" stop-color="#475569"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#020617" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+
+  <g filter="url(#shadow)">
+    <path d="M144 36 L214 76 L214 156 L144 196 L74 156 L74 76 Z"
+          fill="none" stroke="url(#edgeBack)" stroke-width="10" stroke-linejoin="round" opacity="0.75"/>
+    <path d="M128 52 L198 92 L198 172 L128 212 L58 172 L58 92 Z"
+          fill="none" stroke="url(#edge)" stroke-width="15" stroke-linejoin="round"/>
+  </g>
+
+  <g stroke="#38BDF8" stroke-width="5">
+    <circle cx="128" cy="52"  r="16" fill="#F8FAFC"/>
+    <circle cx="198" cy="92"  r="16" fill="#7DD3FC"/>
+    <circle cx="198" cy="172" r="16" fill="#60A5FA"/>
+    <circle cx="128" cy="212" r="16" fill="#A78BFA"/>
+    <circle cx="58"  cy="172" r="16" fill="#7DD3FC"/>
+    <circle cx="58"  cy="92"  r="16" fill="#F8FAFC"/>
+  </g>
+</svg>

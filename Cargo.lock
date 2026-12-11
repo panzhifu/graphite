@@ -5046,6 +5046,7 @@ dependencies = [
  "pg-log",
  "pg-model",
  "pg-render",
+ "pg-runtime",
  "pg-shortcuts",
  "pg-storage",
  "resvg 0.44.0",
@@ -5119,6 +5120,7 @@ dependencies = [
  "pg-geometry",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -5129,6 +5131,19 @@ dependencies = [
  "pg-camera",
  "pg-geometry",
  "pg-model",
+]
+
+[[package]]
+name = "pg-runtime"
+version = "0.1.0"
+dependencies = [
+ "pg-camera",
+ "pg-geometry",
+ "pg-history",
+ "pg-model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

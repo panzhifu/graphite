@@ -549,8 +549,8 @@ fn render_diagnostics(
                     label(language, "日志文件", "Log file"),
                     label(
                         language,
-                        "应用数据目录下的 logs/prograph.log",
-                        "logs/prograph.log under the application data directory",
+                        "应用数据目录下的 logs/graphite.log",
+                        "logs/graphite.log under the application data directory",
                     ),
                     div(),
                 )),

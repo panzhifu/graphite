@@ -1,4 +1,4 @@
-//! Minimal i18n support for ProGraph.
+//! Minimal i18n support for Graphite.
 
 mod locale;
 

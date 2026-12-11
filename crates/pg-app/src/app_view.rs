@@ -2,7 +2,7 @@ use gpui_base::v_flex;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use pg_geometry::{Point2D, Size2D};
+use pg_geometry::{Point2D, Rect, Size2D};
 use pg_render::graph_view;
 
 use crate::agent_panel::render_agent_panel;
@@ -25,17 +25,20 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let viewport = window.viewport_size();
-        let canvas_height = (viewport.height.as_f32() - TITLE_ROW_HEIGHT).max(0.0);
-        self.active_doc_mut()
-            .camera
-            .set_viewport(Size2D::new(viewport.width.as_f32(), canvas_height));
+        if let Some(bounds) = self.canvas_bounds.get()
+            && !bounds.size.is_empty()
+        {
+            self.runtime.set_viewport(bounds.size);
+        } else {
+            let canvas_height = (viewport.height.as_f32() - TITLE_ROW_HEIGHT).max(0.0);
+            self.runtime
+                .set_viewport(Size2D::new(viewport.width.as_f32(), canvas_height));
+        }
 
         let speed = self.config.wasd_speed;
         let movement_delta = self.movement_keys.screen_delta(speed);
         if movement_delta.length_squared() > 0.0 {
-            self.active_doc_mut()
-                .camera
-                .pan_by_screen_delta(movement_delta);
+            self.runtime.pan_by_screen_delta(movement_delta);
             window.request_animation_frame();
         }
 
@@ -119,10 +122,29 @@ impl AppState {
             );
 
         {
+            let canvas_bounds = self.canvas_bounds.clone();
+            canvas = canvas.child(
+                gpui_kit::canvas(
+                    move |bounds, window, _| {
+                        let next = Rect::new(
+                            Point2D::new(bounds.origin.x.as_f32(), bounds.origin.y.as_f32()),
+                            Size2D::new(bounds.size.width.as_f32(), bounds.size.height.as_f32()),
+                        );
+                        if canvas_bounds.get() != Some(next) {
+                            canvas_bounds.set(Some(next));
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+
             let doc = self.active_doc();
             canvas = canvas.child(graph_view(
-                &doc.camera,
-                &doc.graph,
+                self.runtime.camera(),
+                self.runtime.graph(),
                 doc.selected_node,
                 doc.editing_node.as_ref().map(|edit| edit.node_id),
                 theme::canvas_palette(cx),
@@ -131,14 +153,13 @@ impl AppState {
         }
 
         if let Some(edit) = self.active_doc().editing_node.as_ref()
-            && let Some(node) = self.active_doc().graph.node(edit.node_id)
+            && let Some(node) = self.runtime.node(edit.node_id)
         {
-            let doc = self.active_doc();
-            let view = doc
-                .camera
-                .world_to_view(Point2D::new(node.position.x, node.position.y));
-            let width = (node.size.width * doc.camera.scale()).max(1.0);
-            let height = (node.size.height * doc.camera.scale()).max(1.0);
+            let view = self
+                .runtime
+                .world_to_screen(Point2D::new(node.position.x, node.position.y));
+            let width = (node.size.width * self.runtime.camera().scale()).max(1.0);
+            let height = (node.size.height * self.runtime.camera().scale()).max(1.0);
 
             canvas = canvas.child(
                 div()

@@ -1,4 +1,4 @@
-//! Project file storage for ProGraph.
+//! Project file storage for Graphite.
 
 mod project;
 

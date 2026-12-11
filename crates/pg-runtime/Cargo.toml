@@ -1,0 +1,13 @@
+[package]
+name = "pg-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-camera.workspace = true
+pg-geometry.workspace = true
+pg-history.workspace = true
+pg-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

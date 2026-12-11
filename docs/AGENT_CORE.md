@@ -1,6 +1,6 @@
 # Agent Core 设计
 
-`pg-agent-core` 是 ProGraph 的 Agent 核心 crate，设计参考官方 `deepseek-harness` 的核心分层。
+`pg-agent-core` 是 Graphite 的 Agent 核心 crate，设计参考官方 `deepseek-harness` 的核心分层。
 
 参考仓库：
 

@@ -1,11 +1,68 @@
-# ProGraph 画布 API 设计
+# Graphite 画布 API 设计
 
-> 状态：设计方案  
-> 目标：定义 ProGraph 作为基础画布软件时，对外暴露的核心 API。
+> 状态：当前实现 + 目标设计  
+> 目标：定义 Graphite 作为基础画布软件时，对外暴露的核心 API。  
 >
-> API 设计原则见 [API_PRINCIPLES.md](API_PRINCIPLES.md)。
+> 本文件同时记录当前真实路径和目标 API。阅读前先看 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)。  
+> 目标 API 见 [API_PRINCIPLES.md](API_PRINCIPLES.md)。
 
-## 1. 设计目标
+## 0. 当前实现 [已实现]
+
+`pg-app` 已接入 `pg-runtime`。应用 UI 不再直接持有或修改 `Graph`、`Camera` 与撤销历史。
+
+应用真实写入路径：
+
+```text
+UI 操作
+  ↓
+pg-app
+  ↓
+CanvasCommand
+  ↓
+CanvasApi / CommandBus
+  ↓
+pg-runtime Document
+  ↓
+GraphChange → UndoHistory
+CanvasEvent → EventBus
+```
+
+运行时结构：
+
+```text
+CanvasApi
+  ↓
+CanvasCommand
+  ↓
+CommandBus
+  ↓
+Document
+  ↓
+CanvasEvent
+```
+
+运行时当前能力：
+
+- `Document` 唯一拥有 `Graph`、`Camera`、历史与 dirty 状态
+- `CommandBus` 是运行时内部的唯一写入入口
+- 命令自动记录历史并产生事件
+- `CanvasApi` 提供只读快照、撤销重做、相机操作、历史分组和事件订阅
+- `pg-app` 的保存、打开、渲染、命中测试和渲染输入都从运行时读取
+- `DocumentState` 只保留标签页、选择、拖拽、文本编辑框、连线草稿等 UI 状态
+
+当前差距：
+
+| 目标能力 | 当前状态 |
+| --- | --- |
+| 应用 UI 唯一写入路径 | 已接入运行时命令 |
+| 运行时命令自动驱动历史 | 已实现 |
+| 事件订阅 | 已实现；`pg-app` 尚未消费事件 |
+| 插件 / Agent 统一 API | 运行时已提供基础，插件未实现 |
+| 节点类型注册 | 未实现 |
+
+本文件第 3 节以下为 `[设计中]` 目标 API；其中命令、历史、查询、视口、事件的基础部分已由 `pg-runtime` 实现，其余仍待实现。
+
+## 1. 设计目标 [设计中]
 
 `create / save / export` 只覆盖文件生命周期，不足以支撑二次开发。
 
@@ -23,7 +80,7 @@
 
 这些 API 共同构成插件、Agent、UI、导入导出器的统一操作入口。
 
-## 2. 核心原则
+## 2. 核心原则 [设计中]
 
 ### 2.1 不暴露内部数据结构
 
@@ -72,7 +129,7 @@ GraphSnapshot
 
 插件通过事件感知变化，不直接 hook 内部函数。
 
-## 3. API 总览
+## 3. API 总览 [设计中]
 
 ```rust
 pub struct CanvasApi {
@@ -88,7 +145,7 @@ pub struct CanvasApi {
 }
 ```
 
-## 4. 文档生命周期 API
+## 4. 文档生命周期 API [设计中]
 
 ### 4.1 职责
 
@@ -133,7 +190,7 @@ impl DocumentApi {
 
 | API | 含义 |
 | --- | --- |
-| `save` | 保存 ProGraph 原生格式，保留全部信息 |
+| `save` | 保存 Graphite 原生格式，保留全部信息 |
 | `save_as` | 另存为原生格式 |
 | `export` | 导出为外部格式，允许丢失平台内部信息 |
 | `import` | 导入外部格式，并转换为原生文档 |
@@ -151,7 +208,7 @@ DocumentImported { format, path }
 DocumentClosed
 ```
 
-## 5. 查询 API
+## 5. 查询 API [设计中]
 
 ### 5.1 职责
 
@@ -216,7 +273,7 @@ pub struct GraphSnapshot {
 
 查询 API 只返回快照或不可变视图。
 
-## 6. 命令修改 API
+## 6. 命令修改 API [设计中]
 
 ### 6.1 职责
 
@@ -313,7 +370,7 @@ Script
 
 所有来源行为一致。
 
-## 7. 历史 API
+## 7. 历史 API [设计中]
 
 ```rust
 pub struct HistoryApi;
@@ -339,7 +396,7 @@ impl HistoryApi {
 
 插件不应该自己实现撤销重做。
 
-## 8. 相机 / 视口 API
+## 8. 相机 / 视口 API [设计中]
 
 ```rust
 pub struct ViewportApi;
@@ -370,7 +427,7 @@ impl ViewportApi {
 - 插件绘制辅助线
 - 导出指定区域
 
-## 9. 选择 / 交互状态 API
+## 9. 选择 / 交互状态 API [设计中]
 
 ```rust
 pub struct SelectionApi;
@@ -394,7 +451,7 @@ impl SelectionApi {
 
 第一阶段可以先只支持单选，但接口应该预留多选。
 
-## 10. 节点类型注册 API
+## 10. 节点类型注册 API [设计中]
 
 ```rust
 pub struct NodeTypeApi;
@@ -441,7 +498,7 @@ node.agent_task
 node.file_ref
 ```
 
-## 11. 事件 API
+## 11. 事件 API [设计中]
 
 ```rust
 pub struct EventApi;
@@ -503,7 +560,7 @@ Agent 上下文记录
 缩略图
 ```
 
-## 12. 校验 / 修复 API
+## 12. 校验 / 修复 API [设计中]
 
 ```rust
 pub struct ValidationApi;
@@ -538,7 +595,7 @@ pub struct ValidationIssue {
 - Agent 修改后校验
 - 插件节点升级后迁移
 
-## 13. 最小实现范围
+## 13. 最小实现范围 [第一阶段]
 
 第一阶段建议只实现以下 API：
 
@@ -575,7 +632,7 @@ export / import 的完整插件化
 脚本引擎
 ```
 
-## 14. 插件使用示例
+## 14. 插件使用示例 [设计中]
 
 ```rust
 struct HelloPlugin;
@@ -595,7 +652,7 @@ impl Plugin for HelloPlugin {
 }
 ```
 
-## 15. Agent 使用示例
+## 15. Agent 使用示例 [设计中]
 
 ```rust
 pub struct CreateNodeTool {
@@ -618,7 +675,7 @@ impl AgentTool for CreateNodeTool {
 
 Agent 不直接写 `Graph`，而是通过命令总线。
 
-## 16. 后续演进
+## 16. 后续演进 [未来]
 
 第二阶段可以补充：
 
@@ -632,7 +689,7 @@ CompareApi        工程差异比较
 MigrationApi      数据迁移注册
 ```
 
-## 17. 验收标准
+## 17. 验收标准 [设计中]
 
 画布 API 第一阶段完成后，应满足：
 

@@ -17,7 +17,7 @@ pub(crate) fn render_tab_bar(state: &AppState, cx: &mut Context<AppState>) -> An
         .px(px(4.0));
 
     for (index, doc) in state.documents.iter().enumerate() {
-        let label = if doc.dirty {
+        let label = if state.runtime.is_dirty_for(doc.id) {
             format!("{} •", doc.title)
         } else {
             doc.title.to_string()

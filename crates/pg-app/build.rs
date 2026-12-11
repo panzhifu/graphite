@@ -10,19 +10,19 @@ const SIZES: [u32; 6] = [16, 32, 48, 64, 128, 256];
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let svg = manifest_dir.join("../../assets/prograph-icon.svg");
+    let svg = manifest_dir.join("../../assets/graphite-icon.svg");
     println!("cargo:rerun-if-changed={}", svg.display());
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let png_256 = render_svg(&svg);
-    let full_png = out.join("prograph-icon-256.png");
+    let full_png = out.join("graphite-icon-256.png");
     fs::write(&full_png, &png_256).unwrap();
 
     let ico = build_ico(&png_256);
-    let ico_path = out.join("prograph.ico");
+    let ico_path = out.join("graphite.ico");
     fs::write(&ico_path, ico).unwrap();
     println!(
-        "cargo:warning=ProGraph icon generated at {}",
+        "cargo:warning=Graphite icon generated at {}",
         ico_path.display()
     );
 
@@ -102,7 +102,7 @@ fn write_windows_resources(ico_path: &Path, out: &Path) {
     );
     let icon = ico_path.display().to_string().replace('\\', "\\\\");
     let rc = format!(
-        "#pragma code_page(65001)\n#include <windows.h>\n1 ICON \"{icon}\"\n1 VERSIONINFO\nFILEVERSION {numeric}\nPRODUCTVERSION {numeric}\nFILEOS VOS_NT_WINDOWS32\nFILETYPE VFT_APP\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n BLOCK \"040904B0\"\n BEGIN\n VALUE \"ProductName\", \"ProGraph\\0\"\n VALUE \"FileDescription\", \"ProGraph node graph editor\\0\"\n VALUE \"FileVersion\", \"{version}\\0\"\n VALUE \"ProductVersion\", \"{version}\\0\"\n END\n END\n BLOCK \"VarFileInfo\"\n BEGIN\n VALUE \"Translation\", 0x409, 1200\n END\nEND\n"
+        "#pragma code_page(65001)\n#include <windows.h>\n1 ICON \"{icon}\"\n1 VERSIONINFO\nFILEVERSION {numeric}\nPRODUCTVERSION {numeric}\nFILEOS VOS_NT_WINDOWS32\nFILETYPE VFT_APP\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n BLOCK \"040904B0\"\n BEGIN\n VALUE \"ProductName\", \"Graphite\\0\"\n VALUE \"FileDescription\", \"Graphite node graph editor\\0\"\n VALUE \"FileVersion\", \"{version}\\0\"\n VALUE \"ProductVersion\", \"{version}\\0\"\n END\n END\n BLOCK \"VarFileInfo\"\n BEGIN\n VALUE \"Translation\", 0x409, 1200\n END\nEND\n"
     );
     let rc_path = out.join("app.rc");
     fs::write(&rc_path, rc).unwrap();

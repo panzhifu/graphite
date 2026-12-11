@@ -1,4 +1,4 @@
-//! Shared error types for the ProGraph workspace.
+//! Shared error types for the Graphite workspace.
 
 use std::io;
 

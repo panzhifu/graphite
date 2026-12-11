@@ -17,6 +17,7 @@ pg-storage.workspace = true
 pg-i18n.workspace = true
 pg-agent-core.workspace = true
 pg-log.workspace = true
+pg-runtime.workspace = true
 log.workspace = true
 
 [build-dependencies]

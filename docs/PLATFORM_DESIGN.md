@@ -1,13 +1,14 @@
-# ProGraph 基础画布平台设计
+# Graphite 基础画布平台设计
 
-> 状态：设计方案  
-> 目标：把 ProGraph 从单功能画布应用升级为可二次开发的基础画布平台。
+> 状态：目标设计 [设计中]  
+> 目标：把 Graphite 从单功能画布应用升级为可二次开发的基础画布平台。  
 >
-> 相关文档：[CANVAS_API.md](CANVAS_API.md)、[API_PRINCIPLES.md](API_PRINCIPLES.md)
+> 本文件描述平台目标，不代表当前能力。当前实现状态见 [ARCHITECTURE.md](ARCHITECTURE.md) 和 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)。  
+> 相关文档：[CANVAS_API.md](CANVAS_API.md)、[DATA_STRUCTURES.md](DATA_STRUCTURES.md)、[ERROR_HANDLING.md](ERROR_HANDLING.md)、[LOGGING.md](LOGGING.md)、[EXTENSIBILITY.md](EXTENSIBILITY.md)、[API_PRINCIPLES.md](API_PRINCIPLES.md)
 
 ## 1. 背景
 
-当前 ProGraph 已经具备画布编辑器的基础能力：
+当前 Graphite 已经具备画布编辑器的基础能力：
 
 - 无限画布与点阵背景
 - 相机平移、缩放
@@ -24,7 +25,7 @@
 - Dock 布局
 - 文件树展示
 
-这些能力目前能支撑一个基础画布工具，但如果要让其他开发者基于 ProGraph 二次开发，还需要进一步平台化：
+这些能力目前能支撑一个基础画布工具，但如果要让其他开发者基于 Graphite 二次开发，还需要进一步平台化：
 
 - 核心逻辑需要从 `pg-app` 中抽离
 - 所有画布修改需要统一进入命令层
@@ -367,10 +368,10 @@ pub struct Node {
 }
 ```
 
-`kind` 使用稳定字符串 ID：
+`kind` 使用稳定字符串 ID。当前代码使用 owned `String`，以支持运行时注册：
 
 ```rust
-pub struct NodeTypeId(&'static str);
+pub struct NodeTypeId(String);
 ```
 
 内置节点类型建议：
@@ -490,7 +491,7 @@ emit DocumentSaved
 
 ```text
 用户级配置
-  ~/.config/prograph-rs/settings.json
+  ~/.config/graphite/settings.json
 
 项目级配置
   my-project.pgproj/settings.json
@@ -537,7 +538,9 @@ pub trait PluginSettings {
 
 插件只能读写自己的 namespace。
 
-## 13. 错误处理
+## 13. 错误处理 [设计中]
+
+> 详细设计见 [ERROR_HANDLING.md](ERROR_HANDLING.md)。
 
 ### 13.1 错误模型
 
@@ -583,7 +586,9 @@ NODE_TYPE_NOT_FOUND
 | 节点类型缺失 | 用占位节点显示 |
 | IO 失败 | 重试 + 日志 |
 
-## 14. 日志系统
+## 14. 日志系统 [已实现 + 设计中]
+
+> 详细设计见 [LOGGING.md](LOGGING.md)。
 
 基于当前 `pg-log` 继续扩展。
 
@@ -674,7 +679,9 @@ Shell
 
 插件注册工具时声明权限，用户可禁用。
 
-## 16. 插件系统
+## 16. 插件系统 [设计中]
+
+> 扩展点与阶段路线见 [EXTENSIBILITY.md](EXTENSIBILITY.md)。
 
 ### 16.1 不推荐的方式
 

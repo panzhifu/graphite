@@ -1,4 +1,4 @@
-//! Bounded file logging for ProGraph applications.
+//! Bounded file logging for Graphite applications.
 
 mod logger;
 

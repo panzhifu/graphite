@@ -27,7 +27,7 @@ impl Default for LogConfig {
     fn default() -> Self {
         Self {
             directory: PathBuf::from("logs"),
-            file_name: "prograph.log".to_string(),
+            file_name: "graphite.log".to_string(),
             max_bytes: DEFAULT_MAX_BYTES,
             max_archives: 3,
             level: LevelFilter::Info,
@@ -56,7 +56,7 @@ struct Logger {
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
         let target = metadata.target();
-        (target.starts_with("pg") || target.starts_with("prograph"))
+        (target.starts_with("pg") || target.starts_with("graphite"))
             && metadata.level() <= self.config.level
     }
 

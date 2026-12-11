@@ -14,7 +14,7 @@
 ## 2. 工作区结构
 
 ```text
-prograph-rs/
+graphite/
 ├── Cargo.toml                 # workspace 根配置
 ├── rust-toolchain.toml        # nightly 工具链配置
 ├── crates/
@@ -27,6 +27,8 @@ prograph-rs/
 │   ├── pg-error/              # 统一错误类型
 │   ├── pg-config/             # 配置读取与保存
 │   ├── pg-i18n/               # 多语言文本
+│   ├── pg-log/                # 文件日志与脱敏
+│   ├── pg-runtime/            # 画布运行时、命令总线、事件总线
 │   ├── pg-storage/            # 工程文件读写
 │   ├── pg-agent-core/         # Agent 核心运行时
 │   └── pg-app/                # GPUI 应用入口
@@ -34,9 +36,14 @@ prograph-rs/
 │   ├── ARCHITECTURE.md
 │   ├── DATA_STRUCTURES.md
 │   ├── AGENT_CORE.md
+│   ├── AI_WORKFLOW.md
 │   ├── API_PRINCIPLES.md
 │   ├── PLATFORM_DESIGN.md
-│   └── CANVAS_API.md
+│   ├── CANVAS_API.md
+│   ├── STATUS_CONVENTIONS.md
+│   ├── ERROR_HANDLING.md
+│   ├── LOGGING.md
+│   └── EXTENSIBILITY.md
 └── examples/                  # 旧单 crate 示例，当前不参与构建
 ```
 
@@ -197,6 +204,7 @@ pub enum CanvasCommand {
 - `AppError`
   - `Io`
   - `Config`
+  - `Storage`
   - `Other`
 - `AppResult<T>`
 - 从 `std::io::Error`、`String`、`&str` 自动转换
@@ -234,7 +242,7 @@ pub enum CanvasCommand {
 工程持久化层，当前已实现：
 
 - `.pg.json` 工程读写
-- `FORMAT_VERSION = 1`
+- `FORMAT_VERSION = 2`
 - 保存节点、连线、相机位置与缩放
 - 加载时校验版本与连线端点
 - 使用 `serde_json`，保持可读、便于调试
@@ -272,12 +280,35 @@ Agent 核心运行时，当前已实现：
 
 详细设计见 [AGENT_CORE.md](AGENT_CORE.md)。
 
-### 4.12 pg-app
+### 4.12 pg-runtime
+
+画布运行时，第一阶段已实现：
+
+- `Document`：拥有 `Graph`、`Camera` 与历史
+- `CanvasCommand`：节点、连线、相机写入命令
+- `CommandBus`：统一执行入口，自动记录历史并产生事件
+- `CanvasApi`：创建文档、执行命令、只读快照、撤销重做、事件订阅
+- `CanvasEvent`：节点、连线、相机变化通知
+- `NodeView` / `EdgeView` / `GraphSnapshot`：只读查询视图
+
+当前状态：
+
+- `pg-app` 已接入 `pg-runtime`
+- `Graph`、`Camera`、撤销历史与 dirty 状态由运行时 `Document` 唯一持有
+- UI 写入统一走 `CanvasCommand`，读取通过运行时只读查询
+- `DocumentState` 只保留标签页、选择、拖拽、编辑框等 UI 状态
+
+### 4.13 pg-app
 
 应用入口层，当前已实现：
 
 - `main.rs`：应用启动、配置加载、窗口创建
-- `app_state.rs`：`AppState` 与命令处理
+- `app_state.rs`：`AppState` 结构与共享辅助函数
+- `app_state_impl.rs`：生命周期、配置与 Agent 面板命令
+- `app_state_interaction.rs`：节点、连线、文本编辑与拖拽
+- `app_state_project.rs`：保存、打开、标签页、相机与撤销重做
+- `app_state_input.rs`：键盘、鼠标与滚动输入
+- `runtime_state.rs`：标签页到运行时文档的映射
 - `app_view.rs`：`Render` 实现与画布/输入事件
 - `agent_panel.rs`：Agent 提示词与流式输出面板
 - `input.rs`：输入辅助函数
@@ -308,6 +339,8 @@ Agent 核心运行时，当前已实现：
 平台化设计见 [PLATFORM_DESIGN.md](PLATFORM_DESIGN.md)。
 
 画布 API 设计见 [CANVAS_API.md](CANVAS_API.md)。
+
+AI 工作流规范见 [AI_WORKFLOW.md](AI_WORKFLOW.md)。
 
 API 设计原则见 [API_PRINCIPLES.md](API_PRINCIPLES.md)。
 
@@ -427,3 +460,18 @@ GPUI 的 `ScrollEvent` 可区分 `ScrollDelta::Lines` 与 `ScrollDelta::Pixels`�
 - `pg-storage`：保存/读取与版本迁移
 
 GPUI 渲染与真实交互需要手动在 Linux 桌面环境验证。
+
+## 10. 设计文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md) | 文档状态标签与写法 |
+| [CANVAS_API.md](CANVAS_API.md) | 画布当前路径与目标 API |
+| [DATA_STRUCTURES.md](DATA_STRUCTURES.md) | 几何、图模型、存储结构 |
+| [ERROR_HANDLING.md](ERROR_HANDLING.md) | 错误码、严重级别、跨层转换 |
+| [LOGGING.md](LOGGING.md) | 日志级别、target、脱敏、轮转 |
+| [EXTENSIBILITY.md](EXTENSIBILITY.md) | 节点类型、命令事件、插件路线 |
+| [API_PRINCIPLES.md](API_PRINCIPLES.md) | 公共 API 设计原则 |
+| [PLATFORM_DESIGN.md](PLATFORM_DESIGN.md) | 平台化总体方案 |
+| [AGENT_CORE.md](AGENT_CORE.md) | Agent 核心运行时 |
+| [AI_WORKFLOW.md](AI_WORKFLOW.md) | AI Agent 开发流程 |

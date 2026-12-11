@@ -151,13 +151,13 @@ impl AppConfig {
 }
 
 pub fn default_config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|path| path.join("prograph-rs").join("settings.json"))
+    dirs::config_dir().map(|path| path.join("graphite").join("settings.json"))
 }
 
 pub fn default_log_dir() -> Option<PathBuf> {
     dirs::data_local_dir()
         .or_else(dirs::config_dir)
-        .map(|path| path.join("prograph-rs").join("logs"))
+        .map(|path| path.join("graphite").join("logs"))
 }
 
 #[cfg(test)]
@@ -171,7 +171,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "prograph-rs-config-{}-{unique}.toml",
+            "graphite-config-{}-{unique}.toml",
             std::process::id()
         ))
     }
