@@ -1,23 +1,29 @@
-use std::{collections::HashMap, error::Error, fmt};
+use std::collections::HashMap;
 
-use pg_geometry::{Point2D, Rect, Size2D, Vector2D};
-
-use crate::{ConnectionSide, DEFAULT_NODE_SIZE, Edge, EdgeId, EdgeKind, Node, NodeId, NodeKind};
+use crate::{
+    ConnectionSide, DEFAULT_NODE_SIZE, Edge, EdgeId, EdgeKind, Node, NodeId, NodeTypeId, PortId,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphError {
     UnknownNode(NodeId),
+    UnknownEdge(EdgeId),
+    UnknownNodeType(NodeTypeId),
+    UnknownPort(NodeId, PortId),
 }
 
-impl fmt::Display for GraphError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownNode(id) => write!(f, "unknown node: {id}"),
+            Self::UnknownEdge(id) => write!(f, "unknown edge: {id}"),
+            Self::UnknownNodeType(id) => write!(f, "unknown node type: {id}"),
+            Self::UnknownPort(node, port) => write!(f, "unknown port {port} on node {node}"),
         }
     }
 }
 
-impl Error for GraphError {}
+impl std::error::Error for GraphError {}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Graph {
@@ -59,11 +65,11 @@ impl Graph {
         self.nodes.get_mut(&id)
     }
 
-    pub fn node_at(&self, point: Point2D) -> Option<NodeId> {
+    pub fn node_at(&self, point: pg_geometry::Point2D) -> Option<NodeId> {
         self.nodes
             .values()
-            .filter(|node| node.rect().contains_point(point))
-            .max_by_key(|node| node.id)
+            .filter(|node| !node.flags.hidden && node.rect().contains_point(point))
+            .max_by_key(|node| (node.z_order, node.id))
             .map(|node| node.id)
     }
 
@@ -96,18 +102,35 @@ impl Graph {
         self.edges.values()
     }
 
-    pub fn add_node(&mut self, position: Point2D, size: Size2D, text: impl Into<String>) -> NodeId {
+    pub fn add_node(
+        &mut self,
+        position: pg_geometry::Point2D,
+        size: pg_geometry::Size2D,
+        text: impl Into<String>,
+    ) -> NodeId {
+        self.add_node_with_kind(NodeTypeId::text(), position, size, node_text_payload(text))
+    }
+
+    pub fn add_node_with_kind(
+        &mut self,
+        kind: NodeTypeId,
+        position: pg_geometry::Point2D,
+        size: pg_geometry::Size2D,
+        payload: serde_json::Value,
+    ) -> NodeId {
         let id = NodeId::new(self.next_node_id);
         self.next_node_id += 1;
-
-        self.nodes.insert(
-            id,
-            Node::new(id, position, size, NodeKind::Text { text: text.into() }),
-        );
+        let z_order = self.nodes.len() as u32;
+        let node = Node::new(id, kind, position, size, payload).with_z_order(z_order);
+        self.nodes.insert(id, node);
         id
     }
 
-    pub fn add_text_node(&mut self, position: Point2D, text: impl Into<String>) -> NodeId {
+    pub fn add_text_node(
+        &mut self,
+        position: pg_geometry::Point2D,
+        text: impl Into<String>,
+    ) -> NodeId {
         self.add_node(position, DEFAULT_NODE_SIZE, text)
     }
 
@@ -132,6 +155,17 @@ impl Graph {
         to: NodeId,
         kind: EdgeKind,
     ) -> Result<EdgeId, GraphError> {
+        self.add_edge_with_ports(from, PortId::output(), to, PortId::input(), kind)
+    }
+
+    pub fn add_edge_with_ports(
+        &mut self,
+        from: NodeId,
+        from_port: PortId,
+        to: NodeId,
+        to_port: PortId,
+        kind: EdgeKind,
+    ) -> Result<EdgeId, GraphError> {
         let Some(from_node) = self.nodes.get(&from) else {
             return Err(GraphError::UnknownNode(from));
         };
@@ -139,13 +173,18 @@ impl Graph {
             return Err(GraphError::UnknownNode(to));
         };
 
+        validate_port(from_node, &from_port)?;
+        validate_port(to_node, &to_port)?;
+
         let from_side = ConnectionSide::Auto.resolved(from_node.rect(), to_node.rect());
         let to_side = from_side.opposite();
 
         let id = EdgeId::new(self.next_edge_id);
         self.next_edge_id += 1;
-        self.edges
-            .insert(id, Edge::with_sides(id, from, to, kind, from_side, to_side));
+        self.edges.insert(
+            id,
+            Edge::with_ports(id, from, from_port, to, to_port, kind).set_sides(from_side, to_side),
+        );
         Ok(id)
     }
 
@@ -153,19 +192,27 @@ impl Graph {
         self.edges.remove(&id)
     }
 
-    pub fn move_node(&mut self, id: NodeId, delta: Vector2D) -> Result<(), GraphError> {
+    pub fn move_node(
+        &mut self,
+        id: NodeId,
+        delta: pg_geometry::Vector2D,
+    ) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.position = node.position.translate(delta);
         Ok(())
     }
 
-    pub fn set_node_position(&mut self, id: NodeId, position: Point2D) -> Result<(), GraphError> {
+    pub fn set_node_position(
+        &mut self,
+        id: NodeId,
+        position: pg_geometry::Point2D,
+    ) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.position = position;
         Ok(())
     }
 
-    pub fn resize_node(&mut self, id: NodeId, size: Size2D) -> Result<(), GraphError> {
+    pub fn resize_node(&mut self, id: NodeId, size: pg_geometry::Size2D) -> Result<(), GraphError> {
         let node = self.node_mut(id).ok_or(GraphError::UnknownNode(id))?;
         node.size = size;
         Ok(())
@@ -193,14 +240,14 @@ impl Graph {
             .filter(move |edge| edge.from == node_id || edge.to == node_id)
     }
 
-    pub fn bounding_rect(&self) -> Option<Rect> {
+    pub fn bounding_rect(&self) -> Option<pg_geometry::Rect> {
         let mut rects = self.nodes.values().map(Node::rect);
         let first = rects.next()?;
 
         Some(rects.fold(first, |acc, rect| {
-            Rect::from_min_max(
-                Point2D::new(acc.left().min(rect.left()), acc.top().min(rect.top())),
-                Point2D::new(
+            pg_geometry::Rect::from_min_max(
+                pg_geometry::Point2D::new(acc.left().min(rect.left()), acc.top().min(rect.top())),
+                pg_geometry::Point2D::new(
                     acc.right().max(rect.right()),
                     acc.bottom().max(rect.bottom()),
                 ),
@@ -209,9 +256,27 @@ impl Graph {
     }
 }
 
+fn node_text_payload(text: impl Into<String>) -> serde_json::Value {
+    serde_json::json!({ "text": text.into() })
+}
+
+fn validate_port(node: &Node, port: &PortId) -> Result<(), GraphError> {
+    if node.ports.is_empty()
+        && (port.as_str() == crate::DEFAULT_INPUT_PORT
+            || port.as_str() == crate::DEFAULT_OUTPUT_PORT)
+    {
+        return Ok(());
+    }
+    if node.ports.iter().any(|candidate| candidate.id == *port) {
+        return Ok(());
+    }
+    Err(GraphError::UnknownPort(node.id, port.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pg_geometry::{Point2D, Size2D, Vector2D};
 
     #[test]
     fn removing_node_removes_connected_edges() {

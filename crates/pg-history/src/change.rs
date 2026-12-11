@@ -94,15 +94,10 @@ impl GraphChange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_model::{DEFAULT_NODE_SIZE, EdgeId, EdgeKind, NodeKind};
+    use pg_model::{DEFAULT_NODE_SIZE, EdgeId, EdgeKind};
 
     fn node(id: u64, text: &str) -> Node {
-        Node::new(
-            NodeId::new(id),
-            Point2D::ORIGIN,
-            DEFAULT_NODE_SIZE,
-            NodeKind::Text { text: text.into() },
-        )
+        Node::text_node_with_size(NodeId::new(id), Point2D::ORIGIN, DEFAULT_NODE_SIZE, text)
     }
 
     #[test]

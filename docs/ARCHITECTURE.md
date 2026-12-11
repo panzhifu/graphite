@@ -33,7 +33,10 @@ prograph-rs/
 ├── docs/                      # 架构与设计文档
 │   ├── ARCHITECTURE.md
 │   ├── DATA_STRUCTURES.md
-│   └── AGENT_CORE.md
+│   ├── AGENT_CORE.md
+│   ├── API_PRINCIPLES.md
+│   ├── PLATFORM_DESIGN.md
+│   └── CANVAS_API.md
 └── examples/                  # 旧单 crate 示例，当前不参与构建
 ```
 
@@ -301,6 +304,12 @@ Agent 核心运行时，当前已实现：
 - 把画布操作暴露为 Agent 工具
 - 增加权限审批 UI
 - 组合菜单与更完整的编辑器 UI
+
+平台化设计见 [PLATFORM_DESIGN.md](PLATFORM_DESIGN.md)。
+
+画布 API 设计见 [CANVAS_API.md](CANVAS_API.md)。
+
+API 设计原则见 [API_PRINCIPLES.md](API_PRINCIPLES.md)。
 
 ## 5. 数据结构原则
 

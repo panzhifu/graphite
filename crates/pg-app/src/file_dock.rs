@@ -1,13 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use gpui_kit::assets::IconName as FullIcon;
-
-use gpui_kit::component::dock::{
-    BasePanel, DockArea, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent,
+use gpui_base::dock::{
+    DockArea, DockAreaRenderer, DockContext, DockLayout, DockPlacement, Panel as DockPanel,
+    PanelEvent, TabGroupContext, TabGroupRenderer,
 };
+use gpui_base::{Tab, Tabs};
+use gpui_kit::Axis;
+use gpui_kit::assets::IconName as FullIcon;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::sidebar::SidebarHeader;
 use gpui_kit::component::tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::*;
@@ -16,6 +18,38 @@ use gpui_kit::{Focusable, WeakEntity};
 use crate::app_state::AppState;
 
 const DOCK_WIDTH: f32 = 280.0;
+
+fn read_dir_items(path: &Path, depth: usize) -> Vec<TreeItem> {
+    if depth > 8 {
+        return Vec::new();
+    }
+
+    let Ok(entries) = fs::read_dir(path) else {
+        return Vec::new();
+    };
+
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| {
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        (!is_dir, entry.file_name())
+    });
+
+    entries
+        .into_iter()
+        .map(|entry| {
+            let entry_path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let id = entry_path.to_string_lossy().to_string();
+            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+
+            if is_dir {
+                TreeItem::new(id, name).children(read_dir_items(&entry_path, depth + 1))
+            } else {
+                TreeItem::new(id, name)
+            }
+        })
+        .collect()
+}
 
 pub(crate) struct FileTreePanel {
     focus_handle: FocusHandle,
@@ -75,54 +109,12 @@ impl FileTreePanel {
     }
 }
 
-fn read_dir_items(path: &Path, depth: usize) -> Vec<TreeItem> {
-    if depth > 8 {
-        return Vec::new();
-    }
-
-    let Ok(entries) = fs::read_dir(path) else {
-        return Vec::new();
-    };
-
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| {
-        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-        (!is_dir, entry.file_name())
-    });
-
-    entries
-        .into_iter()
-        .map(|entry| {
-            let entry_path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            let id = entry_path.to_string_lossy().to_string();
-            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-
-            if is_dir {
-                TreeItem::new(id, name).children(read_dir_items(&entry_path, depth + 1))
-            } else {
-                TreeItem::new(id, name)
-            }
-        })
-        .collect()
-}
-
-impl BasePanel for FileTreePanel {
+impl DockPanel for FileTreePanel {
     fn panel_name(&self) -> &'static str {
         "pg-file-tree"
     }
-}
 
-impl Panel for FileTreePanel {
-    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        "文件"
-    }
-
-    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
-        Some("文件".into())
-    }
-
-    fn inner_padding(&self, _cx: &App) -> bool {
+    fn zoomable(&self, _cx: &App) -> bool {
         false
     }
 }
@@ -142,7 +134,6 @@ impl Render for FileTreePanel {
         let background = theme.background;
         let border = theme.border;
         let foreground = theme.foreground;
-        let accent = theme.accent;
         let accent_foreground = theme.accent_foreground;
         let tree_state = self.tree_state.clone();
         let title = self
@@ -195,39 +186,24 @@ impl Render for FileTreePanel {
             .flex_col()
             .bg(background)
             .child(
-                SidebarHeader::new().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .border_b_1()
-                        .border_color(border)
-                        .child(Icon::new(FullIcon::FolderTree).small())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(title),
-                        ),
-                ),
-            )
-            .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .px(px(12.0))
-                    .py(px(6.0))
-                    .border_t_1()
+                    .py(px(10.0))
+                    .border_b_1()
                     .border_color(border)
-                    .bg(theme.secondary)
-                    .text_color(accent)
                     .child(Icon::new(FullIcon::FolderTree).small())
-                    .child("文件夹"),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(foreground)
+                            .child(title),
+                    ),
             )
             .child(tree(&tree_state, render_item).flex_1().min_h(px(0.0)))
     }
@@ -247,26 +223,12 @@ impl AppCenterPanel {
     }
 }
 
-impl BasePanel for AppCenterPanel {
+impl DockPanel for AppCenterPanel {
     fn panel_name(&self) -> &'static str {
         "pg-canvas-center"
     }
-}
 
-impl Panel for AppCenterPanel {
-    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        "画布"
-    }
-
-    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
-        Some("画布".into())
-    }
-
-    fn inner_padding(&self, _cx: &App) -> bool {
-        false
-    }
-
-    fn title_bar(&self, _cx: &App) -> bool {
+    fn zoomable(&self, _cx: &App) -> bool {
         false
     }
 }
@@ -289,6 +251,139 @@ impl Render for AppCenterPanel {
     }
 }
 
+struct AppDockAreaRenderer;
+
+impl DockAreaRenderer for AppDockAreaRenderer {
+    fn frame(&self, _window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        div().id("dock-area").size_full().bg(cx.theme().background)
+    }
+
+    fn split_frame(
+        &self,
+        node: gpui_base::dock::NodeId,
+        _axis: Axis,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        div()
+            .id(("dock-split-frame", node.as_u64()))
+            .size_full()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+    }
+
+    fn center_frame(&self, _window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        div()
+            .id("dock-area-center")
+            .flex()
+            .flex_1()
+            .flex_col()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+    }
+
+    fn render_dock(
+        &self,
+        dock: &DockContext,
+        content: AnyElement,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let dock_id = match dock.placement() {
+            DockPlacement::Left => "dock-left",
+            DockPlacement::Right => "dock-right",
+            DockPlacement::Bottom => "dock-bottom",
+            DockPlacement::Center => "dock-center",
+        };
+        let mut frame = div().id(dock_id).size_full().child(content);
+        match dock.placement() {
+            DockPlacement::Left => {
+                frame = frame.border_r_1().border_color(theme.border);
+            }
+            DockPlacement::Right => {
+                frame = frame.border_l_1().border_color(theme.border);
+            }
+            DockPlacement::Bottom => {
+                frame = frame.border_t_1().border_color(theme.border);
+            }
+            DockPlacement::Center => {}
+        }
+        frame.into_any_element()
+    }
+
+    fn tab_group_renderer(&self) -> Rc<dyn TabGroupRenderer> {
+        Rc::new(AppTabGroupRenderer)
+    }
+}
+
+struct AppTabGroupRenderer;
+
+impl TabGroupRenderer for AppTabGroupRenderer {
+    fn frame(&self, group: &TabGroupContext, _window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        div()
+            .id(("dock-tab-group", group.node().as_u64()))
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+    }
+
+    fn content_frame(
+        &self,
+        _group: &TabGroupContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        div()
+            .id("dock-tab-content")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .bg(cx.theme().background)
+    }
+
+    fn render_tab_bar(
+        &self,
+        group: &TabGroupContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        if group.panels().len() <= 1 {
+            return Empty.into_any_element();
+        }
+
+        let group = group.clone();
+        let color = cx.theme().foreground;
+        let mut tabs = Tabs::new(format!("dock-tabs-{}", group.node().as_u64()))
+            .h(px(28.0))
+            .flex()
+            .items_center()
+            .text_color(color);
+
+        for (index, panel) in group.panels().iter().enumerate() {
+            if !panel.visible(cx) {
+                continue;
+            }
+            let label = match panel.panel_name(cx) {
+                "pg-file-tree" => "文件",
+                "pg-canvas-center" => "画布",
+                name => name,
+            };
+            let group = group.clone();
+            tabs = tabs.child(
+                Tab::new(format!("dock-tab-{}-{index}", group.node().as_u64()))
+                    .selected(index == group.active_ix())
+                    .on_click(move |_, window, cx| group.select_tab(index, window, cx))
+                    .child(label),
+            );
+        }
+
+        tabs.into_any_element()
+    }
+}
+
 pub(crate) struct FileDock {
     pub(crate) area: Entity<DockArea>,
     file_tree: Entity<FileTreePanel>,
@@ -298,15 +393,15 @@ impl FileDock {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_tree = cx.new(FileTreePanel::new);
         let area = cx.new(|cx| {
-            DockArea::new("pg-main-dock", Some(1), window, cx).with_renderer(DockSkin::new(cx))
+            DockArea::new("pg-main-dock", Some(1), window, cx)
+                .with_renderer(Rc::new(AppDockAreaRenderer))
         });
 
         let tree_panel = file_tree.clone();
         area.update(cx, |area, cx| {
             area.set_dock(
                 DockPlacement::Left,
-                DockLayout::tabs()
-                    .panel_view(gpui_kit::component::dock::panel_handle(tree_panel), cx),
+                DockLayout::tabs().panel(tree_panel),
                 window,
                 cx,
             );
@@ -324,11 +419,7 @@ impl FileDock {
     ) {
         let panel = cx.new(|cx| AppCenterPanel::new(app, cx));
         self.area.update(cx, |area, cx| {
-            area.set_center(
-                DockLayout::tabs().panel_view(gpui_kit::component::dock::panel_handle(panel), cx),
-                window,
-                cx,
-            );
+            area.set_center(DockLayout::tabs().panel(panel), window, cx);
         });
     }
 
