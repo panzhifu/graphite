@@ -1,0 +1,12 @@
+[package]
+name = "pg-interaction"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-model.workspace = true
+pg-geometry.workspace = true
+serde.workspace = true
+pg-error.workspace = true
+
+log.workspace = true

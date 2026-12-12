@@ -1,23 +1,66 @@
-//! Graph data structures for the native Project Graph-like editor.
+//! Deterministic canvas document core for Graphite.
+//!
+//! The document state is the source of truth. Commands flow through a single
+//! pipeline; the event log only powers undo, collaboration and sync.
 
-mod edge;
-mod flags;
-mod graph;
-mod id;
-mod material;
-mod node;
-mod payload;
-mod port;
+pub mod abac;
+pub mod attribute;
+pub mod command;
+pub mod component;
+pub mod conflict;
+pub mod crdt;
+pub mod document;
+pub mod document_access;
+pub mod document_apply;
+pub mod engine;
+pub mod errors;
+pub mod event;
+pub mod geometry;
+pub mod id;
+pub mod migration;
+pub mod node;
+pub mod plugin;
+pub mod principal;
+pub mod render_tree;
+pub mod rtree;
+pub mod snapshot;
+pub mod spatial;
+pub mod sync;
+pub mod text;
 
-pub use edge::{ConnectionSide, Edge, EdgeKind, EdgeStyle};
-pub use flags::NodeFlags;
-pub use graph::{Graph, GraphError};
-pub use id::{
-    ActorId, AssetId, CameraId, CanvasId, EdgeId, NodeId, OperationId,
+pub use abac::{Decision, Policy, PolicySet};
+pub use attribute::{AttrValue, Attributes};
+pub use command::{AttributeTarget, Command, ReadSet, ResolvedCommand};
+pub use component::{
+    AssetRef, AssetStore, ComponentId, ComponentSchema, ComponentStore, FieldDef, FieldType,
 };
-pub use material::MaterialType;
-pub use node::{DEFAULT_NODE_SIZE, Node};
-pub use payload::{TEXT_PAYLOAD_TEXT_KEY, TextPayload};
-pub use port::{
-    DEFAULT_INPUT_PORT, DEFAULT_OUTPUT_PORT, Port, PortDataType, PortDirection, PortId,
+pub use conflict::{CommitResult, Conflict};
+pub use document::Document;
+pub use engine::{CommandEngine, EngineError};
+pub use event::{Event, EventLog, InverseOp, Transaction};
+pub use geometry::{WorldBounds, compute_world_bounds, descendants, is_ancestor, would_cycle};
+pub use id::{
+    ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, Revision,
+    TransactionId,
+};
+pub use migration::{Migration, MigrationFn, MigrationRegistry};
+pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags};
+pub use plugin::{
+    Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke, ToolDescriptor,
+    ValidationError,
+};
+pub use principal::{Action, Principal, PrincipalKind};
+pub use render_tree::{
+    RenderNode, RenderTree, build_render_tree, build_render_tree_for_camera,
+    build_render_tree_for_viewport,
+};
+pub use rtree::{REntry, RNode, RTree};
+pub use snapshot::{BINARY_VERSION, DocumentSnapshot, MAGIC};
+pub use spatial::SpatialIndex;
+pub use sync::{ChangeSet, SyncCursor};
+pub use text::{CharId, TextBuffer, TextOp};
+
+pub use pg_geometry::{
+    Camera, DEFAULT_SCALE, Fixed, MAX_SCALE, MIN_SCALE, Point2D, Rect, Size2D, Transform2D,
+    Vector2D,
 };

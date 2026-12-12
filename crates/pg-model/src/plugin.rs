@@ -1,0 +1,306 @@
+//! Host-side plugin contract.
+//!
+//! A plugin defines semantics only. It never owns document data, never paints
+//! pixels, and never re-parses historical intents. Everything crossing this
+//! boundary is a schema, a command, or a declarative descriptor. A future
+//! WASM adapter can implement `Plugin` by marshalling these plain values
+//! across the guest boundary.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Action, ActorId, Attributes, ComponentSchema, KindId, NodeId, ResolvedCommand, Transform2D,
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Color {
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    pub color: Color,
+    pub width: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RenderDescriptor {
+    Rect {
+        corner_radius: i32,
+        fill: Option<Color>,
+        stroke: Option<Stroke>,
+    },
+    Ellipse {
+        fill: Option<Color>,
+        stroke: Option<Stroke>,
+    },
+    Text {
+        body: String,
+        size: i32,
+        color: Color,
+    },
+    Image {
+        asset_hash: String,
+    },
+    Group {
+        child_ids: Vec<NodeId>,
+    },
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolDescriptor {
+    pub name: String,
+    pub handles: Vec<String>,
+}
+
+/// Read-only projection of a node handed to plugins. It intentionally omits
+/// parent links, revisions and version counters: those are host concerns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeView {
+    pub id: NodeId,
+    pub kind: KindId,
+    pub transform: Transform2D,
+    pub hidden: bool,
+    pub locked: bool,
+    pub attributes: Attributes,
+    pub components: Vec<(ComponentSchema, Attributes)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationError {
+    pub reason: String,
+}
+
+/// Implemented by native or WASM-backed plugins.
+pub trait Plugin: Send + Sync {
+    fn id(&self) -> &str;
+
+    fn node_kinds(&self) -> Vec<KindId>;
+
+    fn component_schemas(&self) -> Vec<ComponentSchema>;
+
+    /// Return `Err` to reject a resolved command before it reaches the engine.
+    fn validate(
+        &self,
+        _actor: ActorId,
+        _action: Action,
+        _command: &ResolvedCommand,
+    ) -> Result<(), ValidationError> {
+        Ok(())
+    }
+
+    /// Produce a declarative description of how a node should be drawn.
+    fn render(&self, _view: &NodeView) -> Option<RenderDescriptor> {
+        None
+    }
+
+    fn tool(&self, _kind: KindId) -> Option<ToolDescriptor> {
+        None
+    }
+}
+
+#[derive(Default)]
+pub struct PluginRegistry {
+    plugins: Vec<Box<dyn Plugin>>,
+}
+
+impl PluginRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, plugin: Box<dyn Plugin>) {
+        self.plugins.push(plugin);
+    }
+
+    pub fn len(&self) -> usize {
+        self.plugins.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+
+    pub fn validate(
+        &self,
+        actor: ActorId,
+        action: Action,
+        command: &ResolvedCommand,
+    ) -> Result<(), ValidationError> {
+        for plugin in &self.plugins {
+            plugin.validate(actor, action, command)?;
+        }
+        Ok(())
+    }
+
+    pub fn render(&self, view: &NodeView) -> Option<RenderDescriptor> {
+        self.plugins.iter().find_map(|plugin| plugin.render(view))
+    }
+
+    pub fn tool(&self, kind: KindId) -> Option<ToolDescriptor> {
+        self.plugins.iter().find_map(|plugin| plugin.tool(kind))
+    }
+
+    pub fn component_schemas(&self) -> Vec<ComponentSchema> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.component_schemas())
+            .collect()
+    }
+
+    pub fn kinds(&self) -> Vec<KindId> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.node_kinds())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AttrValue, ComponentId, NodeFlags};
+
+    struct ShapePlugin {
+        kind: KindId,
+        component: ComponentId,
+    }
+
+    impl Plugin for ShapePlugin {
+        fn id(&self) -> &str {
+            "shape"
+        }
+
+        fn node_kinds(&self) -> Vec<KindId> {
+            vec![self.kind]
+        }
+
+        fn component_schemas(&self) -> Vec<ComponentSchema> {
+            vec![ComponentSchema {
+                id: self.component,
+                kind: self.kind,
+                version: 1,
+                fields: vec![],
+            }]
+        }
+
+        fn render(&self, view: &NodeView) -> Option<RenderDescriptor> {
+            if view.kind != self.kind {
+                return None;
+            }
+            if let Some((_, values)) = view
+                .components
+                .iter()
+                .find(|(schema, _)| schema.id == self.component)
+                && let Some(label) = values.get("label").and_then(AttrValue::as_str)
+            {
+                return Some(RenderDescriptor::Text {
+                    body: label.to_string(),
+                    size: 14,
+                    color: Color::rgba(255, 255, 255, 255),
+                });
+            }
+            Some(RenderDescriptor::Rect {
+                corner_radius: 8,
+                fill: Some(Color::rgba(40, 80, 120, 255)),
+                stroke: None,
+            })
+        }
+
+        fn tool(&self, kind: KindId) -> Option<ToolDescriptor> {
+            (kind == self.kind).then(|| ToolDescriptor {
+                name: "move".into(),
+                handles: vec!["corner".into()],
+            })
+        }
+    }
+
+    fn view(kind: KindId, components: Vec<(ComponentSchema, Attributes)>) -> NodeView {
+        NodeView {
+            id: NodeId::from_u128(1),
+            kind,
+            transform: Transform2D::identity(),
+            hidden: false,
+            locked: NodeFlags::NONE.bits() != 0,
+            attributes: Attributes::new(),
+            components,
+        }
+    }
+
+    #[test]
+    fn plugin_provides_declarative_render_descriptor() {
+        let kind = KindId::from_u128(1);
+        let component = ComponentId::from_u128(2);
+        let mut registry = PluginRegistry::new();
+        registry.register(Box::new(ShapePlugin { kind, component }));
+
+        let descriptor = registry.render(&view(kind, vec![])).unwrap();
+        assert!(matches!(
+            descriptor,
+            RenderDescriptor::Rect {
+                corner_radius: 8,
+                ..
+            }
+        ));
+        assert_eq!(registry.kinds(), vec![kind]);
+        assert_eq!(registry.tool(kind).unwrap().name, "move");
+    }
+
+    #[test]
+    fn plugin_render_descriptor_is_serializable() {
+        let descriptor = RenderDescriptor::Text {
+            body: "hello".into(),
+            size: 14,
+            color: Color::rgba(0, 0, 0, 255),
+        };
+        let bytes = bincode::serialize(&descriptor).unwrap();
+        let restored: RenderDescriptor = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(descriptor, restored);
+    }
+
+    #[test]
+    fn validator_can_reject_command() {
+        struct Rejector;
+        impl Plugin for Rejector {
+            fn id(&self) -> &str {
+                "rejector"
+            }
+            fn node_kinds(&self) -> Vec<KindId> {
+                vec![]
+            }
+            fn component_schemas(&self) -> Vec<ComponentSchema> {
+                vec![]
+            }
+            fn validate(
+                &self,
+                _actor: ActorId,
+                _action: Action,
+                _command: &ResolvedCommand,
+            ) -> Result<(), ValidationError> {
+                Err(ValidationError {
+                    reason: "blocked".into(),
+                })
+            }
+        }
+
+        let mut registry = PluginRegistry::new();
+        registry.register(Box::new(Rejector));
+        let command = ResolvedCommand::RemoveNode {
+            id: NodeId::from_u128(1),
+        };
+        let error = registry
+            .validate(ActorId::from_u128(1), Action::Delete, &command)
+            .unwrap_err();
+        assert_eq!(error.reason, "blocked");
+    }
+}

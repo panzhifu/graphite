@@ -1,7 +1,10 @@
-//! Application configuration storage.
+//! Local-first application configuration.
 
-mod config;
-mod store;
+pub mod model;
+pub mod store;
 
-pub use config::{AppConfig, Theme, WindowConfig, default_config_path, default_log_dir};
-pub use store::{ConfigStore, Unsaved};
+pub use model::{
+    AppConfig, AppearanceConfig, CONFIG_VERSION, EditorConfig, LogConfig, ShortcutsConfig,
+    SyncConfig,
+};
+pub use store::{ConfigStore, FileConfigStore, update};

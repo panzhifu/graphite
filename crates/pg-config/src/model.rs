@@ -1,0 +1,211 @@
+//! Application configuration model. All fields are defaultable for forward compatibility.
+
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub log: LogConfig,
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
+    #[serde(default)]
+    pub editor: EditorConfig,
+    #[serde(default)]
+    pub sync: SyncConfig,
+    #[serde(default)]
+    pub shortcuts: ShortcutsConfig,
+}
+
+fn default_version() -> u32 {
+    CONFIG_VERSION
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            log: LogConfig::default(),
+            appearance: AppearanceConfig::default(),
+            editor: EditorConfig::default(),
+            sync: SyncConfig::default(),
+            shortcuts: ShortcutsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogConfig {
+    #[serde(default = "default_log_directory")]
+    pub directory: String,
+    #[serde(default = "default_log_file")]
+    pub file_name: String,
+    #[serde(default = "default_max_bytes")]
+    pub max_bytes: u64,
+    #[serde(default = "default_max_archives")]
+    pub max_archives: usize,
+    #[serde(default = "default_log_level")]
+    pub level: String,
+}
+
+fn default_log_directory() -> String {
+    "logs".into()
+}
+fn default_log_file() -> String {
+    "graphite.log".into()
+}
+fn default_max_bytes() -> u64 {
+    1024 * 1024
+}
+fn default_max_archives() -> usize {
+    3
+}
+fn default_log_level() -> String {
+    "Info".into()
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            directory: default_log_directory(),
+            file_name: default_log_file(),
+            max_bytes: default_max_bytes(),
+            max_archives: default_max_archives(),
+            level: default_log_level(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppearanceConfig {
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: u32,
+    #[serde(default = "default_locale")]
+    pub locale: String,
+}
+
+fn default_theme() -> String {
+    "dark".into()
+}
+fn default_font_size() -> u32 {
+    14
+}
+fn default_locale() -> String {
+    "en".into()
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            theme: default_theme(),
+            font_size: default_font_size(),
+            locale: default_locale(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorConfig {
+    #[serde(default = "default_autosave")]
+    pub autosave_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub grid_visible: bool,
+    #[serde(default)]
+    pub snap_to_grid: bool,
+}
+
+fn default_autosave() -> u64 {
+    30
+}
+fn default_true() -> bool {
+    true
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            autosave_interval_secs: default_autosave(),
+            grid_visible: default_true(),
+            snap_to_grid: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default = "default_cache_dir")]
+    pub cache_dir: String,
+}
+
+fn default_cache_dir() -> String {
+    "cache".into()
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: String::new(),
+            cache_dir: default_cache_dir(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutsConfig {
+    #[serde(default = "default_keymap")]
+    pub keymap_path: String,
+}
+
+fn default_keymap() -> String {
+    "keymap.json".into()
+}
+
+impl Default for ShortcutsConfig {
+    fn default() -> Self {
+        Self {
+            keymap_path: default_keymap(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_complete() {
+        let config = AppConfig::default();
+        assert_eq!(config.version, CONFIG_VERSION);
+        assert_eq!(config.log.level, "Info");
+        assert_eq!(config.appearance.font_size, 14);
+        assert!(config.editor.grid_visible);
+        assert!(!config.sync.enabled);
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"appearance":{"theme":"light"}}"#).unwrap();
+        assert_eq!(config.appearance.theme, "light");
+        assert_eq!(config.appearance.font_size, 14);
+        assert_eq!(config.editor.autosave_interval_secs, 30);
+        assert_eq!(config.version, CONFIG_VERSION);
+    }
+
+    #[test]
+    fn json_round_trip() {
+        let config = AppConfig::default();
+        let json = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<AppConfig>(&json).unwrap(), config);
+    }
+}

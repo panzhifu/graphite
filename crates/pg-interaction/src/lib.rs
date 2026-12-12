@@ -1,0 +1,13 @@
+//! Pure-logic interaction layer: selection, tools and action-to-command
+//! mapping. No GUI dependency; the host feeds world-space pointer events.
+
+pub mod action;
+pub mod selection;
+pub mod tool;
+
+pub use action::{
+    ActionError, ActionOutcome, ZOOM_STEP, action_names, commands_for_action, dispatch_action,
+    selection_for_action,
+};
+pub use selection::Selection;
+pub use tool::{ToolKind, ToolOutcome, ToolState};

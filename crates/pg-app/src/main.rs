@@ -1,98 +1,81 @@
+//! Graphite application entry point.
+
+// On Windows release builds, hide the console window so only the app GUI shows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod agent_panel;
-mod app_state;
-mod app_state_impl;
-mod app_state_input;
-mod app_state_interaction;
-mod app_state_project;
-mod app_view;
-mod file_dock;
-mod input;
-mod runtime_state;
-mod settings_view;
-mod tab_bar;
-mod theme;
-mod title_bar;
-mod workspace;
+mod actions;
+mod canvas_view;
 
-use std::{path::PathBuf, sync::Arc};
-
-use gpui_kit::component::TitleBar;
+use actions::*;
 use gpui_kit::*;
-use pg_config::{ConfigStore, default_config_path, default_log_dir};
-use pg_log::LogConfig;
-use pg_shortcuts::register_default_shortcuts;
-
-use app_state::AppState;
-use theme::{apply as apply_theme, apply_locale};
+use pg_config::ConfigStore;
 
 fn main() {
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
-            gpui_kit::init(cx);
-            register_default_shortcuts(cx);
+    // Load configuration and install logging before anything else.
+    let config_store = pg_config::FileConfigStore::with_default_directory();
+    let config = config_store.load().unwrap_or_else(|error| {
+        eprintln!("failed to load application config: {error}");
+        pg_config::AppConfig::default()
+    });
+    let log_config = pg_log::LogConfig {
+        directory: std::path::PathBuf::from(&config.log.directory),
+        file_name: config.log.file_name.clone(),
+        max_bytes: config.log.max_bytes,
+        max_archives: config.log.max_archives,
+        level: pg_log::LevelFilter::parse_level(&config.log.level),
+    };
+    let _logger = match pg_log::init(&log_config) {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("failed to initialize logger: {error}");
+            return;
+        }
+    };
+    log::info!(
+        target: "graphite",
+        "application started, config at {}",
+        pg_log::safe_path(&config_store.path().to_string_lossy())
+    );
 
-            let config_path =
-                default_config_path().unwrap_or_else(|| PathBuf::from("settings.json"));
-            let config_store = Arc::new(ConfigStore::load(config_path.clone()));
-            let config = config_store.get();
-
-            let log_dir = default_log_dir().unwrap_or_else(|| PathBuf::from("logs"));
-            let log_config = LogConfig {
-                directory: log_dir,
-                ..LogConfig::default()
-            };
-            if let Err(error) = pg_log::init(log_config) {
-                eprintln!("failed to initialize logger: {error}");
-            }
-            if let Some(failure) = config_store.start_failure() {
-                log::warn!("settings: not read at start; using defaults; {failure}");
-            }
-            log::info!(
-                target: "pg_app",
-                "started; config={}; settings_unread={}",
-                pg_log::safe_path(&config_path),
-                config_store.unread()
-            );
-
-            apply_theme(config.theme, None, cx);
-            apply_locale(config.language);
-
-            let window_size = size(
-                px(config.window.width.max(640) as f32),
-                px(config.window.height.max(480) as f32),
-            );
-            let bounds = Bounds::centered(None, window_size, cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: None,
-                ..TitleBar::window_options()
-            };
-
-            let shutdown_store = config_store.clone();
-            cx.on_app_quit(move |_| {
-                let store = shutdown_store.clone();
-                async move {
-                    if let Err(error) = store.flush() {
-                        log::warn!("failed to flush settings on exit: {error}");
-                    }
-                    pg_log::flush();
-                }
-            })
-            .detach();
-
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                let store = config_store;
-                let view = cx.new(|cx| AppState::new(window, cx, config, store));
-                view.update(cx, |app, cx| app.attach_dock_center(window, cx));
-                let focus_handle = view.read(cx).focus_handle.clone();
-                window.focus(&focus_handle, cx);
-                view
-            })
-            .detach();
-        });
+    gpui_kit::application().run(|cx: &mut App| {
+        gpui_kit::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("backspace", DeleteSelection, Some("canvas")),
+            KeyBinding::new("delete", DeleteSelection, Some("canvas")),
+            KeyBinding::new("cmd-a", SelectAll, Some("canvas")),
+            KeyBinding::new("ctrl-a", SelectAll, Some("canvas")),
+            KeyBinding::new("cmd-z", Undo, Some("canvas")),
+            KeyBinding::new("ctrl-z", Undo, Some("canvas")),
+            KeyBinding::new("cmd-shift-z", Redo, Some("canvas")),
+            KeyBinding::new("ctrl-shift-z", Redo, Some("canvas")),
+            KeyBinding::new("cmd-=", ZoomIn, Some("canvas")),
+            KeyBinding::new("ctrl-=", ZoomIn, Some("canvas")),
+            KeyBinding::new("cmd--", ZoomOut, Some("canvas")),
+            KeyBinding::new("ctrl--", ZoomOut, Some("canvas")),
+            KeyBinding::new("cmd-s", SaveDocument, Some("canvas")),
+            KeyBinding::new("ctrl-s", SaveDocument, Some("canvas")),
+        ]);
+        let window_size = size(px(1280.0), px(800.0));
+        let bounds = Bounds::centered(None, window_size, cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // None means the OS draws the title bar; a Some(titlebar) is a
+            // signal to GPUI that the app draws its own and hides the system one.
+            titlebar: None,
+            // Explicitly request server-side (OS) decorations on X11/Wayland.
+            window_decorations: Some(WindowDecorations::Server),
+            focus: true,
+            show: true,
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            window.set_window_title("Graphite");
+            let view = cx.new(canvas_view::CanvasView::new);
+            window.focus(&view.read(cx).focus_handle(), cx);
+            view
+        })
+        .detach();
+    });
 
     pg_log::flush();
 }

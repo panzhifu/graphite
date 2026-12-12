@@ -1,0 +1,12 @@
+[package]
+name = "pg-bench"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "pg-bench"
+path = "src/main.rs"
+
+[dependencies]
+pg-model.workspace = true

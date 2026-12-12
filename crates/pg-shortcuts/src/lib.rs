@@ -1,13 +1,13 @@
-//! Keyboard actions, keymap, and continuous key state for canvas navigation.
+//! Pure-logic shortcut system: parse key combos and chords into string action
+//! IDs. No GUI, no document model: the host maps an `ActionId` to whatever
+//! command it wants to run.
 
-mod keymap;
-mod movement;
+pub mod key;
+pub mod keymap;
+pub mod resolver;
 
+pub use key::{Chord, KeyCode, KeyCombo, Modifiers};
 pub use keymap::{
-    AddNode, CancelInteraction, CloseTab, CreateChildNode, CreateSiblingNode, DeleteSelection,
-    EditNode, MoveNodeDown, MoveNodeLeft, MoveNodeRight, MoveNodeUp, NewTab, NextTab, OpenProject,
-    PreviousTab, Redo, ResetCamera, RunAgent, SaveProject, SaveProjectAs, ShortcutDef,
-    ShortcutGroup, ToggleLanguage, ToggleSettings, ToggleTheme, Undo, ZoomToFit, default_shortcuts,
-    register_default_shortcuts,
+    ActionId, BindConflict, Binding, ContextId, Keymap, ShortcutError, actions, contexts,
 };
-pub use movement::{MovementKeys, is_movement_key};
+pub use resolver::{ResolveResult, Resolver};

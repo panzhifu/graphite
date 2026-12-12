@@ -1,373 +1,432 @@
-use std::rc::Rc;
+use std::fmt;
+use std::str::FromStr;
 
-use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
+use serde::{Deserialize, Serialize};
 
-actions!(
-    pg,
-    [
-        AddNode,
-        CreateChildNode,
-        CreateSiblingNode,
-        MoveNodeUp,
-        MoveNodeDown,
-        MoveNodeLeft,
-        MoveNodeRight,
-        EditNode,
-        ToggleTheme,
-        ToggleLanguage,
-        NewTab,
-        CloseTab,
-        NextTab,
-        PreviousTab,
-        OpenProject,
-        SaveProject,
-        SaveProjectAs,
-        ResetCamera,
-        ZoomToFit,
-        CancelInteraction,
-        DeleteSelection,
-        RunAgent,
-        ToggleSettings,
-        Undo,
-        Redo,
-    ]
-);
+use crate::{Chord, KeyCombo};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShortcutGroup {
-    App,
-    Canvas,
-    Agent,
-}
+/// String action ID with built-in constants.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ActionId(pub String);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShortcutDef {
-    pub id: &'static str,
-    pub group: ShortcutGroup,
-    pub key: &'static str,
-    pub context: &'static str,
-    pub description_zh: &'static str,
-    pub description_en: &'static str,
-}
+impl ActionId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
 
-pub const DEFAULT_SHORTCUTS: &[ShortcutDef] = &[
-    ShortcutDef {
-        id: "app.new_tab",
-        group: ShortcutGroup::App,
-        key: "ctrl-t",
-        context: "App",
-        description_zh: "新建标签页",
-        description_en: "New tab",
-    },
-    ShortcutDef {
-        id: "app.close_tab",
-        group: ShortcutGroup::App,
-        key: "ctrl-w",
-        context: "App",
-        description_zh: "关闭标签页",
-        description_en: "Close tab",
-    },
-    ShortcutDef {
-        id: "app.next_tab",
-        group: ShortcutGroup::App,
-        key: "ctrl-tab",
-        context: "App",
-        description_zh: "下一个标签页",
-        description_en: "Next tab",
-    },
-    ShortcutDef {
-        id: "app.previous_tab",
-        group: ShortcutGroup::App,
-        key: "ctrl-shift-tab",
-        context: "App",
-        description_zh: "上一个标签页",
-        description_en: "Previous tab",
-    },
-    ShortcutDef {
-        id: "app.toggle_theme",
-        group: ShortcutGroup::App,
-        key: "alt-t",
-        context: "App",
-        description_zh: "切换主题",
-        description_en: "Toggle theme",
-    },
-    ShortcutDef {
-        id: "app.toggle_language",
-        group: ShortcutGroup::App,
-        key: "ctrl-l",
-        context: "App",
-        description_zh: "切换语言",
-        description_en: "Toggle language",
-    },
-    ShortcutDef {
-        id: "app.open_project",
-        group: ShortcutGroup::App,
-        key: "ctrl-o",
-        context: "App",
-        description_zh: "打开工程",
-        description_en: "Open project",
-    },
-    ShortcutDef {
-        id: "app.save_project",
-        group: ShortcutGroup::App,
-        key: "ctrl-s",
-        context: "App",
-        description_zh: "保存工程",
-        description_en: "Save project",
-    },
-    ShortcutDef {
-        id: "app.save_project_as",
-        group: ShortcutGroup::App,
-        key: "ctrl-shift-s",
-        context: "App",
-        description_zh: "另存为",
-        description_en: "Save project as",
-    },
-    ShortcutDef {
-        id: "canvas.add_node",
-        group: ShortcutGroup::Canvas,
-        key: "ctrl-n",
-        context: "Canvas && !Input",
-        description_zh: "添加节点",
-        description_en: "Add node",
-    },
-    ShortcutDef {
-        id: "canvas.create_child",
-        group: ShortcutGroup::Canvas,
-        key: "tab",
-        context: "Canvas && !Input",
-        description_zh: "创建子节点",
-        description_en: "Create child node",
-    },
-    ShortcutDef {
-        id: "canvas.create_sibling",
-        group: ShortcutGroup::Canvas,
-        key: "alt-n",
-        context: "Canvas && !Input",
-        description_zh: "创建同级节点",
-        description_en: "Create sibling node",
-    },
-    ShortcutDef {
-        id: "canvas.edit_node",
-        group: ShortcutGroup::Canvas,
-        key: "enter",
-        context: "Canvas && !Input",
-        description_zh: "编辑节点",
-        description_en: "Edit node",
-    },
-    ShortcutDef {
-        id: "canvas.delete_selection",
-        group: ShortcutGroup::Canvas,
-        key: "delete",
-        context: "Canvas && !Input",
-        description_zh: "删除选中节点",
-        description_en: "Delete selected node",
-    },
-    ShortcutDef {
-        id: "canvas.delete_selection_backspace",
-        group: ShortcutGroup::Canvas,
-        key: "backspace",
-        context: "Canvas && !Input",
-        description_zh: "删除选中节点",
-        description_en: "Delete selected node",
-    },
-    ShortcutDef {
-        id: "canvas.move_node_up",
-        group: ShortcutGroup::Canvas,
-        key: "up",
-        context: "Canvas && !Input",
-        description_zh: "向上移动节点",
-        description_en: "Move node up",
-    },
-    ShortcutDef {
-        id: "canvas.move_node_down",
-        group: ShortcutGroup::Canvas,
-        key: "down",
-        context: "Canvas && !Input",
-        description_zh: "向下移动节点",
-        description_en: "Move node down",
-    },
-    ShortcutDef {
-        id: "canvas.move_node_left",
-        group: ShortcutGroup::Canvas,
-        key: "left",
-        context: "Canvas && !Input",
-        description_zh: "向左移动节点",
-        description_en: "Move node left",
-    },
-    ShortcutDef {
-        id: "canvas.move_node_right",
-        group: ShortcutGroup::Canvas,
-        key: "right",
-        context: "Canvas && !Input",
-        description_zh: "向右移动节点",
-        description_en: "Move node right",
-    },
-    ShortcutDef {
-        id: "canvas.cancel_interaction",
-        group: ShortcutGroup::Canvas,
-        key: "escape",
-        context: "Canvas",
-        description_zh: "取消交互",
-        description_en: "Cancel interaction",
-    },
-    ShortcutDef {
-        id: "canvas.reset_camera",
-        group: ShortcutGroup::Canvas,
-        key: "ctrl-0",
-        context: "Canvas && !Input",
-        description_zh: "重置相机",
-        description_en: "Reset camera",
-    },
-    ShortcutDef {
-        id: "canvas.zoom_to_fit",
-        group: ShortcutGroup::Canvas,
-        key: "ctrl-shift-f",
-        context: "Canvas && !Input",
-        description_zh: "缩放到内容",
-        description_en: "Zoom to fit",
-    },
-    ShortcutDef {
-        id: "canvas.undo",
-        group: ShortcutGroup::Canvas,
-        key: "ctrl-z",
-        context: "Canvas && !Input",
-        description_zh: "撤销",
-        description_en: "Undo",
-    },
-    ShortcutDef {
-        id: "canvas.redo",
-        group: ShortcutGroup::Canvas,
-        key: "ctrl-shift-z",
-        context: "Canvas && !Input",
-        description_zh: "重做",
-        description_en: "Redo",
-    },
-    ShortcutDef {
-        id: "canvas.redo_alt",
-        group: ShortcutGroup::Canvas,
-        key: "ctrl-y",
-        context: "Canvas && !Input",
-        description_zh: "重做",
-        description_en: "Redo",
-    },
-    ShortcutDef {
-        id: "agent.run",
-        group: ShortcutGroup::Agent,
-        key: "ctrl-enter",
-        context: "AgentPanel",
-        description_zh: "运行 Agent",
-        description_en: "Run agent",
-    },
-    ShortcutDef {
-        id: "app.settings",
-        group: ShortcutGroup::App,
-        key: "ctrl-comma",
-        context: "App",
-        description_zh: "打开设置",
-        description_en: "Open settings",
-    },
-];
-
-pub fn default_shortcuts() -> &'static [ShortcutDef] {
-    DEFAULT_SHORTCUTS
-}
-
-fn action_for(id: &str) -> Box<dyn Action> {
-    match id {
-        "app.new_tab" => Box::new(NewTab),
-        "app.close_tab" => Box::new(CloseTab),
-        "app.next_tab" => Box::new(NextTab),
-        "app.previous_tab" => Box::new(PreviousTab),
-        "app.toggle_theme" => Box::new(ToggleTheme),
-        "app.toggle_language" => Box::new(ToggleLanguage),
-        "app.open_project" => Box::new(OpenProject),
-        "app.save_project" => Box::new(SaveProject),
-        "app.save_project_as" => Box::new(SaveProjectAs),
-        "canvas.add_node" => Box::new(AddNode),
-        "canvas.create_child" => Box::new(CreateChildNode),
-        "canvas.create_sibling" => Box::new(CreateSiblingNode),
-        "canvas.edit_node" => Box::new(EditNode),
-        "canvas.delete_selection" | "canvas.delete_selection_backspace" => {
-            Box::new(DeleteSelection)
-        }
-        "canvas.move_node_up" => Box::new(MoveNodeUp),
-        "canvas.move_node_down" => Box::new(MoveNodeDown),
-        "canvas.move_node_left" => Box::new(MoveNodeLeft),
-        "canvas.move_node_right" => Box::new(MoveNodeRight),
-        "canvas.cancel_interaction" => Box::new(CancelInteraction),
-        "canvas.reset_camera" => Box::new(ResetCamera),
-        "canvas.zoom_to_fit" => Box::new(ZoomToFit),
-        "canvas.undo" => Box::new(Undo),
-        "canvas.redo" | "canvas.redo_alt" => Box::new(Redo),
-        "agent.run" => Box::new(RunAgent),
-        "app.settings" => Box::new(ToggleSettings),
-        _ => panic!("unknown shortcut id: {id}"),
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-pub fn register_default_shortcuts(cx: &mut App) {
-    let bindings = default_shortcuts()
-        .iter()
-        .map(|shortcut| {
-            let predicate = match KeyBindingContextPredicate::parse(shortcut.context) {
-                Ok(predicate) => predicate,
-                Err(error) => panic!("invalid shortcut context for {}: {error}", shortcut.id),
-            };
-            match KeyBinding::load(
-                shortcut.key,
-                action_for(shortcut.id),
-                Some(Rc::new(predicate)),
-                false,
-                None,
-                cx,
-            ) {
-                Ok(binding) => binding,
-                Err(error) => panic!("invalid shortcut key for {}: {error}", shortcut.id),
-            }
-        })
-        .collect::<Vec<_>>();
+impl fmt::Display for ActionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
-    cx.bind_keys(bindings);
+/// Built-in action IDs. Plugins may define their own strings.
+pub mod actions {
+    use super::ActionId;
+
+    pub const SAVE: &str = "document.save";
+    pub const SAVE_AS: &str = "document.save_as";
+    pub const UNDO: &str = "document.undo";
+    pub const REDO: &str = "document.redo";
+    pub const DELETE: &str = "canvas.delete";
+    pub const SELECT_ALL: &str = "canvas.select_all";
+    pub const ZOOM_IN: &str = "canvas.zoom_in";
+    pub const ZOOM_OUT: &str = "canvas.zoom_out";
+
+    pub fn action(id: &str) -> ActionId {
+        ActionId::new(id)
+    }
+}
+
+/// String context ID.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ContextId(pub String);
+
+impl ContextId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ContextId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub mod contexts {
+    use super::ContextId;
+
+    pub const GLOBAL: &str = "global";
+    pub const CANVAS: &str = "canvas";
+    pub const TEXT_EDIT: &str = "text_edit";
+
+    pub fn context(id: &str) -> ContextId {
+        ContextId::new(id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Binding {
+    pub chord: Chord,
+    pub action: ActionId,
+    pub context: ContextId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindConflict {
+    pub chord: Chord,
+    pub context: ContextId,
+    pub existing: ActionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShortcutError {
+    Conflict(BindConflict),
+    EmptyChord,
+    InvalidJson(String),
+    UnsupportedKey(String),
+}
+
+impl fmt::Display for ShortcutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict(conflict) => write!(
+                f,
+                "shortcut '{}' in context '{}' is already bound to '{}'",
+                conflict.chord, conflict.context, conflict.existing
+            ),
+            Self::EmptyChord => f.write_str("chord must not be empty"),
+            Self::InvalidJson(error) => write!(f, "invalid keymap JSON: {error}"),
+            Self::UnsupportedKey(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ShortcutError {}
+
+impl pg_error::StructuredError for ShortcutError {
+    fn code(&self) -> pg_error::ErrorCode {
+        match self {
+            Self::InvalidJson(_) => pg_error::ErrorCode::ConfigParseFailed,
+            Self::Conflict(_) | Self::EmptyChord | Self::UnsupportedKey(_) => {
+                pg_error::ErrorCode::InvalidArgument
+            }
+        }
+    }
+
+    fn fields(&self) -> std::collections::BTreeMap<String, String> {
+        let mut fields = std::collections::BTreeMap::new();
+        match self {
+            Self::Conflict(conflict) => {
+                fields.insert("chord".into(), conflict.chord.to_string());
+                fields.insert("context".into(), conflict.context.to_string());
+                fields.insert("existing_action".into(), conflict.existing.to_string());
+            }
+            Self::EmptyChord => {}
+            Self::InvalidJson(error) => {
+                fields.insert("parse_error".into(), error.clone());
+            }
+            Self::UnsupportedKey(key) => {
+                fields.insert("key".into(), key.clone());
+            }
+        }
+        fields
+    }
+}
+
+impl From<ShortcutError> for pg_error::AppError {
+    fn from(error: ShortcutError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Config {
+    version: u32,
+    bindings: Vec<ConfigBinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConfigBinding {
+    chord: Vec<String>,
+    action: Option<String>,
+    context: String,
+}
+
+const CONFIG_VERSION: u32 = 1;
+
+/// Registry of shortcut bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keymap {
+    bindings: std::collections::BTreeMap<(Chord, ContextId), ActionId>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self::default_keymap()
+    }
+}
+
+impl Keymap {
+    pub fn new() -> Self {
+        Self {
+            bindings: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub fn default_keymap() -> Self {
+        let global = ContextId::new(contexts::GLOBAL);
+        let canvas = ContextId::new(contexts::CANVAS);
+        let text = ContextId::new(contexts::TEXT_EDIT);
+        let mut map = Self::new();
+        for (chord, action, context) in [
+            ("Ctrl+S", actions::SAVE, &global),
+            ("Ctrl+K, Ctrl+S", actions::SAVE_AS, &global),
+            ("Ctrl+Z", actions::UNDO, &global),
+            ("Ctrl+Shift+Z", actions::REDO, &global),
+            ("Delete", actions::DELETE, &canvas),
+            ("Ctrl+A", actions::SELECT_ALL, &canvas),
+            ("Ctrl+0", actions::ZOOM_IN, &canvas),
+            ("Ctrl+9", actions::ZOOM_OUT, &canvas),
+            ("Ctrl+A", actions::SELECT_ALL, &text),
+        ] {
+            map.raw_bind(
+                Chord::from_str(chord).expect("default chord is valid"),
+                ActionId::new(action),
+                context.clone(),
+            )
+            .expect("default bindings do not conflict");
+        }
+        map
+    }
+
+    fn raw_bind(
+        &mut self,
+        chord: Chord,
+        action: ActionId,
+        context: ContextId,
+    ) -> Result<(), ShortcutError> {
+        if chord.is_empty() {
+            return Err(ShortcutError::EmptyChord);
+        }
+        let key = (chord.clone(), context.clone());
+        if let Some(existing) = self.bindings.get(&key) {
+            if *existing == action {
+                return Ok(());
+            }
+            log::warn!(target: "pg_shortcuts", "binding conflict: '{}' in '{}' already bound to '{}', rejecting '{}'", chord, context, existing, action);
+            return Err(ShortcutError::Conflict(BindConflict {
+                chord,
+                context,
+                existing: existing.clone(),
+            }));
+        }
+        self.bindings.insert(key, action);
+        Ok(())
+    }
+
+    pub fn bind(
+        &mut self,
+        chord: Chord,
+        action: ActionId,
+        context: ContextId,
+    ) -> Result<(), ShortcutError> {
+        self.raw_bind(chord, action, context)
+    }
+
+    pub fn unbind(&mut self, chord: &Chord, context: &ContextId) -> Option<ActionId> {
+        self.bindings.remove(&(chord.clone(), context.clone()))
+    }
+
+    pub fn bindings(&self) -> Vec<Binding> {
+        self.bindings
+            .iter()
+            .map(|((chord, context), action)| Binding {
+                chord: chord.clone(),
+                action: action.clone(),
+                context: context.clone(),
+            })
+            .collect()
+    }
+
+    pub fn bindings_for(&self, action: &ActionId) -> Vec<Binding> {
+        self.bindings()
+            .into_iter()
+            .filter(|binding| binding.action == *action)
+            .collect()
+    }
+
+    pub fn action_for(&self, chord: &Chord, context: &ContextId) -> Option<&ActionId> {
+        self.bindings
+            .get(&(chord.clone(), context.clone()))
+            .or_else(|| {
+                self.bindings
+                    .get(&(chord.clone(), ContextId::new(contexts::GLOBAL)))
+            })
+    }
+
+    /// Whether any binding in the context starts with the given chord but is
+    /// longer than it.
+    pub fn has_longer_prefix(&self, prefix: &Chord, context: &ContextId) -> bool {
+        self.bindings().iter().any(|binding| {
+            binding.chord.0.len() > prefix.0.len()
+                && binding.chord.0.starts_with(&prefix.0)
+                && context_matches(&binding.context, context)
+        })
+    }
+
+    pub fn to_json(&self) -> Result<String, ShortcutError> {
+        let config = Config {
+            version: CONFIG_VERSION,
+            bindings: self
+                .bindings()
+                .iter()
+                .map(|binding| ConfigBinding {
+                    chord: binding.chord.0.iter().map(ToString::to_string).collect(),
+                    action: Some(binding.action.to_string()),
+                    context: binding.context.to_string(),
+                })
+                .collect(),
+        };
+        serde_json::to_string_pretty(&config)
+            .map_err(|error| ShortcutError::InvalidJson(error.to_string()))
+    }
+
+    /// Load user config as an incremental overlay on top of the defaults.
+    /// `action: null` unbinds the matching default.
+    /// Load user config as an incremental overlay on top of the defaults.
+    /// `action: null` unbinds the matching default.
+    pub fn from_json(input: &str) -> Result<Self, ShortcutError> {
+        Self::apply_config(Self::default_keymap(), input)
+    }
+
+    /// Load a full config (as produced by `to_json`) without applying defaults.
+    pub fn from_json_full(input: &str) -> Result<Self, ShortcutError> {
+        Self::apply_config(Self::new(), input)
+    }
+
+    fn apply_config(mut map: Self, input: &str) -> Result<Self, ShortcutError> {
+        let config: Config = serde_json::from_str(input)
+            .map_err(|error| ShortcutError::InvalidJson(error.to_string()))?;
+        if config.version != CONFIG_VERSION {
+            return Err(ShortcutError::InvalidJson(format!(
+                "unsupported keymap version {}",
+                config.version
+            )));
+        }
+        for entry in config.bindings {
+            let chord = Chord(
+                entry
+                    .chord
+                    .iter()
+                    .map(|value| KeyCombo::from_str(value))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(ShortcutError::UnsupportedKey)?,
+            );
+            let context = ContextId::new(entry.context);
+            match entry.action {
+                Some(action) => map.raw_bind(chord, ActionId::new(action), context)?,
+                None => {
+                    map.unbind(&chord, &context);
+                }
+            }
+        }
+        Ok(map)
+    }
+}
+
+fn context_matches(binding_context: &ContextId, input: &ContextId) -> bool {
+    binding_context == input || binding_context.as_str() == contexts::GLOBAL
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
-    #[test]
-    fn default_shortcut_ids_are_unique() {
-        let mut ids = HashSet::new();
-
-        for shortcut in default_shortcuts() {
-            assert!(
-                ids.insert(shortcut.id),
-                "duplicate shortcut id: {}",
-                shortcut.id
-            );
-        }
+    fn chord(value: &str) -> Chord {
+        Chord::from_str(value).unwrap()
     }
 
     #[test]
-    fn default_shortcuts_have_no_duplicate_key_in_same_context() {
-        let mut keys = HashSet::new();
-
-        for shortcut in default_shortcuts() {
-            let signature = (shortcut.context, shortcut.key);
-            assert!(
-                keys.insert(signature),
-                "duplicate key {:?} in context {:?}",
-                shortcut.key,
-                shortcut.context
-            );
-        }
+    fn single_binding_and_context_fallback() {
+        let map = Keymap::default_keymap();
+        let canvas = ContextId::new(contexts::CANVAS);
+        assert_eq!(
+            map.action_for(&chord("Ctrl+S"), &canvas).unwrap().as_str(),
+            actions::SAVE
+        );
+        assert_eq!(
+            map.action_for(&chord("Delete"), &canvas).unwrap().as_str(),
+            actions::DELETE
+        );
+        assert!(
+            map.action_for(&chord("Delete"), &ContextId::new(contexts::GLOBAL))
+                .is_none()
+        );
     }
 
     #[test]
-    fn every_default_shortcut_has_known_action() {
-        for shortcut in default_shortcuts() {
-            let _ = action_for(shortcut.id);
-        }
+    fn conflict_is_rejected() {
+        let mut map = Keymap::new();
+        let global = ContextId::new(contexts::GLOBAL);
+        map.bind(chord("Ctrl+S"), ActionId::new("a"), global.clone())
+            .unwrap();
+        let error = map
+            .bind(chord("Ctrl+S"), ActionId::new("b"), global)
+            .unwrap_err();
+        assert!(matches!(error, ShortcutError::Conflict(_)));
+    }
+
+    #[test]
+    fn unbind_rebind_and_query() {
+        let mut map = Keymap::new();
+        let global = ContextId::new(contexts::GLOBAL);
+        map.bind(chord("Ctrl+Q"), ActionId::new("quit"), global.clone())
+            .unwrap();
+        assert_eq!(map.bindings_for(&ActionId::new("quit")).len(), 1);
+        assert!(map.unbind(&chord("Ctrl+Q"), &global).is_some());
+        assert!(map.action_for(&chord("Ctrl+Q"), &global).is_none());
+        map.bind(chord("Ctrl+Q"), ActionId::new("quit_again"), global.clone())
+            .unwrap();
+        assert_eq!(
+            map.action_for(&chord("Ctrl+Q"), &global).unwrap().as_str(),
+            "quit_again"
+        );
+    }
+
+    #[test]
+    fn json_overlay_and_unbind() {
+        let json = r#"{
+            "version": 1,
+            "bindings": [
+                { "chord": ["Ctrl+Shift+S"], "action": "document.save", "context": "global" },
+                { "chord": ["Ctrl+S"], "action": null, "context": "global" }
+            ]
+        }"#;
+        let map = Keymap::from_json(json).unwrap();
+        assert!(
+            map.action_for(&chord("Ctrl+S"), &ContextId::new(contexts::GLOBAL))
+                .is_none()
+        );
+        assert_eq!(
+            map.action_for(&chord("Ctrl+Shift+S"), &ContextId::new(contexts::GLOBAL))
+                .unwrap()
+                .as_str(),
+            actions::SAVE
+        );
+        let restored = Keymap::from_json_full(&map.to_json().unwrap()).unwrap();
+        assert_eq!(map, restored);
     }
 }

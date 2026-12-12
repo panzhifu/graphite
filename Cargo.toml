@@ -2,20 +2,18 @@
 members = [
     "crates/pg-geometry",
     "crates/pg-model",
-    "crates/pg-camera",
-    "crates/pg-render",
-    "crates/pg-shortcuts",
-    "crates/pg-history",
-    "crates/pg-error",
-    "crates/pg-config",
-    "crates/pg-i18n",
     "crates/pg-storage",
-    "crates/pg-agent-core",
+    "crates/pg-history",
+    "crates/pg-wasm",
+    "crates/pg-shortcuts",
+    "crates/pg-interaction",
+    "crates/pg-error",
     "crates/pg-log",
+    "crates/pg-config",
     "crates/pg-app",
-    "crates/pg-runtime",
+    "performance",
 ]
-default-members = ["crates/pg-app"]
+default-members = ["crates/pg-geometry", "crates/pg-model", "crates/pg-app"]
 resolver = "3"
 
 [workspace.package]
@@ -23,28 +21,20 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-gpui-kit = "0.13.0"
-gpui-base = "0.13.0"
 pg-geometry = { path = "crates/pg-geometry" }
 pg-model = { path = "crates/pg-model" }
-pg-camera = { path = "crates/pg-camera" }
-pg-render = { path = "crates/pg-render" }
-pg-shortcuts = { path = "crates/pg-shortcuts" }
-pg-history = { path = "crates/pg-history" }
-pg-config = { path = "crates/pg-config" }
-pg-i18n = { path = "crates/pg-i18n" }
-pg-error = { path = "crates/pg-error" }
 pg-storage = { path = "crates/pg-storage" }
-pg-agent-core = { path = "crates/pg-agent-core" }
+pg-history = { path = "crates/pg-history" }
+pg-wasm = { path = "crates/pg-wasm" }
+pg-shortcuts = { path = "crates/pg-shortcuts" }
+pg-interaction = { path = "crates/pg-interaction" }
+pg-error = { path = "crates/pg-error" }
 pg-log = { path = "crates/pg-log" }
-pg-runtime = { path = "crates/pg-runtime" }
+pg-config = { path = "crates/pg-config" }
+undo = { version = "0.52", features = ["serde"] }
+bincode = "1.3"
 serde = { version = "1", features = ["derive"] }
-log = { version = "0.4", features = ["std"] }
-time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
-toml = "0.8"
-dirs = "6"
-thiserror = "2"
 serde_json = "1"
-uuid = { version = "1", features = ["serde", "v7"] }
-ureq = { version = "2", features = ["json"] }
-
+uuid = { version = "1", features = ["v7", "serde"] }
+sha2 = "0.10"
+log = { version = "0.4", features = ["std"] }

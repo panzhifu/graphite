@@ -1,55 +1,49 @@
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
-
-use crate::Point2D;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+use crate::Fixed;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Vector2D {
-    pub x: f32,
-    pub y: f32,
+    pub x: Fixed,
+    pub y: Fixed,
 }
 
 impl Vector2D {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+    pub const ZERO: Self = Self::new(Fixed::ZERO, Fixed::ZERO);
+    pub const ONE: Self = Self::new(Fixed::ONE, Fixed::ONE);
 
-    pub const fn new(x: f32, y: f32) -> Self {
+    pub const fn new(x: Fixed, y: Fixed) -> Self {
         Self { x, y }
     }
 
-    pub fn from_points(from: Point2D, to: Point2D) -> Self {
-        Self::new(to.x - from.x, to.y - from.y)
+    pub fn from_f64(x: f64, y: f64) -> Self {
+        Self::new(Fixed::from_f64(x), Fixed::from_f64(y))
     }
 
-    pub fn length_squared(self) -> f32 {
+    pub fn length_squared(self) -> Fixed {
         self.x * self.x + self.y * self.y
     }
 
-    pub fn length(self) -> f32 {
-        self.length_squared().sqrt()
-    }
-
-    pub fn normalize(self) -> Self {
-        let length = self.length();
-        if length == 0.0 || !length.is_finite() {
-            return Self::ZERO;
-        }
-        Self::new(self.x / length, self.y / length)
-    }
-
-    pub fn dot(self, other: Self) -> f32 {
+    pub fn dot(self, other: Self) -> Fixed {
         self.x * other.x + self.y * other.y
     }
 
-    pub fn clamp(self, min_x: f32, max_x: f32, min_y: f32, max_y: f32) -> Self {
-        Self::new(self.x.clamp(min_x, max_x), self.y.clamp(min_y, max_y))
+    pub fn cross(self, other: Self) -> Fixed {
+        self.x * other.y - self.y * other.x
     }
 
-    pub fn is_finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
+    pub fn scale(self, factor: Fixed) -> Self {
+        Self::new(self.x * factor, self.y * factor)
     }
 }
 
-impl Add for Vector2D {
+impl Default for Vector2D {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl std::ops::Add for Vector2D {
     type Output = Self;
 
     fn add(self, rhs: Self) -> Self::Output {
@@ -57,7 +51,7 @@ impl Add for Vector2D {
     }
 }
 
-impl Sub for Vector2D {
+impl std::ops::Sub for Vector2D {
     type Output = Self;
 
     fn sub(self, rhs: Self) -> Self::Output {
@@ -65,64 +59,18 @@ impl Sub for Vector2D {
     }
 }
 
-impl Neg for Vector2D {
+impl std::ops::Mul<Fixed> for Vector2D {
+    type Output = Self;
+
+    fn mul(self, rhs: Fixed) -> Self::Output {
+        self.scale(rhs)
+    }
+}
+
+impl std::ops::Neg for Vector2D {
     type Output = Self;
 
     fn neg(self) -> Self::Output {
         Self::new(-self.x, -self.y)
-    }
-}
-
-impl Mul<f32> for Vector2D {
-    type Output = Self;
-
-    fn mul(self, rhs: f32) -> Self::Output {
-        Self::new(self.x * rhs, self.y * rhs)
-    }
-}
-
-impl Div<f32> for Vector2D {
-    type Output = Self;
-
-    fn div(self, rhs: f32) -> Self::Output {
-        Self::new(self.x / rhs, self.y / rhs)
-    }
-}
-
-impl AddAssign for Vector2D {
-    fn add_assign(&mut self, rhs: Self) {
-        *self = *self + rhs;
-    }
-}
-
-impl SubAssign for Vector2D {
-    fn sub_assign(&mut self, rhs: Self) {
-        *self = *self - rhs;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_preserves_direction() {
-        let normalized = Vector2D::new(3.0, 4.0).normalize();
-
-        assert!((normalized.length() - 1.0).abs() < 1e-6);
-        assert!((normalized.x - 0.6).abs() < 1e-6);
-        assert!((normalized.y - 0.8).abs() < 1e-6);
-    }
-
-    #[test]
-    fn zero_vector_normalizes_to_zero() {
-        assert_eq!(Vector2D::ZERO.normalize(), Vector2D::ZERO);
-    }
-
-    #[test]
-    fn clamp_limits_each_axis() {
-        let clamped = Vector2D::new(12.0, -3.0).clamp(-5.0, 5.0, -1.0, 1.0);
-
-        assert_eq!(clamped, Vector2D::new(5.0, -1.0));
     }
 }

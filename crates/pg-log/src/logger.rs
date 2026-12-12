@@ -1,247 +1,162 @@
+//! Global logger implementing the `log` facade, with a queryable handle.
+
 use std::{
-    env,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    sync::Mutex,
-    time::{Duration, Instant},
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-use log::{LevelFilter, Log, Metadata, Record};
-use pg_error::{AppError, AppResult};
-use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use pg_error::AppError;
 
-const IO_RETRY_BACKOFF: Duration = Duration::from_secs(60);
-const DEFAULT_MAX_BYTES: u64 = 1024 * 1024;
+use crate::{
+    LevelFilter, LogConfig, LogEntry, sink::FileSink, sink::LogSink, sink::RingSink,
+    sink::StderrSink,
+};
 
-#[derive(Debug, Clone)]
-pub struct LogConfig {
-    pub directory: PathBuf,
-    pub file_name: String,
-    pub max_bytes: u64,
-    pub max_archives: u32,
-    pub level: LevelFilter,
+static HANDLE: OnceLock<LoggerHandle> = OnceLock::new();
+
+#[derive(Clone)]
+pub struct LoggerHandle {
+    ring: Arc<Mutex<VecDeque<LogEntry>>>,
+    seq: Arc<AtomicU64>,
+    sinks: Arc<Vec<Box<dyn LogSink>>>,
 }
 
-impl Default for LogConfig {
-    fn default() -> Self {
-        Self {
-            directory: PathBuf::from("logs"),
-            file_name: "graphite.log".to_string(),
-            max_bytes: DEFAULT_MAX_BYTES,
-            max_archives: 3,
-            level: LevelFilter::Info,
+impl LoggerHandle {
+    pub fn current_seq(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
+    }
+
+    /// Write a fully structured entry (including fields) through every sink.
+    pub fn record_structured(&self, entry: LogEntry) {
+        let mut entry = entry;
+        entry.seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        for sink in self.sinks.iter() {
+            sink.write(&entry);
         }
     }
-}
 
-impl LogConfig {
-    pub fn path(&self) -> PathBuf {
-        self.directory.join(&self.file_name)
+    pub fn entries_since(
+        &self,
+        seq: u64,
+        level: Option<LevelFilter>,
+        target_prefix: Option<&str>,
+    ) -> Vec<LogEntry> {
+        let guard = match self.ring.lock() {
+            Ok(guard) => guard,
+            Err(_) => return Vec::new(),
+        };
+        guard
+            .iter()
+            .filter(|entry| entry.seq > seq)
+            .filter(|entry| {
+                level.is_none_or(|level| LevelFilter::parse_level(&entry.level) <= level)
+            })
+            .filter(|entry| target_prefix.is_none_or(|prefix| entry.target.starts_with(prefix)))
+            .cloned()
+            .collect()
+    }
+
+    pub fn errors(&self) -> Vec<LogEntry> {
+        self.entries_since(0, Some(LevelFilter::Error), None)
     }
 }
 
-#[derive(Debug)]
-struct LogState {
-    file: Option<File>,
-    rotate_retry_at: Option<Instant>,
-    reopen_retry_at: Option<Instant>,
-}
+use std::collections::VecDeque;
 
 struct Logger {
-    state: Mutex<LogState>,
-    config: LogConfig,
+    filter: LevelFilter,
+    sinks: Arc<Vec<Box<dyn LogSink>>>,
+    seq: Arc<AtomicU64>,
 }
 
-impl Log for Logger {
-    fn enabled(&self, metadata: &Metadata) -> bool {
-        let target = metadata.target();
-        (target.starts_with("pg") || target.starts_with("graphite"))
-            && metadata.level() <= self.config.level
+impl log::Log for Logger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.filter.accepts(metadata.level()) && targets_our_crates(metadata.target())
     }
 
-    fn log(&self, record: &Record) {
+    fn log(&self, record: &log::Record<'_>) {
         if !self.enabled(record.metadata()) {
             return;
         }
-
-        let now = Instant::now();
-        let mut state = lock_state(&self.state);
-
-        if state.file.is_none() {
-            if state.reopen_retry_at.is_some_and(|at| now < at) {
-                return;
-            }
-            let path = self.config.path();
-            let opened = path
-                .parent()
-                .map(fs::create_dir_all)
-                .transpose()
-                .and_then(|_| OpenOptions::new().create(true).append(true).open(path));
-            match opened {
-                Ok(file) => {
-                    state.file = Some(file);
-                    state.reopen_retry_at = None;
-                }
-                Err(_) => {
-                    state.reopen_retry_at = Some(now + IO_RETRY_BACKOFF);
-                    return;
-                }
-            }
-        }
-
-        let oversized = state.file.as_ref().is_some_and(|file| {
-            file.metadata()
-                .is_ok_and(|meta| meta.len() >= self.config.max_bytes)
-        });
-        if oversized && state.rotate_retry_at.is_none_or(|at| now >= at) {
-            let path = self.config.path();
-            match rotate(&mut state.file, &path, self.config.max_archives.max(1)) {
-                Ok(()) => state.rotate_retry_at = None,
-                Err(_) => state.rotate_retry_at = Some(now + IO_RETRY_BACKOFF),
-            }
-        }
-
-        let timestamp = timestamp();
-        let Some(file) = state.file.as_mut() else {
-            return;
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let entry = LogEntry {
+            seq,
+            timestamp: now_timestamp(),
+            level: record.level().as_str().to_string(),
+            target: record.target().to_string(),
+            message: record.args().to_string(),
+            fields: BTreeMap::new(),
         };
-        let written = writeln!(
-            file,
-            "{timestamp} {} {} {}",
-            record.level(),
-            record.target(),
-            record.args()
-        )
-        .and_then(|_| file.flush());
-
-        if written.is_err() {
-            state.file = None;
-            state.reopen_retry_at = Some(now + IO_RETRY_BACKOFF);
+        for sink in self.sinks.iter() {
+            sink.write(&entry);
         }
     }
 
     fn flush(&self) {
-        if let Some(file) = lock_state(&self.state).file.as_mut() {
-            let _ = file.flush();
+        for sink in self.sinks.iter() {
+            sink.flush();
         }
     }
 }
 
-fn lock_state(state: &Mutex<LogState>) -> std::sync::MutexGuard<'_, LogState> {
-    state.lock().unwrap_or_else(|error| error.into_inner())
+fn targets_our_crates(target: &str) -> bool {
+    target.starts_with("pg") || target.starts_with("graphite")
 }
 
-fn timestamp() -> String {
-    let now = OffsetDateTime::now_utc();
-    let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
-    let now = now.to_offset(offset);
-    let seconds = offset.whole_seconds();
-
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{}{:02}:{:02}",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-        now.millisecond(),
-        if seconds < 0 { '-' } else { '+' },
-        seconds.unsigned_abs() / 3600,
-        seconds.unsigned_abs() / 60 % 60,
-    )
+fn now_timestamp() -> String {
+    // No chrono dependency: seconds since UNIX epoch is sufficient for ordering.
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    format!("{seconds}")
 }
 
-fn archive_path(path: &Path, index: u32) -> PathBuf {
-    path.with_extension(format!("{index}.log"))
-}
-
-fn rotate(file: &mut Option<File>, path: &Path, max_archives: u32) -> std::io::Result<()> {
-    if let Some(handle) = file.take() {
-        let mut handle = handle;
-        let _ = handle.flush();
-    }
-
-    let last = archive_path(path, max_archives);
-    if last.exists() {
-        std::fs::remove_file(&last)?;
-    }
-    for index in (1..max_archives).rev() {
-        let source = archive_path(path, index);
-        if source.is_file() {
-            let destination = archive_path(path, index + 1);
-            let _ = std::fs::remove_file(&destination);
-            std::fs::rename(source, destination)?;
-        }
-    }
-
-    std::fs::rename(path, archive_path(path, 1))?;
-    match OpenOptions::new().create(true).append(true).open(path) {
-        Ok(opened) => {
-            *file = Some(opened);
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn open_current_log(path: &Path, max_archives: u32) -> (Option<File>, Option<std::io::Error>) {
-    let opened = OpenOptions::new().create(true).append(true).open(path);
-    let mut file = match opened {
-        Ok(file) => Some(file),
-        Err(_) => return (None, None),
+/// Install the global logger. Returns a handle for structured queries.
+pub fn init(config: &LogConfig) -> Result<LoggerHandle, String> {
+    let file_sink = FileSink::open(config)?;
+    let ring_sink = RingSink::new(1000);
+    let ring = ring_sink.handle();
+    let sinks: Arc<Vec<Box<dyn LogSink>>> = Arc::new(vec![
+        Box::new(StderrSink),
+        Box::new(file_sink),
+        Box::new(ring_sink),
+    ]);
+    let logger = Logger {
+        filter: config.level,
+        sinks: Arc::clone(&sinks),
+        seq: Arc::new(AtomicU64::new(0)),
     };
-
-    let mut prefix = [0_u8; 64];
-    let read = File::open(path).and_then(|mut reader| reader.read(&mut prefix));
-    let archive_error = match read {
-        Ok(len) if len > 0 => {
-            let end = prefix[..len]
-                .iter()
-                .position(u8::is_ascii_whitespace)
-                .unwrap_or(len);
-            let current = std::str::from_utf8(&prefix[..end])
-                .ok()
-                .is_some_and(|value| OffsetDateTime::parse(value, &Rfc3339).is_ok());
-            if current {
-                None
-            } else {
-                rotate(&mut file, path, max_archives.max(1)).err()
-            }
-        }
-        Ok(_) => None,
-        Err(_) => None,
+    let handle = LoggerHandle {
+        ring,
+        seq: Arc::clone(&logger.seq),
+        sinks,
     };
-
-    (file, archive_error)
-}
-
-pub fn init(config: LogConfig) -> AppResult<()> {
-    let path = config.path();
-    let _ = fs::create_dir_all(&config.directory);
-    let (file, archive_error) = open_current_log(&path, config.max_archives.max(1));
-
-    log::set_boxed_logger(Box::new(Logger {
-        state: Mutex::new(LogState {
-            file,
-            rotate_retry_at: None,
-            reopen_retry_at: None,
-        }),
-        config: config.clone(),
-    }))
-    .map_err(|error| AppError::other(format!("failed to install logger: {error}")))?;
-    log::set_max_level(config.level);
-
-    if let Some(error) = archive_error {
-        log::warn!(
-            "failed to archive an unrecognized log; path={} error={error}",
-            safe_path(&path)
-        );
-    }
-    log::info!(target: "pg_app", "logger initialized; path={}", safe_path(&path));
+    log::set_boxed_logger(Box::new(logger)).map_err(|error| error.to_string())?;
+    log::set_max_level(config.level.to_log_level_filter());
     install_panic_hook();
-    Ok(())
+    let _ = HANDLE.set(handle.clone());
+    Ok(handle)
+}
+
+impl LevelFilter {
+    pub(crate) fn to_log_level_filter(self) -> log::LevelFilter {
+        match self {
+            Self::Off => log::LevelFilter::Off,
+            Self::Error => log::LevelFilter::Error,
+            Self::Warn => log::LevelFilter::Warn,
+            Self::Info => log::LevelFilter::Info,
+            Self::Debug => log::LevelFilter::Debug,
+            Self::Trace => log::LevelFilter::Trace,
+        }
+    }
+}
+
+pub fn handle() -> Option<LoggerHandle> {
+    HANDLE.get().cloned()
 }
 
 pub fn flush() {
@@ -249,72 +164,110 @@ pub fn flush() {
 }
 
 fn install_panic_hook() {
-    std::panic::set_hook(Box::new(|panic| {
-        if let Some(location) = panic.location() {
-            log::error!(
-                target: "pg_panic",
-                "panic at {}:{}",
-                safe_path(Path::new(location.file())),
-                location.line()
-            );
-        } else {
-            log::error!(target: "pg_panic", "panic at unknown location");
-        }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown");
+        log::error!("panic: {payload}");
         flush();
+        previous(info);
     }));
 }
 
-fn home_dir() -> Option<PathBuf> {
-    env::var_os("USERPROFILE")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
+/// Replace a home-directory prefix with `~` for privacy-friendly paths.
+pub fn safe_path(path: &str) -> String {
+    if let Ok(home) = std::env::var("HOME")
+        && let Some(rest) = path.strip_prefix(&home)
+    {
+        return format!("~{rest}");
+    }
+    path.to_string()
 }
 
-pub fn safe_path(path: &Path) -> String {
-    let displayed = home_dir()
-        .and_then(|home| {
-            path.strip_prefix(home)
-                .ok()
-                .map(|rest| PathBuf::from("~").join(rest))
-        })
-        .unwrap_or_else(|| path.to_path_buf());
-    displayed.to_string_lossy().replace('\\', "/")
+/// Log an AppError with its full chain and structured fields.
+pub fn log_error(error: &AppError) {
+    let chain = error.chain().join(" -> ");
+    if let Some(handle) = handle() {
+        let mut fields = error.fields.clone();
+        fields.insert("code".into(), error.code.as_str().into());
+        fields.insert("severity".into(), error.severity.to_string());
+        fields.insert("chain".into(), chain.clone());
+        handle.record_structured(LogEntry {
+            seq: 0,
+            timestamp: now_timestamp(),
+            level: log::Level::Error.as_str().to_string(),
+            target: "pg_error".into(),
+            message: format!("[{}] {}", error.code, error.message),
+            fields,
+        });
+    } else {
+        log::error!("[{}] {} [{}]", error.code, error.message, chain);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn scratch() -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("pg-log-{nanos}"));
-        fs::create_dir_all(&path).unwrap();
-        path
+    #[test]
+    fn safe_path_hides_home() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/test".into());
+        let path = format!("{home}/.config/graphite/config.json");
+        assert_eq!(safe_path(&path), "~/.config/graphite/config.json");
+        assert_eq!(safe_path("/tmp/other"), "/tmp/other");
     }
 
     #[test]
-    fn rotates_current_log_into_archives() {
-        let dir = scratch();
-        let path = dir.join("test.log");
-        let mut file = Some(File::create(&path).unwrap());
-        writeln!(file.as_mut().unwrap(), "old").unwrap();
+    fn logger_handle_filters_and_structured_fields() {
+        use crate::RingSink;
+        let ring_sink = RingSink::new(10);
+        let ring = ring_sink.handle();
+        let sinks: Arc<Vec<Box<dyn LogSink>>> = Arc::new(vec![Box::new(ring_sink)]);
+        let handle = LoggerHandle {
+            ring: Arc::clone(&ring),
+            seq: Arc::new(AtomicU64::new(0)),
+            sinks,
+        };
 
-        rotate(&mut file, &path, 3).unwrap();
+        let mut fields = BTreeMap::new();
+        fields.insert("code".to_string(), "UNKNOWN_NODE".to_string());
+        handle.record_structured(LogEntry {
+            seq: 0,
+            timestamp: "0".into(),
+            level: "ERROR".into(),
+            target: "pg_error".into(),
+            message: "node missing".into(),
+            fields,
+        });
+        handle.record_structured(LogEntry {
+            seq: 0,
+            timestamp: "0".into(),
+            level: "INFO".into(),
+            target: "pg_model::document".into(),
+            message: "info".into(),
+            fields: Default::default(),
+        });
 
-        assert!(path.exists());
-        assert_eq!(fs::read_to_string(archive_path(&path, 1)).unwrap(), "old\n");
-        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(handle.errors().len(), 1);
+        assert_eq!(handle.entries_since(0, None, Some("pg_model")).len(), 1);
+        let error = &handle.errors()[0];
+        assert_eq!(error.seq, 1);
+        assert_eq!(
+            error.fields.get("code").map(String::as_str),
+            Some("UNKNOWN_NODE")
+        );
+        let json = error.to_json_line();
+        assert!(json.contains("UNKNOWN_NODE"));
     }
 
     #[test]
-    fn safe_path_redacts_home_prefix() {
-        let home = home_dir().expect("home directory for test");
-        let path = home.join("project").join("file.txt");
-        assert!(safe_path(&path).starts_with("~/"));
+    fn targets_our_crates_filtering() {
+        assert!(targets_our_crates("pg_model::document"));
+        assert!(targets_our_crates("graphite"));
+        assert!(!targets_our_crates("rand::rngs"));
     }
 }

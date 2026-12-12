@@ -1,7 +1,7 @@
-//! Project file storage for Graphite.
+//! Local-first persistence and cloud sync for Graphite documents.
 
-mod project;
+pub mod store;
+pub mod sync_engine;
 
-pub use project::{
-    CameraState, FORMAT_VERSION, ProjectData, ProjectFile, load_project, save_project,
-};
+pub use store::{DocumentStore, EXTENSION, FileSystemStore};
+pub use sync_engine::{CloudStore, InMemoryCloud, SyncEngine, SyncReport};

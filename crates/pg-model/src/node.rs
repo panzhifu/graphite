@@ -1,80 +1,170 @@
-use pg_geometry::{Point2D, Rect, Size2D};
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::{NodeFlags, NodeId, NodeTypeId, Port};
+use crate::{Attributes, Revision, Transform2D};
 
-pub const DEFAULT_NODE_SIZE: Size2D = Size2D::new(160.0, 48.0);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeFlags(u32);
+
+impl NodeFlags {
+    pub const NONE: Self = Self(0);
+    pub const HIDDEN: Self = Self(1 << 0);
+    pub const LOCKED: Self = Self(1 << 1);
+    pub const COLLAPSED: Self = Self(1 << 2);
+
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    pub fn contains(self, flag: Self) -> bool {
+        self.0 & flag.0 != 0
+    }
+
+    pub fn set(&mut self, flag: Self) {
+        self.0 |= flag.0;
+    }
+
+    pub fn clear(&mut self, flag: Self) {
+        self.0 &= !flag.0;
+    }
+
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for NodeFlags {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
-    pub id: NodeId,
-    pub kind: NodeTypeId,
-    pub position: Point2D,
-    pub size: Size2D,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default = "default_payload")]
-    pub payload: Value,
-    #[serde(default)]
-    pub ports: Vec<Port>,
-    #[serde(default)]
+    pub kind: crate::KindId,
+    pub parent: Option<crate::NodeId>,
+    pub children: Vec<crate::NodeId>,
+    pub transform: Transform2D,
     pub flags: NodeFlags,
-    #[serde(default)]
-    pub z_order: u32,
-}
-
-fn default_payload() -> Value {
-    serde_json::json!({})
+    pub attributes: Attributes,
+    pub revision: Revision,
 }
 
 impl Node {
-    pub fn new(
-        id: NodeId,
-        kind: NodeTypeId,
-        position: Point2D,
-        size: Size2D,
-        payload: Value,
-    ) -> Self {
+    pub fn new(kind: crate::KindId, transform: Transform2D, revision: Revision) -> Self {
         Self {
-            id,
             kind,
-            position,
-            size,
-            title: String::new(),
-            payload,
-            ports: Vec::new(),
-            flags: NodeFlags::default(),
-            z_order: 0,
+            parent: None,
+            children: Vec::new(),
+            transform,
+            flags: NodeFlags::NONE,
+            attributes: Attributes::new(),
+            revision,
         }
-    }
-
-    pub fn with_z_order(mut self, z_order: u32) -> Self {
-        self.z_order = z_order;
-        self
-    }
-
-    pub fn rect(&self) -> Rect {
-        Rect::new(self.position, self.size)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeFlags(u32);
 
-    #[test]
-    fn node_keeps_typed_fields() {
-        let node = Node::new(
-            NodeId::new(1),
-            NodeTypeId::text(),
-            Point2D::new(10.0, 20.0),
-            DEFAULT_NODE_SIZE,
-            serde_json::json!({ "text": "hello" }),
-        );
+impl EdgeFlags {
+    pub const NONE: Self = Self(0);
+    pub const HIDDEN: Self = Self(1 << 0);
 
-        assert_eq!(node.kind, NodeTypeId::text());
-        assert_eq!(node.payload["text"], "hello");
-        assert_eq!(node.rect().left(), 10.0);
+    pub fn contains(self, flag: Self) -> bool {
+        self.0 & flag.0 != 0
+    }
+
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for EdgeFlags {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Edge {
+    pub kind: crate::KindId,
+    pub source: crate::NodeId,
+    pub target: crate::NodeId,
+    pub flags: EdgeFlags,
+    pub attributes: Attributes,
+    pub revision: Revision,
+}
+
+/// Any typed UUID ID can key an arena.
+pub trait ArenaKey {
+    fn key(self) -> u128;
+}
+
+macro_rules! impl_arena_key {
+    ($($ty:ty),* $(,)?) => {
+        $(impl ArenaKey for $ty {
+            fn key(self) -> u128 {
+                self.get().as_u128()
+            }
+        })*
+    };
+}
+
+impl_arena_key!(crate::NodeId, crate::EdgeId);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arena<T> {
+    slots: BTreeMap<u128, T>,
+}
+
+impl<T> Default for Arena<T> {
+    fn default() -> Self {
+        Self {
+            slots: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> Arena<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert<K: ArenaKey>(&mut self, id: K, value: T) -> Option<T> {
+        self.slots.insert(id.key(), value)
+    }
+
+    pub fn get<K: ArenaKey>(&self, id: K) -> Option<&T> {
+        self.slots.get(&id.key())
+    }
+
+    pub fn get_mut<K: ArenaKey>(&mut self, id: K) -> Option<&mut T> {
+        self.slots.get_mut(&id.key())
+    }
+
+    pub fn remove<K: ArenaKey>(&mut self, id: K) -> Option<T> {
+        self.slots.remove(&id.key())
+    }
+
+    pub fn contains<K: ArenaKey>(&self, id: K) -> bool {
+        self.slots.contains_key(&id.key())
+    }
+
+    pub fn retain<F: FnMut(&u128, &mut T) -> bool>(&mut self, mut f: F) {
+        self.slots.retain(|key, value| f(key, value));
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&u128, &T)> {
+        self.slots.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
     }
 }
