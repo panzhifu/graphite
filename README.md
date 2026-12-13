@@ -4,7 +4,7 @@
 
 # Graphite
 
-Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流程图、思维导图、知识图谱、AI Agent 编排画布等场景。它提供节点、连线、相机、历史、工程存储与统一运行时 API；业务差异通过开放节点模型、插件和 Agent 工具逐步扩展。
+Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流程图、思维导图、知识图谱、AI Agent 编排画布等场景。它提供确定性文档内核、命令事务、ABAC 权限、撤销历史、二进制持久化与插件扩展点；业务差异通过开放节点模型、插件和 Agent 工具逐步扩展。
 
 > 定位：不是某个具体业务软件，而是可二次开发的画布内核。
 
@@ -13,24 +13,24 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 ### 画布与交互
 
 - 无限画布与点阵背景
-- 相机平移、缩放、缩放到内容
-- 节点创建、移动、编辑、删除
-- 节点连线与自动端口方向
-- 中英文界面与主题切换
+- 相机平移、缩放（滚轮以指针为中心）
+- 节点选中、拖拽移动、框选、删除
+- 中键拖拽或按住 `WASD` 平移、快捷键动作分发
 
-### 工程与历史
+### 文档内核与历史
 
-- 撤销与重做
-- 多文档 / 多标签页状态
-- `.pg.json` 工程保存与打开
-- 统一配置与文件日志
+- `pg-model`：命令 / 事件 / 事务管线，文档是唯一事实来源
+- ABAC 权限：`Principal`（User / Agent / Service）+ `Policy` 决策
+- 撤销与重做（`pg-history` 全局历史栈，精确逆操作）
+- CRDT 文本缓冲、R-tree 空间索引、渲染树裁剪
+- `.graphite` 二进制快照持久化与云同步抽象
 
 ### 平台与扩展
 
-- 开放节点模型：`NodeTypeId(String) + payload`
-- `pg-runtime`：命令总线、事件总线、只读快照与撤销重做
-- Agent 核心运行时与对话面板
-- 版本化工程文件格式
+- 开放节点模型：`KindId` + 组件 schema + 属性
+- `CommandEngine`：UI / Agent / 脚本统一写入入口
+- `pg-wasm`：wasmi 插件运行时（validate / render / schemas ABI）
+- 统一配置（`config.json`）与文件日志（脱敏、轮转）
 
 ## 快速开始
 
@@ -42,16 +42,10 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 cargo run
 ```
 
-运行运行时基础设施测试：
+运行核心内核测试：
 
 ```bash
-cargo test -p pg-runtime
-```
-
-检查运行时 crate：
-
-```bash
-cargo check -p pg-runtime
+cargo test -p pg-model
 ```
 
 检查单文件行数上限（800 行）：
@@ -66,74 +60,50 @@ python -I scripts/check_file_lines.py
 
 | crate | 职责 |
 | --- | --- |
-| `pg-geometry` | 纯几何计算 |
-| `pg-model` | 图数据结构 |
-| `pg-camera` | 相机与坐标变换 |
-| `pg-render` | GPUI 渲染 |
-| `pg-shortcuts` | 快捷键与输入动作 |
-| `pg-history` | 撤销重做 |
-| `pg-error` | 统一错误类型 |
-| `pg-config` | 配置管理 |
-| `pg-i18n` | 多语言 |
-| `pg-log` | 文件日志与脱敏 |
-| `pg-storage` | 工程文件读写 |
-| `pg-agent-core` | Agent 会话、工具与模型适配 |
-| `pg-runtime` | 画布运行时、命令总线、事件总线 |
+| `pg-geometry` | 定点数几何原语、相机、变换 |
+| `pg-model` | 文档内核：命令/事件/事务、ABAC、CRDT、空间索引、快照、同步 |
+| `pg-history` | 基于 `undo` crate 的全局撤销历史 |
+| `pg-storage` | `.graphite` 二进制持久化与云同步引擎 |
+| `pg-wasm` | wasmi 插件运行时 |
+| `pg-interaction` | 选择、工具状态机、动作到命令的映射 |
+| `pg-shortcuts` | 快捷键 keymap 与解析 |
+| `pg-error` | 统一错误码与结构化错误 |
+| `pg-log` | 文件日志、脱敏、轮转 |
+| `pg-config` | 应用配置（JSON）读写 |
 | `pg-app` | GPUI 应用装配层 |
 
 核心边界：
 
 ```mermaid
 flowchart TD
-    UI[UI / Agent / Plugin] --> API[CanvasApi]
-    API --> CMD[CommandBus]
-    CMD --> DOC[Document]
-    DOC --> EVT[CanvasEvent]
+    UI[UI / Agent / Plugin] --> CMD[Transaction / ResolvedCommand]
+    CMD --> ENG[CommandEngine]
+    ENG --> PLUGIN[Plugin 校验]
+    ENG --> ABAC[ABAC 权限]
+    ENG --> DOC[Document]
+    DOC --> EVT[EventLog / InverseOp]
+    EVT --> HIST[pg-history 撤销]
 ```
 
-`pg-runtime` 是二次开发的推荐入口。外部调用者通过 `CanvasApi` 执行 `CanvasCommand`，查询只读 `GraphSnapshot`，订阅 `CanvasEvent`，不直接访问 `Graph` 或 GPUI 内部类型。
-
-## 运行时示例
-
-```rust
-use pg_geometry::Point2D;
-use pg_model::{DEFAULT_NODE_SIZE, NodeTypeId, TextPayload};
-use pg_runtime::{CanvasApi, CanvasCommand};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut api = CanvasApi::default();
-    api.create_document();
-
-    api.execute(CanvasCommand::AddNode {
-        kind: NodeTypeId::text(),
-        position: Point2D::new(0.0, 0.0),
-        size: DEFAULT_NODE_SIZE,
-        payload: TextPayload::new("hello").to_value(),
-    })?;
-
-    let snapshot = api.snapshot().expect("active document");
-    assert_eq!(snapshot.nodes.len(), 1);
-    Ok(())
-}
-```
+`CommandEngine` 是二次开发的推荐写入入口：外部调用者提交 `Transaction`，经过插件校验与 ABAC 检查后落到 `Document`，事件日志与逆操作同时驱动撤销、同步与插件监听。不直接绕过引擎修改文档。
 
 ## 二次开发路线
 
 当前已经提供：
 
-- `NodeTypeId(String) + payload` 的开放节点模型
-- `pg-runtime` 的命令执行、事件订阅、只读快照与撤销重做
-- `pg-app` 已迁移到运行时：UI 写入走 `CanvasCommand`，读取走运行时查询
-- Agent `ToolRegistry` 基础设施
-- 版本化工程文件读写
+- `KindId + 组件 schema + 属性` 的开放节点模型
+- `CommandEngine` 统一写入、`Document` 只读查询与事件日志
+- ABAC 权限（Agent 作为一等 `Principal` 参与授权）
+- WASM 插件校验与渲染描述符
+- 版本化二进制工程读写与同步游标
 - 统一错误与日志基础设施
 
 下一步路线：
 
-1. 增加 `NodeTypeRegistry` 与默认节点渲染注册
-2. 把画布能力注册为 Agent 工具
-3. 引入编译期插件
-4. 评估 WASM 插件边界
+1. 重建 Agent 核心（会话、模型适配、工具注册）
+2. 把画布能力注册为 Agent 工具（经 `CommandEngine` 写入）
+3. 接入 UI 审批与 Agent 面板
+4. 扩展 WASM 插件 ABI
 
 ## 文档索引
 
@@ -148,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - [Agent 核心](docs/AGENT_CORE.md)
 - [文档状态约定](docs/STATUS_CONVENTIONS.md)
 
-项目文档区分“当前实现”和“目标设计”。不要把 `[设计中]` 的接口当成当前已经可用的 API。
+项目文档区分"当前实现"和"目标设计"。不要把 `[设计中]` 的接口当成当前已经可用的 API。
 
 ## 开发规范
 

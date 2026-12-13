@@ -1,0 +1,37 @@
+//! Dockable panels other than the canvas.
+
+pub mod console;
+pub mod inspector;
+pub mod outline;
+
+use std::collections::HashMap;
+
+use pg_model::{Document, NodeId};
+
+/// Depth-first (node, depth) rows for the whole forest.
+pub(crate) fn flatten(document: &Document, ids: &[NodeId], depth: usize) -> Vec<(NodeId, usize)> {
+    let mut rows = Vec::new();
+    for id in ids {
+        rows.push((*id, depth));
+        if let Some(node) = document.nodes().get(*id) {
+            rows.extend(flatten(document, &node.children, depth + 1));
+        }
+    }
+    rows
+}
+
+/// Name shown for each node in the outline and inspector, numbered per kind
+/// in outline order ("Rectangle 1", "Ellipse 2").
+pub(crate) fn display_names(document: &Document) -> HashMap<NodeId, String> {
+    let mut seen_per_kind: HashMap<&'static str, usize> = HashMap::new();
+    flatten(document, document.roots(), 0)
+        .into_iter()
+        .filter_map(|(id, _)| {
+            let kind = document.nodes().get(id)?.kind;
+            let name = crate::app_state::kind_name(kind);
+            let seen = seen_per_kind.entry(name).or_default();
+            *seen += 1;
+            Some((id, format!("{name} {seen}")))
+        })
+        .collect()
+}

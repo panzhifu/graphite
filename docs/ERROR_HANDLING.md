@@ -31,48 +31,55 @@
 定义于 `crates/pg-error/src/lib.rs`：
 
 ```rust
-pub enum AppError {
-    Io(std::io::Error),
-    Config(String),
-    Storage(String),
-    Other(String),
+pub struct AppError {
+    pub code: ErrorCode,
+    pub severity: ErrorSeverity,
+    pub message: String,
+    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    // fields / contexts 附加结构化上下文
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+pub trait StructuredError {
+    fn code(&self) -> ErrorCode;
+    fn fields(&self) -> BTreeMap<String, String>;
+}
 ```
 
 当前能力：
 
-- `thiserror` 生成 `Display` / `Error::source`
-- 从 `std::io::Error`、`String`、`&str` 转换
-- `pg-config`、`pg-storage` 使用 `AppResult`
+- `ErrorCode` 枚举（稳定字符串码，见第 6 节）
+- `ErrorSeverity`：Info / Warning / Error / Fatal，默认级别随错误码
+- `StructuredError`：底层错误自定义错误码与字段，`AppError::from_structured` 转换
+- `with_severity` / `with_source` / `with_field` / `context` 构造器
+- `chain()` 输出完整错误链
 
 ### 3.2 模型错误
 
 定义于 `pg-model`：
 
 ```rust
-pub enum GraphError {
-    UnknownNode(NodeId),
-    UnknownEdge(EdgeId),
-    UnknownNodeType(NodeTypeId),
-    UnknownPort(NodeId, PortId),
-}
+pub enum EngineError { Plugin(ValidationError), Document(Conflict) }
+pub struct ValidationError { pub reason: String }
+pub enum Conflict { /* 版本冲突、ABAC 拒绝等 */ }
 ```
+
+`CommandEngine::submit` 返回 `EngineError`；插件校验失败与文档冲突分离。
 
 ### 3.3 Agent 错误
 
-`pg-agent-core` 使用独立的 `AgentError`，覆盖配置、HTTP、SSE、会话、工具执行等场景。
+旧 `pg-agent-core::AgentError` 已随 crate 删除。重建时按 `StructuredError` 模式新增（`AGENT_HTTP_ERROR` / `AGENT_STREAM_ERROR` 等码见第 6 节 [设计中]）。
 
 ### 3.4 当前差距
 
 | 场景 | 当前行为 | 问题 |
 | --- | --- | --- |
-| 保存 / 打开工程失败 | 只写日志，见 `pg-app/src/app_state_project.rs` | 用户不知道失败原因 |
-| 文件对话框错误 | 使用 `eprintln!` | 不进入日志，也无本地化 |
-| `GraphChange::apply/revert` | 忽略部分 `set_*` 结果 | 历史重放失败时不可见 |
+| UI 动作失败 | 只写日志（`run_action` 分支） | 用户不知道失败原因 |
+| 文件对话框错误 | 尚未接入 | 打开 / 保存宿主集成未完成 |
+| 历史重放失败 | `DocumentHistory` 返回 `Conflict`，UI 未消费 | 重放失败时不可见 |
 | UI 个别路径 | 直接 `unwrap()` | 可能导致应用崩溃 |
-| 日志路径 | 个别配置日志使用完整路径 | 与脱敏规范不一致 |
+| 日志路径 | 已使用 `pg_log::safe_path` 脱敏 | 保持 |
 
 ## 4. 目标错误模型 [设计中]
 
@@ -127,12 +134,12 @@ pub struct AppError {
 ## 5. 分层转换 [设计中]
 
 ```text
-pg-model       GraphError
-pg-storage     StorageError
-pg-config      ConfigError
-pg-agent-core  AgentError
+pg-model       Conflict / EngineError / ValidationError
+pg-storage     String（待升级为结构化错误）
+pg-config      String（经 pg-error 结构化）
+pg-agent-core  AgentError（重建中）
                   ↓ 跨公共边界
-              AppError
+              AppError（code + severity + source）
                   ↓
           UI 本地化提示 + 日志
 ```
@@ -145,11 +152,14 @@ pg-agent-core  AgentError
 4. `source` 保留原始错误链。
 5. 不允许把底层错误字符串直接当 UI 文案。
 
-## 6. 错误码清单 [设计中]
+## 6. 错误码清单 [已实现 + 设计中]
+
+以下错误码已在 `pg-error::ErrorCode` 实现：
 
 | 错误码 | 含义 |
 | --- | --- |
 | `CONFIG_PARSE_FAILED` | 配置解析失败 |
+| `CONFIG_READ_FAILED` | 配置读取失败 |
 | `CONFIG_WRITE_FAILED` | 配置写入失败 |
 | `PROJECT_NOT_FOUND` | 工程不存在 |
 | `PROJECT_VERSION_UNSUPPORTED` | 工程版本不支持 |
@@ -158,11 +168,18 @@ pg-agent-core  AgentError
 | `NODE_TYPE_NOT_FOUND` | 节点类型未注册 |
 | `UNKNOWN_NODE` | 节点不存在 |
 | `UNKNOWN_EDGE` | 连线不存在 |
-| `UNKNOWN_PORT` | 端口不存在 |
-| `AGENT_HTTP_ERROR` | Agent HTTP 请求失败 |
-| `AGENT_STREAM_ERROR` | Agent 流解析失败 |
 | `PLUGIN_LOAD_FAILED` | 插件加载失败 |
 | `PERMISSION_DENIED` | 权限不足 |
+| `COMMAND_REJECTED` | 命令被拒绝（插件 / ABAC） |
+| `INVALID_ARGUMENT` | 参数无效 |
+| `INTERNAL` | 内部错误（Fatal） |
+
+以下为 Agent 重建时计划新增 [设计中]：
+
+| 错误码 | 含义 |
+| --- | --- |
+| `AGENT_HTTP_ERROR` | Agent HTTP 请求失败 |
+| `AGENT_STREAM_ERROR` | Agent 流解析失败 |
 
 新增错误码必须同步更新本表。
 
@@ -195,15 +212,15 @@ timestamp level target error_code message key=value ...
 示例：
 
 ```text
-2026-12-11T10:00:00.000+08:00 ERROR pg_app PROJECT_SAVE_FAILED path=~/demo.pg.json error=permission denied
+2026-12-11T10:00:00.000+08:00 ERROR graphite STORAGE_IO_ERROR failed to save document path=~/demo.graphite error=permission denied
 ```
 
 ## 8. 第一阶段 [第一阶段]
 
-1. 新增 `ErrorCode` 和 `ErrorSeverity`。
-2. 为保存、打开、配置、工程版本定义错误码。
-3. 把保存 / 打开失败从“只写日志”改为“日志 + UI 提示”。
-4. 清理 `GraphChange` 中忽略的 `Result`。
+1. ~~新增 `ErrorCode` 和 `ErrorSeverity`。~~（已实现）
+2. ~~为保存、打开、配置、工程版本定义错误码。~~（已实现）
+3. 把保存 / 打开失败从"只写日志"改为"日志 + UI 提示"（依赖宿主集成）。
+4. 消费 `DocumentHistory` / `CommandEngine` 返回的 `Conflict`，不再忽略。
 5. 删除 UI 路径中可直接触发的 `unwrap()`。
 6. 为跨层错误转换补测试。
 

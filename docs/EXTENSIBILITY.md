@@ -28,138 +28,124 @@ Agent 工具
 
 ## 2. 当前基础 [已实现]
 
+> **架构变更（`ebd8e28`）**：旧 `NodeTypeId(String) + payload` 模型与 `pg-agent-core::ToolRegistry` 已删除，`pg-runtime` 命令总线由 `pg-model::CommandEngine` 取代，渲染由 `RenderDescriptor` 声明式描述符承担。本节已按新架构更新。
+
 ### 2.1 节点类型 ID
 
-`NodeTypeId` 使用 owned `String`：
+节点类型使用稳定 `KindId`（UUID）：
 
 ```rust
-pub struct NodeTypeId(String);
+pub struct KindId(Uuid);
 ```
 
-当前内置：
+类型语义由插件声明（`Plugin::node_kinds`）并注册组件 schema，核心不维护类型枚举。
 
-```text
-node.text
-node.unknown
-```
+### 2.2 组件与属性
 
-这是正确的平台化方向，因为插件可以在运行时注册新 ID，不需要修改核心 enum。
-
-### 2.2 Payload
-
-节点内容统一通过：
+节点内容通过组件 schema + 属性表达：
 
 ```rust
-pub payload: serde_json::Value
+ComponentStore.register(ComponentSchema { id, kind, version, fields })
+ResolvedCommand::SetComponent { node, component, values: Attributes }
+ResolvedCommand::SetAttribute { target, key, value }
 ```
 
-文本节点使用：
+### 2.3 Agent 工具
 
-```json
-{
-  "kind": "node.text",
-  "payload": {
-    "text": "hello"
-  }
-}
-```
-
-### 2.3 Agent ToolRegistry
-
-`pg-agent-core` 已有 `ToolRegistry`，支持工具注册、风险等级和权限决策。
-
-但当前 `pg-app` 创建的是空注册表，还没有画布工具。
+旧 `pg-agent-core::ToolRegistry` 已删除，重建设计见 [AGENT_CORE.md](AGENT_CORE.md)。新工具直接映射到 `ResolvedCommand` 并经 `CommandEngine` 提交。
 
 ### 2.4 当前差距
 
 | 能力 | 当前状态 |
 | --- | --- |
-| `NodeTypeRegistry` | 未实现 |
-| `NodeRendererRegistry` | 未实现 |
-| `CanvasCommand` / 命令总线 | `pg-runtime` 第一阶段已实现 |
-| `CanvasEvent` / 事件订阅 | `pg-runtime` 第一阶段已实现 |
-| Agent 画布工具 | 未实现 |
-| 插件 manifest / host | 未实现 |
-| WASM 插件 | 未实现 |
+| 节点类型 / 组件 schema 注册 | 已实现（`PluginRegistry` + `ComponentStore`） |
+| 声明式渲染描述符 | 已实现（`RenderDescriptor`） |
+| WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas ABI） |
+| `CommandEngine` 统一写入 | 已实现；`pg-app` 完整接入进行中 |
+| Agent 画布工具 | 未实现（见 [AGENT_CORE.md](AGENT_CORE.md)） |
+| 插件 manifest / host / 面板 | 未实现 |
 
 ## 3. 开放节点类型模型 [设计中]
 
 每个节点类型由三部分组成：
 
 ```text
-NodeTypeId  +  payload schema  +  renderer
+KindId  +  ComponentSchema  +  RenderDescriptor
 ```
 
 规则：
 
-1. `NodeTypeId` 是稳定字符串 ID。
-2. 同一种节点类型的 payload 结构由该类型自己校验。
-3. payload 必须包含 `schema_version`。
+1. `KindId` 是稳定 UUID，由插件声明，核心不维护类型枚举。
+2. 同一种节点类型的组件结构由 `ComponentSchema`（版本化）定义与校验。
+3. 节点内容存放在组件属性与 CRDT 文本缓冲中。
 4. 未知节点类型显示为占位节点，不能丢失数据。
-5. payload 迁移必须在加载时完成，不覆盖原文件。
+5. schema 迁移必须在加载时完成，不覆盖原文件。
 
-## 4. NodeTypeRegistry [第一阶段]
+## 4. Plugin 与类型注册 [已实现 + 第一阶段]
+
+类型与校验通过 `pg_model::Plugin` 承担（原生与 WASM 插件同一契约）：
 
 ```rust
-pub trait NodeType: Send + Sync {
-    fn id(&self) -> NodeTypeId;
-    fn display_name(&self) -> &str;
-    fn default_size(&self) -> Size2D;
-    fn default_payload(&self) -> serde_json::Value;
-    fn validate_payload(&self, payload: &serde_json::Value) -> AppResult<()>;
+pub trait Plugin: Send + Sync {
+    fn id(&self) -> &str;
+    fn node_kinds(&self) -> Vec<KindId>;
+    fn component_schemas(&self) -> Vec<ComponentSchema>;
+    fn validate(&self, actor: ActorId, action: Action, command: &ResolvedCommand)
+        -> Result<(), ValidationError>;
+    fn render(&self, view: &NodeView) -> Option<RenderDescriptor>;
 }
 ```
 
-注册表职责：
+注册表职责（`PluginRegistry`，已实现）：
 
-```rust
-pub struct NodeTypeRegistry;
-
-impl NodeTypeRegistry {
-    pub fn register(&mut self, node_type: Box<dyn NodeType>) -> AppResult<()>;
-    pub fn get(&self, id: &NodeTypeId) -> Option<&dyn NodeType>;
-    pub fn list(&self) -> Vec<NodeTypeDescriptor>;
-}
-```
+- 汇总所有插件的 `node_kinds` 与 `component_schemas`
+- 在 `CommandEngine::submit` 前逐命令调用 `validate`
+- 提供 `render` 查找
 
 约束：
 
-- ID 重复注册必须失败。
+- ID / schema 重复注册必须失败。
 - 未注册类型使用占位类型显示。
-- 注册表不依赖 GPUI。
-- 注册表不直接修改 `Graph`。
+- 注册表不依赖 GPUI，不直接修改文档。
 
-## 5. NodeRendererRegistry [第一阶段]
+## 5. 渲染描述符 [已实现]
 
-渲染接口放在 `pg-render`：
+渲染接口是声明式描述符，不依赖 `pg-render`（已删除）：
 
 ```rust
-pub trait NodeRenderer: Send + Sync {
-    fn node_type(&self) -> NodeTypeId;
+pub enum RenderDescriptor {
+    Rect { corner_radius: i32, fill: Option<Color>, stroke: Option<Stroke> },
+    Ellipse { .. },
+    Text { body: String, size: i32, color: Color },
+    Image { asset_hash: String },
+    Group { child_ids: Vec<NodeId> },
+    Hidden,
 }
 ```
 
 约束：
 
-- `pg-model` 不依赖 GPUI。
-- 渲染器只读节点。
-- 渲染器不能修改业务数据。
-- 没有渲染器时使用默认占位渲染。
+- `pg-model` 不依赖 GPUI；描述符可 bincode 序列化。
+- 宿主（`pg-app`）负责把描述符画出来。
+- 渲染器只读节点，不能修改业务数据。
+- 没有描述符时使用默认占位渲染。
 
-## 6. 命令与事件 [第一阶段]
+## 6. 命令与事件 [已实现 + 第一阶段]
 
 扩展要操作画布，只能通过命令：
 
 ```text
 UI / Agent / Plugin / Importer
         ↓
-CanvasCommand
+ResolvedCommand
         ↓
-CommandBus
+Transaction
+        ↓
+CommandEngine（插件校验 → ABAC → 提交）
         ↓
 Document
         ↓
-CanvasEvent
+EventLog + InverseOp
 ```
 
 规则：
@@ -189,7 +175,7 @@ canvas.save_project
 规则：
 
 - 工具参数使用 JSON schema 描述。
-- 工具最终转成 `CanvasCommand`。
+- 工具最终转成 `ResolvedCommand` 并经 `CommandEngine` 提交。
 - 工具不能直接访问 `Graph`。
 - 写工具默认需要 `WriteCanvas` 权限。
 - 每个工具执行产生可审计日志。
@@ -263,14 +249,13 @@ RegisterPanel
 
 ## 11. 第一阶段 [第一阶段]
 
-1. ~~将 `pg-app` 创建、删除、移动、编辑、连线迁移到 `pg-runtime` 命令总线。~~（已完成）
-2. 实现 `NodeTypeRegistry`。
-3. 实现 `NodeRendererRegistry` 的最小默认渲染。
+1. ~~将 `pg-app` 创建、删除、移动、编辑、连线迁移到统一命令入口。~~（`Document::commit` 已统一，接入 `CommandEngine` 进行中）
+2. 完善 `PluginRegistry` / 组件 schema 的内置节点类型。
+3. 基于 `RenderDescriptor` 完善默认渲染。
 4. 增加未知节点类型占位显示。
 
 ## 12. 暂不实现 [未来]
 
-- WASM 插件
 - 插件市场
 - 自动布局插件
 - 完整脚本引擎

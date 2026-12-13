@@ -29,3 +29,35 @@ pub struct ZoomOut;
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
 pub struct SaveDocument;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct SetToolSelect;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct SetToolHand;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct ToggleLeftDock;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct ToggleRightDock;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct ToggleBottomDock;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct ToggleGrid;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct CreateRect;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct CreateEllipse;

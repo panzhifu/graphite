@@ -32,7 +32,7 @@
 
 6. `docs/PLATFORM_DESIGN.md`
    - 平台化总方案
-   - `pg-runtime` 设计
+   - 命令 / 事件 / 运行时设计（`pg-runtime` 已删除，现由 `pg-model::CommandEngine` 承担）
    - 插件系统设计
    - 多类型节点设计
    - 存储格式升级路线
@@ -130,15 +130,15 @@ docs/PLATFORM_DESIGN.md
 ## 4. 编码约束
 
 - `pg-app` 只做 UI 组合和交互状态，不写复杂业务逻辑
-- 纯逻辑放在 `pg-geometry`、`pg-model`、`pg-camera`
+- 纯逻辑放在 `pg-geometry`、`pg-model`
+- 动作与工具映射放在 `pg-interaction`
 - 配置读写放在 `pg-config`
 - 工程存储放在 `pg-storage`
 - 错误类型放在 `pg-error`
 - 历史操作放在 `pg-history`
 - 日志放在 `pg-log`
-- Agent 核心放在 `pg-agent-core`
-- 渲染层 `pg-render` 不修改业务数据
-- 输入层 `pg-shortcuts` 不持有业务数据
+- Agent 核心放在 `pg-agent-core`（重建中，见 `docs/AGENT_CORE.md`）
+- 文档内核 `pg-model` 不依赖 UI
 - 插件和 Agent 不接收 GPUI 内部类型
 
 ## 5. API 变更约束

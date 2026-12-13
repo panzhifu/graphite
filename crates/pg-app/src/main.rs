@@ -4,7 +4,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod app_state;
 mod canvas_view;
+mod menu;
+mod panels;
+mod shell;
+mod workspace;
 
 use actions::*;
 use gpui_kit::*;
@@ -37,45 +42,62 @@ fn main() {
         pg_log::safe_path(&config_store.path().to_string_lossy())
     );
 
-    gpui_kit::application().run(|cx: &mut App| {
-        gpui_kit::init(cx);
-        cx.bind_keys([
-            KeyBinding::new("backspace", DeleteSelection, Some("canvas")),
-            KeyBinding::new("delete", DeleteSelection, Some("canvas")),
-            KeyBinding::new("cmd-a", SelectAll, Some("canvas")),
-            KeyBinding::new("ctrl-a", SelectAll, Some("canvas")),
-            KeyBinding::new("cmd-z", Undo, Some("canvas")),
-            KeyBinding::new("ctrl-z", Undo, Some("canvas")),
-            KeyBinding::new("cmd-shift-z", Redo, Some("canvas")),
-            KeyBinding::new("ctrl-shift-z", Redo, Some("canvas")),
-            KeyBinding::new("cmd-=", ZoomIn, Some("canvas")),
-            KeyBinding::new("ctrl-=", ZoomIn, Some("canvas")),
-            KeyBinding::new("cmd--", ZoomOut, Some("canvas")),
-            KeyBinding::new("ctrl--", ZoomOut, Some("canvas")),
-            KeyBinding::new("cmd-s", SaveDocument, Some("canvas")),
-            KeyBinding::new("ctrl-s", SaveDocument, Some("canvas")),
-        ]);
-        let window_size = size(px(1280.0), px(800.0));
-        let bounds = Bounds::centered(None, window_size, cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // None means the OS draws the title bar; a Some(titlebar) is a
-            // signal to GPUI that the app draws its own and hides the system one.
-            titlebar: None,
-            // Explicitly request server-side (OS) decorations on X11/Wayland.
-            window_decorations: Some(WindowDecorations::Server),
-            focus: true,
-            show: true,
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            window.set_window_title("Graphite");
-            let view = cx.new(canvas_view::CanvasView::new);
-            window.focus(&view.read(cx).focus_handle(), cx);
-            view
-        })
-        .detach();
-    });
+    gpui_kit::application()
+        // AllAssets embeds the complete Lucide catalog: the toolbar uses
+        // icons outside the small default set.
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(|cx: &mut App| {
+            gpui_kit::init(cx);
+            menu::register(cx);
+            cx.bind_keys([
+                // Canvas context: editing keys only apply while the canvas has
+                // focus, so typing in a panel input never triggers them.
+                KeyBinding::new("backspace", DeleteSelection, Some("canvas")),
+                KeyBinding::new("delete", DeleteSelection, Some("canvas")),
+                KeyBinding::new("cmd-a", SelectAll, Some("canvas")),
+                KeyBinding::new("ctrl-a", SelectAll, Some("canvas")),
+                KeyBinding::new("cmd-=", ZoomIn, Some("canvas")),
+                KeyBinding::new("ctrl-=", ZoomIn, Some("canvas")),
+                KeyBinding::new("cmd--", ZoomOut, Some("canvas")),
+                KeyBinding::new("ctrl--", ZoomOut, Some("canvas")),
+                KeyBinding::new("v", SetToolSelect, Some("canvas")),
+                KeyBinding::new("h", SetToolHand, Some("canvas")),
+                KeyBinding::new("r", CreateRect, Some("canvas")),
+                KeyBinding::new("o", CreateEllipse, Some("canvas")),
+                // Workspace context: global chrome shortcuts.
+                KeyBinding::new("cmd-z", Undo, None),
+                KeyBinding::new("ctrl-z", Undo, None),
+                KeyBinding::new("cmd-shift-z", Redo, None),
+                KeyBinding::new("ctrl-shift-z", Redo, None),
+                KeyBinding::new("cmd-s", SaveDocument, None),
+                KeyBinding::new("ctrl-s", SaveDocument, None),
+                KeyBinding::new("cmd-b", ToggleLeftDock, None),
+                KeyBinding::new("ctrl-b", ToggleLeftDock, None),
+                KeyBinding::new("cmd-shift-b", ToggleRightDock, None),
+                KeyBinding::new("ctrl-shift-b", ToggleRightDock, None),
+                KeyBinding::new("cmd-j", ToggleBottomDock, None),
+                KeyBinding::new("ctrl-j", ToggleBottomDock, None),
+                KeyBinding::new("cmd-g", ToggleGrid, None),
+                KeyBinding::new("ctrl-g", ToggleGrid, None),
+            ]);
+            let window_size = size(px(1280.0), px(800.0));
+            let bounds = Bounds::centered(None, window_size, cx);
+            // niri (and most tiling Wayland compositors) do not draw a traditional
+            // system titlebar. Use GPUI's client-side TitleBar component instead:
+            // its window_options hide the native bar so we draw our own with controls.
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..gpui_kit::component::TitleBar::window_options()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                window.set_window_title("Graphite");
+                let view = cx.new(|cx| workspace::Workspace::new(window, cx));
+                let canvas_focus = view.read(cx).canvas_focus_handle(cx);
+                canvas_focus.focus(window, cx);
+                view
+            })
+            .detach();
+        });
 
     pg_log::flush();
 }

@@ -1,22 +1,22 @@
 # 数据结构设计
 
-> 状态：当前实现 + 目标设计  
-> 当前代码已采用 `NodeTypeId + payload` 模型，不再保留文本节点兼容 API。  
+> 状态：[已废弃 →待按新内核重写]  
+> **架构变更（`ebd8e28`）**：本文档写于旧架构时期，描述的 `NodeTypeId + payload` 模型、`f32` 几何类型、`pg-runtime` 运行时层均已删除或替换。当前真实结构见 [ARCHITECTURE.md](ARCHITECTURE.md) 与各 crate 源码；下文所有 `[已实现]` 标签在重构后不再准确，仅作历史设计参考。  
 > 状态标签定义见 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)。
 
 ## 0. 设计定位 [已实现 + 设计中]
 
-Graphite 的数据结构分为三层：
+Graphite 的数据结构分为三层（**已按 `ebd8e28` 更新**）：
 
 ```text
 几何基础层
-  pg-geometry
+  pg-geometry（定点数 Fixed、Point2D、Transform2D、Camera）
 
-图模型层
-  pg-model
+文档内核层
+  pg-model（Document、Command/Event/Transaction、ABAC、CRDT、索引、快照、同步）
 
-运行时状态层
-  pg-runtime（已实现）
+应用状态层
+  pg-app（GPUI UI 状态：选择、拖拽、平移）
 ```
 
 原则：
@@ -24,9 +24,10 @@ Graphite 的数据结构分为三层：
 - 数据结构层不依赖 GPUI
 - 数据结构层不依赖文件系统
 - 数据结构层不依赖 UI 状态
-- 查询 API 只返回只读快照
-- 节点类型通过字符串 ID 扩展
-- 节点内容通过 payload 表达
+- 查询 API 只返回只读数据
+- 节点类型通过稳定 `KindId`（UUID）扩展
+- 节点内容通过组件 schema + 属性 + CRDT 文本表达
+- 所有数值使用定点数 `Fixed`，保证跨机器字节级复现
 
 ---
 
@@ -489,7 +490,7 @@ pub enum GraphError {
 
 # 7. 平台化待实现结构 [设计中]
 
-以下结构中，`pg-runtime`、`Document`、`CanvasCommand`、`CanvasEvent`、`GraphSnapshot` 与 `CanvasApi` 已落地；其余仍为设计目标，详见 [EXTENSIBILITY.md](EXTENSIBILITY.md)。
+以下结构中，`pg-runtime`、`CanvasCommand`、`CanvasEvent`、`GraphSnapshot` 与 `CanvasApi` 属于**已删除的旧架构 [已废弃]**；对应能力现由 `pg-model::CommandEngine` / `Document` / `EventLog` 承担。其余仍为设计目标，详见 [EXTENSIBILITY.md](EXTENSIBILITY.md)。
 
 ```text
 CanvasApi
@@ -554,11 +555,11 @@ cargo test -p pg-history -p pg-storage
 下一阶段应实现：
 
 ```text
-1. pg-runtime
-2. CanvasCommand
-3. CanvasEvent
-4. NodeTypeRegistry
-5. CanvasApi
+1. CommandEngine 全量接入 pg-app
+2. Agent 工具（ResolvedCommand 封装）
+3. NodeType / 组件 schema 内置类型
+4. 事件订阅消费
+5. 只读查询 API 稳定化
 ```
 
-这些会把当前数据结构接入统一的命令总线和插件 API。
+这些会把当前数据结构接入统一的命令入口和插件 API。

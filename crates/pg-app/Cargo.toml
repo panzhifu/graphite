@@ -4,17 +4,17 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 pg-model.workspace = true
 pg-interaction.workspace = true
 pg-log.workspace = true
 pg-config.workspace = true
+pg-history.workspace = true
+pg-storage.workspace = true
 log.workspace = true
 
 [dev-dependencies]
 pg-shortcuts.workspace = true
-pg-storage.workspace = true
-pg-history.workspace = true
 pg-wasm.workspace = true
 pg-error.workspace = true
 bincode.workspace = true

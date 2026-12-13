@@ -60,7 +60,7 @@ LogConfig {
 示例：
 
 ```text
-2026-12-11T10:00:00.000+08:00 INFO pg_app project saved; path=~/demo.pg.json
+2026-12-11T10:00:00.000+08:00 INFO graphite document saved; path=~/demo.graphite
 ```
 
 ### 2.5 当前差距
@@ -92,16 +92,16 @@ LogConfig {
 ## 4. Target 分区 [设计中]
 
 ```text
-pg_app
-pg_runtime
-pg_model
-pg_storage
-pg_config
-pg_log
-pg_agent
-pg_plugin
-pg_render
-pg_panic
+graphite       # pg-app 应用入口
+pg_model       # 文档内核
+pg_storage     # 持久化与同步
+pg_config      # 配置
+pg_log         # 日志自身
+pg_history     # 撤销历史
+pg_wasm        # 插件运行时
+pg_agent       # Agent 核心（重建后）
+pg_plugin      # 插件宿主
+pg_panic       # panic 钩子
 ```
 
 规则：
@@ -141,7 +141,7 @@ C:\Users\Alice\project\a.pg.json → ~/project/a.pg.json
 示例：
 
 ```text
-2026-12-11T10:00:00.000+08:00 ERROR pg_storage STORAGE_IO_ERROR failed to save project path=~/demo.pg.json error=permission denied
+2026-12-11T10:00:00.000+08:00 ERROR pg_storage STORAGE_IO_ERROR failed to save document path=~/demo.graphite error=permission denied
 ```
 
 规则：

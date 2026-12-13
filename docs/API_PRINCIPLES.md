@@ -1,7 +1,7 @@
 # Graphite API 设计原则
 
 > 状态：项目规范  
-> 适用范围：`pg-runtime`、`pg-node-api`、`pg-plugin-api`、`pg-canvas-sdk` 以及所有对外公共 API。  
+> 适用范围：`pg-model`（`CommandEngine` / `Document` / `Plugin`）、`pg-storage`、`pg-agent-core`（重建后）以及所有对外公共 API。  
 > 文档状态标签见 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)，错误处理见 [ERROR_HANDLING.md](ERROR_HANDLING.md)。
 
 ## 1. 参考来源
@@ -21,23 +21,25 @@
 
 ## 2. 当前 API 遵循的原则
 
-当前 `docs/CANVAS_API.md` 中的设计已经遵循以下原则：
+当前 `pg-model` 公共 API 已遵循以下原则：
 
 ### 2.1 不暴露内部数据结构
 
 插件、Agent 和外部代码不能直接访问：
 
 ```text
-Graph
-DocumentState
-AppState
+Document 内部 arena / 可变引用
+EventLog 内部缓冲
 Camera 内部字段
+GPUI 类型
 ```
 
 只能通过：
 
 ```rust
-CanvasApi
+CommandEngine::submit / check   // 写入
+Document::query_* / text_of     // 只读查询
+NodeView / RenderDescriptor     // 插件边界
 ```
 
 原因：
