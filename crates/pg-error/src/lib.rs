@@ -24,6 +24,8 @@ pub enum ErrorCode {
     PermissionDenied,
     CommandRejected,
     InvalidArgument,
+    AgentHttpError,
+    AgentStreamError,
     Internal,
 }
 
@@ -44,6 +46,8 @@ impl ErrorCode {
             Self::PermissionDenied => "PERMISSION_DENIED",
             Self::CommandRejected => "COMMAND_REJECTED",
             Self::InvalidArgument => "INVALID_ARGUMENT",
+            Self::AgentHttpError => "AGENT_HTTP_ERROR",
+            Self::AgentStreamError => "AGENT_STREAM_ERROR",
             Self::Internal => "INTERNAL",
         }
     }
@@ -63,7 +67,9 @@ impl ErrorCode {
             | Self::PluginLoadFailed
             | Self::PermissionDenied
             | Self::CommandRejected
-            | Self::InvalidArgument => ErrorSeverity::Error,
+            | Self::InvalidArgument
+            | Self::AgentHttpError
+            | Self::AgentStreamError => ErrorSeverity::Error,
             Self::Internal => ErrorSeverity::Fatal,
         }
     }

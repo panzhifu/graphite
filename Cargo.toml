@@ -10,6 +10,7 @@ members = [
     "crates/pg-error",
     "crates/pg-log",
     "crates/pg-config",
+    "crates/pg-agent-core",
     "crates/pg-app",
     "performance",
 ]
@@ -38,3 +39,5 @@ serde_json = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
 sha2 = "0.10"
 log = { version = "0.4", features = ["std"] }
+thiserror = "2"
+ureq = { version = "2", features = ["json"] }

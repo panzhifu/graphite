@@ -1,11 +1,12 @@
 # Agent Core 设计
 
-> 状态：[设计中]（旧 `pg-agent-core` 已在 `ebd8e28` 重构中删除，本文档描述重建方向）  
+> 状态：[已实现]（核心 API 与画布工具，`pg-app` UI 集成待后续）  
 > 参考：官方 `deepseek-harness` 的核心分层  
 > 相关文档：[ARCHITECTURE.md](ARCHITECTURE.md)、[EXTENSIBILITY.md](EXTENSIBILITY.md)、[PLATFORM_DESIGN.md](PLATFORM_DESIGN.md)
 
-## 1. 历史与现状 [已废弃]
+> **实现进度**：`pg-agent-core` 已重建并通过 24 个单元测试 + workspace clippy。已落地：`Session` / `SessionStore`、`ModelAdapter` / `DeepSeekAdapter`（SSE）、`AgentLoop`（含流式事件）、`Tool` / `ToolRegistry`（`ToolContext`）、`PermissionPolicy` / 审批、子 Agent，以及 6 个画布工具（`canvas.create_node` / `delete_node` / `move_node` / `edit_text` / `connect_nodes` / `query_graph`）。写入经 `CanvasPort` 端口 → `CommandEngine::submit`，与用户编辑共享插件校验、ABAC、事件日志与撤销逆操作。下文 `[设计中]` 的接口已按此实现；`pg-app` 面板与后台线程集成仍为后续工作。
 
+## 1. 历史与现状 [已废弃]
 旧 `crates/pg-agent-core` 曾实现以下能力，并在 `ebd8e28` 提交中整体删除：
 
 - append-only session log（`Session` / `SessionEvent` / `SessionSeq`）
