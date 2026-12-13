@@ -1,0 +1,99 @@
+//! The narrow port through which agent tools reach the document kernel.
+
+use std::fmt;
+
+use pg_model::{
+    Action, ActorId, AttrValue, Attributes, CommandEngine, Decision, Document, EngineError, Policy,
+    Principal, PrincipalKind, Revision, Transaction,
+};
+
+/// Why a tool submission failed at the port boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortError {
+    /// Plugin validation or ABAC / optimistic-lock rejection.
+    Rejected(EngineError),
+    /// The port is disconnected (e.g. UI pump stopped).
+    Closed,
+}
+
+impl fmt::Display for PortError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected(error) => write!(f, "command rejected: {error:?}"),
+            Self::Closed => write!(f, "canvas port closed"),
+        }
+    }
+}
+
+impl std::error::Error for PortError {}
+
+/// Read/write channel between an agent and the document kernel.
+///
+/// Implementors must funnel writes through the host's single write path so
+/// agent edits share plugin validation, ABAC, the event log and history with
+/// user edits. A test embeds [`CommandEngine`] directly; a GUI host forwards
+/// transactions to its UI thread.
+pub trait CanvasPort: Send {
+    fn submit(&mut self, transaction: Transaction) -> Result<(), PortError>;
+
+    fn document(&self) -> &Document;
+
+    /// Allocate the next revision for `actor` from the document's lamport clock.
+    /// ToolContext uses this to seed unique CRDT character ids.
+    fn next_revision(&mut self, actor: ActorId) -> Revision;
+}
+
+impl CanvasPort for CommandEngine {
+    fn submit(&mut self, transaction: Transaction) -> Result<(), PortError> {
+        self.submit(transaction).map_err(PortError::Rejected)
+    }
+
+    fn document(&self) -> &Document {
+        self.document()
+    }
+
+    fn next_revision(&mut self, actor: ActorId) -> Revision {
+        self.document_mut().revision_for(actor)
+    }
+}
+
+/// Register an agent principal with an allow policy in `document`.
+///
+/// ABAC still evaluates every transaction, so tightening or removing the
+/// policy is enough to revoke agent writes without touching tool code.
+pub fn register_agent_principal(document: &mut Document, actor: ActorId) {
+    let mut principal = Principal::new(actor, PrincipalKind::Agent);
+    principal
+        .attributes
+        .insert("role", AttrValue::Str("agent".into()));
+    document.register_principal(principal);
+    document.policies_mut().add(Policy {
+        id: format!("agent-{actor}"),
+        effect: Decision::Allow,
+        resource: Attributes::new(),
+        actor: Attributes::new(),
+        actions: vec![
+            Action::Read,
+            Action::Write,
+            Action::Create,
+            Action::Delete,
+            Action::Traverse,
+        ],
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pg_model::DocumentId;
+
+    #[test]
+    fn next_revision_advances_lamport() {
+        let mut engine = CommandEngine::new(Document::new(DocumentId::new()));
+        let actor = ActorId::from_u128(1);
+        let a = engine.next_revision(actor);
+        let b = engine.next_revision(actor);
+        assert!(b.lamport() > a.lamport());
+        assert_eq!(a.peer(), actor);
+    }
+}

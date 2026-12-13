@@ -8,59 +8,41 @@
 
 ## 0. 当前实现 [已实现]
 
-`pg-app` 已接入 `pg-runtime`。应用 UI 不再直接持有或修改 `Graph`、`Camera` 与撤销历史。
+> **架构变更（`ebd8e28`）**：旧 `pg-runtime`（`CanvasApi` / `CommandBus` / `CanvasEvent` / `GraphSnapshot`）已删除。本节以下内容描述旧架构，`[设计中]` 的目标 API 仅作未来参考；当前真实路径以本节更新后的说明为准，类型细节见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
-应用真实写入路径：
-
-```text
-UI 操作
-  ↓
-pg-app
-  ↓
-CanvasCommand
-  ↓
-CanvasApi / CommandBus
-  ↓
-pg-runtime Document
-  ↓
-GraphChange → UndoHistory
-CanvasEvent → EventBus
-```
-
-运行时结构：
+`pg-app` 的真实写入路径：
 
 ```text
-CanvasApi
+UI 操作（指针 / 快捷键）
   ↓
-CanvasCommand
+pg-interaction（ToolState / dispatch_action）产出 ResolvedCommand
   ↓
-CommandBus
+Transaction
   ↓
-Document
+Document::commit（或 CommandEngine::submit：插件校验 → ABAC → 提交）
   ↓
-CanvasEvent
+EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 ```
 
-运行时当前能力：
+当前能力：
 
-- `Document` 唯一拥有 `Graph`、`Camera`、历史与 dirty 状态
-- `CommandBus` 是运行时内部的唯一写入入口
-- 命令自动记录历史并产生事件
-- `CanvasApi` 提供只读快照、撤销重做、相机操作、历史分组和事件订阅
-- `pg-app` 的保存、打开、渲染、命中测试和渲染输入都从运行时读取
-- `DocumentState` 只保留标签页、选择、拖拽、文本编辑框、连线草稿等 UI 状态
+- `Document` 唯一拥有节点 arena、边、事件日志、ABAC 策略与空间索引
+- `CommandEngine` 是设计上的唯一写入入口（插件校验 + ABAC + 提交）；`pg-app` 当前仍直接 `Document::commit`，接入 `CommandEngine` 是下一步
+- 逆操作随提交产生，`pg-history` 据此实现全局撤销
+- 只读查询通过 `Document::query_*` / `text_of` / 渲染树
+- UI 状态（选择、拖拽、平移）留在 `pg-interaction::Selection` / `ToolState`
 
 当前差距：
 
 | 目标能力 | 当前状态 |
 | --- | --- |
-| 应用 UI 唯一写入路径 | 已接入运行时命令 |
-| 运行时命令自动驱动历史 | 已实现 |
-| 事件订阅 | 已实现；`pg-app` 尚未消费事件 |
-| 插件 / Agent 统一 API | 运行时已提供基础，插件未实现 |
-| 节点类型注册 | 未实现 |
+| UI 唯一经 `CommandEngine` 写入 | 未完成，`pg-app` 直接 `Document::commit` |
+| 命令自动驱动历史 | `DocumentHistory` 已实现，UI 撤销动作宿主集成中 |
+| 事件订阅 | `EventLog` 已实现，UI 尚未消费事件流 |
+| 插件 / Agent 统一 API | `CommandEngine` + `Plugin` 已提供基础，Agent 工具未实现 |
+| 节点类型注册 | `PluginRegistry` / 组件 schema 已提供 |
 
-本文件第 3 节以下为 `[设计中]` 目标 API；其中命令、历史、查询、视口、事件的基础部分已由 `pg-runtime` 实现，其余仍待实现。
+本文件第 3 节以下为 `[设计中]` 目标 API，其中大部分建立在已删除的 `pg-runtime` 类型上，重建时需按 `pg-model` 现有类型重新映射。
 
 ## 1. 设计目标 [设计中]
 

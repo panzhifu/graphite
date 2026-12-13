@@ -191,6 +191,28 @@ impl TextBuffer {
         self.nodes.contains_key(&id)
     }
 
+    /// Characters in visible order paired with their ids, skipping tombstones.
+    /// Callers that need to build delete or anchored-insert operations use this;
+    /// [`TextBuffer::chars`] only yields values.
+    pub fn live_chars(&self) -> Vec<(CharId, char)> {
+        let mut result = Vec::new();
+        let mut stack: Vec<CharId> = self.roots.iter().copied().rev().collect();
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.nodes.get(&id) else {
+                continue;
+            };
+            if !node.deleted {
+                result.push((id, node.value));
+            }
+            let mut children: Vec<CharId> = node.children.iter().copied().collect();
+            children.sort_unstable();
+            for child in children.into_iter().rev() {
+                stack.push(child);
+            }
+        }
+        result
+    }
+
     pub fn is_deleted(&self, id: CharId) -> bool {
         self.nodes.get(&id).is_some_and(|node| node.deleted)
     }

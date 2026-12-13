@@ -3,27 +3,40 @@
 > 状态：目标设计 [设计中]  
 > 目标：把 Graphite 从单功能画布应用升级为可二次开发的基础画布平台。  
 >
-> 本文件描述平台目标，不代表当前能力。当前实现状态见 [ARCHITECTURE.md](ARCHITECTURE.md) 和 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)。  
+> **架构变更（`ebd8e28`）**：画布内核已整体重构（`pg-model::CommandEngine`、ABAC、CRDT、`pg-wasm` 等），旧 `pg-runtime` / `pg-render` / `pg-camera` / `pg-agent-core` / `pg-i18n` 已删除，Dock / 多标签页 / Agent 面板等旧 UI 已移除。本文件中的"当前能力 / 当前起点"等小节写于重构前，仅作历史记录；当前实现状态见 [ARCHITECTURE.md](ARCHITECTURE.md) 和 [STATUS_CONVENTIONS.md](STATUS_CONVENTIONS.md)。  
+> 下文第 5–19 节使用的设计词汇对应新架构如下：
+
+| 本文件旧设计词汇 | 当前实现 |
+| --- | --- |
+| `pg-runtime` / `CommandBus` | `pg-model::CommandEngine` |
+| `CanvasCommand` | `ResolvedCommand` + `Transaction` |
+| `CanvasEvent` | `EventLog` / `Event` + `InverseOp` |
+| `CanvasApi` | `CommandEngine` + `Document::query_*` |
+| `NodeTypeId(String)` | `KindId`（UUID）+ `ComponentSchema` |
+| `GraphSnapshot` | `DocumentSnapshot` / `NodeView` |
+| `pg-render::NodeRenderer` | `RenderDescriptor` |
+| `.pg.json` 工程 | `.graphite` 二进制快照 |
+
 > 相关文档：[CANVAS_API.md](CANVAS_API.md)、[DATA_STRUCTURES.md](DATA_STRUCTURES.md)、[ERROR_HANDLING.md](ERROR_HANDLING.md)、[LOGGING.md](LOGGING.md)、[EXTENSIBILITY.md](EXTENSIBILITY.md)、[API_PRINCIPLES.md](API_PRINCIPLES.md)
 
 ## 1. 背景
 
-当前 Graphite 已经具备画布编辑器的基础能力：
+重构前 Graphite 曾具备画布编辑器的基础能力（**以下为历史记录，部分能力已随 `ebd8e28` 移除，当前能力见 ARCHITECTURE.md**）：
 
 - 无限画布与点阵背景
 - 相机平移、缩放
 - 节点创建、移动、编辑、删除
 - 自动连线
-- 多标签页
+- 多标签页（已移除）
 - 撤销重做
 - 工程保存与打开
-- 多语言
+- 多语言（已移除）
 - 主题管理
 - 配置管理
 - 日志系统
-- Agent 核心
-- Dock 布局
-- 文件树展示
+- Agent 核心（已删除，重建中）
+- Dock 布局（已移除）
+- 文件树展示（已移除）
 
 这些能力目前能支撑一个基础画布工具，但如果要让其他开发者基于 Graphite 二次开发，还需要进一步平台化：
 
@@ -626,17 +639,9 @@ C:\Users\Alice\project → ~/project
 
 ## 15. Agent 功能
 
-### 15.1 当前能力
+### 15.1 当前能力 [已废弃 → 重建中]
 
-`pg-agent-core` 已有：
-
-- Session
-- ToolRegistry
-- ModelAdapter
-- DeepSeekAdapter
-- SSE 流式解析
-- 权限策略
-- 子 Agent
+旧 `pg-agent-core`（Session、ToolRegistry、ModelAdapter、DeepSeekAdapter、SSE 流式解析、权限策略、子 Agent）已在 `ebd8e28` 中删除，重建设计见 [AGENT_CORE.md](AGENT_CORE.md)。
 
 ### 15.2 画布工具
 
@@ -645,11 +650,11 @@ Agent 不直接改图，而是调用标准工具：
 ```text
 Agent Tool
   ↓
-CanvasCommand
+ResolvedCommand
   ↓
-CommandBus
+CommandEngine（插件校验 → ABAC → 提交）
   ↓
-Graph
+Document
 ```
 
 建议工具：
@@ -816,7 +821,9 @@ deactivate
 
 ## 17. UI Shell
 
-### 17.1 当前结构
+### 17.1 当前结构 [已废弃]
+
+重构前的结构（Dock / Agent 面板已随 `ebd8e28` 移除）：
 
 ```text
 TitleBar
@@ -826,6 +833,14 @@ TitleBar
     └── Center
         ├── Canvas
         └── AgentPanel
+```
+
+当前结构：
+
+```text
+TitleBar（gpui-kit）
+└── CanvasView
+    └── 画布（渲染树 + 指针交互）
 ```
 
 ### 17.2 目标结构
@@ -1013,40 +1028,38 @@ Agent 可以通过标准工具安全操作画布
 - Agent 流式输出
 - 文件保存和打开
 
-## 21. 当前起点
+## 21. 当前起点 [已按 `ebd8e28` 更新]
 
-当前项目已经具备：
+重构后当前项目已经具备：
 
-- `ConfigStore`
-- `pg-log`
-- `pg-error`
-- `pg-agent-core`
-- `pg-storage`
-- Dock 布局
-- 多标签页
-- 命令雏形
-- 基础节点交互
+- `pg-config` 配置存储
+- `pg-log` 文件日志
+- `pg-error` 错误码与结构化错误
+- `pg-storage` 二进制持久化与同步引擎
+- `pg-model` 命令引擎、ABAC、CRDT、空间索引、快照
+- `pg-history` 全局撤销历史
+- `pg-wasm` WASM 插件运行时
+- 基础节点交互（`pg-interaction`）
+- `pg-agent-core` 已删除，待重建
 
 因此不需要重写，重点是：
 
 ```text
-1. pg-app 瘦身
-2. 命令总线化
-3. 节点类型注册表
-4. 插件 API
-5. 存储格式升级
+1. pg-app 接入 CommandEngine 与历史 / 存储宿主集成
+2. 重建 pg-agent-core 并接入画布工具
+3. 节点类型 / 组件 schema 内置化
+4. 插件 API 与面板
+5. UI 完整性（多标签、打开保存）
 ```
 
 ## 22. 下一步建议
 
-优先实现 Phase 1：
+优先实现 Agent 与宿主集成：
 
 ```text
-新增 pg-runtime
-引入 CanvasCommand / CanvasEvent
-把创建节点、删除节点、移动节点、编辑文本、添加边迁移到命令总线
-pg-history 订阅命令产生的反向操作
-pg-app 只负责把 UI 事件转换成命令
+1. pg-app 接入 DocumentHistory（撤销 / 重做）
+2. 保存 / 打开接入 pg-storage
+3. 新建 pg-agent-core（session / loop / model adapter）
+4. 画布工具经 CommandEngine 提交
+5. Agent 面板与流式输出
 ```
-
-这是整个平台化的地基。

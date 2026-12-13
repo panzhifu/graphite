@@ -29,40 +29,28 @@ cargo test -p <changed-crate> -p <direct-dependent-crate>
 ```text
 pg-geometry
   ← pg-model
-  ← pg-camera
-  ← pg-render
-  ← pg-history
-  ← pg-storage
-
-pg-model
-  ← pg-render
-  ← pg-history
-  ← pg-storage
-  ← pg-app
-
-pg-camera
-  ← pg-render
-  ← pg-app
-
-pg-render
-  ← pg-app
-
-pg-shortcuts
-  ← pg-app
-
-pg-history
-  ← pg-app
-
-pg-config
-  ← pg-render
-  ← pg-app
+  ← pg-interaction
 
 pg-error
+  ← pg-model
   ← pg-config
-  ← pg-storage
+  ← pg-log
+  ← pg-shortcuts
+  ← pg-interaction
 
-pg-storage
+pg-model
+  ← pg-storage
+  ← pg-history
+  ← pg-wasm
+  ← pg-interaction
   ← pg-app
+
+pg-config   ← pg-app
+pg-log      ← pg-app
+pg-interaction ← pg-app
+
+pg-storage / pg-history / pg-wasm / pg-shortcuts
+  ← pg-app（当前仅 dev-dependencies，用于自检示例）
 ```
 
 示例：
@@ -70,15 +58,15 @@ pg-storage
 ```bash
 # 修改 pg-model 后
 cargo test -p pg-model
-cargo test -p pg-history
-cargo test -p pg-storage
+cargo test -p pg-storage -p pg-history -p pg-wasm -p pg-interaction
+cargo check -p pg-app
 
 # 修改 pg-app 后
 cargo check -p pg-app
 # pg-app 当前没有单元测试，不必跑全 workspace
 
-# 修改 pg-render 后
-cargo test -p pg-render
+# 修改 pg-interaction 后
+cargo test -p pg-interaction
 cargo check -p pg-app
 
 # 修改 pg-shortcuts 后
@@ -130,8 +118,9 @@ Clippy 审查重点：
 - warning 不应长期保留
 - 不要通过 `#[allow(...)]` 掩盖问题，除非有明确理由并写注释
 - 公共 API 尽量避免暴露内部实现细节
-- 渲染层 `pg-render` 不应修改业务数据
-- 输入层 `pg-shortcuts` 不应持有业务数据
+- 文档内核 `pg-model` 不应依赖 UI
+- 绘制逻辑留在 `pg-app`，不修改业务数据
+- 输入层 `pg-interaction` / `pg-shortcuts` 不持有业务数据
 - 配置层 `pg-config` 不应依赖 UI
 
 ## 格式化规则
@@ -202,9 +191,10 @@ cargo test -p <changed-crate>
 ## 代码组织规则
 
 - `pg-app` 只负责组合、交互和 UI 状态
-- 纯逻辑优先放到 `pg-geometry`、`pg-model`、`pg-camera`
+- 纯逻辑优先放到 `pg-geometry`、`pg-model`
 - 历史操作放入 `pg-history`
 - 配置读写放入 `pg-config`
 - 错误处理放入 `pg-error`
 - 工程文件读写放入 `pg-storage`
-- 不要把文件 IO、配置解析、复杂算法直接写进 `pg-app/src/app_view.rs`
+- 动作到命令的映射放入 `pg-interaction`
+- 不要把文件 IO、配置解析、复杂算法直接写进 `pg-app/src/canvas_view.rs`

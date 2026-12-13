@@ -43,7 +43,7 @@ docs/AI_WORKFLOW.md
 
 ```text
 UI / Dock：crates/pg-app/src、docs/CANVAS_API.md
-Agent：docs/AGENT_CORE.md、crates/pg-agent-core
+Agent：docs/AGENT_CORE.md（pg-agent-core 重建中）
 配置：crates/pg-config、docs/ARCHITECTURE.md
 日志：crates/pg-log、docs/LOGGING.md
 存储：crates/pg-storage、docs/DATA_STRUCTURES.md
