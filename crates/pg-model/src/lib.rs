@@ -5,6 +5,7 @@
 
 pub mod abac;
 pub mod attribute;
+pub mod clipboard;
 pub mod command;
 pub mod component;
 pub mod conflict;
@@ -19,8 +20,10 @@ pub mod geometry;
 pub mod id;
 pub mod migration;
 pub mod node;
+pub mod node_type;
 pub mod plugin;
 pub mod principal;
+pub mod project;
 pub mod render_tree;
 pub mod rtree;
 pub mod snapshot;
@@ -30,26 +33,32 @@ pub mod text;
 
 pub use abac::{Decision, Policy, PolicySet};
 pub use attribute::{AttrValue, Attributes};
+pub use clipboard::{
+    CLIPBOARD_KIND, CLIPBOARD_VERSION, ClipboardEdge, ClipboardError, ClipboardNode,
+    ClipboardPayload, PasteParams, PastePlan, copy_graph, delete_commands, paste_commands,
+};
 pub use command::{AttributeTarget, Command, ReadSet, ResolvedCommand};
 pub use component::{
     AssetRef, AssetStore, ComponentId, ComponentSchema, ComponentStore, FieldDef, FieldType,
 };
 pub use conflict::{CommitResult, Conflict};
 pub use document::Document;
-pub use engine::{CommandEngine, EngineError};
+pub use engine::{CommandEngine, CommittedEdit, EngineError};
 pub use event::{Event, EventLog, InverseOp, Transaction};
 pub use geometry::{WorldBounds, compute_world_bounds, descendants, is_ancestor, would_cycle};
 pub use id::{
-    ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, Revision,
+    ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, ProjectId, Revision,
     TransactionId,
 };
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
 pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags};
+pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
 pub use plugin::{
     Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke, ToolDescriptor,
     ValidationError,
 };
 pub use principal::{Action, Principal, PrincipalKind};
+pub use project::{PROJECT_FORMAT_VERSION, ProjectManifest};
 pub use render_tree::{
     RenderNode, RenderTree, build_render_tree, build_render_tree_for_camera,
     build_render_tree_for_viewport,

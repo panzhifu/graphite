@@ -4,7 +4,11 @@
 
 use std::{sync::Arc, time::Instant};
 
-use crate::{actions, app_state::AppState};
+use crate::{
+    actions,
+    app_state::AppState,
+    clipboard_ui::{GpuiClipboard, SystemClipboard},
+};
 use gpui_kit::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent,
     KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
@@ -65,6 +69,7 @@ impl CanvasPanel {
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
         }
+        state.drain_external_edits();
     }
 
     /// Feed a key press or release into keyboard panning.
@@ -190,8 +195,41 @@ impl Render for CanvasPanel {
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 this.set_pan_key(&event.keystroke, false, window, cx);
             }))
-            // Undo, redo and save are not repeated here: the workspace root
-            // is on this focus chain and handles them once for every view.
+            // Global shortcuts are handled once by the workspace root; this
+            // view only owns canvas-context actions.
+            .on_action(cx.listener(|this, _: &actions::CopySelection, window, cx| {
+                let json = this.state.update(cx, |state, _| {
+                    state
+                        .copy_selection()
+                        .and_then(|payload| payload.to_system_json().ok())
+                });
+                if let Some(json) = json {
+                    GpuiClipboard::new(window, cx).write_text(json);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::CutSelection, window, cx| {
+                let json = this.state.update(cx, |state, _| {
+                    state
+                        .cut_selection()
+                        .and_then(|payload| payload.to_system_json().ok())
+                });
+                if let Some(json) = json {
+                    GpuiClipboard::new(window, cx).write_text(json);
+                }
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::PasteClipboard, window, cx| {
+                    let text = GpuiClipboard::new(window, cx).read_text();
+                    this.state.update(cx, |state, _| {
+                        if let Err(error) = state.paste_from_system(text) {
+                            log::warn!(target: "graphite", "paste failed: {error}");
+                        }
+                    });
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(|this, _: &actions::DeleteSelection, _, cx| {
                 this.state.update(cx, |state, _| {
                     state.run_action(pg_interaction::action_names::DELETE)

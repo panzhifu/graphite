@@ -5,9 +5,7 @@
 //! system. It returns a declarative `ActionOutcome` and the host executes it.
 
 use pg_geometry::Fixed;
-use pg_model::{
-    ActorId, Command, Document, EventId, NodeId, ResolvedCommand, Revision, TransactionId,
-};
+use pg_model::{ActorId, Command, Document, NodeId, TransactionId};
 
 use crate::Selection;
 
@@ -68,6 +66,9 @@ pub mod action_names {
     pub const DESELECT: &str = "canvas.deselect";
     pub const ZOOM_IN: &str = "canvas.zoom_in";
     pub const ZOOM_OUT: &str = "canvas.zoom_out";
+    pub const COPY: &str = "canvas.copy";
+    pub const CUT: &str = "canvas.cut";
+    pub const PASTE: &str = "canvas.paste";
 }
 
 pub const ZOOM_STEP: f64 = 1.25;
@@ -101,20 +102,13 @@ pub fn dispatch_action(
             if selection.is_empty() {
                 return Err(ActionError::NothingSelected(action.into()));
             }
-            let commands = selection
-                .ids()
-                .map(|id| {
-                    *sequence += 1;
-                    Command::new(
-                        EventId::new(),
-                        transaction,
-                        actor,
-                        Revision::new(*sequence, actor),
-                        vec![],
-                        ResolvedCommand::RemoveNode { id },
-                    )
-                })
-                .collect();
+            let commands = pg_model::delete_commands(
+                document,
+                &selection.ids().collect::<Vec<_>>(),
+                actor,
+                transaction,
+            );
+            *sequence += commands.len() as u64;
             Ok(ActionOutcome::Commands(commands))
         }
         action_names::SELECT_ALL => Ok(ActionOutcome::SetSelection(document.roots().to_vec())),
@@ -160,7 +154,8 @@ pub fn selection_for_action(action: &str, document: &Document) -> Option<Vec<Nod
 mod tests {
     use super::*;
     use pg_model::{
-        AttrValue, Attributes, Decision, KindId, Policy, Principal, PrincipalKind, Transform2D,
+        AttrValue, Attributes, Decision, EventId, KindId, Policy, Principal, PrincipalKind,
+        ResolvedCommand, Revision, Transform2D,
     };
 
     fn document_with_nodes() -> Document {

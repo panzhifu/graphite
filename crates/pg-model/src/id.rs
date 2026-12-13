@@ -44,6 +44,7 @@ macro_rules! define_id {
     };
 }
 
+define_id!(ProjectId);
 define_id!(DocumentId);
 define_id!(CanvasId);
 define_id!(NodeId);

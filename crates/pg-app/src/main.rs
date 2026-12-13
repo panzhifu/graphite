@@ -5,15 +5,52 @@
 
 mod actions;
 mod app_state;
+mod canvas_tab;
 mod canvas_view;
+mod clipboard_ui;
 mod menu;
+mod pan_keys;
 mod panels;
+mod seed;
 mod shell;
 mod workspace;
 
 use actions::*;
 use gpui_kit::*;
 use pg_config::ConfigStore;
+
+fn load_keymap(
+    store: &pg_config::FileConfigStore,
+    config: &pg_config::AppConfig,
+) -> pg_shortcuts::Keymap {
+    let config_path = store.path();
+    let path = config_path
+        .parent()
+        .map_or_else(
+            || std::path::PathBuf::from("."),
+            std::path::Path::to_path_buf,
+        )
+        .join(&config.shortcuts.keymap_path);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match pg_shortcuts::Keymap::from_json(&text) {
+            Ok(keymap) => {
+                log::info!(target: "graphite", "loaded shortcuts from {}", pg_log::safe_path(&path.to_string_lossy()));
+                keymap
+            }
+            Err(error) => {
+                log::warn!(target: "graphite", "invalid shortcuts in {}: {error}", pg_log::safe_path(&path.to_string_lossy()));
+                pg_shortcuts::Keymap::default_keymap()
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            pg_shortcuts::Keymap::default_keymap()
+        }
+        Err(error) => {
+            log::warn!(target: "graphite", "cannot read shortcuts from {}: {error}", pg_log::safe_path(&path.to_string_lossy()));
+            pg_shortcuts::Keymap::default_keymap()
+        }
+    }
+}
 
 fn main() {
     // Load configuration and install logging before anything else.
@@ -42,35 +79,24 @@ fn main() {
         pg_log::safe_path(&config_store.path().to_string_lossy())
     );
 
+    let keymap = load_keymap(&config_store, &config);
+
     gpui_kit::application()
         // AllAssets embeds the complete Lucide catalog: the toolbar uses
         // icons outside the small default set.
         .with_assets(gpui_kit::assets::AllAssets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             menu::register(cx);
             cx.bind_keys([
-                // Canvas context: editing keys only apply while the canvas has
-                // focus, so typing in a panel input never triggers them.
-                KeyBinding::new("backspace", DeleteSelection, Some("canvas")),
-                KeyBinding::new("delete", DeleteSelection, Some("canvas")),
-                KeyBinding::new("cmd-a", SelectAll, Some("canvas")),
-                KeyBinding::new("ctrl-a", SelectAll, Some("canvas")),
-                KeyBinding::new("cmd-=", ZoomIn, Some("canvas")),
-                KeyBinding::new("ctrl-=", ZoomIn, Some("canvas")),
-                KeyBinding::new("cmd--", ZoomOut, Some("canvas")),
-                KeyBinding::new("ctrl--", ZoomOut, Some("canvas")),
+                // Editing/save/zoom shortcuts are owned by pg-shortcuts and
+                // dispatched through AppState::run_action; only the actions
+                // with no keymap binding remain here.
                 KeyBinding::new("v", SetToolSelect, Some("canvas")),
                 KeyBinding::new("h", SetToolHand, Some("canvas")),
                 KeyBinding::new("r", CreateRect, Some("canvas")),
                 KeyBinding::new("o", CreateEllipse, Some("canvas")),
                 // Workspace context: global chrome shortcuts.
-                KeyBinding::new("cmd-z", Undo, None),
-                KeyBinding::new("ctrl-z", Undo, None),
-                KeyBinding::new("cmd-shift-z", Redo, None),
-                KeyBinding::new("ctrl-shift-z", Redo, None),
-                KeyBinding::new("cmd-s", SaveDocument, None),
-                KeyBinding::new("ctrl-s", SaveDocument, None),
                 KeyBinding::new("cmd-b", ToggleLeftDock, None),
                 KeyBinding::new("ctrl-b", ToggleLeftDock, None),
                 KeyBinding::new("cmd-shift-b", ToggleRightDock, None),
@@ -89,9 +115,9 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..gpui_kit::component::TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Graphite");
-                let view = cx.new(|cx| workspace::Workspace::new(window, cx));
+                let view = cx.new(|cx| workspace::Workspace::new(window, cx, keymap.clone()));
                 let canvas_focus = view.read(cx).canvas_focus_handle(cx);
                 canvas_focus.focus(window, cx);
                 view

@@ -38,6 +38,9 @@ pub mod actions {
     pub const SELECT_ALL: &str = "canvas.select_all";
     pub const ZOOM_IN: &str = "canvas.zoom_in";
     pub const ZOOM_OUT: &str = "canvas.zoom_out";
+    pub const COPY: &str = "canvas.copy";
+    pub const CUT: &str = "canvas.cut";
+    pub const PASTE: &str = "canvas.paste";
 
     pub fn action(id: &str) -> ActionId {
         ActionId::new(id)
@@ -193,13 +196,29 @@ impl Keymap {
         let mut map = Self::new();
         for (chord, action, context) in [
             ("Ctrl+S", actions::SAVE, &global),
+            ("Super+S", actions::SAVE, &global),
             ("Ctrl+K, Ctrl+S", actions::SAVE_AS, &global),
+            ("Super+K, Super+S", actions::SAVE_AS, &global),
             ("Ctrl+Z", actions::UNDO, &global),
             ("Ctrl+Shift+Z", actions::REDO, &global),
+            ("Super+Z", actions::UNDO, &global),
+            ("Super+Shift+Z", actions::REDO, &global),
             ("Delete", actions::DELETE, &canvas),
+            ("Backspace", actions::DELETE, &canvas),
+            ("Ctrl+Backspace", actions::DELETE, &canvas),
+            ("Super+Backspace", actions::DELETE, &canvas),
             ("Ctrl+A", actions::SELECT_ALL, &canvas),
+            ("Super+A", actions::SELECT_ALL, &canvas),
             ("Ctrl+0", actions::ZOOM_IN, &canvas),
             ("Ctrl+9", actions::ZOOM_OUT, &canvas),
+            ("Super+0", actions::ZOOM_IN, &canvas),
+            ("Super+9", actions::ZOOM_OUT, &canvas),
+            ("Ctrl+C", actions::COPY, &canvas),
+            ("Super+C", actions::COPY, &canvas),
+            ("Ctrl+X", actions::CUT, &canvas),
+            ("Super+X", actions::CUT, &canvas),
+            ("Ctrl+V", actions::PASTE, &canvas),
+            ("Super+V", actions::PASTE, &canvas),
             ("Ctrl+A", actions::SELECT_ALL, &text),
         ] {
             map.raw_bind(
@@ -306,8 +325,6 @@ impl Keymap {
 
     /// Load user config as an incremental overlay on top of the defaults.
     /// `action: null` unbinds the matching default.
-    /// Load user config as an incremental overlay on top of the defaults.
-    /// `action: null` unbinds the matching default.
     pub fn from_json(input: &str) -> Result<Self, ShortcutError> {
         Self::apply_config(Self::default_keymap(), input)
     }
@@ -374,6 +391,31 @@ mod tests {
         assert!(
             map.action_for(&chord("Delete"), &ContextId::new(contexts::GLOBAL))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn default_keymap_covers_mac_and_backspace_variants() {
+        let map = Keymap::default_keymap();
+        let global = ContextId::new(contexts::GLOBAL);
+        let canvas = ContextId::new(contexts::CANVAS);
+        assert_eq!(
+            map.action_for(&chord("Super+S"), &global).unwrap().as_str(),
+            actions::SAVE
+        );
+        assert_eq!(
+            map.action_for(&chord("Super+Z"), &global).unwrap().as_str(),
+            actions::UNDO
+        );
+        assert_eq!(
+            map.action_for(&chord("Backspace"), &canvas)
+                .unwrap()
+                .as_str(),
+            actions::DELETE
+        );
+        assert_eq!(
+            map.action_for(&chord("Super+0"), &canvas).unwrap().as_str(),
+            actions::ZOOM_IN
         );
     }
 

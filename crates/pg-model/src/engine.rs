@@ -22,6 +22,12 @@ impl From<Conflict> for EngineError {
     }
 }
 
+/// A transaction applied by the engine and queued for history integration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommittedEdit {
+    pub transaction: Transaction,
+}
+
 pub struct CommandEngine {
     document: Document,
     plugins: PluginRegistry,
@@ -71,26 +77,15 @@ impl CommandEngine {
     /// Submit a transaction. Plugin validation happens for every command
     /// before the document layer sees the transaction.
     pub fn submit(&mut self, transaction: Transaction) -> Result<(), EngineError> {
-        for command in &transaction.commands {
-            self.plugins
-                .validate(
-                    transaction.actor,
-                    action_for(&command.payload),
-                    &command.payload,
-                )
-                .map_err(EngineError::Plugin)?;
-        }
-        self.document
-            .commit(transaction)
-            .map_err(EngineError::Document)
+        self.submit_collecting(transaction).map(|_| ())
     }
 
-    /// Submit a transaction and collect the inverse operations for a history
-    /// adapter. Shares the exact same validation path as `submit`.
+    /// Submit a transaction and return its edit for a history adapter.
+    /// Shares the exact same validation path as `submit`.
     pub fn submit_collecting(
         &mut self,
         transaction: Transaction,
-    ) -> Result<Vec<crate::InverseOp>, EngineError> {
+    ) -> Result<CommittedEdit, EngineError> {
         for command in &transaction.commands {
             self.plugins
                 .validate(
@@ -101,8 +96,9 @@ impl CommandEngine {
                 .map_err(EngineError::Plugin)?;
         }
         self.document
-            .commit_collecting(transaction)
-            .map_err(EngineError::Document)
+            .commit_collecting(transaction.clone())
+            .map_err(EngineError::Document)?;
+        Ok(CommittedEdit { transaction })
     }
 
     /// Check whether a transaction would be accepted without applying it.

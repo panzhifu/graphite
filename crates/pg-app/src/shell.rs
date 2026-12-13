@@ -1,192 +1,214 @@
-//! Window chrome: title bar, toolbar and status bar around the dock area.
+//! Floating window chrome: a translucent top bar (project button, canvas
+//! tabs, window controls) and a bottom status bar. Both render as absolutely
+//! positioned overlays above the full-bleed canvas.
 
-use crate::app_state::AppState;
+use crate::{app_state::AppState, workspace::Workspace};
 use gpui_kit::{
-    Context, Entity,
+    Context, Entity, IntoElement, Window,
+    assets::IconName,
     component::{
-        ActiveTheme, Icon, Sizable, TitleBar,
-        button::{Button, ButtonVariants as _, Toggle, ToggleGroup},
+        ActiveTheme, Selectable,
+        button::{Button, ButtonVariants as _},
+        dock::DockPlacement,
         h_flex,
-        separator::Separator,
-        status_bar::StatusBar,
-        toolbar::Toolbar,
     },
+    div,
     prelude::*,
+    px,
 };
-use pg_interaction::ToolKind;
 
-use crate::workspace::Workspace;
-
-pub(super) fn title_bar(state: &Entity<AppState>, cx: &mut Context<Workspace>) -> TitleBar {
-    let title = {
-        let app = state.read(cx);
-        if app.dirty {
-            format!("{} •", app.document_title)
-        } else {
-            app.document_title.clone()
-        }
-    };
-    let save_state = state.clone();
-
-    TitleBar::new()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(Icon::new(gpui_kit::assets::IconName::Workflow).small())
-                .child("Graphite"),
-        )
-        .child(
-            gpui_kit::div()
-                .ml_4()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(title),
-        )
-        .child(gpui_kit::div().flex_1())
-        .child(
-            Button::new("quick-save")
-                .ghost()
-                .icon(gpui_kit::assets::IconName::Save)
-                .tooltip("Save (Ctrl+S)")
-                .on_click(move |_, _, cx| {
-                    save_state.update(cx, |app, _| app.save());
-                    cx.notify(save_state.entity_id());
-                }),
-        )
-}
-
-pub(super) fn toolbar(state: &Entity<AppState>, cx: &mut Context<Workspace>) -> Toolbar {
-    let (select_checked, hand_checked, rect_checked, ellipse_checked) = {
+/// Floating top bar: project switcher, canvas tabs, panel toggles, window controls.
+pub(super) fn floating_top_bar(
+    state: &Entity<AppState>,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let (titles, active, dirty, project_name, recent_projects) = {
         let app = state.read(cx);
         (
-            app.tool.tool() == ToolKind::Select
-                && app.create_kind == crate::app_state::CreateKind::None,
-            app.tool.tool() == ToolKind::Hand,
-            app.create_kind == crate::app_state::CreateKind::Rect,
-            app.create_kind == crate::app_state::CreateKind::Ellipse,
+            app.tab_titles(),
+            app.active_tab_index(),
+            app.dirty,
+            app.project.as_ref().map(|p| p.name.clone()),
+            app.recent_projects(),
         )
     };
+    let tab_state = state.clone();
+    let new_tab_state = state.clone();
+    let project_state = state.clone();
 
-    let select_state = state.clone();
-    let hand_state = state.clone();
-    let rect_state = state.clone();
-    let ellipse_state = state.clone();
-    let undo_state = state.clone();
-    let redo_state = state.clone();
-    let zoom_out_state = state.clone();
-    let zoom_in_state = state.clone();
-
-    Toolbar::new("graphite-toolbar")
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(40.0))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_3()
+        .bg(cx.theme().background.alpha(0.9))
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            cx.listener(|_, _, window, _| window.start_window_move()),
+        )
         .child(
-            ToggleGroup::new("tool-group")
-                .single()
-                .segmented()
-                .child(
-                    Toggle::new("tool-select")
-                        .icon(gpui_kit::assets::IconName::MousePointer)
-                        .tooltip("Select (V)")
-                        .checked(select_checked)
+            Button::new("project-menu")
+                .ghost()
+                .icon(IconName::Folder)
+                .tooltip("工程 / 剧目")
+                .on_click(move |_, _, cx| {
+                    project_state.update(cx, |app, _| {
+                        if app.project_id.is_none()
+                            && let Err(error) = app.create_project("新剧目")
+                        {
+                            log::warn!(target: "graphite", "create project failed: {error}");
+                        }
+                    });
+                    cx.notify(project_state.entity_id());
+                }),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .children(recent_projects.into_iter().take(5).map(|project| {
+                    let switch_state = state.clone();
+                    let id = project.id;
+                    Button::new(format!("recent-project-{id}"))
+                        .ghost()
+                        .child(project.name.clone())
+                        .tooltip(format!("打开工程 {}", project.name))
                         .on_click(move |_, _, cx| {
-                            select_state.update(cx, |app, _| app.set_tool(ToolKind::Select));
-                            cx.notify(select_state.entity_id());
-                        }),
-                )
+                            switch_state.update(cx, |app, _| {
+                                if let Err(error) = app.open_project(id) {
+                                    log::warn!(target: "graphite", "open project failed: {error}");
+                                }
+                            });
+                            cx.notify(switch_state.entity_id());
+                        })
+                }))
                 .child(
-                    Toggle::new("tool-hand")
-                        .icon(gpui_kit::assets::IconName::Hand)
-                        .tooltip("Hand (H)")
-                        .checked(hand_checked)
-                        .on_click(move |_, _, cx| {
-                            hand_state.update(cx, |app, _| app.set_tool(ToolKind::Hand));
-                            cx.notify(hand_state.entity_id());
-                        }),
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(project_name.unwrap_or_else(|| "未打开工程".into())),
                 ),
         )
-        .content(Separator::vertical())
+        .child(div().flex_1())
         .child(
-            ToggleGroup::new("create-group")
-                .single()
-                .segmented()
-                .child(
-                    Toggle::new("create-rect")
-                        .icon(gpui_kit::assets::IconName::Square)
-                        .tooltip("Rectangle (R): drag or double-click on canvas")
-                        .checked(rect_checked)
-                        .on_click(move |checked, _, cx| {
-                            let kind = if *checked {
-                                crate::app_state::CreateKind::Rect
-                            } else {
-                                crate::app_state::CreateKind::None
-                            };
-                            rect_state.update(cx, |app, _| app.set_create_kind(kind));
-                            cx.notify(rect_state.entity_id());
-                        }),
-                )
-                .child(
-                    Toggle::new("create-ellipse")
-                        .icon(gpui_kit::assets::IconName::Circle)
-                        .tooltip("Ellipse (O): drag or double-click on canvas")
-                        .checked(ellipse_checked)
-                        .on_click(move |checked, _, cx| {
-                            let kind = if *checked {
-                                crate::app_state::CreateKind::Ellipse
-                            } else {
-                                crate::app_state::CreateKind::None
-                            };
-                            ellipse_state.update(cx, |app, _| app.set_create_kind(kind));
-                            cx.notify(ellipse_state.entity_id());
-                        }),
-                ),
+            h_flex()
+                .gap_1()
+                .children(titles.into_iter().enumerate().map(|(index, title)| {
+                    let tab_state = tab_state.clone();
+                    let close_state = tab_state.clone();
+                    let label = if dirty && index == active {
+                        format!("{title} •")
+                    } else {
+                        title
+                    };
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new(("canvas-tab", index))
+                                .ghost()
+                                .child(label)
+                                .selected(index == active)
+                                .on_click(move |_, _, cx| {
+                                    tab_state.update(cx, |app, _| app.switch_tab(index));
+                                    cx.notify(tab_state.entity_id());
+                                }),
+                        )
+                        .child(
+                            Button::new(("close-canvas-tab", index))
+                                .ghost()
+                                .icon(IconName::X)
+                                .tooltip("关闭画布")
+                                .on_click(move |_, _, cx| {
+                                    close_state.update(cx, |app, _| app.close_tab(index));
+                                    cx.notify(close_state.entity_id());
+                                }),
+                        )
+                })),
         )
-        .content(Separator::vertical())
         .child(
-            Button::new("undo")
+            Button::new("new-canvas-tab")
                 .ghost()
-                .icon(gpui_kit::assets::IconName::Undo)
-                .tooltip("Undo (Ctrl+Z)")
+                .icon(IconName::Plus)
+                .tooltip("新建画布")
                 .on_click(move |_, _, cx| {
-                    undo_state.update(cx, |app, _| {
-                        app.undo();
+                    new_tab_state.update(cx, |app, _| app.new_tab());
+                    cx.notify(new_tab_state.entity_id());
+                }),
+        )
+        .child(div().flex_1())
+        .child(panel_toggles(workspace))
+        .child(window_controls(window))
+}
+
+fn panel_toggles(workspace: &Entity<Workspace>) -> impl IntoElement {
+    let left = workspace.clone();
+    let right = workspace.clone();
+    h_flex()
+        .gap_1()
+        .child(
+            Button::new("toggle-left")
+                .ghost()
+                .icon(IconName::PanelLeft)
+                .tooltip("大纲面板")
+                .on_click(move |_, window, cx| {
+                    left.update(cx, |this, cx| {
+                        this.toggle_dock(DockPlacement::Left, window, cx)
                     });
-                    cx.notify(undo_state.entity_id());
                 }),
         )
         .child(
-            Button::new("redo")
+            Button::new("toggle-right")
                 .ghost()
-                .icon(gpui_kit::assets::IconName::Redo)
-                .tooltip("Redo (Ctrl+Shift+Z)")
-                .on_click(move |_, _, cx| {
-                    redo_state.update(cx, |app, _| {
-                        app.redo();
+                .icon(IconName::PanelRight)
+                .tooltip("检查器面板")
+                .on_click(move |_, window, cx| {
+                    right.update(cx, |this, cx| {
+                        this.toggle_dock(DockPlacement::Right, window, cx)
                     });
-                    cx.notify(redo_state.entity_id());
-                }),
-        )
-        .content(Separator::vertical())
-        .child(
-            Button::new("zoom-out")
-                .ghost()
-                .icon(gpui_kit::assets::IconName::ZoomOut)
-                .tooltip("Zoom out")
-                .on_click(move |_, _, cx| {
-                    zoom_out_state.update(cx, |app, _| app.zoom(0.8));
-                    cx.notify(zoom_out_state.entity_id());
-                }),
-        )
-        .child(
-            Button::new("zoom-in")
-                .ghost()
-                .icon(gpui_kit::assets::IconName::ZoomIn)
-                .tooltip("Zoom in")
-                .on_click(move |_, _, cx| {
-                    zoom_in_state.update(cx, |app, _| app.zoom(1.25));
-                    cx.notify(zoom_in_state.entity_id());
                 }),
         )
 }
 
-pub(super) fn status_bar(state: &Entity<AppState>, cx: &mut Context<Workspace>) -> StatusBar {
+fn window_controls(_window: &Window) -> impl IntoElement {
+    h_flex()
+        .gap_0()
+        .child(
+            Button::new("minimize-window")
+                .ghost()
+                .icon(IconName::WindowMinimize)
+                .tooltip("最小化")
+                .on_click(|_, window, _| window.minimize_window()),
+        )
+        .child(
+            Button::new("zoom-window")
+                .ghost()
+                .icon(IconName::WindowMaximize)
+                .tooltip("最大化 / 还原")
+                .on_click(|_, window, _| window.zoom_window()),
+        )
+        .child(
+            Button::new("close-window")
+                .ghost()
+                .icon(IconName::WindowClose)
+                .tooltip("关闭")
+                .on_click(|_, window, _| window.remove_window()),
+        )
+}
+
+/// Floating bottom status bar with a console toggle.
+pub(super) fn floating_status_bar(
+    state: &Entity<AppState>,
+    workspace: &Entity<Workspace>,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let (nodes, selected, zoom_percent, cursor) = {
         let app = state.read(cx);
         (
@@ -200,9 +222,33 @@ pub(super) fn status_bar(state: &Entity<AppState>, cx: &mut Context<Workspace>) 
         )
     };
     let muted = cx.theme().muted_foreground;
+    let bottom = workspace.clone();
 
-    StatusBar::new()
-        .left(
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(28.0))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_3()
+        .bg(cx.theme().background.alpha(0.9))
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            Button::new("toggle-console")
+                .ghost()
+                .icon(IconName::PanelBottom)
+                .tooltip("控制台")
+                .on_click(move |_, window, cx| {
+                    bottom.update(cx, |this, cx| {
+                        this.toggle_dock(DockPlacement::Bottom, window, cx)
+                    });
+                }),
+        )
+        .child(
             h_flex()
                 .gap_3()
                 .text_xs()
@@ -210,7 +256,8 @@ pub(super) fn status_bar(state: &Entity<AppState>, cx: &mut Context<Workspace>) 
                 .child(format!("{nodes} nodes"))
                 .child(format!("{selected} selected")),
         )
-        .right(
+        .child(div().flex_1())
+        .child(
             h_flex()
                 .gap_3()
                 .text_xs()

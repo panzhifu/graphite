@@ -5,5 +5,7 @@ edition.workspace = true
 
 [dependencies]
 pg-model.workspace = true
+sha2.workspace = true
+rusqlite.workspace = true
 
 log.workspace = true

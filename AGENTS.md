@@ -1,4 +1,4 @@
-# Graphite 开发规则
+# [DOC-001] Graphite 开发规则
 
 ## 测试规则
 
@@ -49,8 +49,9 @@ pg-config   ← pg-app
 pg-log      ← pg-app
 pg-interaction ← pg-app
 
-pg-storage / pg-history / pg-wasm / pg-shortcuts
-  ← pg-app（当前仅 dev-dependencies，用于自检示例）
+pg-storage / pg-history / pg-shortcuts
+  ← pg-app（正式依赖）
+pg-wasm ← pg-app（dev-dependency，仅用于自检示例）
 ```
 
 示例：
@@ -63,7 +64,7 @@ cargo check -p pg-app
 
 # 修改 pg-app 后
 cargo check -p pg-app
-# pg-app 当前没有单元测试，不必跑全 workspace
+cargo test -p pg-app
 
 # 修改 pg-interaction 后
 cargo test -p pg-interaction

@@ -4,44 +4,38 @@
 //! target is the whole `Document`, so the entire canvas shares one global
 //! undo/redo history regardless of how many nodes or component kinds exist.
 //!
-//! Undo content stays precise: each entry carries the deterministic inverse
-//! operations produced by `Document::commit_collecting`, including cascade
-//! deletes and CRDT text buffers.
+//! Undo content stays precise: each entry carries the transaction that was
+//! committed, so undo/redo reuse the document's own event-log bookkeeping.
 
-use pg_model::{Conflict, Document, InverseOp, Transaction};
+use pg_model::{CommittedEdit, Conflict, Document, Transaction};
 use undo::{Edit, Record};
 
 /// One committed transaction, already applied to the document.
+#[derive(Clone)]
 struct DocumentEdit {
     transaction: Transaction,
-    inverses: Vec<InverseOp>,
 }
 
 impl Edit for DocumentEdit {
     type Target = Document;
     type Output = Result<(), Conflict>;
 
-    /// The transaction was applied by `DocumentHistory::record` before the
-    /// entry entered the stack, so applying again would double the change.
+    /// The transaction was applied by the caller before the entry entered the
+    /// stack, so applying again would double the change.
     fn edit(&mut self, _document: &mut Document) -> Self::Output {
         Ok(())
     }
 
     fn undo(&mut self, document: &mut Document) -> Self::Output {
-        for inverse in self.inverses.iter().rev() {
-            document.replay_inverse(inverse);
-        }
-        Ok(())
+        document.undo(self.transaction.id)
     }
 
     fn redo(&mut self, document: &mut Document) -> Self::Output {
-        for command in &self.transaction.commands {
-            document.replay_forward(&command.payload)?;
-        }
-        Ok(())
+        document.redo_transaction(&self.transaction)
     }
 }
 
+#[derive(Clone)]
 pub struct DocumentHistory {
     record: Record<DocumentEdit>,
 }
@@ -76,17 +70,21 @@ impl DocumentHistory {
         document: &mut Document,
         transaction: Transaction,
     ) -> Result<(), Conflict> {
-        let inverses = document.commit_collecting(transaction.clone())?;
-        // `DocumentEdit::edit` is a no-op that always returns `Ok`, because the
-        // transaction was already applied above.
+        document.commit_silent(transaction.clone())?;
+        self.record_committed(document, CommittedEdit { transaction });
+        Ok(())
+    }
+
+    /// Push a transaction that was already applied by `CommandEngine` onto the
+    /// global history. Used when draining edits queued by external writers.
+    pub fn record_committed(&mut self, document: &mut Document, edit: CommittedEdit) {
+        // `DocumentEdit::edit` is a no-op: the engine already applied the edit.
         let _ = self.record.edit(
             document,
             DocumentEdit {
-                transaction,
-                inverses,
+                transaction: edit.transaction,
             },
         );
-        Ok(())
     }
 
     /// Undo the latest transaction, returning whether anything was undone.
@@ -198,14 +196,18 @@ mod tests {
             )
             .unwrap();
         assert_eq!(doc.nodes().len(), 1);
+        assert_eq!(doc.event_log().len(), 1);
         assert!(history.can_undo());
 
         assert!(history.undo(&mut doc));
         assert_eq!(doc.nodes().len(), 0);
+        assert_eq!(doc.event_log().len(), 0);
+        assert!(doc.undo(tx).is_err());
         assert!(history.can_redo());
 
         assert!(history.redo(&mut doc));
         assert_eq!(doc.nodes().len(), 1);
+        assert_eq!(doc.event_log().len(), 1);
     }
 
     #[test]
@@ -224,9 +226,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(doc.nodes().len(), 2);
+        assert_eq!(doc.event_log().len(), 2);
 
         assert!(history.undo(&mut doc));
         assert_eq!(doc.nodes().len(), 0);
+        assert_eq!(doc.event_log().len(), 0);
         assert!(!history.can_undo());
     }
 

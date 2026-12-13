@@ -2,7 +2,7 @@
   <img src="assets/graphite-icon.svg" alt="Graphite 图标" width="128" height="128" />
 </div>
 
-# Graphite
+# [DOC-000] Graphite
 
 Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流程图、思维导图、知识图谱、AI Agent 编排画布等场景。它提供确定性文档内核、命令事务、ABAC 权限、撤销历史、二进制持久化与插件扩展点；业务差异通过开放节点模型、插件和 Agent 工具逐步扩展。
 
@@ -15,7 +15,7 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 - 无限画布与点阵背景
 - 相机平移、缩放（滚轮以指针为中心）
 - 节点选中、拖拽移动、框选、删除
-- 中键拖拽或按住 `WASD` 平移、快捷键动作分发
+- 中键拖拽或按住 `WASD` 平移、快捷键动作分发（撤销/重做快捷键可在 `keymap.json` 配置）
 
 ### 文档内核与历史
 
@@ -107,16 +107,18 @@ flowchart TD
 
 ## 文档索引
 
-- [架构设计](docs/ARCHITECTURE.md)
-- [API 设计原则](docs/API_PRINCIPLES.md)
-- [画布 API](docs/CANVAS_API.md)
-- [数据结构设计](docs/DATA_STRUCTURES.md)
-- [错误处理](docs/ERROR_HANDLING.md)
-- [日志设计](docs/LOGGING.md)
-- [扩展设计](docs/EXTENSIBILITY.md)
-- [平台设计](docs/PLATFORM_DESIGN.md)
-- [Agent 核心](docs/AGENT_CORE.md)
-- [文档状态约定](docs/STATUS_CONVENTIONS.md)
+完整编号目录见 [DOC-011 文档索引](docs/00-DOCUMENT_INDEX.md)。常用文档：
+
+- [DOC-020 架构设计](docs/02-ARCHITECTURE.md)
+- [DOC-030 API 设计原则](docs/04-API_PRINCIPLES.md)
+- [DOC-031 画布 API](docs/05-CANVAS_API.md)
+- [DOC-032 错误处理](docs/06-ERROR_HANDLING.md)
+- [DOC-033 日志设计](docs/07-LOGGING.md)
+- [DOC-021 数据结构（旧）](docs/03-DATA_STRUCTURES.md)
+- [DOC-022 SQLite 数据管理设计](docs/12-SQLITE_STORAGE.md)
+- [DOC-040 扩展设计](docs/08-EXTENSIBILITY.md)
+- [DOC-041 Agent 核心](docs/09-AGENT_CORE.md)
+- [DOC-050 文档状态约定](docs/10-STATUS_CONVENTIONS.md)
 
 项目文档区分"当前实现"和"目标设计"。不要把 `[设计中]` 的接口当成当前已经可用的 API。
 
@@ -126,7 +128,7 @@ flowchart TD
 
 - [AGENTS.md](AGENTS.md)
 - [AGENT.md](AGENT.md)
-- [AI_WORKFLOW.md](docs/AI_WORKFLOW.md)
+- [11-AI_WORKFLOW.md](docs/11-AI_WORKFLOW.md)
 
 常用验证：
 

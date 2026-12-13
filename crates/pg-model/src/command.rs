@@ -63,6 +63,37 @@ pub enum ResolvedCommand {
         node: NodeId,
         ops: Vec<crate::TextOp>,
     },
+    RenameNode {
+        id: NodeId,
+        name: String,
+    },
+    /// Enable or clear several semantic flag bits at once.
+    SetNodeFlags {
+        id: NodeId,
+        flags: u32,
+        enabled: bool,
+    },
+    RemoveAttribute {
+        target: AttributeTarget,
+        key: String,
+    },
+    RemoveComponent {
+        node: NodeId,
+        component: ComponentId,
+    },
+    ReorderChild {
+        parent: Option<NodeId>,
+        id: NodeId,
+        position: u8,
+    },
+    /// Plugin-defined operation. Undo requires the payload to contain enough
+    /// information to re-apply an inverse (developer convention).
+    Custom {
+        target: Option<NodeId>,
+        kind: KindId,
+        operation: String,
+        payload: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

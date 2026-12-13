@@ -462,3 +462,132 @@ fn attribute_permission_controls_write() {
     ));
     assert!(matches!(result, Err(pg_model::Conflict::Invalid { .. })));
 }
+
+#[test]
+fn redo_transaction_restores_node_and_event_log() {
+    let (mut doc, actor) = doc_with_editor();
+    let node = NodeId::from_u128(20);
+    let tx = TransactionId::from_u128(500);
+    let transaction = Transaction::new(
+        tx,
+        actor,
+        vec![command(
+            tx,
+            actor,
+            1,
+            vec![],
+            ResolvedCommand::AddNode {
+                id: node,
+                kind: KindId::from_u128(1),
+                parent: None,
+                position: 0,
+                transform: Transform2D::identity(),
+            },
+        )],
+    );
+
+    doc.commit_silent(transaction.clone()).unwrap();
+    assert_eq!(doc.event_log().len(), 1);
+
+    doc.undo(tx).unwrap();
+    assert!(doc.nodes().get(node).is_none());
+    assert_eq!(doc.event_log().len(), 0);
+    assert!(doc.undo(tx).is_err());
+
+    doc.redo_transaction(&transaction).unwrap();
+    assert!(doc.nodes().get(node).is_some());
+    assert_eq!(doc.event_log().len(), 1);
+    assert!(doc.undo(tx).is_ok());
+}
+
+#[test]
+fn node_operation_commands_round_trip() {
+    use pg_model::{AttrValue, NodeFlags};
+
+    let (mut doc, actor) = doc_with_editor();
+    let node = NodeId::from_u128(77);
+    let tx = TransactionId::from_u128(700);
+    doc.commit(Transaction::new(
+        tx,
+        actor,
+        vec![command(
+            tx,
+            actor,
+            1,
+            vec![],
+            ResolvedCommand::AddNode {
+                id: node,
+                kind: KindId::from_u128(1),
+                parent: None,
+                position: 0,
+                transform: Transform2D::identity(),
+            },
+        )],
+    ))
+    .unwrap();
+
+    let rename_tx = TransactionId::from_u128(701);
+    doc.commit(Transaction::new(
+        rename_tx,
+        actor,
+        vec![command(
+            rename_tx,
+            actor,
+            2,
+            vec![],
+            ResolvedCommand::RenameNode {
+                id: node,
+                name: "角色A".into(),
+            },
+        )],
+    ))
+    .unwrap();
+    assert_eq!(
+        doc.nodes().get(node).unwrap().attributes.get("name"),
+        Some(&AttrValue::Str("角色A".into()))
+    );
+
+    let flag_tx = TransactionId::from_u128(702);
+    doc.commit(Transaction::new(
+        flag_tx,
+        actor,
+        vec![command(
+            flag_tx,
+            actor,
+            3,
+            vec![],
+            ResolvedCommand::SetNodeFlags {
+                id: node,
+                flags: NodeFlags::LOCKED.bits(),
+                enabled: true,
+            },
+        )],
+    ))
+    .unwrap();
+    assert!(
+        doc.nodes()
+            .get(node)
+            .unwrap()
+            .flags
+            .contains(NodeFlags::LOCKED)
+    );
+
+    // Undo both edits and confirm flags/name are restored.
+    assert!(doc.undo(flag_tx).is_ok());
+    assert!(
+        !doc.nodes()
+            .get(node)
+            .unwrap()
+            .flags
+            .contains(NodeFlags::LOCKED)
+    );
+    assert!(doc.undo(rename_tx).is_ok());
+    assert!(
+        doc.nodes()
+            .get(node)
+            .unwrap()
+            .attributes
+            .get("name")
+            .is_none()
+    );
+}

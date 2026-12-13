@@ -28,7 +28,7 @@ pub(crate) fn display_names(document: &Document) -> HashMap<NodeId, String> {
         .into_iter()
         .filter_map(|(id, _)| {
             let kind = document.nodes().get(id)?.kind;
-            let name = crate::app_state::kind_name(kind);
+            let name = crate::seed::kind_name(kind);
             let seen = seen_per_kind.entry(name).or_default();
             *seen += 1;
             Some((id, format!("{name} {seen}")))

@@ -7,7 +7,7 @@ description: "Graphite rigorous engineering entry point for any non-trivial task
 
 Use this skill at the start of any non-trivial Graphite task.
 
-1. Read `AGENTS.md`, `AGENT.md`, `docs/ARCHITECTURE.md`, `docs/API_PRINCIPLES.md`, and the docs relevant to the task.
+1. Read `AGENTS.md`, `AGENT.md`, `docs/02-ARCHITECTURE.md`, `docs/04-API_PRINCIPLES.md`, and the docs relevant to the task.
 2. Identify the task type and choose a playbook:
    - bug: use `pstack-bug-fix`
    - new behavior: use `pstack-feature`

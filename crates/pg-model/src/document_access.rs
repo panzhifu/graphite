@@ -98,17 +98,6 @@ impl Document {
             .any(|event| event.id == id)
     }
 
-    /// Replay a resolved command without appending to the event log. Used by
-    /// history adapters when redoing a previously undone operation.
-    pub fn replay_forward(&mut self, command: &ResolvedCommand) -> Result<(), Conflict> {
-        self.apply(command).map(|_| ())
-    }
-
-    /// Replay an inverse operation to undo a change.
-    pub fn replay_inverse(&mut self, inverse: &crate::InverseOp) {
-        self.apply_inverse(inverse);
-    }
-
     pub(crate) fn apply_remote_payload(
         &mut self,
         payload: &ResolvedCommand,

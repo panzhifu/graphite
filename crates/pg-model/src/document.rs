@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Action, ActorId, Arena, AssetStore, Attributes, ComponentStore, Conflict, DocumentId, Edge,
     Event, EventLog, KindId, Node, NodeId, PolicySet, Principal, ReadSet, ResolvedCommand,
-    Revision, SpatialIndex, Transaction, TransactionId, abac::Decision, descendants, is_ancestor,
+    Revision, SpatialIndex, Transaction, TransactionId, abac::Decision, descendants,
+    engine::CommittedEdit, is_ancestor,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,6 +30,8 @@ pub struct Document {
     pub(crate) clock: u64,
     pub(crate) local_actor: ActorId,
     pub(crate) text_buffers: std::collections::BTreeMap<u128, crate::TextBuffer>,
+    #[serde(skip, default)]
+    pub(crate) pending_edits: Vec<CommittedEdit>,
 }
 
 impl Document {
@@ -52,6 +55,7 @@ impl Document {
             clock: 0,
             local_actor: ActorId::from_u128(0),
             text_buffers: std::collections::BTreeMap::new(),
+            pending_edits: Vec::new(),
         }
     }
 
@@ -159,10 +163,24 @@ impl Document {
         self.commit_collecting(transaction).map(|_| ())
     }
 
-    /// Commit a transaction and return the inverse operation of every applied
-    /// command, in application order. History adapters use this to record how
-    /// to undo the whole transaction.
+    /// Commit a transaction without queueing it for history integration.
+    pub fn commit_silent(&mut self, transaction: Transaction) -> Result<(), Conflict> {
+        self.commit_collecting_silent(transaction).map(|_| ())
+    }
+
+    /// Commit a transaction and queue it for history integration.
     pub fn commit_collecting(
+        &mut self,
+        transaction: Transaction,
+    ) -> Result<Vec<crate::InverseOp>, Conflict> {
+        let inverses = self.commit_collecting_silent(transaction.clone())?;
+        self.pending_edits.push(CommittedEdit { transaction });
+        Ok(inverses)
+    }
+
+    /// Commit a transaction and return the inverse operation of every applied
+    /// command, in application order, without touching the history queue.
+    pub fn commit_collecting_silent(
         &mut self,
         transaction: Transaction,
     ) -> Result<Vec<crate::InverseOp>, Conflict> {
@@ -186,6 +204,17 @@ impl Document {
             .insert(transaction.id.get().as_u128(), (start, end));
         self.undone.retain(|id| *id != transaction.id);
         Ok(inverses)
+    }
+
+    /// Re-apply a previously undone transaction through the normal commit
+    /// path, restoring event-log bookkeeping and clearing the undone marker.
+    pub fn redo_transaction(&mut self, transaction: &Transaction) -> Result<(), Conflict> {
+        self.commit_silent(transaction.clone())
+    }
+
+    /// Take all transactions committed since the last drain.
+    pub fn drain_pending_edits(&mut self) -> Vec<CommittedEdit> {
+        std::mem::take(&mut self.pending_edits)
     }
 
     pub fn undo(&mut self, id: TransactionId) -> Result<(), Conflict> {

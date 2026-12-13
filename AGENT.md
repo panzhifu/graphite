@@ -1,7 +1,7 @@
-# Graphite Agent 阅读与执行规范
+# [DOC-002] Graphite Agent 阅读与执行规范
 
 本文件给 AI Agent 使用。  
-在开始修改 Graphite 代码前，先按下面顺序阅读文档，并按 `docs/AI_WORKFLOW.md` 的规范执行。
+在开始修改 Graphite 代码前，先按下面顺序阅读文档，并按 `docs/11-AI_WORKFLOW.md` 的规范执行。
 
 ## 1. 必读文档
 
@@ -14,49 +14,49 @@
 2. `AGENT.md`
    - Agent 阅读与执行规范总入口
 
-3. `docs/ARCHITECTURE.md`
+3. `docs/02-ARCHITECTURE.md`
    - workspace 结构
    - crate 依赖关系
    - 当前实现状态
 
-4. `docs/API_PRINCIPLES.md`
+4. `docs/04-API_PRINCIPLES.md`
    - 公共 API 设计原则
    - 命名规范
    - 稳定性与兼容性规则
    - 架构禁令
 
-5. `docs/CANVAS_API.md`
+5. `docs/05-CANVAS_API.md`
    - 画布 API 设计
    - Document / Command / Query / Event / Viewport 等 API 分组
    - 插件和 Agent 调用画布的标准方式
 
-6. `docs/PLATFORM_DESIGN.md`
+6. `docs/01-PLATFORM_DESIGN.md`
    - 平台化总方案
    - 命令 / 事件 / 运行时设计（`pg-runtime` 已删除，现由 `pg-model::CommandEngine` 承担）
    - 插件系统设计
    - 多类型节点设计
    - 存储格式升级路线
 
-7. `docs/DATA_STRUCTURES.md`
+7. `docs/03-DATA_STRUCTURES.md`
    - 几何与图模型数据结构
    - 当前不变量
    - 持久化格式
 
-8. `docs/AGENT_CORE.md`
+8. `docs/09-AGENT_CORE.md`
    - Agent 核心运行时
 
-9. `docs/AI_WORKFLOW.md`
+9. `docs/11-AI_WORKFLOW.md`
    - pstack 适配后的开发规范
    - skill / principle / playbook 使用方式
 
 按任务追加阅读：
 
-- 修改画布 API：`docs/CANVAS_API.md`
-- 修改数据结构或工程格式：`docs/DATA_STRUCTURES.md`
-- 修改错误处理：`docs/ERROR_HANDLING.md`
-- 修改日志：`docs/LOGGING.md`
-- 新增节点类型、插件、Agent 工具：`docs/EXTENSIBILITY.md`
-- 判断文档中的实现状态：`docs/STATUS_CONVENTIONS.md`
+- 修改画布 API：`docs/05-CANVAS_API.md`
+- 修改数据结构或工程格式：`docs/03-DATA_STRUCTURES.md`
+- 修改错误处理：`docs/06-ERROR_HANDLING.md`
+- 修改日志：`docs/07-LOGGING.md`
+- 新增节点类型、插件、Agent 工具：`docs/08-EXTENSIBILITY.md`
+- 判断文档中的实现状态：`docs/10-STATUS_CONVENTIONS.md`
 
 ## 2. 已安装 Skills
 
@@ -122,9 +122,9 @@ Claude Code 项目级注册入口在：
 如果涉及公共 API，必须先阅读：
 
 ```text
-docs/API_PRINCIPLES.md
-docs/CANVAS_API.md
-docs/PLATFORM_DESIGN.md
+docs/04-API_PRINCIPLES.md
+docs/05-CANVAS_API.md
+docs/01-PLATFORM_DESIGN.md
 ```
 
 ## 4. 编码约束
@@ -137,7 +137,7 @@ docs/PLATFORM_DESIGN.md
 - 错误类型放在 `pg-error`
 - 历史操作放在 `pg-history`
 - 日志放在 `pg-log`
-- Agent 核心放在 `pg-agent-core`（重建中，见 `docs/AGENT_CORE.md`）
+- Agent 核心放在 `pg-agent-core`（重建中，见 `docs/09-AGENT_CORE.md`）
 - 文档内核 `pg-model` 不依赖 UI
 - 插件和 Agent 不接收 GPUI 内部类型
 
@@ -190,17 +190,17 @@ cargo test --workspace
 
 | 变更 | 文档 |
 | --- | --- |
-| 新增公共 API | `docs/CANVAS_API.md` 或对应专项文档 |
-| API 设计原则变化 | `docs/API_PRINCIPLES.md` |
-| 文档状态标签或写法变化 | `docs/STATUS_CONVENTIONS.md` |
-| crate 依赖变化 | `docs/ARCHITECTURE.md` |
-| 数据结构变化 | `docs/DATA_STRUCTURES.md` |
-| 错误类型或错误码变化 | `docs/ERROR_HANDLING.md` |
-| 日志级别、target 或脱敏变化 | `docs/LOGGING.md` |
-| 扩展点或插件路线变化 | `docs/EXTENSIBILITY.md` |
-| Agent 能力变化 | `docs/AGENT_CORE.md` |
-| 平台架构变化 | `docs/PLATFORM_DESIGN.md` |
-| 开发流程变化 | `docs/AI_WORKFLOW.md` |
+| 新增公共 API | `docs/05-CANVAS_API.md` 或对应专项文档 |
+| API 设计原则变化 | `docs/04-API_PRINCIPLES.md` |
+| 文档状态标签或写法变化 | `docs/10-STATUS_CONVENTIONS.md` |
+| crate 依赖变化 | `docs/02-ARCHITECTURE.md` |
+| 数据结构变化 | `docs/03-DATA_STRUCTURES.md` |
+| 错误类型或错误码变化 | `docs/06-ERROR_HANDLING.md` |
+| 日志级别、target 或脱敏变化 | `docs/07-LOGGING.md` |
+| 扩展点或插件路线变化 | `docs/08-EXTENSIBILITY.md` |
+| Agent 能力变化 | `docs/09-AGENT_CORE.md` |
+| 平台架构变化 | `docs/01-PLATFORM_DESIGN.md` |
+| 开发流程变化 | `docs/11-AI_WORKFLOW.md` |
 
 ## 8. 用户协作偏好
 

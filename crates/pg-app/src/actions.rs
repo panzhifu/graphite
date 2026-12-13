@@ -8,15 +8,19 @@ pub struct DeleteSelection;
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
+pub struct CopySelection;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct CutSelection;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct PasteClipboard;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
 pub struct SelectAll;
-
-#[derive(Clone, PartialEq, Default, Debug, Action)]
-#[action(namespace = graphite, no_json)]
-pub struct Undo;
-
-#[derive(Clone, PartialEq, Default, Debug, Action)]
-#[action(namespace = graphite, no_json)]
-pub struct Redo;
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]

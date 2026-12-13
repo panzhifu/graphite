@@ -350,6 +350,60 @@ impl Tool for QueryGraphTool {
     }
 }
 
+/// `canvas.invoke_node_operation` — call a plugin-declared node operation.
+/// The payload is forwarded verbatim as a `Custom` command; developers decide
+/// the inverse convention for their operation.
+pub struct InvokeNodeOperationTool;
+
+impl Tool for InvokeNodeOperationTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "canvas.invoke_node_operation".into(),
+            description: "Invoke a plugin-defined operation on a node.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "node uuid"},
+                    "operation": {"type": "string", "description": "operation id"},
+                    "payload": {"type": "object", "description": "operation payload"}
+                },
+                "required": ["id", "operation"]
+            }),
+            risk: ToolRisk::Write,
+        }
+    }
+
+    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+        let id = parse_node_id(arguments, "id")?;
+        let operation = arguments
+            .get("operation")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| AgentError::InvalidArguments("missing operation".into()))?
+            .to_string();
+        let payload = arguments
+            .get("payload")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let kind = ctx
+            .document()
+            .nodes()
+            .get(id)
+            .ok_or_else(|| AgentError::InvalidArguments(format!("node {id} does not exist")))?
+            .kind;
+        let reads = vec![ctx.node_read(id)];
+        ctx.submit_payload(
+            ResolvedCommand::Custom {
+                target: Some(id),
+                kind,
+                operation: operation.clone(),
+                payload,
+            },
+            reads,
+        )?;
+        to_json(&json!({"invoked": operation, "node": id.to_string()}))
+    }
+}
+
 /// Register the built-in canvas tool set.
 pub fn register_canvas_tools(registry: &mut ToolRegistry) {
     registry.register(CreateNodeTool);
@@ -358,6 +412,7 @@ pub fn register_canvas_tools(registry: &mut ToolRegistry) {
     registry.register(EditTextTool);
     registry.register(ConnectNodesTool);
     registry.register(QueryGraphTool);
+    registry.register(InvokeNodeOperationTool);
 }
 
 /// A registry preloaded with the built-in canvas tools.

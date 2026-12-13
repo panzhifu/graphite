@@ -9,7 +9,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, ActorId, Attributes, ComponentSchema, KindId, NodeId, ResolvedCommand, Transform2D,
+    Action, ActorId, Attributes, ComponentSchema, KindId, NodeId, NodeOperationDescriptor,
+    NodeOperationRegistry, NodeTypeDescriptor, ResolvedCommand, Transform2D,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,6 +88,28 @@ pub trait Plugin: Send + Sync {
 
     fn node_kinds(&self) -> Vec<KindId>;
 
+    /// Metadata for the node types contributed by this plugin.
+    fn node_type(&self, _kind: KindId) -> Option<NodeTypeDescriptor> {
+        None
+    }
+
+    /// Operations the host may expose for this plugin's node kinds.
+    fn operations(&self) -> Vec<NodeOperationDescriptor> {
+        Vec::new()
+    }
+
+    /// Plugin-side validation of a custom operation. The host still applies
+    /// the command; this hook only provides plugin semantics / confirmation.
+    fn invoke(
+        &self,
+        _kind: KindId,
+        _operation: &str,
+        _payload: &serde_json::Value,
+        _view: &NodeView,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+
     fn component_schemas(&self) -> Vec<ComponentSchema>;
 
     /// Return `Err` to reject a resolved command before it reaches the engine.
@@ -112,6 +135,7 @@ pub trait Plugin: Send + Sync {
 #[derive(Default)]
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn Plugin>>,
+    operations: NodeOperationRegistry,
 }
 
 impl PluginRegistry {
@@ -120,6 +144,14 @@ impl PluginRegistry {
     }
 
     pub fn register(&mut self, plugin: Box<dyn Plugin>) {
+        for kind in plugin.node_kinds() {
+            if let Some(descriptor) = plugin.node_type(kind) {
+                self.operations.register_type(descriptor);
+            }
+        }
+        for operation in plugin.operations() {
+            self.operations.register_operation(operation);
+        }
         self.plugins.push(plugin);
     }
 
@@ -163,6 +195,26 @@ impl PluginRegistry {
             .iter()
             .flat_map(|plugin| plugin.node_kinds())
             .collect()
+    }
+
+    pub fn node_type(&self, kind: KindId) -> Option<&NodeTypeDescriptor> {
+        self.operations.node_type(kind)
+    }
+
+    pub fn operations_for(&self, kind: KindId) -> Vec<NodeOperationDescriptor> {
+        self.operations.operations_for(kind)
+    }
+
+    pub fn invoke(
+        &self,
+        kind: KindId,
+        operation: &str,
+        payload: &serde_json::Value,
+        view: &NodeView,
+    ) -> Option<serde_json::Value> {
+        self.plugins
+            .iter()
+            .find_map(|plugin| plugin.invoke(kind, operation, payload, view))
     }
 }
 

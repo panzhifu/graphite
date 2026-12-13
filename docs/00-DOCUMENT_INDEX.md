@@ -1,0 +1,54 @@
+# [DOC-011] Graphite 文档索引
+
+> 状态：项目规范
+> 适用范围：全仓文档。本表是文档编号的唯一权威来源。
+
+所有设计文档使用 `DOC-xxx` 稳定编号，供代码注释、提交信息与讨论中引用。根目录下的 `README.md` / `AGENTS.md` / `AGENT.md` 是工具约定文件名，不重命名，但同样分配编号。
+
+## 总览
+
+| 编号 | 文件 | 标题 | 状态 |
+| --- | --- | --- | --- |
+| DOC-000 | `README.md` | 项目总览与入口 | 持续更新 |
+| DOC-001 | `AGENTS.md` | 开发硬规则 | 持续更新 |
+| DOC-002 | `AGENT.md` | Agent 阅读与执行规范 | 持续更新 |
+| DOC-010 | `docs/01-PLATFORM_DESIGN.md` | 平台化目标与路线 | 设计中 |
+| DOC-011 | `docs/00-DOCUMENT_INDEX.md` | 文档编号索引 | 项目规范 |
+
+## 架构
+
+| 编号 | 文件 | 标题 | 状态 |
+| --- | --- | --- | --- |
+| DOC-020 | `docs/02-ARCHITECTURE.md` | 当前架构与 crate 边界 | 已实现 + 设计中 |
+| DOC-021 | `docs/03-DATA_STRUCTURES.md` | 数据结构（旧架构） | 已废弃 |
+| DOC-022 | `docs/12-SQLITE_STORAGE.md` | SQLite 数据管理设计 | 设计中 |
+
+## API
+
+| 编号 | 文件 | 标题 | 状态 |
+| --- | --- | --- | --- |
+| DOC-030 | `docs/04-API_PRINCIPLES.md` | API 设计原则 | 项目规范 |
+| DOC-031 | `docs/05-CANVAS_API.md` | 画布 API | 已实现 + 设计中 |
+| DOC-032 | `docs/06-ERROR_HANDLING.md` | 错误处理 | 已实现 + 设计中 |
+| DOC-033 | `docs/07-LOGGING.md` | 日志设计 | 已实现 + 设计中 |
+
+## 扩展
+
+| 编号 | 文件 | 标题 | 状态 |
+| --- | --- | --- | --- |
+| DOC-040 | `docs/08-EXTENSIBILITY.md` | 扩展与插件 | 已实现 + 设计中 |
+| DOC-041 | `docs/09-AGENT_CORE.md` | Agent 核心 | 已实现 + 设计中 |
+
+## 规范
+
+| 编号 | 文件 | 标题 | 状态 |
+| --- | --- | --- | --- |
+| DOC-050 | `docs/10-STATUS_CONVENTIONS.md` | 文档状态标签约定 | 项目规范 |
+| DOC-051 | `docs/11-AI_WORKFLOW.md` | AI 执行流程 | 项目规范 |
+
+## 编号使用规则
+
+1. 引用文档时优先写编号，例如"见 DOC-020"。
+2. 文件名编号前缀与表中编号前两位不完全一致时，以本表为准（文件名前缀仅用于目录排序）。
+3. 新增文档必须先在本表登记编号，再创建文件。
+4. 状态标签含义见 DOC-050。

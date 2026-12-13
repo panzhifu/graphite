@@ -18,6 +18,18 @@ pub struct AppConfig {
     pub sync: SyncConfig,
     #[serde(default)]
     pub shortcuts: ShortcutsConfig,
+    #[serde(default)]
+    pub recent_projects: Vec<RecentProjectRef>,
+}
+
+/// A recently opened 剧目 (project), for the project switcher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProjectRef {
+    pub id: String,
+    pub name: String,
+    /// Directory containing project.json.
+    pub path: String,
+    pub last_opened: u64,
 }
 
 fn default_version() -> u32 {
@@ -33,6 +45,7 @@ impl Default for AppConfig {
             editor: EditorConfig::default(),
             sync: SyncConfig::default(),
             shortcuts: ShortcutsConfig::default(),
+            recent_projects: Vec::new(),
         }
     }
 }

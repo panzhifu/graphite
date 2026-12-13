@@ -17,6 +17,8 @@ pub enum InverseOp {
         index_in_parent: usize,
         descendants: Vec<(NodeId, Node)>,
         edges: Vec<(EdgeId, Edge)>,
+        components: Vec<(NodeId, crate::ComponentId, Attributes)>,
+        text_buffers: Vec<(NodeId, crate::TextBuffer)>,
     },
     SetTransform {
         id: NodeId,
@@ -50,6 +52,12 @@ pub enum InverseOp {
     SetTextBuffer {
         node: NodeId,
         old: Option<crate::TextBuffer>,
+    },
+    /// Custom operation: carry an explicit inverse payload supplied by caller.
+    Custom {
+        target: Option<NodeId>,
+        operation: String,
+        inverse: Option<serde_json::Value>,
     },
 }
 

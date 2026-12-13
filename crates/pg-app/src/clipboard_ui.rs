@@ -1,0 +1,135 @@
+//! Clipboard operations on `AppState` and the GPUI-backed system clipboard.
+
+use gpui_kit::{App, ClipboardItem, Window};
+use pg_model::{ClipboardError, ClipboardPayload, NodeId, PasteParams, Point2D, ResolvedCommand};
+
+use crate::app_state::AppState;
+
+/// Abstraction over the platform clipboard so AppState logic stays testable.
+pub trait SystemClipboard {
+    fn read_text(&self) -> Option<String>;
+    fn write_text(&self, text: String);
+}
+
+/// GPUI implementation; JSON is stored in the text itself because clipboard
+/// metadata is not preserved on Linux/macOS.
+pub struct GpuiClipboard<'a> {
+    window: &'a mut Window,
+    app: &'a mut App,
+}
+
+impl<'a> GpuiClipboard<'a> {
+    pub fn new(window: &'a mut Window, app: &'a mut App) -> Self {
+        Self { window, app }
+    }
+}
+
+impl SystemClipboard for GpuiClipboard<'_> {
+    fn read_text(&self) -> Option<String> {
+        self.app.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    fn write_text(&self, text: String) {
+        self.app.write_to_clipboard(ClipboardItem::new_string(text));
+        let _ = self.window;
+    }
+}
+
+impl AppState {
+    /// Copy the current selection (plus descendants) into the internal clipboard.
+    pub fn copy_selection(&mut self) -> Option<ClipboardPayload> {
+        let ids: Vec<NodeId> = self.selection.ids().collect();
+        let payload = pg_model::copy_graph(&self.document, &ids).ok()?;
+        self.internal_clipboard = Some(payload.clone());
+        Some(payload)
+    }
+
+    /// Copy then delete the selection in one undoable transaction.
+    pub fn cut_selection(&mut self) -> Option<ClipboardPayload> {
+        let payload = self.copy_selection()?;
+        let ids: Vec<NodeId> = self.selection.ids().collect();
+        let commands = pg_model::delete_commands(
+            &self.document,
+            &ids,
+            self.actor,
+            pg_model::TransactionId::new(),
+        );
+        if !commands.is_empty() {
+            self.commit_commands(commands);
+            self.selection.clear();
+        }
+        Some(payload)
+    }
+
+    /// Paste a typed graph payload, centered on the current camera.
+    pub fn paste_payload(&mut self, payload: &ClipboardPayload) -> Result<(), ClipboardError> {
+        let center: Point2D = self.camera.center;
+        let params = PasteParams {
+            target_center: center,
+            actor: self.actor,
+            transaction: pg_model::TransactionId::new(),
+        };
+        let mut sequence = 0u64;
+        let plan = pg_model::paste_commands(payload, &self.document, &params, &mut sequence)?;
+        if plan.skipped_components > 0 {
+            log::warn!(
+                target: "graphite",
+                "paste skipped {} component(s) without schema",
+                plan.skipped_components
+            );
+        }
+        if !plan.commands.is_empty() {
+            self.commit_commands(plan.commands);
+            self.selection.set(plan.new_root_ids);
+        }
+        Ok(())
+    }
+
+    /// Fallback for foreign plain text: create one text-bearing node at center.
+    pub fn paste_plain_text(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let center: Point2D = self.camera.center;
+        self.submit_payload(ResolvedCommand::AddNode {
+            id: NodeId::new(),
+            kind: pg_model::KindId::from_u128(3),
+            parent: None,
+            position: self.document.roots().len() as u8,
+            transform: pg_model::Transform2D::at(
+                center.x.to_f64() - 80.0,
+                center.y.to_f64() - 20.0,
+                160.0,
+                40.0,
+            ),
+        });
+        // The newly added node is the last root; set its label for rendering.
+        if let Some(id) = self.document.roots().last().copied() {
+            self.submit_payload(ResolvedCommand::SetAttribute {
+                target: pg_model::AttributeTarget::Node(id),
+                key: "label".into(),
+                value: pg_model::AttrValue::Str(text.to_string()),
+            });
+            self.selection.set(vec![id]);
+        }
+    }
+
+    /// Paste from a system clipboard: prefer internal payload, then parse JSON,
+    /// then fall back to plain text.
+    pub fn paste_from_system(&mut self, text: Option<String>) -> Result<(), ClipboardError> {
+        let Some(text) = text else {
+            return Ok(());
+        };
+        match ClipboardPayload::parse_system_json(&text) {
+            Ok(payload) => {
+                self.internal_clipboard = Some(payload.clone());
+                self.paste_payload(&payload)
+            }
+            Err(ClipboardError::Empty) => Ok(()),
+            Err(_) => {
+                self.paste_plain_text(&text);
+                Ok(())
+            }
+        }
+    }
+}

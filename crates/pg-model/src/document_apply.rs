@@ -39,11 +39,27 @@ impl Document {
                 target: crate::AttributeTarget::Node(id),
                 ..
             }
+            | ResolvedCommand::RemoveAttribute {
+                target: crate::AttributeTarget::Node(id),
+                ..
+            }
             | ResolvedCommand::SetComponent { node: id, .. }
-            | ResolvedCommand::EditText { node: id, .. } => {
+            | ResolvedCommand::EditText { node: id, .. }
+            | ResolvedCommand::RenameNode { id, .. }
+            | ResolvedCommand::SetNodeFlags { id, .. }
+            | ResolvedCommand::RemoveComponent { node: id, .. }
+            | ResolvedCommand::ReorderChild { id, .. }
+            | ResolvedCommand::Custom {
+                target: Some(id), ..
+            } => {
                 resource = self.inherited_attributes(*id)?;
             }
+            ResolvedCommand::Custom { target: None, .. } => {}
             ResolvedCommand::SetAttribute {
+                target: crate::AttributeTarget::Edge(id),
+                ..
+            }
+            | ResolvedCommand::RemoveAttribute {
                 target: crate::AttributeTarget::Edge(id),
                 ..
             }
@@ -166,6 +182,16 @@ impl Document {
                     .map(|(key, edge)| (EdgeId::from_u128(*key), edge.clone()))
                     .collect();
                 saved_edges.sort_by_key(|(id, _)| id.get().as_u128());
+                let mut saved_components = Vec::new();
+                let mut saved_text_buffers = Vec::new();
+                for node_id in subtree_ids.iter().copied().chain(std::iter::once(*id)) {
+                    for (schema, values) in self.components.components_for_node(node_id) {
+                        saved_components.push((node_id, schema.id, values));
+                    }
+                    if let Some(buffer) = self.text_buffers.get(&node_id.get().as_u128()) {
+                        saved_text_buffers.push((node_id, buffer.clone()));
+                    }
+                }
                 self.remove_node_cascade(*id);
                 Ok(InverseOp::RestoreNode {
                     id: *id,
@@ -173,6 +199,8 @@ impl Document {
                     index_in_parent,
                     descendants: saved_descendants,
                     edges: saved_edges,
+                    components: saved_components,
+                    text_buffers: saved_text_buffers,
                 })
             }
             ResolvedCommand::SetTransform { id, transform } => {
@@ -363,6 +391,119 @@ impl Document {
                 self.bump_version(*node);
                 Ok(InverseOp::SetTextBuffer { node: *node, old })
             }
+            ResolvedCommand::RenameNode { id, name } => {
+                let node = self.nodes.get_mut(*id).ok_or(Conflict::Invalid {
+                    reason: "missing node".into(),
+                })?;
+                let old = node.attributes.get("name").cloned();
+                node.attributes
+                    .insert("name", crate::AttrValue::Str(name.clone()));
+                self.bump_version(*id);
+                Ok(InverseOp::SetAttribute {
+                    target: crate::AttributeTarget::Node(*id),
+                    key: "name".into(),
+                    old,
+                })
+            }
+            ResolvedCommand::SetNodeFlags { id, flags, enabled } => {
+                let node = self.nodes.get_mut(*id).ok_or(Conflict::Invalid {
+                    reason: "missing node".into(),
+                })?;
+                let old = node.flags;
+                let flags = NodeFlags::from_bits(*flags);
+                for bit in [NodeFlags::HIDDEN, NodeFlags::LOCKED, NodeFlags::COLLAPSED] {
+                    if flags.contains(bit) {
+                        if *enabled {
+                            node.flags.set(bit);
+                        } else {
+                            node.flags.clear(bit);
+                        }
+                    }
+                }
+                self.bump_version(*id);
+                Ok(InverseOp::SetFlags { id: *id, old })
+            }
+            ResolvedCommand::RemoveAttribute { target, key } => {
+                let old = match target {
+                    crate::AttributeTarget::Node(id) => {
+                        let node = self.nodes.get_mut(*id).ok_or(Conflict::Invalid {
+                            reason: "missing node".into(),
+                        })?;
+                        let old = node.attributes.remove(key);
+                        self.bump_version(*id);
+                        old
+                    }
+                    crate::AttributeTarget::Edge(id) => {
+                        let edge = self.edges.get_mut(*id).ok_or(Conflict::Invalid {
+                            reason: "missing edge".into(),
+                        })?;
+                        edge.attributes.remove(key)
+                    }
+                };
+                Ok(InverseOp::SetAttribute {
+                    target: target.clone(),
+                    key: key.clone(),
+                    old,
+                })
+            }
+            ResolvedCommand::RemoveComponent { node, component } => {
+                let old = self.components.get(*node, *component).cloned();
+                self.components.remove(*node, *component);
+                self.bump_version(*node);
+                Ok(InverseOp::SetComponent {
+                    node: *node,
+                    component: *component,
+                    old,
+                })
+            }
+            ResolvedCommand::ReorderChild {
+                parent,
+                id,
+                position,
+            } => {
+                let children = match parent {
+                    Some(parent_id) => {
+                        &mut self
+                            .nodes
+                            .get_mut(*parent_id)
+                            .ok_or(Conflict::Invalid {
+                                reason: "missing parent".into(),
+                            })?
+                            .children
+                    }
+                    None => &mut self.root_ids,
+                };
+                let old_position =
+                    children
+                        .iter()
+                        .position(|child| child == id)
+                        .ok_or(Conflict::Invalid {
+                            reason: "child not found".into(),
+                        })?;
+                let node = children.remove(old_position);
+                let target = (*position as usize).min(children.len());
+                children.insert(target, node);
+                Ok(InverseOp::SetParent {
+                    id: *id,
+                    old_parent: *parent,
+                    old_position,
+                })
+            }
+            ResolvedCommand::Custom {
+                target,
+                operation,
+                payload,
+                ..
+            } => {
+                // The host/plugin is responsible for the side effect; the
+                // inverse may be supplied in the payload under "inverse".
+                let inverse = payload.get("inverse").cloned();
+                Ok(InverseOp::Custom {
+                    target: *target,
+                    operation: operation.clone(),
+                    inverse,
+                })
+            }
         }
     }
 
@@ -377,6 +518,8 @@ impl Document {
                 index_in_parent,
                 descendants,
                 edges,
+                components,
+                text_buffers,
             } => {
                 self.nodes.insert(*id, node.clone());
                 match node.parent {
@@ -405,6 +548,15 @@ impl Document {
                 }
                 for (edge_id, edge) in edges {
                     self.edges.insert(*edge_id, edge.clone());
+                }
+                for (node_id, component, values) in components {
+                    if let Err(error) = self.components.set(*node_id, *component, values.clone()) {
+                        log::warn!(target: "pg_model", "restore component failed: {error}");
+                    }
+                }
+                for (node_id, buffer) in text_buffers {
+                    self.text_buffers
+                        .insert(node_id.get().as_u128(), buffer.clone());
                 }
                 self.refresh_bounds(*id);
             }
@@ -511,6 +663,13 @@ impl Document {
                     }
                 }
                 self.bump_version(*node);
+            }
+            InverseOp::Custom {
+                target, inverse, ..
+            } => {
+                // Hosts that support custom operations can intercept this
+                // inverse by observing the event log; no core state is changed.
+                let _ = (target, inverse);
             }
         }
     }
