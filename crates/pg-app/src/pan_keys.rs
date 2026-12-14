@@ -35,11 +35,12 @@ impl PanKeys {
         !self.up && !self.left && !self.down && !self.right
     }
 
-    /// Screen-space pan for `seconds` of held keys. The view follows the keys
-    /// (`W` looks up, `D` looks right) and opposite keys cancel out.
+    /// Screen-space pan for `seconds` of held keys. Uses the same "grab the
+    /// canvas" semantics as middle-drag: pressing W pushes the content up, D
+    /// pushes it right. Opposite keys cancel out.
     pub fn delta(&self, seconds: f64) -> pg_model::Vector2D {
-        let horizontal = i32::from(self.left) - i32::from(self.right);
-        let vertical = i32::from(self.up) - i32::from(self.down);
+        let horizontal = i32::from(self.right) - i32::from(self.left);
+        let vertical = i32::from(self.down) - i32::from(self.up);
         pg_model::Vector2D::from_f64(
             f64::from(horizontal) * PAN_SPEED * seconds,
             f64::from(vertical) * PAN_SPEED * seconds,

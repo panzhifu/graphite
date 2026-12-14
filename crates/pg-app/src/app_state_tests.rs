@@ -100,13 +100,14 @@ fn holding_a_pan_key_moves_the_view_in_that_direction() {
     state.pan_keys.set("d", true);
     state.camera.pan_by_screen_delta(state.pan_keys.delta(0.25));
 
-    // The view follows the keys: W looks up, D looks right.
+    // Grab semantics: W pushes content up (centre moves down), D pushes it
+    // right (centre moves left) — matching middle-drag panning.
     let (end_x, end_y) = (
         state.camera.center.x.to_f64(),
         state.camera.center.y.to_f64(),
     );
-    assert!((end_x - start_x - step).abs() < 1e-6);
-    assert!((start_y - end_y - step).abs() < 1e-6);
+    assert!((end_x - start_x + step).abs() < 1e-6);
+    assert!((end_y - start_y - step).abs() < 1e-6);
 }
 
 #[test]
@@ -130,8 +131,8 @@ fn releasing_a_pan_key_stops_its_share_of_the_pan() {
     keys.set("d", true);
     keys.set("d", false);
 
-    // Only A is left, so the delta pushes the view left.
-    assert!(keys.delta(1.0).x.to_f64() > 0.0);
+    // Only A is left, so the delta pushes content left (negative x).
+    assert!(keys.delta(1.0).x.to_f64() < 0.0);
     keys.set("a", false);
     assert!(keys.is_idle());
 }
