@@ -735,7 +735,7 @@ fn collision_resolution_chains_and_excludes_family() {
     positions.insert(c, Transform2D::at(170.0, 0.0, 100.0, 100.0));
     let instigators: BTreeSet<NodeId> = [a].into_iter().collect();
 
-    let resolved = resolve_collisions(positions, doc.nodes(), &instigators);
+    let resolved = resolve_collisions(positions, doc.nodes(), &instigators, Default::default());
     // A unchanged; B pushed right to >= 100; C pushed further right (>= 200).
     assert_eq!(resolved[&a].position.x.to_f64(), 0.0);
     assert!(

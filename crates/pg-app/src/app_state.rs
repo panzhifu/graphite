@@ -65,6 +65,8 @@ pub struct AppState {
     pub cursor_world: (f64, f64),
     pub document_title: String,
     pub dirty: bool,
+    /// Collision strategy applied to move and resize gestures.
+    pub collision_options: pg_model::collision::CollisionOptions,
     /// Snapshots of inactive canvas tabs; the active one lives in the fields above.
     tabs: Vec<CanvasTabSnapshot>,
     active_tab: usize,
@@ -124,6 +126,7 @@ impl AppState {
             cursor_world: (0.0, 0.0),
             document_title,
             dirty: false,
+            collision_options: pg_model::collision::CollisionOptions::default(),
             tabs: Vec::new(),
             active_tab: 0,
             project: None,
@@ -135,6 +138,12 @@ impl AppState {
         };
         state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
         state
+    }
+
+    /// Apply the configured collision strategy to future gestures.
+    pub fn set_collision_options(&mut self, options: pg_model::collision::CollisionOptions) {
+        self.collision_options = options;
+        self.tool = ToolState::with_collision_options(options);
     }
 
     /// Number of open canvas tabs (including the active one).
@@ -231,7 +240,7 @@ impl AppState {
         self.document = document;
         self.history = DocumentHistory::new();
         self.selection = Selection::new();
-        self.tool = ToolState::new();
+        self.tool = ToolState::with_collision_options(self.collision_options);
         self.resize = None;
         self.slider = None;
         self.edit_error = None;
@@ -611,7 +620,7 @@ impl AppState {
     fn reset_canvas_state(&mut self) {
         self.history = DocumentHistory::new();
         self.selection = Selection::new();
-        self.tool = ToolState::new();
+        self.tool = ToolState::with_collision_options(self.collision_options);
         self.resize = None;
         self.slider = None;
         self.edit_error = None;

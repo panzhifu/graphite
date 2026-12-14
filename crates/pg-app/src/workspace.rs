@@ -35,8 +35,17 @@ impl Workspace {
         self.canvas.read(cx).focus_handle(cx)
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, keymap: Keymap) -> Self {
-        let state = cx.new(|_| AppState::new());
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        keymap: Keymap,
+        collision_options: pg_model::collision::CollisionOptions,
+    ) -> Self {
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.set_collision_options(collision_options);
+            state
+        });
         let (area, _skin) = DockSkin::dock_area("graphite-workspace", Some(1), window, cx);
 
         let canvas = cx.new(|cx| CanvasPanel::new(state.clone(), window, cx));

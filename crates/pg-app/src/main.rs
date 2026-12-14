@@ -91,6 +91,13 @@ fn main() {
 
     let keymap = load_keymap(&config_store, &config);
     let language = i18n::Language::parse(&config.appearance.locale);
+    let collision_options = pg_model::collision::CollisionOptions::new(
+        match config.editor.collision_strategy.as_str() {
+            "block" => pg_model::collision::CollisionStrategy::Block,
+            "none" => pg_model::collision::CollisionStrategy::None,
+            _ => pg_model::collision::CollisionStrategy::Push,
+        },
+    );
 
     gpui_kit::application()
         // AllAssets embeds the complete Lucide catalog: the toolbar uses
@@ -151,7 +158,9 @@ fn main() {
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Graphite");
-                let view = cx.new(|cx| workspace::Workspace::new(window, cx, keymap.clone()));
+                let view = cx.new(|cx| {
+                    workspace::Workspace::new(window, cx, keymap.clone(), collision_options)
+                });
                 let canvas_focus = view.read(cx).canvas_focus_handle(cx);
                 canvas_focus.focus(window, cx);
                 view

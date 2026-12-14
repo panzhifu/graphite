@@ -50,6 +50,7 @@ enum Drag {
 pub struct ToolState {
     tool: ToolKind,
     drag: Option<Drag>,
+    collision: pg_model::collision::CollisionOptions,
 }
 
 impl Default for ToolState {
@@ -60,9 +61,14 @@ impl Default for ToolState {
 
 impl ToolState {
     pub fn new() -> Self {
+        Self::with_collision_options(pg_model::collision::CollisionOptions::default())
+    }
+
+    pub fn with_collision_options(collision: pg_model::collision::CollisionOptions) -> Self {
         Self {
             tool: ToolKind::Select,
             drag: None,
+            collision,
         }
     }
 
@@ -114,6 +120,7 @@ impl ToolState {
                         scene: Box::new(pg_model::collision::CollisionDrag::new(
                             document,
                             selection.ids().collect(),
+                            self.collision,
                         )),
                     });
                     ToolOutcome::SelectionChanged

@@ -526,7 +526,8 @@ emit DocumentSaved
   },
   "canvas": {
     "showGrid": true,
-    "snapToGrid": false
+    "snapToGrid": false,
+    "collisionStrategy": "push"
   },
   "agent": {
     "model": "deepseek-chat"
