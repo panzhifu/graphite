@@ -182,11 +182,20 @@ impl Render for Workspace {
         let state = self.state.clone();
         let area = self.area.clone();
         let this = cx.entity();
+        let show_welcome = state.read(cx).show_welcome;
 
         div()
             .size_full()
             .relative()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let welcome = this.state.read(cx).show_welcome;
+                if welcome {
+                    if event.keystroke.key == "escape" {
+                        this.state.update(cx, |state, _| state.close_welcome());
+                        cx.notify();
+                    }
+                    return;
+                }
                 this.dispatch_shortcut(event, window, cx);
             }))
             .on_action(
@@ -254,6 +263,16 @@ impl Render for Workspace {
             .child(div().absolute().inset_0().child(area))
             .child(shell::floating_top_bar(&state, &this, window, cx))
             .child(shell::floating_status_bar(&state, &this, cx))
+            .when(show_welcome, |this| {
+                this.child(
+                    div()
+                        .id("welcome-overlay")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .child(crate::welcome::WelcomePage::new(state.clone())),
+                )
+            })
     }
 }
 

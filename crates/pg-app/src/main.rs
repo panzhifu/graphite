@@ -14,6 +14,7 @@ mod panels;
 mod seed;
 mod shell;
 mod theme;
+mod welcome;
 mod workspace;
 
 use actions::*;

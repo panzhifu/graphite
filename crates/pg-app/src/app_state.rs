@@ -66,6 +66,8 @@ pub struct AppState {
     pub project_store: SqliteProjectStore,
     /// Typed in-memory clipboard for graph copy/paste.
     pub internal_clipboard: Option<pg_model::ClipboardPayload>,
+    /// Whether the start-up navigation overlay is visible.
+    pub show_welcome: bool,
 }
 
 impl AppState {
@@ -112,6 +114,7 @@ impl AppState {
             project_id: None,
             project_store,
             internal_clipboard: None,
+            show_welcome: true,
         };
         state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
         state
@@ -457,6 +460,11 @@ impl AppState {
     pub fn set_create_kind(&mut self, kind: CreateKind) {
         self.create_kind = kind;
         self.create_start = None;
+    }
+
+    /// Dismiss the start-up navigation overlay.
+    pub fn close_welcome(&mut self) {
+        self.show_welcome = false;
     }
 
     pub fn zoom(&mut self, factor: f64) {
