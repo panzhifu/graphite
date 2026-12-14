@@ -197,6 +197,9 @@ pub struct AssetRef {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetStore {
     blobs: BTreeMap<String, Vec<u8>>,
+    /// MIME recorded at insertion, keyed by hash. Optional for old snapshots.
+    #[serde(default)]
+    mimes: BTreeMap<String, String>,
 }
 
 impl AssetStore {
@@ -211,13 +214,14 @@ impl AssetStore {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
+        let mime = mime.into();
         self.blobs
             .entry(hash.clone())
             .or_insert_with(|| bytes.to_vec());
-        AssetRef {
-            hash,
-            mime: mime.into(),
-        }
+        self.mimes
+            .entry(hash.clone())
+            .or_insert_with(|| mime.clone());
+        AssetRef { hash, mime }
     }
 
     pub fn get(&self, reference: &AssetRef) -> Option<&[u8]> {
@@ -232,6 +236,16 @@ impl AssetStore {
 
     pub fn contains(&self, hash: &str) -> bool {
         self.blobs.contains_key(hash)
+    }
+
+    /// All content hashes in stable order, for resource browsers.
+    pub fn hashes(&self) -> Vec<String> {
+        self.blobs.keys().cloned().collect()
+    }
+
+    /// MIME recorded at insertion, if available.
+    pub fn mime_of(&self, hash: &str) -> Option<&str> {
+        self.mimes.get(hash).map(String::as_str)
     }
 }
 
@@ -255,6 +269,16 @@ mod tests {
         assert_eq!(store.get(&first), Some(b"abc".as_slice()));
         assert_eq!(store.get_by_hash(&first.hash), Some(b"abc".as_slice()));
         assert_eq!(store.get_by_hash("missing"), None);
+        assert_eq!(store.mime_of(&first.hash), Some("image/png"));
+        assert_eq!(store.hashes(), vec![first.hash.clone()]);
+    }
+
+    #[test]
+    fn asset_store_accepts_snapshots_without_mime_metadata() {
+        let store: AssetStore =
+            serde_json::from_str(r#"{"blobs":{"abc":[97,98,99]}}"#).expect("old store");
+        assert_eq!(store.get_by_hash("abc"), Some(b"abc".as_slice()));
+        assert_eq!(store.mime_of("abc"), None);
     }
 
     #[test]

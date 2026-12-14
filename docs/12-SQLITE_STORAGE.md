@@ -315,6 +315,11 @@ impl SqliteProjectStore {
 - `remove_canvas`：事务标记 / 删除 `canvases` 行、压缩 `position`、重选 active；提交后删文件（若删文件失败留待 GC）。
 - `put_asset`：计算 SHA-256 → 若 `assets` 无记录则写 `assets/<hh>/<hash>` → 事务 upsert `assets` 与 `project_assets`。
 - `get_asset`：校验 `project_assets` 关联 → 按 hash 读文件（忽略 MIME，与现有行为一致）。
+- `list_assets(project)`：列出工程关联的全部素材，含 MIME、大小和引用它的画布 ID。
+- `record_canvas_assets(project, canvas, hashes)`：按画布快照重建 `canvas_assets` 派生引用（保存画布时调用）。
+- `orphan_assets()`：报告未被任何工程引用的素材文件，**只读、不自动删除**。`AssetKind::from_mime` 把 MIME 分为图片 / 视频 / 音频 / 其他，供资源面板分类显示。
+
+`AssetStore` 新增可选的 `mimes` 映射（`serde(default)`），旧快照反序列化后 MIME 为空，但字节数据不受影响。视频 / 音频节点用 `RenderDescriptor::Video` / `Audio` 表达，只保存内容哈希和 MIME；解码播放由宿主提供，画布绘制封面与占位标记。
 
 保留 `FileSystemStore` 实现 `DocumentStore` trait，供 `SyncEngine` 与其他调用方继续使用；`SqliteProjectStore` 不替代 `DocumentStore`。
 

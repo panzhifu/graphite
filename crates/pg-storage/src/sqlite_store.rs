@@ -134,7 +134,7 @@ impl SqliteProjectStore {
         Ok(ProjectManifest::new(id, name_of(connection, id)?, now))
     }
 
-    fn connection(&self) -> &Connection {
+    pub(crate) fn connection(&self) -> &Connection {
         // The Arc is never mutated after construction; rusqlite Connection is
         // Sync for shared read + serialized write usage from one thread.
         &self.connection
@@ -681,6 +681,33 @@ mod tests {
 
         let manifest = store.remove_canvas(project.id, doc.id).unwrap();
         assert!(manifest.canvas_ids.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn asset_library_lists_records_and_reports_orphans() {
+        let (store, root) = temp_store("assets");
+        let project = store.create("资源测试").unwrap();
+        let mut doc = Document::new(DocumentId::new());
+        doc.set_local_actor(ActorId::from_u128(1));
+        let manifest = store.add_canvas(project.id, &doc).unwrap();
+        let canvas = manifest.canvas_ids[0];
+
+        let video = store.put_asset(project.id, "video/mp4", b"video").unwrap();
+        let audio = store.put_asset(project.id, "audio/mpeg", b"audio").unwrap();
+        store
+            .record_canvas_assets(project.id, canvas, std::slice::from_ref(&video.hash))
+            .unwrap();
+
+        let entries = store.list_assets(project.id).unwrap();
+        assert_eq!(entries.len(), 2);
+        let video_entry = entries.iter().find(|e| e.hash == video.hash).unwrap();
+        assert_eq!(video_entry.canvas_ids, vec![canvas.to_string()]);
+        let audio_entry = entries.iter().find(|e| e.hash == audio.hash).unwrap();
+        assert!(audio_entry.canvas_ids.is_empty());
+
+        // Assets are linked to the project, so none are orphans yet.
+        assert!(store.orphan_assets().unwrap().is_empty());
         let _ = fs::remove_dir_all(root);
     }
 

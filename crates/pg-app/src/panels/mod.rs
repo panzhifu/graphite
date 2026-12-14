@@ -3,6 +3,7 @@
 pub mod console;
 pub mod inspector;
 pub mod outline;
+pub mod resources;
 
 use std::collections::HashMap;
 

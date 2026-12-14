@@ -55,6 +55,19 @@ pub enum RenderDescriptor {
         /// MIME type used to select the decoder, e.g. `image/png`.
         mime: String,
     },
+    /// A video resource. Playback is host-provided; the descriptor carries
+    /// only content-addressed references and an optional poster frame.
+    Video {
+        asset_hash: String,
+        mime: String,
+        #[serde(default)]
+        poster_hash: String,
+    },
+    /// An audio resource. Playback is host-provided.
+    Audio {
+        asset_hash: String,
+        mime: String,
+    },
     Group {
         child_ids: Vec<NodeId>,
     },
@@ -321,6 +334,24 @@ mod tests {
         let bytes = bincode::serialize(&descriptor).unwrap();
         let restored: RenderDescriptor = bincode::deserialize(&bytes).unwrap();
         assert_eq!(descriptor, restored);
+
+        for media in [
+            RenderDescriptor::Video {
+                asset_hash: "abc".into(),
+                mime: "video/mp4".into(),
+                poster_hash: "poster".into(),
+            },
+            RenderDescriptor::Audio {
+                asset_hash: "def".into(),
+                mime: "audio/mpeg".into(),
+            },
+        ] {
+            let bytes = bincode::serialize(&media).unwrap();
+            assert_eq!(
+                bincode::deserialize::<RenderDescriptor>(&bytes).unwrap(),
+                media
+            );
+        }
     }
 
     #[test]

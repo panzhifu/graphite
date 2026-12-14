@@ -2,6 +2,10 @@
 
 use pg_model::{ActorId, Document, DocumentId, PluginRegistry};
 
+/// Stable node-kind IDs for media resources.
+pub(crate) const MEDIA_VIDEO: u128 = 6;
+pub(crate) const MEDIA_AUDIO: u128 = 7;
+
 /// Display name of a node kind registered by [`seed_document`].
 pub fn kind_name(kind: pg_model::KindId) -> &'static str {
     match kind.get().as_u128() {
@@ -9,6 +13,8 @@ pub fn kind_name(kind: pg_model::KindId) -> &'static str {
         2 => crate::i18n::ui().ellipse,
         3 => crate::i18n::ui().text,
         4 => crate::i18n::ui().image,
+        crate::seed::MEDIA_VIDEO => crate::i18n::ui().video,
+        crate::seed::MEDIA_AUDIO => crate::i18n::ui().audio,
         crate::node_ui::STORYBOARD => crate::i18n::ui().storyboard,
         _ => crate::i18n::ui().node,
     }
@@ -22,6 +28,8 @@ pub(crate) fn ports_for_kind(kind: pg_model::KindId) -> Option<Vec<pg_model::Por
         crate::node_ui::STORYBOARD => ("image", "shot", "分镜", None),
         3 => ("*", "text", "文本", Some([66, 149, 240])),
         4 => ("*", "image", "图像", Some([177, 119, 232])),
+        crate::seed::MEDIA_VIDEO => ("*", "video", "视频", Some([240, 160, 80])),
+        crate::seed::MEDIA_AUDIO => ("*", "audio", "音频", Some([120, 200, 140])),
         _ => return None,
     };
     let mut ports = pg_model::ports::four_sided_ports(input, output);
@@ -54,6 +62,8 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                 KindId::from_u128(2),
                 KindId::from_u128(3),
                 KindId::from_u128(4),
+                KindId::from_u128(crate::seed::MEDIA_VIDEO),
+                KindId::from_u128(crate::seed::MEDIA_AUDIO),
                 KindId::from_u128(crate::node_ui::STORYBOARD),
             ]
         }
@@ -138,6 +148,59 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                             let mime = attr("mime");
                             if mime.is_empty() {
                                 "image/png".into()
+                            } else {
+                                mime
+                            }
+                        },
+                    })
+                }
+            } else if kind == KindId::from_u128(crate::seed::MEDIA_VIDEO) {
+                let attr = |key: &str| {
+                    view.attributes
+                        .get(key)
+                        .and_then(|value| match value {
+                            pg_model::AttrValue::Str(text) => Some(text.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                };
+                let asset_hash = attr("asset_hash");
+                if asset_hash.is_empty() {
+                    None
+                } else {
+                    Some(RenderDescriptor::Video {
+                        asset_hash,
+                        mime: {
+                            let mime = attr("mime");
+                            if mime.is_empty() {
+                                "video/mp4".into()
+                            } else {
+                                mime
+                            }
+                        },
+                        poster_hash: attr("poster_hash"),
+                    })
+                }
+            } else if kind == KindId::from_u128(crate::seed::MEDIA_AUDIO) {
+                let attr = |key: &str| {
+                    view.attributes
+                        .get(key)
+                        .and_then(|value| match value {
+                            pg_model::AttrValue::Str(text) => Some(text.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                };
+                let asset_hash = attr("asset_hash");
+                if asset_hash.is_empty() {
+                    None
+                } else {
+                    Some(RenderDescriptor::Audio {
+                        asset_hash,
+                        mime: {
+                            let mime = attr("mime");
+                            if mime.is_empty() {
+                                "audio/mpeg".into()
                             } else {
                                 mime
                             }

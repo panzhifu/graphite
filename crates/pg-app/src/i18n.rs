@@ -164,6 +164,12 @@ messages! {
     ellipse: "Ellipse", "椭圆";
     text: "Text", "文本";
     image: "Image", "图像";
+    video: "Video", "视频";
+    audio: "Audio", "音频";
+    resources: "Resources", "资源";
+    no_resources: "No assets imported yet.", "尚未导入资源";
+    create_video: "New video node", "新建视频节点";
+    create_audio: "New audio node", "新建音频节点";
     node: "Node", "节点";
     storyboard: "Storyboard", "分镜卡";
     new_storyboard: "New storyboard card (N)", "新建分镜卡 (N)";

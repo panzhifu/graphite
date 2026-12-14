@@ -119,6 +119,8 @@ fn main() {
                 KeyBinding::new("n", CreateStoryboard, Some("canvas")),
                 KeyBinding::new("r", CreateRect, Some("canvas")),
                 KeyBinding::new("o", CreateEllipse, Some("canvas")),
+                KeyBinding::new("shift-v", CreateVideo, Some("canvas")),
+                KeyBinding::new("shift-a", CreateAudio, Some("canvas")),
                 KeyBinding::new("f", FitView, Some("canvas")),
                 // Workspace context: global chrome shortcuts.
                 KeyBinding::new("cmd-b", ToggleLeftDock, None),

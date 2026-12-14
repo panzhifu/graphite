@@ -5,7 +5,10 @@ use crate::{
     app_state::{AppState, CreateKind},
     canvas_view::CanvasPanel,
     clipboard_ui::SystemClipboard,
-    panels::{console::ConsolePanel, inspector::InspectorPanel, outline::OutlinePanel},
+    panels::{
+        console::ConsolePanel, inspector::InspectorPanel, outline::OutlinePanel,
+        resources::ResourcesPanel,
+    },
     shell,
 };
 use gpui_kit::{
@@ -52,6 +55,7 @@ impl Workspace {
         let outline = cx.new(|cx| OutlinePanel::new(state.clone(), cx));
         let inspector = cx.new(|cx| InspectorPanel::new(state.clone(), window, cx));
         let console = cx.new(|cx| ConsolePanel::new(state.clone(), cx));
+        let resources = cx.new(|cx| ResourcesPanel::new(state.clone(), cx));
 
         area.update(cx, |area, cx| {
             area.set_center(DockLayout::tabs().panel(canvas.clone()), window, cx);
@@ -69,7 +73,7 @@ impl Workspace {
             );
             area.set_dock(
                 DockPlacement::Bottom,
-                DockLayout::tabs().panel(console),
+                DockLayout::tabs().panel(console).panel(resources),
                 window,
                 cx,
             );
@@ -262,6 +266,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &actions::CreateEllipse, _, cx| {
                 this.set_create_kind(CreateKind::Ellipse, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::CreateVideo, _, cx| {
+                this.set_create_kind(CreateKind::Video, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::CreateAudio, _, cx| {
+                this.set_create_kind(CreateKind::Audio, cx);
             }))
             .on_action(cx.listener(|this, _: &actions::SaveDocument, _, cx| {
                 this.state.update(cx, |state, _| state.save());

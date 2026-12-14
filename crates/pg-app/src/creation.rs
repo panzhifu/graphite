@@ -27,6 +27,8 @@ impl AppState {
             CreateKind::None => return,
             CreateKind::Rect => KindId::from_u128(1),
             CreateKind::Ellipse => KindId::from_u128(2),
+            CreateKind::Video => KindId::from_u128(crate::seed::MEDIA_VIDEO),
+            CreateKind::Audio => KindId::from_u128(crate::seed::MEDIA_AUDIO),
         };
         let t = Transform2D {
             position: r.origin,
@@ -137,6 +139,14 @@ pub(crate) fn preview(state: &AppState) -> Option<(Rect, pg_model::RenderDescrip
             stroke,
         },
         CreateKind::Ellipse => RenderDescriptor::Ellipse { fill, stroke },
+        CreateKind::Video | CreateKind::Audio => {
+            let placeholder = pg_model::Color::rgba(120, 120, 130, 255);
+            RenderDescriptor::Rect {
+                corner_radius: 6,
+                fill: Some(placeholder),
+                stroke,
+            }
+        }
         CreateKind::None => return None,
     };
     Some((bounds, shape))

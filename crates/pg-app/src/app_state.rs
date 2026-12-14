@@ -27,6 +27,8 @@ pub enum CreateKind {
     None,
     Rect,
     Ellipse,
+    Video,
+    Audio,
 }
 
 /// Footprint of a shape dropped with a double-click, in world units.
@@ -412,6 +414,49 @@ impl AppState {
         label: Option<&str>,
     ) -> pg_model::NodeId {
         self.add_node(kind, transform, label, pg_model::SizeAdjust::Auto)
+    }
+
+    /// Create a media node referencing a stored asset, as one undo unit.
+    pub fn create_media_node(
+        &mut self,
+        kind: pg_model::KindId,
+        hash: &str,
+        mime: &str,
+        center: pg_model::Point2D,
+        poster_hash: Option<&str>,
+    ) -> pg_model::NodeId {
+        use pg_model::{AttrValue, AttributeTarget, ResolvedCommand as Cmd};
+        let transform = pg_model::Transform2D {
+            position: center
+                - pg_model::Vector2D::from_f64(
+                    DEFAULT_SHAPE_SIZE.0 / 2.,
+                    DEFAULT_SHAPE_SIZE.1 / 2.,
+                ),
+            size: pg_model::Size2D::from_f64(DEFAULT_SHAPE_SIZE.0, DEFAULT_SHAPE_SIZE.1),
+            ..pg_model::Transform2D::identity()
+        };
+        let id = self.add_node(kind, transform, None, pg_model::SizeAdjust::Manual);
+        let mut payloads = vec![
+            Cmd::SetAttribute {
+                target: AttributeTarget::Node(id),
+                key: "asset_hash".into(),
+                value: AttrValue::Str(hash.to_owned()),
+            },
+            Cmd::SetAttribute {
+                target: AttributeTarget::Node(id),
+                key: "mime".into(),
+                value: AttrValue::Str(mime.to_owned()),
+            },
+        ];
+        if let Some(poster) = poster_hash {
+            payloads.push(Cmd::SetAttribute {
+                target: AttributeTarget::Node(id),
+                key: "poster_hash".into(),
+                value: AttrValue::Str(poster.to_owned()),
+            });
+        }
+        self.submit_payloads(payloads);
+        id
     }
 
     pub(crate) fn add_node(
