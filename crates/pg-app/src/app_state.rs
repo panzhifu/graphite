@@ -259,6 +259,40 @@ impl AppState {
         )
     }
 
+    /// Clamp a node transform so the whole node stays inside the currently
+    /// visible world rect. Used during drags so a node can never be pushed
+    /// out of the viewport and become impossible to grab again.
+    pub fn clamp_transform_to_view(
+        &self,
+        transform: pg_model::Transform2D,
+    ) -> pg_model::Transform2D {
+        let view = self.camera.visible_world_rect(pg_model::Size2D::from_f64(
+            self.viewport.0 as f64,
+            self.viewport.1 as f64,
+        ));
+        let margin = pg_model::Fixed::from_f64(8.0);
+        let min = pg_model::Point2D::new(view.min().x + margin, view.min().y + margin);
+        let max = pg_model::Point2D::new(
+            view.max().x - transform.size.width - margin,
+            view.max().y - transform.size.height - margin,
+        );
+        // If the node is larger than the view, keep it at the top-left edge.
+        let clamped_x = if min.x > max.x {
+            view.min().x
+        } else {
+            transform.position.x.clamp(min.x, max.x)
+        };
+        let clamped_y = if min.y > max.y {
+            view.min().y
+        } else {
+            transform.position.y.clamp(min.y, max.y)
+        };
+        pg_model::Transform2D {
+            position: pg_model::Point2D::new(clamped_x, clamped_y),
+            ..transform
+        }
+    }
+
     /// The single write path for canvas commands.
     pub fn commit_commands(&mut self, commands: Vec<Command>) {
         let Some(first) = commands.first() else {

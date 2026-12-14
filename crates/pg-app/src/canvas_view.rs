@@ -66,11 +66,27 @@ impl CanvasPanel {
     fn apply_outcome(outcome: ToolOutcome, state: &mut AppState) {
         match outcome {
             ToolOutcome::Commands(commands) => {
-                state.commit_commands(commands);
+                // Keep move commands inside the viewport too, so the committed
+                // position matches the clamped drag preview.
+                let clamped = commands
+                    .into_iter()
+                    .map(|mut command| {
+                        if let pg_model::ResolvedCommand::SetTransform { transform, .. } =
+                            &mut command.payload
+                        {
+                            *transform = state.clamp_transform_to_view(*transform);
+                        }
+                        command
+                    })
+                    .collect();
+                state.commit_commands(clamped);
                 state.preview_transforms.clear();
             }
             ToolOutcome::PreviewTransform(transforms) => {
-                state.preview_transforms = transforms.into_iter().collect();
+                state.preview_transforms = transforms
+                    .into_iter()
+                    .map(|(id, transform)| (id, state.clamp_transform_to_view(transform)))
+                    .collect();
             }
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
