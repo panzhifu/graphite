@@ -315,6 +315,11 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
     use pg_interaction::{ToolOutcome, tool::hit_test};
     use pg_model::{Point2D, TransactionId};
     let mut state = test_state();
+    // This test checks collision push semantics, not snapping.
+    state.tool.set_snap_settings(pg_interaction::SnapSettings {
+        enabled: false,
+        ..Default::default()
+    });
     let point = |x| Point2D::from_f64(x, 5.);
     for x in [0., 100.] {
         state.create_node(
@@ -431,5 +436,76 @@ fn ellipse_tool_responds_to_one_click() {
     assert_eq!(
         doc.nodes().get(id).unwrap().kind,
         pg_model::KindId::from_u128(2)
+    );
+}
+
+#[test]
+fn grouping_snap_and_style_survive_undo_and_reload() {
+    use pg_model::{AttrValue, NodeId, NodeStyle, ResolvedCommand};
+
+    let mut state = test_state();
+    state.tool.set_snap_settings(pg_interaction::SnapSettings {
+        enabled: false,
+        ..Default::default()
+    });
+    let a = state.create_node(
+        pg_model::KindId::from_u128(1),
+        pg_model::Transform2D::at(100.0, 100.0, 160.0, 100.0),
+        None,
+    );
+    let b = state.create_node(
+        pg_model::KindId::from_u128(1),
+        pg_model::Transform2D::at(400.0, 100.0, 160.0, 100.0),
+        None,
+    );
+
+    // Group two nodes, then verify they keep their visual positions.
+    state.selection.set(vec![a, b]);
+    state.run_action(pg_interaction::action_names::GROUP);
+    let group = state
+        .selection
+        .ids()
+        .find(|&id| pg_model::is_group_id(&state.document, id))
+        .expect("a group container should be selected");
+    assert_eq!(
+        pg_model::group_members(&state.document, group)
+            .unwrap()
+            .len(),
+        2
+    );
+    let a_before = pg_model::visual_rect(a, state.document.nodes()).unwrap();
+
+    // Editing the style is undoable and survives a binary round trip.
+    let style = NodeStyle {
+        fill: Some(pg_model::Color::rgba(12, 34, 56, 255)),
+        corner_radius: 9,
+        ..NodeStyle::default()
+    };
+    state.submit_payload(ResolvedCommand::SetAttribute {
+        target: pg_model::AttributeTarget::Node(a),
+        key: pg_model::STYLE_KEY.into(),
+        value: AttrValue::Str(style.to_json()),
+    });
+    let bytes = state.document.to_bytes().unwrap();
+    let restored = pg_model::Document::from_bytes(&bytes).unwrap();
+    let a_id: NodeId = a;
+    assert_eq!(
+        pg_model::NodeStyle::from_attributes(&restored.nodes().get(a_id).unwrap().attributes),
+        Some(style)
+    );
+
+    // Undo style, then undo grouping; node a keeps its authored position.
+    state.undo();
+    state.undo();
+    assert!(!state.document.nodes().contains(group));
+    assert!(
+        (pg_model::visual_rect(a, state.document.nodes())
+            .unwrap()
+            .center()
+            .x
+            - a_before.center().x)
+            .to_f64()
+            .abs()
+            < 0.001
     );
 }

@@ -10,6 +10,7 @@ pub fn kind_name(kind: pg_model::KindId) -> &'static str {
         3 => crate::i18n::ui().text,
         4 => crate::i18n::ui().image,
         crate::node_ui::STORYBOARD => crate::i18n::ui().storyboard,
+        6 => crate::i18n::ui().group,
         _ => crate::i18n::ui().node,
     }
 }
@@ -22,6 +23,7 @@ pub(crate) fn ports_for_kind(kind: pg_model::KindId) -> Option<Vec<pg_model::Por
         crate::node_ui::STORYBOARD => ("image", "shot", "分镜", None),
         3 => ("*", "text", "文本", Some([66, 149, 240])),
         4 => ("*", "image", "图像", Some([177, 119, 232])),
+        6 => return Some(vec![]),
         _ => return None,
     };
     let mut ports = pg_model::ports::four_sided_ports(input, output);
@@ -55,6 +57,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                 KindId::from_u128(3),
                 KindId::from_u128(4),
                 KindId::from_u128(crate::node_ui::STORYBOARD),
+                pg_model::GROUP_KIND,
             ]
         }
         fn node_type(&self, kind: KindId) -> Option<pg_model::NodeTypeDescriptor> {
@@ -97,12 +100,31 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
         }
         fn render(&self, view: &pg_model::NodeView) -> Option<RenderDescriptor> {
             let kind = view.kind;
+            let style = pg_model::resolve_style_from_attributes(&view.attributes);
+            let fallback = pg_model::default_style_for_kind(kind);
+            let fill = style.fill.clone().or_else(|| fallback.fill.clone());
+            let stroke = style.stroke.clone().or_else(|| fallback.stroke.clone());
+            let stroke_width = if style.stroke.is_some() || fallback.stroke.is_some() {
+                style.stroke_width
+            } else {
+                fallback.stroke_width
+            };
+            if kind == pg_model::GROUP_KIND {
+                return Some(RenderDescriptor::Rect {
+                    corner_radius: style.corner_radius.max(fallback.corner_radius),
+                    fill,
+                    stroke: stroke.map(|color| pg_model::Stroke {
+                        color,
+                        width: stroke_width,
+                    }),
+                });
+            }
             if kind == KindId::from_u128(2) {
                 Some(RenderDescriptor::Ellipse {
-                    fill: Some(pg_model::Color::rgba(140, 70, 120, 255)),
-                    stroke: Some(pg_model::Stroke {
-                        color: pg_model::Color::rgba(200, 130, 180, 255),
-                        width: 2,
+                    fill,
+                    stroke: stroke.map(|color| pg_model::Stroke {
+                        color,
+                        width: stroke_width,
                     }),
                 })
             } else if kind == KindId::from_u128(3) {
@@ -115,8 +137,11 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                             _ => None,
                         })
                         .unwrap_or_else(|| crate::i18n::ui().text.into()),
-                    size: 18,
-                    color: pg_model::Color::rgba(230, 230, 235, 255),
+                    size: style.font_size.or(fallback.font_size).unwrap_or(18),
+                    color: style
+                        .text_color
+                        .or(fallback.text_color)
+                        .unwrap_or_else(|| pg_model::Color::rgba(230, 230, 235, 255)),
                 })
             } else if kind == KindId::from_u128(4) {
                 let attr = |key: &str| {
@@ -146,11 +171,11 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                 }
             } else {
                 Some(RenderDescriptor::Rect {
-                    corner_radius: 6,
-                    fill: Some(pg_model::Color::rgba(45, 90, 140, 255)),
-                    stroke: Some(pg_model::Stroke {
-                        color: pg_model::Color::rgba(90, 150, 210, 255),
-                        width: 2,
+                    corner_radius: style.corner_radius.max(fallback.corner_radius),
+                    fill,
+                    stroke: stroke.map(|color| pg_model::Stroke {
+                        color,
+                        width: stroke_width,
                     }),
                 })
             }

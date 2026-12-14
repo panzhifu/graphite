@@ -18,6 +18,7 @@ pub mod engine;
 pub mod errors;
 pub mod event;
 pub mod geometry;
+pub mod group;
 pub mod id;
 pub mod migration;
 pub mod node;
@@ -31,6 +32,7 @@ pub mod render_tree;
 pub mod rtree;
 pub mod snapshot;
 pub mod spatial;
+pub mod style;
 pub mod sync;
 pub mod text;
 
@@ -49,6 +51,12 @@ pub use document::Document;
 pub use engine::{CommandEngine, CommittedEdit, EngineError};
 pub use event::{Event, EventLog, InverseOp, Transaction};
 pub use geometry::{WorldBounds, compute_world_bounds, descendants, is_ancestor, would_cycle};
+pub use group::{
+    AUTO_FIT_KEY, DEFAULT_PADDING, GROUP_KIND, GroupError, GroupPlan, PADDING_KEY, TITLE_KEY,
+    auto_fit_ancestor, auto_fit_of, fit_command, group_members, is_collapsed, is_group,
+    is_group_id, padding_of, plan_group, plan_ungroup, set_auto_fit, set_padding, visual_rect,
+    world_rect,
+};
 pub use id::{
     ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, ProjectId, Revision,
     TransactionId,
@@ -69,6 +77,9 @@ pub use render_tree::{
 pub use rtree::{REntry, RNode, RTree};
 pub use snapshot::{BINARY_VERSION, DocumentSnapshot, MAGIC};
 pub use spatial::SpatialIndex;
+pub use style::{
+    NodeStyle, STYLE_KEY, default_style_for_kind, resolve_style, resolve_style_from_attributes,
+};
 pub use sync::{ChangeSet, SyncCursor};
 pub use text::{CharId, TextBuffer, TextOp};
 

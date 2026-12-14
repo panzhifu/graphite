@@ -66,6 +66,9 @@ pub(super) fn paint_canvas(
             );
         }
     }
+    if !snapshot.snap_guides.is_empty() {
+        super::guides::paint_guides(bounds, snapshot, window, cx);
+    }
     if let Some((rect, shape)) = &snapshot.creation {
         crate::node_paint::paint_preview(*rect, shape, bounds, snapshot, viewport, window, cx);
     }

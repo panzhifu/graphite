@@ -69,6 +69,8 @@ pub mod action_names {
     pub const COPY: &str = "canvas.copy";
     pub const CUT: &str = "canvas.cut";
     pub const PASTE: &str = "canvas.paste";
+    pub const GROUP: &str = "canvas.group";
+    pub const UNGROUP: &str = "canvas.ungroup";
 }
 
 pub const ZOOM_STEP: f64 = 1.25;
@@ -80,6 +82,10 @@ pub const ZOOM_STEP: f64 = 1.25;
 pub enum ActionOutcome {
     None,
     Commands(Vec<Command>),
+    CommandsAndSelection {
+        commands: Vec<Command>,
+        selection: Vec<NodeId>,
+    },
     SetSelection(Vec<NodeId>),
     Undo,
     Redo,
@@ -113,6 +119,45 @@ pub fn dispatch_action(
         }
         action_names::SELECT_ALL => Ok(ActionOutcome::SetSelection(document.roots().to_vec())),
         action_names::DESELECT => Ok(ActionOutcome::SetSelection(Vec::new())),
+        action_names::GROUP => {
+            if selection.is_empty() {
+                return Err(ActionError::NothingSelected(action.into()));
+            }
+            let plan = pg_model::plan_group(
+                document,
+                &selection.ids().collect::<Vec<_>>(),
+                actor,
+                transaction,
+            )
+            .map_err(|error| ActionError::UnknownAction(format!("{action}: {error:?}")))?;
+            *sequence += plan.commands.len() as u64;
+            Ok(ActionOutcome::CommandsAndSelection {
+                commands: plan.commands,
+                selection: plan.selection,
+            })
+        }
+        action_names::UNGROUP => {
+            let groups: Vec<NodeId> = selection
+                .ids()
+                .filter(|&id| pg_model::is_group_id(document, id))
+                .collect();
+            if groups.is_empty() {
+                return Err(ActionError::NothingSelected(action.into()));
+            }
+            let mut commands = Vec::new();
+            for group in groups {
+                commands.extend(
+                    pg_model::plan_ungroup(document, group, actor, transaction).map_err(
+                        |error| ActionError::UnknownAction(format!("{action}: {error:?}")),
+                    )?,
+                );
+            }
+            *sequence += commands.len() as u64;
+            Ok(ActionOutcome::CommandsAndSelection {
+                commands,
+                selection: Vec::new(),
+            })
+        }
         action_names::UNDO => Ok(ActionOutcome::Undo),
         action_names::REDO => Ok(ActionOutcome::Redo),
         action_names::ZOOM_IN => Ok(ActionOutcome::Zoom(Fixed::from_f64(ZOOM_STEP))),
@@ -136,7 +181,8 @@ pub fn commands_for_action(
     sequence: &mut u64,
 ) -> Result<Vec<Command>, ActionError> {
     match dispatch_action(action, document, selection, actor, transaction, sequence)? {
-        ActionOutcome::Commands(commands) => Ok(commands),
+        ActionOutcome::Commands(commands)
+        | ActionOutcome::CommandsAndSelection { commands, .. } => Ok(commands),
         _ => Ok(Vec::new()),
     }
 }

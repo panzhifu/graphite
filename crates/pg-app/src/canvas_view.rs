@@ -2,6 +2,7 @@
 //! interaction. The canvas reads and mutates shared [`AppState`] rather than
 //! owning document state itself.
 
+mod guides;
 mod paint;
 pub(crate) use paint::label;
 use paint::paint_canvas;
@@ -92,6 +93,11 @@ impl CanvasPanel {
             }
             ToolOutcome::PreviewTransform(transforms) => {
                 state.preview_transforms = transforms.into_iter().collect();
+                state.snap_guides.clear();
+            }
+            ToolOutcome::PreviewSnapped { transforms, guides } => {
+                state.preview_transforms = transforms.into_iter().collect();
+                state.snap_guides = guides;
             }
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
@@ -179,6 +185,7 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) wire_hint: Option<String>,
     pub(crate) cursor: pg_model::Point2D,
     pub(crate) grid_visible: bool,
+    pub(crate) snap_guides: Vec<pg_interaction::SnapGuide>,
     pub(crate) slider: Option<crate::node_ui::SliderDrag>,
     pub(crate) handles: Option<crate::resize::Handles>,
     pub(crate) card_menu: Option<(NodeId, &'static str)>,
@@ -342,6 +349,7 @@ impl Render for CanvasPanel {
             document: Arc::clone(&layout),
             selected: state.selection.ids().collect(),
             grid_visible: state.grid_visible,
+            snap_guides: state.snap_guides.clone(),
         };
         let focus_handle = self.focus_handle.clone();
 

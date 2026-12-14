@@ -130,6 +130,12 @@ pub struct EditorConfig {
     pub grid_visible: bool,
     #[serde(default)]
     pub snap_to_grid: bool,
+    /// Align dragged nodes to other nodes' edges and centers.
+    #[serde(default = "default_true")]
+    pub smart_snap: bool,
+    /// Snapping distance in screen pixels.
+    #[serde(default = "default_snap_threshold")]
+    pub snap_threshold_px: u32,
 }
 
 fn default_autosave() -> u64 {
@@ -139,12 +145,18 @@ fn default_true() -> bool {
     true
 }
 
+fn default_snap_threshold() -> u32 {
+    6
+}
+
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
             autosave_interval_secs: default_autosave(),
             grid_visible: default_true(),
             snap_to_grid: false,
+            smart_snap: default_true(),
+            snap_threshold_px: default_snap_threshold(),
         }
     }
 }

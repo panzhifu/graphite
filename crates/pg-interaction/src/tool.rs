@@ -7,6 +7,7 @@ use pg_model::{
 use serde::{Deserialize, Serialize};
 
 use crate::Selection;
+use crate::snap::{self, SnapGuide, SnapSettings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ToolKind {
@@ -24,6 +25,12 @@ pub enum ToolOutcome {
     /// preview without recording history; the final position is committed by
     /// a `Commands` outcome on pointer release.
     PreviewTransform(Vec<(NodeId, Transform2D)>),
+    /// Like [`ToolOutcome::PreviewTransform`], but also carries the alignment
+    /// guides that should be drawn while dragging.
+    PreviewSnapped {
+        transforms: Vec<(NodeId, Transform2D)>,
+        guides: Vec<SnapGuide>,
+    },
     /// Screen-space pan delta produced by the Hand tool; the host applies it
     /// to its camera.
     CameraPan(pg_geometry::Vector2D),
@@ -39,6 +46,10 @@ enum Drag {
     MoveNodes {
         start: Point2D,
         scene: Box<pg_model::collision::CollisionDrag>,
+        /// World-space footprints of other nodes captured at drag start.
+        candidates: Vec<pg_geometry::Rect>,
+        /// Original visual rects of the moving nodes.
+        moving: Vec<pg_geometry::Rect>,
     },
     Pan {
         start: Point2D,
@@ -50,6 +61,8 @@ enum Drag {
 pub struct ToolState {
     tool: ToolKind,
     drag: Option<Drag>,
+    snap: SnapSettings,
+    guides: Vec<SnapGuide>,
 }
 
 impl Default for ToolState {
@@ -63,7 +76,20 @@ impl ToolState {
         Self {
             tool: ToolKind::Select,
             drag: None,
+            snap: SnapSettings::default(),
+            guides: Vec::new(),
         }
+    }
+
+    /// Configure smart snapping. The threshold is in world units; use
+    /// [`snap::threshold_world`] to convert from screen pixels.
+    pub fn set_snap_settings(&mut self, snap: SnapSettings) {
+        self.snap = snap;
+    }
+
+    /// Alignment guides produced by the most recent pointer move.
+    pub fn snap_guides(&self) -> &[SnapGuide] {
+        &self.guides
     }
 
     pub fn tool(&self) -> ToolKind {
@@ -109,12 +135,17 @@ impl ToolState {
                     } else if !selection.contains(id) {
                         selection.select(id);
                     }
+                    let selected: Vec<NodeId> = selection.ids().collect();
+                    let (candidates, moving) = snap_candidates(document, &selected);
+                    self.guides.clear();
                     self.drag = Some(Drag::MoveNodes {
                         start: point,
                         scene: Box::new(pg_model::collision::CollisionDrag::new(
                             document,
-                            selection.ids().collect(),
+                            selected.iter().copied().collect(),
                         )),
+                        candidates,
+                        moving,
                     });
                     ToolOutcome::SelectionChanged
                 } else {
@@ -141,9 +172,26 @@ impl ToolState {
                 *last = point;
                 ToolOutcome::None
             }
-            Some(Drag::MoveNodes { start, scene }) => {
-                let changes = scene.advance(start.vector_to(point));
-                ToolOutcome::PreviewTransform(changes.iter().map(|(&id, &t)| (id, t)).collect())
+            Some(Drag::MoveNodes {
+                start,
+                scene,
+                candidates,
+                moving,
+            }) => {
+                let proposed = start.vector_to(point);
+                let snap_result = snap::snap_move(moving, candidates, proposed, self.snap);
+                self.guides = snap_result.guides;
+                let changes = scene.advance(snap_result.delta);
+                let transforms: Vec<(NodeId, Transform2D)> =
+                    changes.iter().map(|(&id, &t)| (id, t)).collect();
+                if self.guides.is_empty() {
+                    ToolOutcome::PreviewTransform(transforms)
+                } else {
+                    ToolOutcome::PreviewSnapped {
+                        transforms,
+                        guides: self.guides.clone(),
+                    }
+                }
             }
             Some(Drag::Marquee { .. }) | None => ToolOutcome::None,
         }
@@ -189,8 +237,16 @@ impl ToolState {
                 }
                 ToolOutcome::SelectionChanged
             }
-            Some(Drag::MoveNodes { start, mut scene }) => {
-                let changes = scene.advance(start.vector_to(point));
+            Some(Drag::MoveNodes {
+                start,
+                mut scene,
+                candidates,
+                moving,
+            }) => {
+                let proposed = start.vector_to(point);
+                let snap_result = snap::snap_move(&moving, &candidates, proposed, self.snap);
+                self.guides = snap_result.guides;
+                let changes = scene.advance(snap_result.delta);
                 // Only positions belong to the gesture. Preserve authored sizes
                 // even when the host used measured bounds for picking.
                 let commands: Vec<Command> = changes
@@ -231,6 +287,34 @@ fn rect_from_points(a: Point2D, b: Point2D) -> Rect {
     let min = Point2D::new(a.x.min(b.x), a.y.min(b.y));
     let size = Size2D::new((b.x - a.x).abs(), (b.y - a.y).abs());
     Rect::new(min, size)
+}
+
+/// Collect visual rects for snapping: other visible nodes as candidates and
+/// the moving nodes' own footprints. Group members are included; ancestors
+/// are excluded so a container does not snap against its own children.
+fn snap_candidates(document: &Document, selected: &[NodeId]) -> (Vec<Rect>, Vec<Rect>) {
+    let mut candidates = Vec::new();
+    for (&id, node) in document.nodes().iter() {
+        let id = NodeId::from_u128(id);
+        if selected.contains(&id) || !visible(document, id) {
+            continue;
+        }
+        if node.parent.is_some_and(|parent| selected.contains(&parent)) {
+            continue;
+        }
+        // visual_rect is based on the node's own transform; for children of
+        // non-selected containers, add parent offsets via world_rect instead.
+        let rect = pg_model::visual_rect(id, document.nodes())
+            .or_else(|| pg_model::world_rect(id, document.nodes()));
+        if let Some(rect) = rect {
+            candidates.push(rect);
+        }
+    }
+    let moving = selected
+        .iter()
+        .filter_map(|&id| pg_model::visual_rect(id, document.nodes()))
+        .collect();
+    (candidates, moving)
 }
 
 fn visible(document: &Document, id: NodeId) -> bool {
@@ -451,6 +535,11 @@ mod tests {
         let b = NodeId::from_u128(2);
         doc.preview_transform(b, Transform2D::at(50., 0., 10., 10.));
         let mut tool = ToolState::new();
+        // This test verifies collision propagation, not snapping.
+        tool.set_snap_settings(crate::snap::SnapSettings {
+            enabled: false,
+            ..Default::default()
+        });
         let mut selection = Selection::new();
         tool.pointer_down(&doc, &mut selection, Point2D::from_f64(5., 5.), false);
         tool.pointer_move(Point2D::from_f64(105., 5.));

@@ -7,7 +7,7 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, Render, Window,
     component::{
-        ActiveTheme, Icon, Selectable, StyledExt,
+        ActiveTheme, Icon, Selectable, Sizable, StyledExt,
         button::{Button, ButtonVariants as _},
         dock::{BasePanel, Panel, PanelEvent},
         h_flex,
@@ -38,6 +38,7 @@ pub struct InspectorPanel {
     input: Entity<InputState>,
     edit_target: Option<EditTarget>,
     language: crate::i18n::Language,
+    style_clipboard: std::rc::Rc<std::cell::RefCell<Option<pg_model::NodeStyle>>>,
 }
 
 impl InspectorPanel {
@@ -51,6 +52,7 @@ impl InspectorPanel {
             input,
             edit_target: None,
             language: crate::i18n::current(),
+            style_clipboard: std::rc::Rc::new(std::cell::RefCell::new(None)),
         }
     }
 
@@ -290,8 +292,35 @@ impl Render for InspectorPanel {
                     .child(crate::i18n::ui().nothing),
             );
         }
-        for id in selected {
-            content = content.child(node_section(id, &this, &schemas, window, cx));
+        for id in &selected {
+            content = content.child(node_section(*id, &this, &schemas, window, cx));
+        }
+        if let Some(id) = selected.first().copied() {
+            content = content.child(super::style_editor::section(
+                id,
+                &self.state,
+                &self.style_clipboard.borrow(),
+                cx,
+            ));
+            let state = self.state.clone();
+            let clipboard = std::rc::Rc::clone(&self.style_clipboard);
+            content = content.child(Button::new(crate::i18n::ui().copy_style).small().on_click(
+                move |_: &ClickEvent, _window, cx| {
+                    *clipboard.borrow_mut() =
+                        state.update(cx, |state, _| super::style_editor::copy_style(state, id));
+                },
+            ));
+        }
+        if selected
+            .iter()
+            .any(|&id| pg_model::is_group_id(&this.read(cx).state.read(cx).document, id))
+        {
+            let state = self.state.clone();
+            content = content.child(Button::new(crate::i18n::ui().ungroup).small().on_click(
+                move |_: &ClickEvent, _window, cx| {
+                    state.update(cx, |state, _| state.run_action("canvas.ungroup"));
+                },
+            ));
         }
         content.child(div().h(px(8.0)))
     }

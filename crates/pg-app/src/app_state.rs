@@ -2,6 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use pg_config::ConfigStore;
 use pg_history::DocumentHistory;
 use pg_interaction::{Selection, ToolKind, ToolState, dispatch_action};
 use pg_model::{
@@ -60,6 +61,8 @@ pub struct AppState {
     pub panning: bool,
     pub last_screen: Option<(f32, f32)>,
     pub pan_keys: PanKeys,
+    /// Alignment guides from the last drag; paint-only, never committed.
+    pub snap_guides: Vec<pg_interaction::SnapGuide>,
     /// Whether the canvas is running its frame-by-frame keyboard pan loop.
     pub pan_loop_active: bool,
     pub cursor_world: (f64, f64),
@@ -99,13 +102,21 @@ impl AppState {
         let (document, plugins) = seed_document();
         let actor = ActorId::from_u128(1);
         let document_title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
+        let mut tool = ToolState::new();
+        let mut snap = pg_interaction::SnapSettings::default();
+        let store = pg_config::FileConfigStore::with_default_directory();
+        if let Ok(config) = store.load() {
+            snap.enabled = config.editor.smart_snap;
+            snap.threshold = pg_model::Fixed::from_f64(config.editor.snap_threshold_px as f64);
+        }
+        tool.set_snap_settings(snap);
         let mut state = Self {
             document,
             history: DocumentHistory::new(),
             store: FileSystemStore::new(PathBuf::from(STORE_DIRECTORY)),
             plugins: Arc::new(plugins),
             selection: Selection::new(),
-            tool: ToolState::new(),
+            tool,
             resize: None,
             slider: None,
             edit_error: None,
@@ -120,6 +131,7 @@ impl AppState {
             panning: false,
             last_screen: None,
             pan_keys: PanKeys::default(),
+            snap_guides: Vec::new(),
             pan_loop_active: false,
             cursor_world: (0.0, 0.0),
             document_title,
@@ -316,6 +328,27 @@ impl AppState {
         };
         self.cancel_drag();
         let tx = first.transaction;
+        let has_moves = commands.iter().any(|command| {
+            matches!(
+                command.payload,
+                pg_model::ResolvedCommand::SetTransform { .. }
+                    | pg_model::ResolvedCommand::ResizeNode { .. }
+            )
+        });
+        // Compute container fits against the post-move state, then fold them
+        // into the same transaction so one undo restores children and group.
+        let mut commands = commands;
+        if has_moves {
+            let mut preview = self.document.clone();
+            for command in &commands {
+                let _ = preview.commit_silent(pg_model::Transaction::new(
+                    tx,
+                    self.actor,
+                    vec![command.clone()],
+                ));
+            }
+            commands.extend(self.fit_commands_for(&preview, tx));
+        }
         match self.history.record(
             &mut self.document,
             Transaction::new(tx, self.actor, commands),
@@ -332,6 +365,24 @@ impl AppState {
                 log::warn!(target: "graphite", "commit rejected: {error:?}");
             }
         }
+    }
+
+    /// Fit commands for every auto-fit container in a projected document.
+    fn fit_commands_for(
+        &self,
+        preview: &pg_model::Document,
+        tx: pg_model::TransactionId,
+    ) -> Vec<pg_model::Command> {
+        let ids: Vec<pg_model::NodeId> = preview
+            .nodes()
+            .iter()
+            .filter_map(|(&key, node)| {
+                pg_model::is_group(node).then_some(pg_model::NodeId::from_u128(key))
+            })
+            .collect();
+        ids.iter()
+            .filter_map(|&id| pg_model::fit_command(preview, id, self.actor, tx))
+            .collect()
     }
 
     /// Replace a node's text via the CRDT path (single undo unit). This is the
@@ -685,6 +736,14 @@ impl AppState {
         );
         match outcome {
             Ok(O::Commands(commands)) => self.commit_commands(commands),
+            Ok(O::CommandsAndSelection {
+                commands,
+                selection,
+            }) => {
+                self.commit_commands(commands);
+                self.selection.set(selection);
+                self.wiring.selected = None;
+            }
             Ok(O::SetSelection(ids)) => self.selection.set(ids),
             Ok(O::Zoom(factor)) => self.zoom(factor.to_f64()),
             Ok(O::Undo) => {

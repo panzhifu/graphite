@@ -166,6 +166,18 @@ messages! {
     image: "Image", "图像";
     node: "Node", "节点";
     storyboard: "Storyboard", "分镜卡";
+    group: "Group", "分组";
+    ungroup: "Ungroup", "取消分组";
+    style: "Style", "样式";
+    fill_color: "Fill", "填充";
+    stroke_color: "Border", "边框";
+    text_color: "Text color", "文字颜色";
+    stroke_width: "Border width", "边框宽度";
+    corner_radius: "Corner radius", "圆角";
+    font_size: "Font size", "字号";
+    copy_style: "Copy style", "复制样式";
+    paste_style: "Paste style", "粘贴样式";
+    reset_style: "Reset style", "重置样式";
     new_storyboard: "New storyboard card (N)", "新建分镜卡 (N)";
     placeholder: "Enter a value and press Enter", "值，回车提交";
     click_edit: "Edit", "点击编辑";

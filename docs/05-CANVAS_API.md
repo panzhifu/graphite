@@ -51,6 +51,12 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 欢迎页与顶部工具栏的语言按钮显示可切换到的语言。点击「简体中文」或「English」立即切换，同时更新应用菜单和 GPUI 控件。选择会写入应用配置的 `appearance.locale`，支持 `zh-CN` 和 `en`。未识别的语言回退到英语。
 - 翻译集中在 [i18n.rs](../crates/pg-app/src/i18n.rs)。切换语言只更新界面，保留工程名、节点名、输入内容、连线标签、端口 ID 和数据类型。节点选项的显示文字与保存值分开处理。
 
+### 分组容器、智能吸附与节点样式 [已实现]
+
+- 分组复用模型已有的 `parent/children` 关系。`pg_model::plan_group` / `plan_ungroup` 在单事务中生成容器与重挂载命令，保持成员世界坐标不变；`fit_command` 在成员移动后让容器自动包围成员。`Ctrl/Cmd+G` 分组、`Ctrl/Cmd+Shift+G` 取消分组。
+- 拖动节点时 `pg_interaction::snap_move` 比较移动集与其他节点的左/中/右、上/中/下边缘，在阈值内吸附并输出 `SnapGuide`，由画布叠加层绘制辅助线。`config.editor.smart_snap` 与 `snap_threshold_px` 控制开关和像素阈值。
+- 节点样式是 `Node.attributes["graphite.style"]` 中的序列化 `NodeStyle`（填充/边框/宽度/圆角/文字色/字号），经 `SetAttribute` 提交、可撤销并随工程保存。`resolve_style` 按节点 → 父容器 → kind 默认值合并；检查器提供色板、数值增减、复制/粘贴/重置。
+
 ### 在鼠标位置创建图形 [已实现]
 
 选择工具下双击空白处创建矩形，单击空白保留取消选择功能。按 `R` 或 `O` 切换到矩形或椭圆工具，单击即可在鼠标位置放置 160 × 100 的图形。拖动至少 4 个屏幕像素时，按拖出的矩形实时预览并创建，最小尺寸为 32 × 32。按 `V` 回到选择工具。图形默认使用手动尺寸，创建时的位置、尺寸和显示边界保持一致，一次撤销可移除整个图形。

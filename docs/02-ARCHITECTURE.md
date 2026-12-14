@@ -92,6 +92,9 @@ graph TD
 | `event` | `Event` / `EventLog` / `InverseOp`（精确逆操作） |
 | `engine` | `CommandEngine`：插件校验 → ABAC → 提交的唯一写入入口 |
 | `abac` / `principal` | `Principal`（User / Agent / Service）、`Policy` / `PolicySet` / `Decision` |
+| `geometry` | `WorldBounds` / 父子世界坐标、环检测 |
+| `group` | 分组容器：`plan_group` / `plan_ungroup` / `fit_command`，复用 `parent/children` 与命令总线 |
+| `style` | `NodeStyle` / `resolve_style`：属性中的可序列化节点样式与继承解析 |
 | `plugin` | `Plugin` trait、`PluginRegistry`、`RenderDescriptor`、`ToolDescriptor`、`NodeView` |
 | `component` | 组件 schema 与属性存储 |
 | `text` | CRDT 文本缓冲（`TextBuffer` / `TextOp` / `CharId`） |
@@ -138,7 +141,8 @@ graph TD
 纯逻辑交互层，无 GUI 依赖，宿主喂入世界坐标指针事件：
 
 - `Selection`：选中集
-- `ToolState`：Select / Hand 工具状态机，产出 `ToolOutcome::Commands`
+- `snap`：智能吸附与对齐辅助线（`SnapSettings` / `snap_move` / `SnapGuide`）
+- `ToolState`：Select / Hand 工具状态机，产出 `ToolOutcome::Commands`；拖动时应用吸附并输出辅助线
 - `dispatch_action`：动作 ID → `ActionOutcome`（命令、选择、缩放、撤销重做、保存等声明式结果），由宿主执行
 
 ### 4.7 pg-shortcuts [已实现]
@@ -215,6 +219,8 @@ GPUI 桌面应用入口，当前模块：
 | 创建工具（R/O）下拖拽 / 双击 | 画出对应节点 / 放置该类型的默认尺寸节点（宿主层实现） |
 | `Backspace` / `Delete` | 删除选中（`canvas.delete`，由 keymap 驱动） |
 | `Ctrl+A` / `Cmd+A` | 全选 |
+| `Ctrl+G` / `Cmd+G` | 将选中节点分组到容器（一次撤销） |
+| `Ctrl+Shift+G` / `Cmd+Shift+G` | 取消分组，恢复成员到容器父级 |
 | `Ctrl+Z` / `Ctrl+Shift+Z`（Cmd 同） | 撤销 / 重做（可通过 `keymap.json` 重绑定） |
 | `Ctrl+0` / `Ctrl+9`（Cmd 同） | 放大 / 缩小 |
 | `Ctrl+S` / `Cmd+S` | 保存（由 keymap 驱动；`Ctrl+K, Ctrl+S` 的另存尚未实现） |
