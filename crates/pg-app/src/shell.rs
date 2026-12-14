@@ -7,10 +7,13 @@ use gpui_kit::{
     Context, Entity, IntoElement, MouseButton, MouseMoveEvent, Render, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Selectable,
+        ActiveTheme, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants as _},
         dock::DockPlacement,
         h_flex,
+        input::{Input, InputState},
+        kbd::Kbd,
+        v_flex,
     },
     div,
     prelude::*,
@@ -34,6 +37,7 @@ impl Render for DragState {
 /// The empty space between tabs and controls drags the window.
 pub(super) fn floating_top_bar(
     state: &Entity<AppState>,
+    search_input: &Entity<InputState>,
     workspace: &Entity<Workspace>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -77,26 +81,44 @@ pub(super) fn floating_top_bar(
                     } else {
                         title
                     };
-                    h_flex()
-                        .gap_1()
+                    let is_active = index == active;
+                    v_flex()
+                        .items_center()
+                        .gap_0()
                         .child(
-                            Button::new(("canvas-tab", index))
-                                .ghost()
-                                .child(label)
-                                .selected(index == active)
-                                .on_click(move |_, _, cx| {
-                                    tab_state.update(cx, |app, _| app.switch_tab(index));
-                                    cx.notify(tab_state.entity_id());
-                                }),
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Button::new(("canvas-tab", index))
+                                        .ghost()
+                                        .child(label)
+                                        .selected(is_active)
+                                        .on_click(move |_, _, cx| {
+                                            tab_state.update(cx, |app, _| app.switch_tab(index));
+                                            cx.notify(tab_state.entity_id());
+                                        }),
+                                )
+                                .child(
+                                    Button::new(("close-canvas-tab", index))
+                                        .ghost()
+                                        .icon(IconName::X)
+                                        .tooltip("关闭画布")
+                                        .on_click(move |_, _, cx| {
+                                            close_state.update(cx, |app, _| app.close_tab(index));
+                                            cx.notify(close_state.entity_id());
+                                        }),
+                                ),
                         )
                         .child(
-                            Button::new(("close-canvas-tab", index))
-                                .ghost()
-                                .icon(IconName::X)
-                                .tooltip("关闭画布")
-                                .on_click(move |_, _, cx| {
-                                    close_state.update(cx, |app, _| app.close_tab(index));
-                                    cx.notify(close_state.entity_id());
+                            div()
+                                .h(px(2.0))
+                                .w_full()
+                                .mt_1()
+                                .rounded(px(1.0))
+                                .bg(if is_active {
+                                    cx.theme().accent
+                                } else {
+                                    gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
                                 }),
                         )
                 })),
@@ -144,8 +166,24 @@ pub(super) fn floating_top_bar(
                     },
                 )),
         )
+        // Centred search box with a shortcut hint, Fluent style.
+        .child(
+            h_flex()
+                .w(px(280.0))
+                .h(px(28.0))
+                .items_center()
+                .gap_2()
+                .px_2()
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .child(Icon::new(IconName::Search).small())
+                .child(Input::new(search_input).flex_1())
+                .child(Kbd::label("Ctrl F")),
+        )
         .child(panel_toggle_right(workspace))
-        .child(window_controls())
+        .child(window_controls(cx))
 }
 
 fn panel_toggle_left(workspace: &Entity<Workspace>) -> impl IntoElement {
@@ -174,30 +212,47 @@ fn panel_toggle_right(workspace: &Entity<Workspace>) -> impl IntoElement {
         })
 }
 
-fn window_controls() -> impl IntoElement {
+fn window_controls(cx: &mut Context<Workspace>) -> impl IntoElement {
+    // Self-drawn appearance with native window-control hit regions: Windows
+    // handles the click (and the maximize snap-layout flyout) directly.
+    let hover_bg = cx.theme().accent.alpha(0.15);
+    let close_hover = cx.theme().danger.alpha(0.85);
+    let control = |id: &'static str, area: gpui_kit::WindowControlArea, icon: IconName| {
+        div()
+            .id(id)
+            .window_control_area(area)
+            .w(px(46.0))
+            .h(px(32.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .hover(move |style| {
+                style.bg(if matches!(area, gpui_kit::WindowControlArea::Close) {
+                    close_hover
+                } else {
+                    hover_bg
+                })
+            })
+            .child(Icon::new(icon))
+    };
     h_flex()
         .gap_0()
-        .child(
-            Button::new("minimize-window")
-                .ghost()
-                .icon(IconName::WindowMinimize)
-                .tooltip("最小化")
-                .on_click(|_, window, _| window.minimize_window()),
-        )
-        .child(
-            Button::new("zoom-window")
-                .ghost()
-                .icon(IconName::WindowMaximize)
-                .tooltip("最大化 / 还原")
-                .on_click(|_, window, _| window.zoom_window()),
-        )
-        .child(
-            Button::new("close-window")
-                .ghost()
-                .icon(IconName::WindowClose)
-                .tooltip("关闭")
-                .on_click(|_, window, _| window.remove_window()),
-        )
+        .child(control(
+            "minimize-window",
+            gpui_kit::WindowControlArea::Min,
+            IconName::WindowMinimize,
+        ))
+        .child(control(
+            "zoom-window",
+            gpui_kit::WindowControlArea::Max,
+            IconName::WindowMaximize,
+        ))
+        .child(control(
+            "close-window",
+            gpui_kit::WindowControlArea::Close,
+            IconName::WindowClose,
+        ))
 }
 
 /// Floating bottom status bar with a console toggle. No top border: it melts

@@ -10,7 +10,10 @@ use crate::{
 };
 use gpui_kit::{
     Context, Entity, Focusable, IntoElement, KeyDownEvent, Render, Window,
-    component::dock::{DockArea, DockLayout, DockPlacement, DockSkin},
+    component::{
+        dock::{DockArea, DockLayout, DockPlacement, DockSkin},
+        input::InputState,
+    },
     div,
     prelude::*,
     px,
@@ -25,6 +28,7 @@ pub struct Workspace {
     area: Entity<DockArea>,
     canvas: Entity<CanvasPanel>,
     state: Entity<AppState>,
+    search_input: Entity<InputState>,
     keymap: Keymap,
     pending_chord: Option<(KeyCombo, Instant)>,
 }
@@ -37,6 +41,7 @@ impl Workspace {
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>, keymap: Keymap) -> Self {
         let state = cx.new(|_| AppState::new());
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索节点文本…"));
         let (area, _skin) = DockSkin::dock_area("graphite-workspace", Some(1), window, cx);
 
         let canvas = cx.new(|cx| CanvasPanel::new(state.clone(), window, cx));
@@ -86,6 +91,7 @@ impl Workspace {
             area,
             canvas,
             state,
+            search_input,
             keymap,
             pending_chord: None,
         }
@@ -199,6 +205,15 @@ impl Render for Workspace {
                     }
                     return;
                 }
+                // Ctrl/Cmd+F focuses the top-bar search box.
+                if (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                    && event.keystroke.key == "f"
+                {
+                    let focus = this.search_input.read(cx).focus_handle(cx);
+                    focus.focus(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 this.dispatch_shortcut(event, window, cx);
             }))
             .on_action(
@@ -268,7 +283,13 @@ impl Render for Workspace {
                 }
             }))
             .child(div().absolute().inset_0().child(area))
-            .child(shell::floating_top_bar(&state, &this, window, cx))
+            .child(shell::floating_top_bar(
+                &state,
+                &self.search_input,
+                &this,
+                window,
+                cx,
+            ))
             .child(shell::floating_status_bar(&state, &this, cx))
             .when(show_welcome, |this| {
                 this.child(

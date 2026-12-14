@@ -3,7 +3,7 @@
 
 use crate::app_state::AppState;
 use gpui_kit::{
-    App, Entity, IntoElement, RenderOnce, Window,
+    App, ClickEvent, Entity, IntoElement, RenderOnce, Window,
     assets::IconName,
     component::{
         ActiveTheme, Icon,
@@ -35,8 +35,10 @@ impl RenderOnce for WelcomePage {
         let surface = cx.theme().background;
         let recent = self.state.read(cx).recent_projects();
         let state = self.state;
+        let dismiss_state = state.clone();
 
         div()
+            .id("welcome-scrim")
             .absolute()
             .inset_0()
             .flex()
@@ -45,8 +47,16 @@ impl RenderOnce for WelcomePage {
             .overflow_hidden()
             // Translucent scrim: the canvas shows faintly behind the card.
             .bg(gpui_kit::hsla(0.0, 0.0, 0.0, 0.45))
+            // Clicking the empty scrim dismisses the welcome overlay.
+            .on_click(move |_: &ClickEvent, _window, cx| {
+                dismiss_state.update(cx, |state, _| state.close_welcome());
+            })
             .child(
-                v_flex()
+                div()
+                    .id("welcome-card")
+                    .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                    .child(
+                        v_flex()
                     .w(px(960.0))
                     .rounded(px(14.0))
                     .border_1()
@@ -180,6 +190,7 @@ impl RenderOnce for WelcomePage {
                                     })
                             })),
                     ),
+                    )
             )
     }
 }
