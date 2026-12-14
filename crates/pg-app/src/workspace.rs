@@ -232,6 +232,25 @@ impl Render for Workspace {
                 this.state.update(cx, |state, _| state.save());
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &actions::NewProject, _, cx| {
+                this.state.update(cx, |state, _| {
+                    if let Err(error) = state.create_project("新剧目") {
+                        log::warn!(target: "graphite", "create project failed: {error}");
+                    }
+                });
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenProject, _, cx| {
+                let id = this.state.read(cx).recent_projects().first().map(|p| p.id);
+                if let Some(id) = id {
+                    this.state.update(cx, |state, _| {
+                        if let Err(error) = state.open_project(id) {
+                            log::warn!(target: "graphite", "open project failed: {error}");
+                        }
+                    });
+                    cx.notify();
+                }
+            }))
             .child(div().absolute().inset_0().child(area))
             .child(shell::floating_top_bar(&state, &this, window, cx))
             .child(shell::floating_status_bar(&state, &this, cx))

@@ -1,9 +1,9 @@
 //! Native application menu registration.
 
 use crate::actions::{
-    CopySelection, CreateEllipse, CreateRect, CutSelection, DeleteSelection, PasteClipboard,
-    SaveDocument, SelectAll, ToggleBottomDock, ToggleGrid, ToggleLeftDock, ToggleRightDock, ZoomIn,
-    ZoomOut,
+    CopySelection, CreateEllipse, CreateRect, CutSelection, DeleteSelection, NewProject,
+    OpenProject, PasteClipboard, SaveDocument, SelectAll, ToggleBottomDock, ToggleGrid,
+    ToggleLeftDock, ToggleRightDock, ZoomIn, ZoomOut,
 };
 use gpui_kit::{App, Menu, MenuItem};
 
@@ -11,7 +11,12 @@ use gpui_kit::{App, Menu, MenuItem};
 /// `on_action` listeners (GPUI dispatches them through the focus chain).
 pub fn register(cx: &mut App) {
     cx.set_menus([
-        Menu::new("File").items([MenuItem::action("Save", SaveDocument)]),
+        Menu::new("File").items([
+            MenuItem::action("New Project", NewProject),
+            MenuItem::action("Open Recent Project", OpenProject),
+            MenuItem::separator(),
+            MenuItem::action("Save", SaveDocument),
+        ]),
         Menu::new("Edit").items([
             MenuItem::action("Copy", CopySelection),
             MenuItem::action("Cut", CutSelection),

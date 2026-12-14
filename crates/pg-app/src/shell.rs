@@ -1,10 +1,10 @@
-//! Floating window chrome: a translucent top bar (project button, canvas
+//! Floating window chrome: a translucent top bar (side-panel toggles, canvas
 //! tabs, window controls) and a bottom status bar. Both render as absolutely
 //! positioned overlays above the full-bleed canvas.
 
 use crate::{app_state::AppState, workspace::Workspace};
 use gpui_kit::{
-    Context, Entity, IntoElement, Window,
+    Context, Entity, IntoElement, MouseButton, MouseMoveEvent, Render, Window,
     assets::IconName,
     component::{
         ActiveTheme, Selectable,
@@ -17,26 +17,35 @@ use gpui_kit::{
     px,
 };
 
-/// Floating top bar: project switcher, canvas tabs, panel toggles, window controls.
+/// Per-window state for the top bar drag gesture, mirroring gpui-component's
+/// own title bar: a press only records intent; the window actually moves on
+/// the first mouse-move, which keeps buttons from turning into drags.
+struct DragState {
+    should_move: bool,
+}
+
+impl Render for DragState {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Floating top bar: side-panel toggles, canvas tabs, window controls.
+/// The empty space between tabs and controls drags the window.
 pub(super) fn floating_top_bar(
     state: &Entity<AppState>,
     workspace: &Entity<Workspace>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
-    let (titles, active, dirty, project_name, recent_projects) = {
+    let (titles, active, dirty) = {
         let app = state.read(cx);
-        (
-            app.tab_titles(),
-            app.active_tab_index(),
-            app.dirty,
-            app.project.as_ref().map(|p| p.name.clone()),
-            app.recent_projects(),
-        )
+        (app.tab_titles(), app.active_tab_index(), app.dirty)
     };
     let tab_state = state.clone();
     let new_tab_state = state.clone();
-    let project_state = state.clone();
+
+    let drag = window.use_state(cx, |_, _| DragState { should_move: false });
 
     div()
         .absolute()
@@ -47,57 +56,16 @@ pub(super) fn floating_top_bar(
         .px_3()
         .flex()
         .items_center()
-        .gap_3()
+        .gap_2()
         .bg(cx.theme().background.alpha(0.9))
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .on_mouse_down(
-            gpui_kit::MouseButton::Left,
-            cx.listener(|_, _, window, _| window.start_window_move()),
-        )
+        .child(panel_toggle_left(workspace))
         .child(
-            Button::new("project-menu")
-                .ghost()
-                .icon(IconName::Folder)
-                .tooltip("工程 / 剧目")
-                .on_click(move |_, _, cx| {
-                    project_state.update(cx, |app, _| {
-                        if app.project_id.is_none()
-                            && let Err(error) = app.create_project("新剧目")
-                        {
-                            log::warn!(target: "graphite", "create project failed: {error}");
-                        }
-                    });
-                    cx.notify(project_state.entity_id());
-                }),
+            div()
+                .h(px(20.0))
+                .border_l_1()
+                .border_color(cx.theme().border)
+                .mx_1(),
         )
-        .child(
-            h_flex()
-                .gap_1()
-                .children(recent_projects.into_iter().take(5).map(|project| {
-                    let switch_state = state.clone();
-                    let id = project.id;
-                    Button::new(format!("recent-project-{id}"))
-                        .ghost()
-                        .child(project.name.clone())
-                        .tooltip(format!("打开工程 {}", project.name))
-                        .on_click(move |_, _, cx| {
-                            switch_state.update(cx, |app, _| {
-                                if let Err(error) = app.open_project(id) {
-                                    log::warn!(target: "graphite", "open project failed: {error}");
-                                }
-                            });
-                            cx.notify(switch_state.entity_id());
-                        })
-                }))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(project_name.unwrap_or_else(|| "未打开工程".into())),
-                ),
-        )
-        .child(div().flex_1())
         .child(
             h_flex()
                 .gap_1()
@@ -143,41 +111,70 @@ pub(super) fn floating_top_bar(
                     cx.notify(new_tab_state.entity_id());
                 }),
         )
-        .child(div().flex_1())
-        .child(panel_toggles(workspace))
-        .child(window_controls(window))
+        // Only this empty region drags the window. Keeping the gesture off
+        // the buttons lets their down/up pair complete so clicks work.
+        .child(
+            div()
+                .flex_1()
+                .h(px(40.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(&drag, |drag, _, window, _cx| {
+                        drag.should_move = !window.default_prevented();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    window.listener_for(&drag, |drag, _, _, _| {
+                        drag.should_move = false;
+                    }),
+                )
+                .on_mouse_move(window.listener_for(
+                    &drag,
+                    |drag, event: &MouseMoveEvent, window, cx| {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            drag.should_move = false;
+                            return;
+                        }
+                        if drag.should_move {
+                            drag.should_move = false;
+                            cx.stop_active_drag(window);
+                            window.start_window_move();
+                        }
+                    },
+                )),
+        )
+        .child(panel_toggle_right(workspace))
+        .child(window_controls())
 }
 
-fn panel_toggles(workspace: &Entity<Workspace>) -> impl IntoElement {
+fn panel_toggle_left(workspace: &Entity<Workspace>) -> impl IntoElement {
     let left = workspace.clone();
-    let right = workspace.clone();
-    h_flex()
-        .gap_1()
-        .child(
-            Button::new("toggle-left")
-                .ghost()
-                .icon(IconName::PanelLeft)
-                .tooltip("大纲面板")
-                .on_click(move |_, window, cx| {
-                    left.update(cx, |this, cx| {
-                        this.toggle_dock(DockPlacement::Left, window, cx)
-                    });
-                }),
-        )
-        .child(
-            Button::new("toggle-right")
-                .ghost()
-                .icon(IconName::PanelRight)
-                .tooltip("检查器面板")
-                .on_click(move |_, window, cx| {
-                    right.update(cx, |this, cx| {
-                        this.toggle_dock(DockPlacement::Right, window, cx)
-                    });
-                }),
-        )
+    Button::new("toggle-left")
+        .ghost()
+        .icon(IconName::PanelLeft)
+        .tooltip("大纲面板")
+        .on_click(move |_, window, cx| {
+            left.update(cx, |this, cx| {
+                this.toggle_dock(DockPlacement::Left, window, cx)
+            });
+        })
 }
 
-fn window_controls(_window: &Window) -> impl IntoElement {
+fn panel_toggle_right(workspace: &Entity<Workspace>) -> impl IntoElement {
+    let right = workspace.clone();
+    Button::new("toggle-right")
+        .ghost()
+        .icon(IconName::PanelRight)
+        .tooltip("检查器面板")
+        .on_click(move |_, window, cx| {
+            right.update(cx, |this, cx| {
+                this.toggle_dock(DockPlacement::Right, window, cx)
+            });
+        })
+}
+
+fn window_controls() -> impl IntoElement {
     h_flex()
         .gap_0()
         .child(
@@ -203,7 +200,8 @@ fn window_controls(_window: &Window) -> impl IntoElement {
         )
 }
 
-/// Floating bottom status bar with a console toggle.
+/// Floating bottom status bar with a console toggle. No top border: it melts
+/// into the canvas instead of drawing a separating line.
 pub(super) fn floating_status_bar(
     state: &Entity<AppState>,
     workspace: &Entity<Workspace>,
@@ -235,8 +233,6 @@ pub(super) fn floating_status_bar(
         .items_center()
         .gap_3()
         .bg(cx.theme().background.alpha(0.9))
-        .border_t_1()
-        .border_color(cx.theme().border)
         .child(
             Button::new("toggle-console")
                 .ghost()
