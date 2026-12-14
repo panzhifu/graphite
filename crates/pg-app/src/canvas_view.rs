@@ -196,12 +196,12 @@ impl CanvasPanel {
 
 /// Immutable paint-time snapshot of the shared [`AppState`], prepared in
 /// `render` and handed to the canvas paint closure.
-struct CanvasSnapshot {
-    camera: Camera,
-    plugins: Arc<PluginRegistry>,
-    document: Document,
-    selected: Vec<NodeId>,
-    grid_visible: bool,
+pub(crate) struct CanvasSnapshot {
+    pub(crate) camera: Camera,
+    pub(crate) plugins: Arc<PluginRegistry>,
+    pub(crate) document: Document,
+    pub(crate) selected: Vec<NodeId>,
+    pub(crate) grid_visible: bool,
 }
 
 impl BasePanel for CanvasPanel {
@@ -539,6 +539,8 @@ fn paint_canvas(
     }
 
     let viewport = pg_model::Size2D::from_f64(width as f64, height as f64);
+    // Draw edges beneath nodes.
+    crate::edges::paint_edges(bounds, snapshot, viewport, theme.border.alpha(0.95), window);
     let tree = pg_model::build_render_tree_for_camera(
         &snapshot.document,
         &snapshot.plugins,

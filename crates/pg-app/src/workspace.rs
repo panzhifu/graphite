@@ -270,6 +270,7 @@ impl Render for Workspace {
             .child(div().absolute().inset_0().child(area))
             .child(shell::floating_top_bar(&state, &this, window, cx))
             .child(shell::floating_status_bar(&state, &this, cx))
+            .child(crate::minimap::floating_minimap(&state, window, cx))
             .when(show_welcome, |this| {
                 this.child(
                     div()
