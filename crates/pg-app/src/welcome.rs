@@ -85,13 +85,15 @@ impl RenderOnce for WelcomePage {
                                     .text_sm()
                                     .text_color(muted)
                                     .child(VERSION),
-                            ),
+                            )
+                            .child(div().flex_1())
+                            .child(crate::i18n::switch_button("welcome-language")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child("拖动窗口顶部空白处可以移动整个窗口"),
+                            .child(crate::i18n::ui().drag_window),
                     )
                     // Notice card.
                     .child(
@@ -109,7 +111,7 @@ impl RenderOnce for WelcomePage {
                                     .child(
                                         Icon::new(IconName::Bell).text_color(cx.theme().accent),
                                     )
-                                    .child(div().text_sm().child("欢迎使用 Graphite")),
+                                    .child(div().text_sm().child(crate::i18n::ui().welcome)),
                             )
                             .child(
                                 div()
@@ -117,7 +119,7 @@ impl RenderOnce for WelcomePage {
                                     .pl_6()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("双击画布空白处即可创建节点。"),
+                                    .child(crate::i18n::ui().start_tip),
                             ),
                     )
                     // Entry grid: three columns.
@@ -128,9 +130,9 @@ impl RenderOnce for WelcomePage {
                             .gap_8()
                             .child(entry_column(
                                 vec![
-                                    ("功能说明书", IconName::BookOpen, None, EntryAction::None),
+                                    (crate::i18n::ui().guide, IconName::BookOpen, None, EntryAction::None),
                                     (
-                                        "打开最近",
+                                        crate::i18n::ui().recent,
                                         IconName::FolderClock,
                                         Some("Shift + #"),
                                         EntryAction::OpenRecent,
@@ -142,13 +144,13 @@ impl RenderOnce for WelcomePage {
                             .child(entry_column(
                                 vec![
                                     (
-                                        "新建草稿",
+                                        crate::i18n::ui().draft,
                                         IconName::FilePlus,
                                         Some("Ctrl + N"),
                                         EntryAction::New,
                                     ),
                                     (
-                                        "打开文件",
+                                        crate::i18n::ui().open,
                                         IconName::FolderOpen,
                                         Some("Ctrl + O"),
                                         EntryAction::Open,
@@ -159,9 +161,9 @@ impl RenderOnce for WelcomePage {
                             ))
                             .child(entry_column(
                                 vec![
-                                    ("设置", IconName::Settings, None, EntryAction::None),
-                                    ("关于", IconName::Info, None, EntryAction::None),
-                                    ("官网", IconName::Globe, None, EntryAction::None),
+                                    (crate::i18n::ui().settings, IconName::Settings, None, EntryAction::None),
+                                    (crate::i18n::ui().about, IconName::Info, None, EntryAction::None),
+                                    (crate::i18n::ui().website, IconName::Globe, None, EntryAction::None),
                                 ],
                                 state.clone(),
                                 muted,
@@ -226,7 +228,7 @@ fn entry_column(
                     s.update(cx, |app, _| {
                         match action {
                             EntryAction::New => {
-                                if let Err(error) = app.create_project("新剧目") {
+                                if let Err(error) = app.create_project(crate::i18n::ui().new_project) {
                                     log::warn!(target: "graphite", "create project failed: {error}");
                                 }
                             }

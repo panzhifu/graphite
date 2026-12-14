@@ -27,11 +27,19 @@ pub(crate) fn display_names(document: &Document) -> HashMap<NodeId, String> {
     flatten(document, document.roots(), 0)
         .into_iter()
         .filter_map(|(id, _)| {
-            let kind = document.nodes().get(id)?.kind;
+            let node = document.nodes().get(id)?;
+            let kind = node.kind;
             let name = crate::seed::kind_name(kind);
             let seen = seen_per_kind.entry(name).or_default();
             *seen += 1;
-            Some((id, format!("{name} {seen}")))
+            let title = node
+                .attributes
+                .get("name")
+                .and_then(pg_model::AttrValue::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{name} {seen}"));
+            Some((id, title))
         })
         .collect()
 }

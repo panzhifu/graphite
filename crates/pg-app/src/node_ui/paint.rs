@@ -160,7 +160,13 @@ impl Painter<'_> {
                     false,
                 );
             } else {
-                self.text(r, "图片暂不可用", 13., gpui_kit::white(), TextAlign::Center);
+                self.text(
+                    r,
+                    crate::i18n::ui().image_missing,
+                    13.,
+                    gpui_kit::white(),
+                    TextAlign::Center,
+                );
             }
             return;
         }
@@ -215,7 +221,7 @@ impl Painter<'_> {
                 }
                 painter.text(
                     rect(x + 9., y + 5., w - 18., 20.),
-                    "构图预览",
+                    crate::i18n::ui().preview,
                     11.,
                     gpui_kit::white().alpha(0.8),
                     TextAlign::Left,
@@ -262,11 +268,12 @@ pub(crate) fn paint(
         window,
         cx,
     };
+    let ui = crate::i18n::ui();
     let w = node.transform.size.width.to_f64();
     p.block(rect(16., 15., 9., 9.), accent, 4.5);
     let title = string(node, "name")
         .filter(|s| !s.is_empty())
-        .unwrap_or(spec.title);
+        .unwrap_or_else(|| ui.card(spec.title));
     p.text(
         rect(32., 0., w - 80., 39.),
         title,
@@ -298,7 +305,7 @@ pub(crate) fn paint(
                 p.block(button, gpui_kit::black().alpha(0.55), 5.);
                 p.text(
                     button,
-                    "粘贴图片",
+                    crate::i18n::ui().paste_image,
                     12.,
                     gpui_kit::white(),
                     TextAlign::Center,
@@ -312,7 +319,7 @@ pub(crate) fn paint(
                 let text = string(node, key).filter(|v| !v.is_empty());
                 p.block(r, well, 6.);
                 let color = if text.is_some() { ink } else { muted };
-                let value = text.unwrap_or(placeholder);
+                let value = text.unwrap_or_else(|| ui.card(placeholder));
                 if lines > 1 {
                     p.paragraph(
                         rect(x + 10., y + 9., width - 20., lines as f64 * 20.),
@@ -332,7 +339,7 @@ pub(crate) fn paint(
                 let value = sliding.map_or_else(|| n.read(node), |drag| drag.value);
                 p.text(
                     rect(x + 8., y, width - 160., 34.),
-                    n.label,
+                    ui.card(n.label),
                     13.,
                     ink,
                     TextAlign::Left,
@@ -384,10 +391,16 @@ pub(crate) fn paint(
             }
             Row::Choice { key, label, items } => {
                 p.block(r, well, 6.);
-                p.text(inset, label, 13., muted, TextAlign::Left);
+                p.text(inset, ui.card(label), 13., muted, TextAlign::Left);
                 let text =
                     string(node, key).unwrap_or_else(|| items.first().copied().unwrap_or_default());
-                p.text(inset, &format!("{text}   ▾"), 13., ink, TextAlign::Right);
+                p.text(
+                    inset,
+                    &format!("{}   ▾", ui.card(text)),
+                    13.,
+                    ink,
+                    TextAlign::Right,
+                );
             }
             Row::Toggle { key, label } => {
                 let on = node
@@ -395,7 +408,7 @@ pub(crate) fn paint(
                     .get(key)
                     .and_then(AttrValue::as_bool)
                     .unwrap_or(false);
-                p.text(inset, label, 13., ink, TextAlign::Left);
+                p.text(inset, ui.card(label), 13., ink, TextAlign::Left);
                 p.block(
                     rect(x + width - 45., y + 7., 36., 20.),
                     if on { approved } else { muted.alpha(0.55) },
@@ -409,7 +422,7 @@ pub(crate) fn paint(
             }
             Row::Button { label, .. } => {
                 p.block(r, accent.alpha(0.14), 6.);
-                p.text(r, label, 13., ink, TextAlign::Center);
+                p.text(r, ui.card(label), 13., ink, TextAlign::Center);
             }
         }
     }
@@ -422,7 +435,7 @@ pub(crate) fn paint(
                 .contains(s.cursor);
             p.block(r, bg, 0.);
             p.block(r, if hovered { accent.alpha(0.22) } else { well }, 0.);
-            p.text(r, text, 13., ink, TextAlign::Center);
+            p.text(r, ui.card(text), 13., ink, TextAlign::Center);
         }
     }
     true

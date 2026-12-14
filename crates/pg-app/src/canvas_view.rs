@@ -14,8 +14,8 @@ use crate::{
 };
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, KeyUpEvent,
-    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollDelta,
-    ScrollEvent, SharedString, Subscription, TextRun, Window, canvas,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollEvent,
+    SharedString, Subscription, TextRun, Window, canvas,
     component::{
         Icon, IconName, Sizable,
         dock::{BasePanel, Panel, PanelEvent},
@@ -42,6 +42,7 @@ const MIN_NODE_SIZE: (f64, f64) = (40.0, 28.0);
 
 /// The canvas owns focus and transient editor widgets. Document edits go through AppState.
 pub struct CanvasPanel {
+    empty_click: crate::creation::EmptyClick,
     pub(crate) editor: crate::node_ui::Editor,
     state: gpui_kit::Entity<AppState>,
     focus_handle: FocusHandle,
@@ -64,12 +65,14 @@ impl CanvasPanel {
         // instead of panning forever.
         let _blur_subscription = cx.on_blur(&focus_handle, window, |this, _, cx| {
             this.editor.menu = None;
+            this.empty_click.clear();
             this.state.update(cx, |state, _| {
                 state.pan_keys.clear();
                 state.cancel_drag();
             });
         });
         Self {
+            empty_click: Default::default(),
             editor: crate::node_ui::Editor::new(state.clone(), focus_handle.clone(), window, cx),
             state,
             focus_handle,
@@ -165,6 +168,7 @@ impl CanvasPanel {
 /// Immutable paint-time snapshot of the shared [`AppState`], prepared in
 /// `render` and handed to the canvas paint closure.
 pub(crate) struct CanvasSnapshot {
+    creation: Option<(pg_model::Rect, pg_model::RenderDescriptor)>,
     pub(crate) camera: Camera,
     pub(crate) plugins: Arc<PluginRegistry>,
     pub(crate) document: Arc<Document>,
@@ -191,7 +195,7 @@ impl Panel for CanvasPanel {
         h_flex()
             .gap_1()
             .child(Icon::new(IconName::Square).small())
-            .child("Canvas")
+            .child(crate::i18n::ui().canvas)
     }
 }
 
@@ -237,7 +241,7 @@ pub(crate) fn auto_size(
         if let Some(pg_model::AttrValue::Str(label)) = node.attributes.get("label") {
             text.clone_from(label);
         } else if node.kind == pg_model::KindId::from_u128(3) {
-            text = "Text".into();
+            text = crate::i18n::ui().text.into();
         }
     }
     let (w, h) = text
@@ -309,6 +313,7 @@ impl Render for CanvasPanel {
         let releasing = Arc::clone(&wires);
         let editor = self.editor.overlay(&layout, cx);
         let snapshot = CanvasSnapshot {
+            creation: crate::creation::preview(state),
             handles,
             slider: state.slider,
             card_menu: self.editor.menu,
@@ -319,7 +324,18 @@ impl Render for CanvasPanel {
                 .editor
                 .error
                 .clone()
-                .or_else(|| state.wiring.hint.clone()),
+                .or_else(|| {
+                    state
+                        .wiring
+                        .hint
+                        .map(|hint| crate::i18n::ui().hint(hint).to_owned())
+                })
+                .or_else(|| {
+                    state
+                        .edit_error
+                        .as_ref()
+                        .map(|error| format!("{} · {error}", crate::i18n::ui().invalid))
+                }),
             cursor: pg_model::Point2D::from_f64(state.cursor_world.0, state.cursor_world.1),
             camera: state.camera.clone(),
             plugins: Arc::clone(&state.plugins),
@@ -335,9 +351,10 @@ impl Render for CanvasPanel {
             .overflow_hidden()
             .track_focus(&focus_handle)
             .key_context("canvas")
-            .when(state.wiring.slicing(), |surface| {
-                surface.cursor(gpui_kit::CursorStyle::Crosshair)
-            })
+            .when(
+                state.wiring.slicing() || state.create_kind != crate::app_state::CreateKind::None,
+                |surface| surface.cursor(gpui_kit::CursorStyle::Crosshair),
+            )
             .when_some(
                 cursor.filter(|_| !state.wiring.slicing()),
                 |surface, cursor| surface.cursor(cursor),
@@ -361,6 +378,7 @@ impl Render for CanvasPanel {
                 if event.keystroke.key == "escape" {
                     this.editor.menu = None;
                     this.editor.error = None;
+                    this.empty_click.clear();
                     this.state.update(cx, |state, _| state.cancel_drag());
                     cx.notify();
                 }
@@ -425,29 +443,20 @@ impl Render for CanvasPanel {
                 cx.notify();
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let delta = match event.delta {
-                    ScrollDelta::Lines(delta) => delta.y,
-                    ScrollDelta::Pixels(delta) => delta.y.as_f32() / 16.0,
-                };
-                if delta != 0.0 {
-                    let factor = if delta > 0.0 { 0.9 } else { 1.1 };
-                    let pointer = (event.position.x.as_f32(), event.position.y.as_f32());
-                    this.state.update(cx, |state, _| {
-                        state.camera.zoom_at_screen(
-                            pg_model::Point2D::from_f64(pointer.0 as f64, pointer.1 as f64),
-                            pg_model::Fixed::from_f64(factor),
-                            pg_model::Size2D::from_f64(
-                                state.viewport.0 as f64,
-                                state.viewport.1 as f64,
-                            ),
-                        );
-                    });
+                let pos = (event.position.x.as_f32(), event.position.y.as_f32());
+                if this
+                    .state
+                    .update(cx, |state, _| state.scroll_zoom(event.delta, pos))
+                {
+                    this.empty_click.clear();
+                    cx.stop_propagation();
                     cx.notify();
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.empty_click.clear();
                     let started = this.state.update(cx, |s, _| {
                         let at =
                             s.screen_to_world(event.position.x.as_f32(), event.position.y.as_f32());
@@ -496,11 +505,13 @@ impl Render for CanvasPanel {
                     }
                     this.focus_handle.focus(window, cx);
                     let shift = event.modifiers.shift;
+                    this.state.update(cx, |state, _| state.edit_error = None);
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
                     if let Some(handles) = handles {
                         let at = this.state.read(cx).screen_to_world(position.0, position.1);
                         if let Some(handle) = handles.hit(at) {
                             this.editor.menu = None;
+                            this.empty_click.clear();
                             this.state
                                 .update(cx, |s, _| s.begin_resize(&layout, handles.id, handle, at));
                             cx.notify();
@@ -517,31 +528,36 @@ impl Render for CanvasPanel {
                         && !over_port
                         && this.editor.press(&layout, position, window, cx)
                     {
+                        this.empty_click.clear();
                         return;
                     }
                     this.state.update(cx, |state, _| {
                         let world = state.screen_to_world(position.0, position.1);
                         if state.create_kind != crate::app_state::CreateKind::None {
-                            // The first click of a double-click starts a drag
-                            // that never leaves the spot, so it creates nothing.
-                            if event.click_count >= 2 {
-                                state.create_shape_at(world);
-                            } else {
-                                state.create_start = Some(world);
-                            }
+                            this.empty_click.clear();
+                            state.begin_create(world, event.click_count);
                             return;
                         }
                         if state.wire_press(&layout, &wires, world, event.modifiers.alt, shift) {
+                            this.empty_click.clear();
                             return;
                         }
-                        // Double-clicking empty canvas drops a default shape
-                        // without requiring a creation tool to be armed first.
-                        if event.click_count >= 2
+                        if state.tool.tool() == pg_interaction::ToolKind::Select
+                            && !event.modifiers.modified()
                             && pg_interaction::tool::hit_test(&layout, world).is_none()
                         {
-                            state.cancel_drag();
-                            state.create_default_shape_at(world);
-                            return;
+                            if this.empty_click.press(
+                                state.document.id,
+                                state.canvas_point(position.0, position.1),
+                                event.click_count,
+                                Instant::now(),
+                            ) {
+                                state.cancel_drag();
+                                state.create_default_shape_at(world);
+                                return;
+                            }
+                        } else {
+                            this.empty_click.clear();
                         }
                         let outcome =
                             state
@@ -558,6 +574,7 @@ impl Render for CanvasPanel {
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     let point = (event.position.x.as_f32(), event.position.y.as_f32());
                     this.state.update(cx, |state, _| {
+                        this.empty_click.clear();
                         if state.wiring.slicing() {
                             state.wiring.cancel();
                         }
@@ -570,6 +587,8 @@ impl Render for CanvasPanel {
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let current = Self::screen_point(event);
                 this.state.update(cx, |state, _| {
+                    this.empty_click
+                        .moved(state.canvas_point(current.0, current.1));
                     if state.panning {
                         if let Some(last) = state.last_screen {
                             let dx = current.0 - last.0;
@@ -589,6 +608,12 @@ impl Render for CanvasPanel {
                             state.wiring.update(&slice_move, &moving, world);
                         } else {
                             state.wiring.cancel();
+                        }
+                        return;
+                    }
+                    if state.create_start.is_some() {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            state.cancel_drag();
                         }
                         return;
                     }

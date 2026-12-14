@@ -178,21 +178,18 @@ fn default_shape_can_be_created_without_arming_a_tool() {
 }
 
 #[test]
-fn a_create_press_only_draws_a_shape_once_it_is_dragged() {
+fn double_click_in_creation_tool_places_one_shape() {
     let mut state = test_state();
     state.set_create_kind(CreateKind::Rect);
     let before = state.document.nodes().len();
     let pressed = pg_model::Point2D::from_f64(40.0, 50.0);
 
-    // The first click of a double-click: released where it was pressed.
-    state.create_start = Some(pressed);
-    state.finish_create_drag(pressed);
-    assert_eq!(state.document.nodes().len(), before);
-    assert!(state.create_start.is_none());
-
-    state.create_start = Some(pressed);
-    state.finish_create_drag(pg_model::Point2D::from_f64(240.0, 150.0));
+    for count in [1, 2] {
+        state.begin_create(pressed, count);
+        state.finish_create_drag(pressed);
+    }
     assert_eq!(state.document.nodes().len(), before + 1);
+    assert!(state.create_start.is_none());
 }
 
 #[test]
@@ -203,16 +200,15 @@ fn the_create_click_threshold_is_measured_in_screen_pixels() {
     let pressed = pg_model::Point2D::from_f64(0.0, 0.0);
     let barely_moved = pg_model::Point2D::from_f64(3.0, 0.0);
 
-    // Three screen pixels at 100% zoom is still a click...
-    state.create_start = Some(pressed);
-    state.finish_create_drag(barely_moved);
-    assert_eq!(state.document.nodes().len(), before);
-
-    // ...but six screen pixels once zoomed in is a drag.
-    state.camera.scale = pg_model::Fixed::from_f64(2.0);
-    state.create_start = Some(pressed);
+    state.begin_create(pressed, 1);
+    assert!(state.creation_rect(barely_moved).is_none());
     state.finish_create_drag(barely_moved);
     assert_eq!(state.document.nodes().len(), before + 1);
+    state.camera.scale = pg_model::Fixed::from_f64(2.);
+    state.begin_create(pressed, 1);
+    assert!(state.creation_rect(barely_moved).is_some());
+    state.finish_create_drag(barely_moved);
+    assert_eq!(state.document.nodes().len(), before + 2);
 }
 
 #[test]
@@ -321,10 +317,10 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
     let mut state = test_state();
     let point = |x| Point2D::from_f64(x, 5.);
     for x in [0., 100.] {
-        state.create_shape(
-            CreateKind::Rect,
-            Point2D::from_f64(x, 0.),
-            Point2D::from_f64(x + 160., 100.),
+        state.create_node(
+            pg_model::KindId::from_u128(1),
+            pg_model::Transform2D::at(x, 0., 160., 100.),
+            None,
         );
     }
     let layout = crate::canvas_view::canvas_layout(&state, |_| (0., 18.));
@@ -402,3 +398,38 @@ fn wide_text_is_pickable_and_cancel_discards_preview() {
 
 #[path = "wire_tests.rs"]
 mod wire_tests;
+
+#[test]
+fn created_shape_is_visually_centered_after_pan_zoom_and_docking() {
+    use pg_model::{Fixed, Point2D, Size2D};
+    let mut state = test_state();
+    state.set_canvas_origin(248., 64.);
+    state.set_viewport(960., 640.);
+    state.camera.center = Point2D::from_f64(-430., 250.);
+    state.camera.set_scale(Fixed::from_f64(2.));
+    let at = state.screen_to_world(588., 294.);
+    state.create_default_shape_at(at);
+    let doc = crate::canvas_view::canvas_layout(&state, |_| (0., 18.));
+    let bounds = doc.spatial().bounds_of(doc.roots()[0]).unwrap().rect;
+    let pixel = state
+        .camera
+        .world_to_screen(bounds.center(), Size2D::from_f64(960., 640.));
+    assert_eq!(pixel, Point2D::from_f64(340., 230.));
+}
+
+#[test]
+fn ellipse_tool_responds_to_one_click() {
+    let mut s = test_state();
+    s.set_create_kind(CreateKind::Ellipse);
+    let at = pg_model::Point2D::from_f64(95., -48.);
+    s.begin_create(at, 1);
+    s.finish_create_drag(at);
+    assert_eq!(s.document.nodes().len(), 1);
+    let id = s.document.roots()[0];
+    let doc = crate::canvas_view::canvas_layout(&s, |_| (0., 18.));
+    assert_eq!(doc.spatial().bounds_of(id).unwrap().rect.center(), at);
+    assert_eq!(
+        doc.nodes().get(id).unwrap().kind,
+        pg_model::KindId::from_u128(2)
+    );
+}

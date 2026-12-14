@@ -70,7 +70,7 @@ impl Render for OutlinePanel {
                         .px_2()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Empty document"),
+                        .child(crate::i18n::ui().empty),
                 )
             })
             .children(rows.into_iter().map(|(id, depth)| {

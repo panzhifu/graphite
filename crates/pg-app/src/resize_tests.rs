@@ -1,5 +1,5 @@
 use super::*;
-use crate::app_state::{CreateKind, tests::test_state};
+use crate::app_state::tests::test_state;
 use pg_interaction::wires::WireLayout;
 use pg_model::{Connection, EdgeId, Endpoint, KindId, ResolvedCommand as Cmd, Vector2D};
 
@@ -10,10 +10,10 @@ fn setup() -> (AppState, [NodeId; 3]) {
     let mut s = test_state();
     s.create_project("Resize").unwrap();
     let ids = [0., 60., 105.].map(|x| {
-        s.create_shape(
-            CreateKind::Rect,
-            Point2D::from_f64(x, 0.),
-            Point2D::from_f64(x + 160., 100.),
+        s.create_node(
+            pg_model::KindId::from_u128(1),
+            pg_model::Transform2D::at(x, 0., 160., 100.),
+            None,
         );
         layout(&s)
             .spatial()

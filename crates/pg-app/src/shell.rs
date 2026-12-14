@@ -58,6 +58,10 @@ pub(super) fn floating_top_bar(
                 .children(titles.into_iter().enumerate().map(|(index, title)| {
                     let tab_state = tab_state.clone();
                     let close_state = tab_state.clone();
+                    let title = title
+                        .strip_prefix("Untitled · ")
+                        .map(|suffix| format!("{} · {suffix}", crate::i18n::ui().untitled))
+                        .unwrap_or(title);
                     let label = if dirty && index == active {
                         format!("{title} •")
                     } else {
@@ -84,7 +88,7 @@ pub(super) fn floating_top_bar(
                                     Button::new(("close-canvas-tab", index))
                                         .ghost()
                                         .icon(IconName::X)
-                                        .tooltip("关闭画布")
+                                        .tooltip(crate::i18n::ui().close_canvas)
                                         .on_click(move |_, _, cx| {
                                             close_state.update(cx, |app, _| app.close_tab(index));
                                             cx.notify(close_state.entity_id());
@@ -109,7 +113,7 @@ pub(super) fn floating_top_bar(
             Button::new("new-canvas-tab")
                 .ghost()
                 .icon(IconName::Plus)
-                .tooltip("新建画布")
+                .tooltip(crate::i18n::ui().new_canvas)
                 .on_click(move |_, _, cx| {
                     new_tab_state.update(cx, |app, _| app.new_tab());
                     cx.notify(new_tab_state.entity_id());
@@ -125,8 +129,8 @@ pub(super) fn floating_top_bar(
             Button::new("create-storyboard")
                 .ghost()
                 .icon(IconName::Plus)
-                .child("分镜卡")
-                .tooltip("新建分镜卡 (N)")
+                .child(crate::i18n::ui().storyboard)
+                .tooltip(crate::i18n::ui().new_storyboard)
                 .on_click(move |_, _, cx| {
                     cards.update(cx, |s, ctx| {
                         crate::node_ui::create_storyboard(s);
@@ -134,6 +138,7 @@ pub(super) fn floating_top_bar(
                     });
                 }),
         )
+        .child(crate::i18n::switch_button("toolbar-language"))
         .child(panel_toggle_right(workspace))
         .child(window_controls(cx))
 }
@@ -143,7 +148,7 @@ fn panel_toggle_left(workspace: &Entity<Workspace>) -> impl IntoElement {
     Button::new("toggle-left")
         .ghost()
         .icon(IconName::PanelLeft)
-        .tooltip("大纲面板")
+        .tooltip(crate::i18n::ui().outline)
         .on_click(move |_, window, cx| {
             left.update(cx, |this, cx| {
                 this.toggle_dock(DockPlacement::Left, window, cx)
@@ -156,7 +161,7 @@ fn panel_toggle_right(workspace: &Entity<Workspace>) -> impl IntoElement {
     Button::new("toggle-right")
         .ghost()
         .icon(IconName::PanelRight)
-        .tooltip("检查器面板")
+        .tooltip(crate::i18n::ui().inspector)
         .on_click(move |_, window, cx| {
             right.update(cx, |this, cx| {
                 this.toggle_dock(DockPlacement::Right, window, cx)
@@ -228,6 +233,7 @@ pub(super) fn floating_status_bar(
     };
     let muted = cx.theme().muted_foreground;
     let bottom = workspace.clone();
+    let (node_count, selected_count) = crate::i18n::current().counts(nodes, selected);
 
     div()
         .absolute()
@@ -244,7 +250,7 @@ pub(super) fn floating_status_bar(
             Button::new("toggle-console")
                 .ghost()
                 .icon(IconName::PanelBottom)
-                .tooltip("控制台")
+                .tooltip(crate::i18n::ui().console)
                 .on_click(move |_, window, cx| {
                     bottom.update(cx, |this, cx| {
                         this.toggle_dock(DockPlacement::Bottom, window, cx)
@@ -256,8 +262,8 @@ pub(super) fn floating_status_bar(
                 .gap_3()
                 .text_xs()
                 .text_color(muted)
-                .child(format!("{nodes} nodes"))
-                .child(format!("{selected} selected")),
+                .child(node_count)
+                .child(selected_count),
         )
         .child(div().flex_1())
         .child(

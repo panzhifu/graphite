@@ -50,13 +50,20 @@ impl Number {
 
     pub(super) fn parse(self, raw: &str) -> Result<i32, String> {
         let invalid = || {
-            format!(
-                "{}请输入 {} 至 {} 之间的数，步长 {}",
-                self.label,
+            let label = crate::i18n::ui().card(self.label);
+            let (min, max, step) = (
                 self.format(self.min),
                 self.format(self.max),
-                self.format(self.step)
-            )
+                self.format(self.step),
+            );
+            match crate::i18n::current() {
+                crate::i18n::Language::Chinese => {
+                    format!("{label}请输入 {min} 至 {max} 之间的数，步长 {step}")
+                }
+                crate::i18n::Language::English => {
+                    format!("{label} must be between {min} and {max} in steps of {step}.")
+                }
+            }
         };
         let raw = raw.trim();
         let unsigned = raw.strip_prefix(['-', '+']).unwrap_or(raw);

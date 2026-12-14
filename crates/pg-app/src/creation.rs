@@ -1,0 +1,211 @@
+//! Geometry shared by the creation preview and the committed shape.
+use crate::app_state::{AppState, CreateKind, DEFAULT_SHAPE_SIZE, MIN_CREATE_DRAG_PX};
+use pg_model::{Fixed, KindId, Point2D, Rect, Size2D, SizeAdjust, Transform2D, Vector2D};
+use std::time::{Duration, Instant};
+
+fn centered(center: Point2D) -> Rect {
+    let (w, h) = DEFAULT_SHAPE_SIZE;
+    Rect::new(
+        center - Vector2D::from_f64(w / 2., h / 2.),
+        Size2D::from_f64(w, h),
+    )
+}
+
+fn drawn(start: Point2D, end: Point2D) -> Rect {
+    let axis = |a: Fixed, b: Fixed| {
+        let extent = (a - b).abs().max(Fixed::from_f64(32.));
+        (if b < a { a - extent } else { a }, extent)
+    };
+    let (x, w) = axis(start.x, end.x);
+    let (y, h) = axis(start.y, end.y);
+    Rect::new(Point2D::new(x, y), Size2D::new(w, h))
+}
+
+impl AppState {
+    fn place_shape(&mut self, kind: CreateKind, r: Rect) {
+        let kind = match kind {
+            CreateKind::None => return,
+            CreateKind::Rect => KindId::from_u128(1),
+            CreateKind::Ellipse => KindId::from_u128(2),
+        };
+        let t = Transform2D {
+            position: r.origin,
+            size: r.size,
+            ..Transform2D::identity()
+        };
+        let id = self.add_node(kind, t, None, SizeAdjust::Manual);
+        if self.document.nodes().contains(id) {
+            self.wiring.selected = None;
+            self.selection.select(id);
+        }
+    }
+    pub(crate) fn create_default_shape_at(&mut self, center: Point2D) {
+        self.place_shape(CreateKind::Rect, centered(center));
+    }
+    pub(crate) fn create_shape_at(&mut self, center: Point2D) {
+        self.place_shape(self.create_kind, centered(center));
+    }
+    pub(crate) fn begin_create(&mut self, at: Point2D, click_count: usize) {
+        self.cancel_drag();
+        // The first release already created the shape. Suppress the second
+        // press only if it actually landed back on that shape.
+        if click_count > 1
+            && self.selection.anchor().is_some_and(|id| {
+                self.document
+                    .spatial()
+                    .bounds_of(id)
+                    .is_some_and(|b| b.rect.contains(at))
+            })
+        {
+            return;
+        }
+        self.create_start = Some(at);
+        self.cursor_world = (at.x.to_f64(), at.y.to_f64());
+    }
+    pub(crate) fn creation_rect(&self, end: Point2D) -> Option<Rect> {
+        let start = self.create_start?;
+        let tolerance = Fixed::from_f64(MIN_CREATE_DRAG_PX) / self.camera.scale;
+        (start.distance_squared_to(end) >= tolerance * tolerance).then(|| drawn(start, end))
+    }
+    pub(crate) fn finish_create_drag(&mut self, end: Point2D) {
+        let bounds = self.creation_rect(end);
+        let Some(start) = self.create_start.take() else {
+            return;
+        };
+        if let Some(r) = bounds {
+            self.place_shape(self.create_kind, r);
+        } else {
+            self.create_shape_at(start);
+        }
+    }
+}
+
+/// The OS uses physical pixels for double clicks. Allow a small amount of
+/// pointer drift in logical pixels as well, only between empty-canvas clicks.
+#[derive(Default)]
+pub(crate) struct EmptyClick {
+    last: Option<(pg_model::DocumentId, Point2D, Instant)>,
+}
+
+impl EmptyClick {
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+    pub fn press(
+        &mut self,
+        doc: pg_model::DocumentId,
+        position: Point2D,
+        count: usize,
+        now: Instant,
+    ) -> bool {
+        if let Some((previous, at, time)) = self.last.take()
+            && previous == doc
+            && (count == 2
+                || (now.duration_since(time) <= Duration::from_millis(450)
+                    && position.distance_squared_to(at) <= Fixed::from_f64(64.)))
+        {
+            return true;
+        }
+        self.last = Some((doc, position, now));
+        false
+    }
+    pub fn moved(&mut self, position: Point2D) {
+        if self
+            .last
+            .is_some_and(|(_, at, _)| position.distance_squared_to(at) > Fixed::from_f64(64.))
+        {
+            self.clear();
+        }
+    }
+}
+
+pub(crate) fn preview(state: &AppState) -> Option<(Rect, pg_model::RenderDescriptor)> {
+    use pg_model::{Color, RenderDescriptor, Stroke};
+    let bounds = state.creation_rect(Point2D::from_f64(
+        state.cursor_world.0,
+        state.cursor_world.1,
+    ))?;
+    let fill = Some(Color::rgba(67, 132, 218, 56));
+    let stroke = Some(Stroke {
+        color: Color::rgba(67, 132, 218, 255),
+        width: 1,
+    });
+    let shape = match state.create_kind {
+        CreateKind::Rect => RenderDescriptor::Rect {
+            corner_radius: 6,
+            fill,
+            stroke,
+        },
+        CreateKind::Ellipse => RenderDescriptor::Ellipse { fill, stroke },
+        CreateKind::None => return None,
+    };
+    Some((bounds, shape))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app_state::tests::test_state, canvas_view::canvas_layout};
+
+    #[test]
+    fn reverse_drag_matches_preview_and_undo_removes_whole_creation() {
+        let mut s = test_state();
+        s.set_create_kind(CreateKind::Rect);
+        let start = Point2D::from_f64(300., 250.);
+        let end = Point2D::from_f64(105., 140.);
+        s.begin_create(start, 1);
+        s.cursor_world = (105., 140.);
+        let expected = preview(&s).unwrap().0;
+        assert_eq!(expected, Rect::new(end, Size2D::from_f64(195., 110.)));
+        s.finish_create_drag(end);
+        let id = s.selection.anchor().unwrap();
+        let layout = canvas_layout(&s, |_| (0., 18.));
+        assert_eq!(layout.spatial().bounds_of(id).unwrap().rect, expected);
+        assert!(s.undo());
+        assert!(s.document.nodes().is_empty());
+        assert!(s.redo());
+        assert_eq!(s.document.spatial().bounds_of(id).unwrap().rect, expected);
+    }
+
+    #[test]
+    fn empty_double_click_tolerates_jitter_but_not_drags_or_tab_changes() {
+        let mut clicks = EmptyClick::default();
+        let doc = pg_model::DocumentId::new();
+        let p = Point2D::from_f64(200., 120.);
+        let q = Point2D::from_f64(206., 124.);
+        let now = Instant::now();
+        let later = now + Duration::from_millis(300);
+        assert!(!clicks.press(doc, p, 1, now));
+        clicks.moved(q);
+        assert!(clicks.press(doc, q, 1, later));
+        assert!(!clicks.press(doc, p, 1, later));
+        clicks.moved(Point2D::ORIGIN);
+        assert!(!clicks.press(doc, p, 2, later));
+        assert!(!clicks.press(pg_model::DocumentId::new(), q, 2, later));
+        clicks.clear();
+        assert!(!clicks.press(doc, p, 1, now));
+        assert!(!clicks.press(doc, p, 1, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn keyboard_card_uses_live_pointer_after_pan_zoom_and_docking() {
+        let mut s = test_state();
+        s.set_canvas_origin(210., 70.);
+        s.set_viewport(800., 600.);
+        s.camera.center = Point2D::from_f64(-150., -90.);
+        s.camera.set_scale(Fixed::from_f64(1.25));
+        let expected = s.screen_to_world(550., 285.);
+        let camera = s.camera.clone();
+        s.cursor_world = (999., -333.);
+        for _ in 0..2 {
+            crate::node_ui::storyboard_at_pointer(&mut s, 550., 285.);
+            let id = s.selection.anchor().unwrap();
+            let layout = canvas_layout(&s, |_| (0., 18.));
+            assert_eq!(
+                layout.spatial().bounds_of(id).unwrap().rect.center(),
+                expected
+            );
+            assert_eq!(s.camera, camera);
+        }
+    }
+}

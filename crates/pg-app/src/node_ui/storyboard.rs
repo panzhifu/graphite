@@ -83,13 +83,11 @@ fn reset(id: NodeId, node: &Node) -> Vec<Cmd> {
         .collect()
 }
 
+/// Toolbar creation has no canvas pointer, so find a free spot in the viewport.
 pub(crate) fn create_storyboard(state: &mut AppState) {
-    state.set_tool(pg_interaction::ToolKind::Select);
     let size = PANEL.size(false);
-    let w = size.width.to_f64();
-    let h = size.height.to_f64();
-    let center = state.camera.center;
-    let mut origin = Point2D::from_f64(center.x.to_f64() - w / 2., center.y.to_f64() - h / 2.);
+    let half = pg_model::Vector2D::from_f64(size.width.to_f64() / 2., size.height.to_f64() / 2.);
+    let mut origin = state.camera.center - half;
     while let Some(right) = state
         .document
         .spatial()
@@ -110,16 +108,39 @@ pub(crate) fn create_storyboard(state: &mut AppState) {
         }
         origin.x = next;
     }
+    let center = origin + half;
+    place_card(state, center);
+    if origin.x.to_f64() + size.width.to_f64()
+        > state.camera.center.x.to_f64()
+            + state.viewport.0 as f64 / state.camera.scale.to_f64() / 2.
+    {
+        state.camera.center = center;
+    }
+}
+
+pub(crate) fn storyboard_at_pointer(state: &mut AppState, x: f32, y: f32) {
+    let local = state.canvas_point(x, y);
+    let viewport = Rect::new(
+        Point2D::ORIGIN,
+        pg_model::Size2D::from_f64(state.viewport.0 as f64, state.viewport.1 as f64),
+    );
+    if viewport.contains(local) {
+        place_card(state, state.screen_to_world(x, y));
+    } else {
+        create_storyboard(state);
+    }
+}
+
+fn place_card(state: &mut AppState, center: Point2D) {
+    state.set_tool(pg_interaction::ToolKind::Select);
+    let size = PANEL.size(false);
+    let (w, h) = (size.width.to_f64(), size.height.to_f64());
     let id = state.create_node(
         KindId::from_u128(STORYBOARD),
-        Transform2D::at(origin.x.to_f64(), origin.y.to_f64(), w, h),
+        Transform2D::at(center.x.to_f64() - w / 2., center.y.to_f64() - h / 2., w, h),
         None,
     );
     if state.document.nodes().contains(id) {
         state.selection.select(id);
-        let visible_width = state.viewport.0 as f64 / state.camera.scale.to_f64();
-        if origin.x.to_f64() + w > center.x.to_f64() + visible_width / 2. {
-            state.camera.center = Rect::new(origin, size).center();
-        }
     }
 }

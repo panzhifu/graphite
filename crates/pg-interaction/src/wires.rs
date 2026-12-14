@@ -134,11 +134,23 @@ enum Gesture {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireHint {
+    SplitFailed,
+    SelfConnection,
+    Direction,
+    Incompatible,
+    Duplicate,
+    Occupied,
+    Unavailable,
+    Conflict,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Wiring {
     pub selected: Option<EdgeId>,
     gesture: Option<Gesture>,
-    pub hint: Option<String>,
+    pub hint: Option<WireHint>,
 }
 
 #[derive(Default)]
@@ -289,7 +301,7 @@ impl Wiring {
             if let Some(commands) = split(doc, id, node) {
                 return Some(commands);
             }
-            self.hint = Some("无法插入：需要可用且类型匹配的输入和输出".into());
+            self.hint = Some(WireHint::SplitFailed);
         }
         Some(vec![])
     }
@@ -325,19 +337,16 @@ impl Wiring {
                     match doc.validate_connection(&connection(fixed, *output, pin), *replacing) {
                         Ok(()) => *valid = true,
                         Err(pg_model::Conflict::Invalid { reason }) => {
-                            self.hint = Some(
-                                match reason.as_str() {
-                                    "self connection" => "不能连接到同一节点",
-                                    "expected output to input" => "请连接输出与输入",
-                                    "incompatible port types" => "端口类型不匹配",
-                                    "duplicate connection" => "已存在相同的连线",
-                                    "port already occupied" => "端口已占用",
-                                    _ => "端口不可用",
-                                }
-                                .into(),
-                            )
+                            self.hint = Some(match reason.as_str() {
+                                "self connection" => WireHint::SelfConnection,
+                                "expected output to input" => WireHint::Direction,
+                                "incompatible port types" => WireHint::Incompatible,
+                                "duplicate connection" => WireHint::Duplicate,
+                                "port already occupied" => WireHint::Occupied,
+                                _ => WireHint::Unavailable,
+                            });
                         }
-                        Err(_) => self.hint = Some("连接冲突".into()),
+                        Err(_) => self.hint = Some(WireHint::Conflict),
                     }
                 }
             }

@@ -226,19 +226,15 @@ pub(super) fn paint_ports(
                 .border_color(cx.theme().colors.background),
         );
         if hover == Some(pin) && s.wire_hint.is_none() {
-            let direction = if port.direction == PortDirection::Input {
-                "输入"
-            } else {
-                "输出"
-            };
-            let side = match port.side {
-                pg_model::PortSide::Top => "上",
-                pg_model::PortSide::Bottom => "下",
-                pg_model::PortSide::Left => "左",
-                pg_model::PortSide::Right => "右",
-            };
+            let ui = crate::i18n::ui();
+            let side = ui.side(port.side);
+            let direction = ui.port_direction(port.direction);
             label(
-                &format!("{side}侧{direction} · {} · {}", port.label, port.data_type),
+                &format!(
+                    "{side} · {direction} · {} · {}",
+                    ui.port_label(port),
+                    port.data_type
+                ),
                 center + point(px(9.), px(-25.)),
                 cx.theme().foreground,
                 window,

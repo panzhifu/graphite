@@ -73,7 +73,7 @@ impl Render for ConsolePanel {
             .font_family("monospace")
             .text_xs()
             .when(lines.is_empty(), |this| {
-                this.child(div().text_color(muted).child("No log entries yet."))
+                this.child(div().text_color(muted).child(crate::i18n::ui().no_logs))
             })
             .children(lines.into_iter().map(|line| div().child(line)))
     }

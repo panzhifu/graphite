@@ -37,17 +37,20 @@ pub struct InspectorPanel {
     focus_handle: FocusHandle,
     input: Entity<InputState>,
     edit_target: Option<EditTarget>,
+    language: crate::i18n::Language,
 }
 
 impl InspectorPanel {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("值，回车提交"));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::ui().placeholder));
         Self {
             state,
             focus_handle: cx.focus_handle(),
             input,
             edit_target: None,
+            language: crate::i18n::current(),
         }
     }
 
@@ -93,6 +96,9 @@ impl InspectorPanel {
                     let mut ports = node.ports().to_vec();
                     if let Some(p) = ports.iter_mut().find(|p| p.id == *key) {
                         if rename {
+                            if value == crate::i18n::ui().port_label(p) {
+                                return;
+                            }
                             p.label = value;
                         } else {
                             p.data_type = value.trim().into();
@@ -199,6 +205,13 @@ impl Focusable for InspectorPanel {
 
 impl Render for InspectorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let placeholder = crate::i18n::ui().placeholder;
+        if self.language != crate::i18n::current() {
+            self.language = crate::i18n::current();
+            self.input.update(cx, |input, ctx| {
+                input.set_placeholder(placeholder, window, ctx)
+            });
+        }
         let selected: Vec<NodeId> = self.state.read(cx).selection.ids().collect();
         let schemas = self.state.read(cx).plugins.component_schemas();
         let this = cx.entity();
@@ -234,9 +247,9 @@ impl Render for InspectorPanel {
                 .get(pg_interaction::wires::STYLE)
                 .and_then(AttrValue::as_str)
                 .unwrap_or("curve");
-            content = content.child("连线").child(edit_row(
+            content = content.child(crate::i18n::ui().wire).child(edit_row(
                 &this,
-                "标签",
+                crate::i18n::ui().label,
                 label.into(),
                 EditTarget::EdgeLabel(id),
                 cx,
@@ -250,9 +263,9 @@ impl Render for InspectorPanel {
             }
             let mut buttons = h_flex().gap_1();
             for (key, title) in [
-                ("curve", "曲线"),
-                ("straight", "直线"),
-                ("orthogonal", "折线"),
+                ("curve", crate::i18n::ui().curve),
+                ("straight", crate::i18n::ui().straight),
+                ("orthogonal", crate::i18n::ui().orthogonal),
             ] {
                 let state = self.state.clone();
                 buttons = buttons.child(flag_button(title, style == key, move |_, _, cx| {
@@ -266,17 +279,15 @@ impl Render for InspectorPanel {
                     })
                 }));
             }
-            content = content.child(buttons).child(
-                div()
-                    .text_xs()
-                    .child("拖动端点重接 · Delete 删除 · Alt 拖动切线"),
-            );
+            content = content
+                .child(buttons)
+                .child(div().text_xs().child(crate::i18n::ui().wire_tip));
         } else if selected.is_empty() {
             content = content.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Nothing selected"),
+                    .child(crate::i18n::ui().nothing),
             );
         }
         for id in selected {
@@ -322,8 +333,8 @@ fn node_section(
     };
     let mut modes = h_flex().gap_1();
     for (mode, label) in [
-        (SizeAdjust::Auto, "自动尺寸"),
-        (SizeAdjust::Manual, "手动尺寸"),
+        (SizeAdjust::Auto, crate::i18n::ui().auto_size),
+        (SizeAdjust::Manual, crate::i18n::ui().manual_size),
     ] {
         let state = panel.read(cx).state.clone();
         modes = modes.child(
@@ -341,7 +352,13 @@ fn node_section(
     }
     let mut rows = div().id(format!("inspector-{id}")).v_flex().gap_1().mb_2();
     rows = rows
-        .child(edit_row(panel, "名称", name, EditTarget::Name(id), cx))
+        .child(edit_row(
+            panel,
+            crate::i18n::ui().name,
+            name,
+            EditTarget::Name(id),
+            cx,
+        ))
         .child(edit_row(
             panel,
             "X",
@@ -351,7 +368,7 @@ fn node_section(
         ))
         .child(edit_row(
             panel,
-            "尺寸",
+            crate::i18n::ui().size,
             format!(
                 "{} × {}",
                 displayed.width.to_f64().round() as i64,
@@ -418,29 +435,37 @@ fn node_section(
         h_flex()
             .gap_2()
             .text_xs()
-            .child(flag_button("隐藏", flags.contains(NodeFlags::HIDDEN), {
-                let state = state.clone();
-                move |_, _, cx: &mut App| {
-                    state.update(cx, |state, _| {
-                        state.submit_payload(pg_model::ResolvedCommand::SetNodeFlags {
-                            id,
-                            flags: NodeFlags::HIDDEN.bits(),
-                            enabled: !flags.contains(NodeFlags::HIDDEN),
+            .child(flag_button(
+                crate::i18n::ui().hidden,
+                flags.contains(NodeFlags::HIDDEN),
+                {
+                    let state = state.clone();
+                    move |_, _, cx: &mut App| {
+                        state.update(cx, |state, _| {
+                            state.submit_payload(pg_model::ResolvedCommand::SetNodeFlags {
+                                id,
+                                flags: NodeFlags::HIDDEN.bits(),
+                                enabled: !flags.contains(NodeFlags::HIDDEN),
+                            })
                         })
-                    })
-                }
-            }))
-            .child(flag_button("锁定", flags.contains(NodeFlags::LOCKED), {
-                move |_, _, cx: &mut App| {
-                    state.update(cx, |state, _| {
-                        state.submit_payload(pg_model::ResolvedCommand::SetNodeFlags {
-                            id,
-                            flags: NodeFlags::LOCKED.bits(),
-                            enabled: !flags.contains(NodeFlags::LOCKED),
+                    }
+                },
+            ))
+            .child(flag_button(
+                crate::i18n::ui().locked,
+                flags.contains(NodeFlags::LOCKED),
+                {
+                    move |_, _, cx: &mut App| {
+                        state.update(cx, |state, _| {
+                            state.submit_payload(pg_model::ResolvedCommand::SetNodeFlags {
+                                id,
+                                flags: NodeFlags::LOCKED.bits(),
+                                enabled: !flags.contains(NodeFlags::LOCKED),
+                            })
                         })
-                    })
-                }
-            })),
+                    }
+                },
+            )),
     );
 
     for op in ops {
@@ -448,7 +473,11 @@ fn node_section(
         rows = rows.child(
             Button::new(format!("node-op-{}-{}", id, op.id))
                 .ghost()
-                .child(op.label.clone())
+                .child(if op.id == "shape.set_label" {
+                    crate::i18n::ui().edit_label.to_owned()
+                } else {
+                    op.label.clone()
+                })
                 .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                     state.update(cx, |state, _| {
                         state.invoke_node_operation(id, &op.id, serde_json::json!({}))
@@ -469,7 +498,7 @@ fn edit_row(
 ) -> impl IntoElement {
     let panel = panel.clone();
     let value_for_button = if value.is_empty() {
-        "点击编辑".into()
+        crate::i18n::ui().click_edit.into()
     } else {
         value.clone()
     };
@@ -511,41 +540,31 @@ fn port_section(
     cx: &mut Context<InspectorPanel>,
 ) -> impl IntoElement {
     use pg_model::{Port, PortDirection as D, ResolvedCommand};
-    let mut rows = div().v_flex().gap_1().child("端口");
+    let mut rows = div().v_flex().gap_1().child(crate::i18n::ui().ports);
     for port in node.ports() {
-        let title = if port.direction == D::Input {
-            "输入"
-        } else {
-            "输出"
-        };
+        let title = crate::i18n::ui().port_direction(port.direction);
         rows = rows
             .child(edit_row(
                 panel,
                 title,
-                port.label.clone(),
+                crate::i18n::ui().port_label(port).into(),
                 EditTarget::PortName(id, port.id.clone()),
                 cx,
             ))
             .child(edit_row(
                 panel,
-                "类型",
+                crate::i18n::ui().port_type,
                 port.data_type.clone(),
                 EditTarget::PortType(id, port.id.clone()),
                 cx,
             ));
         let mut sides = h_flex().gap_1();
         for side in pg_model::PortSide::ALL {
-            use pg_model::PortSide::*;
-            let title = match side {
-                Left => "左",
-                Right => "右",
-                Top => "上",
-                Bottom => "下",
-            };
+            let title = crate::i18n::ui().side(side);
             let key = port.id.clone();
             let state = panel.read(cx).state.clone();
             sides = sides.child(
-                Button::new(format!("side-{id}-{key}-{title}"))
+                Button::new(format!("side-{id}-{key}-{side:?}"))
                     .ghost()
                     .selected(port.side == side)
                     .child(title)
@@ -573,12 +592,12 @@ fn port_section(
             (
                 "many",
                 if port.multiple {
-                    "多连接"
+                    crate::i18n::ui().many
                 } else {
-                    "单连接"
+                    crate::i18n::ui().single
                 },
             ),
-            ("remove", "移除"),
+            ("remove", crate::i18n::ui().remove),
         ] {
             let state = panel.read(cx).state.clone();
             let key = port.id.clone();
@@ -606,10 +625,13 @@ fn port_section(
         rows = rows.child(actions);
     }
     let mut buttons = h_flex().gap_1();
-    for (dir, title) in [(D::Input, "+ 输入"), (D::Output, "+ 输出")] {
+    for (dir, title) in [
+        (D::Input, crate::i18n::ui().add_input),
+        (D::Output, crate::i18n::ui().add_output),
+    ] {
         let state = panel.read(cx).state.clone();
         buttons = buttons.child(
-            Button::new(format!("{id}-{title}"))
+            Button::new(format!("{id}-{dir:?}"))
                 .ghost()
                 .child(title)
                 .on_click(move |_, _, cx| {
@@ -621,7 +643,7 @@ fn port_section(
                         let mut port = Port::new(pg_model::NodeId::new().to_string(), dir, "*");
                         port.label = format!(
                             "{} {}",
-                            if dir == D::Input { "输入" } else { "输出" },
+                            crate::i18n::ui().port_direction(dir),
                             ports.iter().filter(|p| p.direction == dir).count() + 1
                         );
                         ports.push(port);

@@ -66,13 +66,15 @@ pub(super) fn paint_canvas(
             );
         }
     }
+    if let Some((rect, shape)) = &snapshot.creation {
+        crate::node_paint::paint_preview(*rect, shape, bounds, snapshot, viewport, window, cx);
+    }
     crate::edges::paint_ports(bounds, snapshot, viewport, window, cx);
     if let Some(handles) = snapshot.handles {
         handles.paint(bounds, snapshot, viewport, window, cx);
     }
 }
 
-/// A 20-unit dot grid that scales with the camera.
 /// A 20-unit dot grid that scales with the camera.
 fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, color: Hsla, window: &mut Window) {
     let step = 20.0 * camera.scale.to_f64() as f32;

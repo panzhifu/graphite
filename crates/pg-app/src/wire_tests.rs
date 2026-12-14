@@ -1,8 +1,5 @@
 use super::test_state;
-use crate::{
-    app_state::{AppState, CreateKind},
-    canvas_view::canvas_layout,
-};
+use crate::{app_state::AppState, canvas_view::canvas_layout};
 use pg_interaction::wires::{STYLE, WireLayout};
 use pg_model::{
     AttrValue, AttributeTarget, Connection, Document, EdgeId, Endpoint, KindId, NodeId,
@@ -13,10 +10,10 @@ fn setup() -> (AppState, [NodeId; 3]) {
     let mut state = test_state();
     state.create_project("wire test").unwrap();
     let ids = [(0., 0.), (300., 0.), (150., 100.)].map(|(x, y)| {
-        state.create_shape(
-            CreateKind::Rect,
-            P::from_f64(x, y),
-            P::from_f64(x + 80., y + 50.),
+        state.create_node(
+            pg_model::KindId::from_u128(1),
+            pg_model::Transform2D::at(x, y, 80., 50.),
+            None,
         );
         state
             .document

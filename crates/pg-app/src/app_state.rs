@@ -30,10 +30,10 @@ pub enum CreateKind {
 }
 
 /// Footprint of a shape dropped with a double-click, in world units.
-const DEFAULT_SHAPE_SIZE: (f64, f64) = (160.0, 100.0);
+pub(crate) const DEFAULT_SHAPE_SIZE: (f64, f64) = (160.0, 100.0);
 
 /// Screen-pixel travel below which a create press is a click, not a drag.
-const MIN_CREATE_DRAG_PX: f64 = 4.0;
+pub(crate) const MIN_CREATE_DRAG_PX: f64 = 4.0;
 
 /// Mutable state shared by the canvas and every dock panel.
 pub struct AppState {
@@ -45,6 +45,7 @@ pub struct AppState {
     pub tool: ToolState,
     pub(crate) resize: Option<pg_interaction::resize::ResizeDrag>,
     pub(crate) slider: Option<crate::node_ui::SliderDrag>,
+    pub(crate) edit_error: Option<String>,
     pub wiring: pg_interaction::wires::Wiring,
     pub create_kind: CreateKind,
     pub create_start: Option<pg_model::Point2D>,
@@ -107,6 +108,7 @@ impl AppState {
             tool: ToolState::new(),
             resize: None,
             slider: None,
+            edit_error: None,
             wiring: Default::default(),
             create_kind: CreateKind::None,
             create_start: None,
@@ -232,6 +234,7 @@ impl AppState {
         self.tool = ToolState::new();
         self.resize = None;
         self.slider = None;
+        self.edit_error = None;
         self.wiring = Default::default();
         self.preview_transforms.clear();
         self.create_kind = CreateKind::None;
@@ -258,12 +261,17 @@ impl AppState {
         self.canvas_origin = (x, y);
     }
 
+    pub(crate) fn canvas_point(&self, x: f32, y: f32) -> pg_model::Point2D {
+        pg_model::Point2D::from_f64(
+            (x - self.canvas_origin.0) as f64,
+            (y - self.canvas_origin.1) as f64,
+        )
+    }
+
     /// Convert a window-space mouse position to world coordinates.
     pub fn screen_to_world(&self, x: f32, y: f32) -> pg_model::Point2D {
-        let local_x = x - self.canvas_origin.0;
-        let local_y = y - self.canvas_origin.1;
         self.camera.screen_to_world(
-            pg_model::Point2D::from_f64(local_x as f64, local_y as f64),
+            self.canvas_point(x, y),
             pg_model::Size2D::from_f64(self.viewport.0 as f64, self.viewport.1 as f64),
         )
     }
@@ -320,7 +328,7 @@ impl AppState {
                     .filter(|id| self.document.edges().contains(*id));
             }
             Err(error) => {
-                self.wiring.hint = Some(format!("操作未提交 · {error:?}"));
+                self.edit_error = Some(format!("{error:?}"));
                 log::warn!(target: "graphite", "commit rejected: {error:?}");
             }
         }
@@ -394,6 +402,16 @@ impl AppState {
         transform: pg_model::Transform2D,
         label: Option<&str>,
     ) -> pg_model::NodeId {
+        self.add_node(kind, transform, label, pg_model::SizeAdjust::Auto)
+    }
+
+    pub(crate) fn add_node(
+        &mut self,
+        kind: pg_model::KindId,
+        transform: pg_model::Transform2D,
+        label: Option<&str>,
+        mode: pg_model::SizeAdjust,
+    ) -> pg_model::NodeId {
         use pg_model::{NodeId, ResolvedCommand as Cmd};
         let id = NodeId::new();
         let mut commands = vec![Cmd::AddNode {
@@ -403,6 +421,13 @@ impl AppState {
             position: self.document.roots().len() as u8,
             transform,
         }];
+        if mode == pg_model::SizeAdjust::Manual {
+            commands.push(Cmd::ResizeNode {
+                id,
+                transform,
+                mode: pg_model::SizeAdjust::Manual,
+            });
+        }
         if let Some(ports) = crate::seed::ports_for_kind(kind) {
             commands.push(Cmd::set_ports(id, ports));
         }
@@ -589,6 +614,7 @@ impl AppState {
         self.tool = ToolState::new();
         self.resize = None;
         self.slider = None;
+        self.edit_error = None;
         self.wiring = Default::default();
         self.preview_transforms.clear();
         self.create_kind = CreateKind::None;
@@ -600,6 +626,7 @@ impl AppState {
     pub fn cancel_drag(&mut self) {
         self.resize = None;
         self.slider = None;
+        self.edit_error = None;
         self.wiring.cancel();
         self.tool.cancel();
         self.preview_transforms.clear();
@@ -675,65 +702,6 @@ impl AppState {
             Err(error) => log::warn!(target: "graphite", "action {action} failed: {error}"),
         }
         self.drain_external_edits();
-    }
-
-    /// Create a shape from a drag rectangle in world space.
-    pub fn create_shape(
-        &mut self,
-        kind: CreateKind,
-        start: pg_model::Point2D,
-        end: pg_model::Point2D,
-    ) {
-        use pg_model::{KindId, Transform2D};
-        let (CreateKind::Rect | CreateKind::Ellipse) = kind else {
-            return;
-        };
-        let min_x = start.x.to_f64().min(end.x.to_f64());
-        let min_y = start.y.to_f64().min(end.y.to_f64());
-        let width = (start.x.to_f64() - end.x.to_f64()).abs().max(20.0);
-        let height = (start.y.to_f64() - end.y.to_f64()).abs().max(20.0);
-        let kind_id = match kind {
-            CreateKind::Rect => KindId::from_u128(1),
-            CreateKind::Ellipse => KindId::from_u128(2),
-            CreateKind::None => return,
-        };
-        self.create_node(kind_id, Transform2D::at(min_x, min_y, width, height), None);
-    }
-
-    /// Create a shape spanning the drag started by a press. A press that
-    /// barely moved is a click rather than a drag, so it creates nothing.
-    pub fn finish_create_drag(&mut self, end: pg_model::Point2D) {
-        let Some(start) = self.create_start.take() else {
-            return;
-        };
-        let min_drag = pg_model::Fixed::from_f64(MIN_CREATE_DRAG_PX) / self.camera.scale;
-        if start.distance_squared_to(end) >= min_drag * min_drag {
-            self.create_shape(self.create_kind, start, end);
-        }
-    }
-
-    /// Create a default-sized rect centred on a point. Used for the
-    /// double-click-on-empty-canvas gesture, which works without first
-    /// activating a creation tool.
-    pub fn create_default_shape_at(&mut self, center: pg_model::Point2D) {
-        let (half_width, half_height) = (DEFAULT_SHAPE_SIZE.0 / 2.0, DEFAULT_SHAPE_SIZE.1 / 2.0);
-        let (x, y) = (center.x.to_f64(), center.y.to_f64());
-        self.create_shape(
-            CreateKind::Rect,
-            pg_model::Point2D::from_f64(x - half_width, y - half_height),
-            pg_model::Point2D::from_f64(x + half_width, y + half_height),
-        );
-    }
-
-    /// Create a default-sized shape centred on a point in world space.
-    pub fn create_shape_at(&mut self, center: pg_model::Point2D) {
-        let (half_width, half_height) = (DEFAULT_SHAPE_SIZE.0 / 2.0, DEFAULT_SHAPE_SIZE.1 / 2.0);
-        let (x, y) = (center.x.to_f64(), center.y.to_f64());
-        self.create_shape(
-            self.create_kind,
-            pg_model::Point2D::from_f64(x - half_width, y - half_height),
-            pg_model::Point2D::from_f64(x + half_width, y + half_height),
-        );
     }
 }
 

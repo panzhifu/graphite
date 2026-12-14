@@ -177,8 +177,10 @@ impl Workspace {
     }
 
     fn set_create_kind(&self, kind: CreateKind, cx: &mut Context<Self>) {
-        self.state
-            .update(cx, |state, _| state.set_create_kind(kind));
+        self.state.update(cx, |state, ctx| {
+            state.set_create_kind(kind);
+            ctx.notify();
+        });
         cx.notify();
     }
 }
@@ -237,12 +239,15 @@ impl Render for Workspace {
                 });
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &actions::CreateStoryboard, _, cx| {
-                this.state.update(cx, |s, ctx| {
-                    crate::node_ui::create_storyboard(s);
-                    ctx.notify();
-                });
-            }))
+            .on_action(
+                cx.listener(|this, _: &actions::CreateStoryboard, window, cx| {
+                    let p = window.mouse_position();
+                    this.state.update(cx, |s, ctx| {
+                        crate::node_ui::storyboard_at_pointer(s, p.x.as_f32(), p.y.as_f32());
+                        ctx.notify();
+                    });
+                }),
+            )
             .on_action(cx.listener(|this, _: &actions::CreateRect, _, cx| {
                 this.set_create_kind(CreateKind::Rect, cx);
             }))
@@ -259,7 +264,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &actions::NewProject, _, cx| {
                 this.state.update(cx, |state, _| {
-                    if let Err(error) = state.create_project("新剧目") {
+                    if let Err(error) = state.create_project(crate::i18n::ui().new_project) {
                         log::warn!(target: "graphite", "create project failed: {error}");
                     }
                 });

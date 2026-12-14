@@ -192,11 +192,12 @@ impl Editor {
                         _ => None,
                     })
                 });
+                self.error = image
+                    .is_none()
+                    .then(|| crate::i18n::ui().clipboard_empty.into());
                 self.state.update(cx, |s, ctx| {
                     if let Some(image) = image {
                         paste_image(s, id, &image);
-                    } else {
-                        s.wiring.hint = Some("剪贴板中没有图片，请先复制一张图片".into());
                     }
                     ctx.notify();
                 });

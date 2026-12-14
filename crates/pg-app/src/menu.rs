@@ -10,36 +10,37 @@ use gpui_kit::{App, Menu, MenuItem};
 /// Register the native menu bar. Actions are handled by the focused view's
 /// `on_action` listeners (GPUI dispatches them through the focus chain).
 pub fn register(cx: &mut App) {
+    let ui = crate::i18n::ui();
     cx.set_menus([
-        Menu::new("File").items([
-            MenuItem::action("New Project", NewProject),
-            MenuItem::action("Open Recent Project", OpenProject),
+        Menu::new(ui.file).items([
+            MenuItem::action(ui.new_project, NewProject),
+            MenuItem::action(ui.open_recent_project, OpenProject),
             MenuItem::separator(),
-            MenuItem::action("Save", SaveDocument),
+            MenuItem::action(ui.save, SaveDocument),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::action("Copy", CopySelection),
-            MenuItem::action("Cut", CutSelection),
-            MenuItem::action("Paste", PasteClipboard),
+        Menu::new(ui.edit).items([
+            MenuItem::action(ui.copy, CopySelection),
+            MenuItem::action(ui.cut, CutSelection),
+            MenuItem::action(ui.paste, PasteClipboard),
             MenuItem::separator(),
-            MenuItem::action("Select All", SelectAll),
-            MenuItem::action("Delete", DeleteSelection),
+            MenuItem::action(ui.select_all, SelectAll),
+            MenuItem::action(ui.delete, DeleteSelection),
         ]),
-        Menu::new("View").items([
-            MenuItem::action("Toggle Left Panel", ToggleLeftDock),
-            MenuItem::action("Toggle Right Panel", ToggleRightDock),
-            MenuItem::action("Toggle Bottom Panel", ToggleBottomDock),
+        Menu::new(ui.view).items([
+            MenuItem::action(ui.toggle_left, ToggleLeftDock),
+            MenuItem::action(ui.toggle_right, ToggleRightDock),
+            MenuItem::action(ui.toggle_bottom, ToggleBottomDock),
             MenuItem::separator(),
-            MenuItem::action("Toggle Grid", ToggleGrid),
+            MenuItem::action(ui.toggle_grid, ToggleGrid),
             MenuItem::separator(),
-            MenuItem::action("Zoom In", ZoomIn),
-            MenuItem::action("Zoom Out", ZoomOut),
-            MenuItem::action("Fit to Content", FitView),
+            MenuItem::action(ui.zoom_in, ZoomIn),
+            MenuItem::action(ui.zoom_out, ZoomOut),
+            MenuItem::action(ui.fit, FitView),
         ]),
-        Menu::new("Create").items([
-            MenuItem::action("分镜卡", CreateStoryboard),
-            MenuItem::action("Rectangle", CreateRect),
-            MenuItem::action("Ellipse", CreateEllipse),
+        Menu::new(ui.create).items([
+            MenuItem::action(ui.storyboard, CreateStoryboard),
+            MenuItem::action(ui.rectangle, CreateRect),
+            MenuItem::action(ui.ellipse, CreateEllipse),
         ]),
     ]);
 }

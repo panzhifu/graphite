@@ -183,3 +183,24 @@ pub(crate) fn contain_image(
         );
     Bounds::new(origin, fitted)
 }
+
+pub(super) fn paint_preview(
+    rect: pg_model::Rect,
+    shape: &pg_model::RenderDescriptor,
+    bounds: Bounds<Pixels>,
+    snapshot: &crate::canvas_view::CanvasSnapshot,
+    viewport: pg_model::Size2D,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let pos = snapshot.camera.world_to_screen(rect.origin, viewport);
+    let scale = snapshot.camera.scale.to_f32();
+    let area = Bounds::new(
+        bounds.origin + point(px(pos.x.to_f32()), px(pos.y.to_f32())),
+        gpui_kit::size(
+            px(rect.size.width.to_f32() * scale),
+            px(rect.size.height.to_f32() * scale),
+        ),
+    );
+    paint_node(shape, area, false, &snapshot.document, scale, window, cx);
+}

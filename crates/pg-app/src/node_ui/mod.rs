@@ -14,7 +14,7 @@ use pg_model::{
     AttrValue, AttributeTarget, Document, KindId, Node, NodeFlags, NodeId, Point2D, Rect,
     ResolvedCommand as Cmd, Size2D,
 };
-pub(crate) use storyboard::{STORYBOARD, create_storyboard};
+pub(crate) use storyboard::{STORYBOARD, create_storyboard, storyboard_at_pointer};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Row {

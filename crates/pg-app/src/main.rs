@@ -8,7 +8,9 @@ mod app_state;
 mod canvas_tab;
 mod canvas_view;
 mod clipboard_ui;
+mod creation;
 mod edges;
+mod i18n;
 mod menu;
 mod minimap;
 mod node_paint;
@@ -21,6 +23,7 @@ mod shell;
 mod theme;
 mod welcome;
 mod workspace;
+mod zoom;
 
 use actions::*;
 use gpui_kit::*;
@@ -87,6 +90,7 @@ fn main() {
     );
 
     let keymap = load_keymap(&config_store, &config);
+    let language = i18n::Language::parse(&config.appearance.locale);
 
     gpui_kit::application()
         // AllAssets embeds the complete Lucide catalog: the toolbar uses
@@ -98,7 +102,7 @@ fn main() {
             // Follow the OS light/dark appearance from the first frame.
             theme::apply_system_appearance(cx.window_appearance(), cx);
 
-            menu::register(cx);
+            i18n::activate(language, cx);
             cx.bind_keys([
                 // Editing/save/zoom shortcuts are owned by pg-shortcuts and
                 // dispatched through AppState::run_action; only the actions

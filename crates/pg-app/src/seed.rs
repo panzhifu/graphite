@@ -5,12 +5,12 @@ use pg_model::{ActorId, Document, DocumentId, PluginRegistry};
 /// Display name of a node kind registered by [`seed_document`].
 pub fn kind_name(kind: pg_model::KindId) -> &'static str {
     match kind.get().as_u128() {
-        1 => "Rectangle",
-        2 => "Ellipse",
-        3 => "Text",
-        4 => "Image",
-        crate::node_ui::STORYBOARD => "分镜卡",
-        _ => "Node",
+        1 => crate::i18n::ui().rectangle,
+        2 => crate::i18n::ui().ellipse,
+        3 => crate::i18n::ui().text,
+        4 => crate::i18n::ui().image,
+        crate::node_ui::STORYBOARD => crate::i18n::ui().storyboard,
+        _ => crate::i18n::ui().node,
     }
 }
 
@@ -114,7 +114,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                             pg_model::AttrValue::Str(text) => Some(text.clone()),
                             _ => None,
                         })
-                        .unwrap_or_else(|| "Text".into()),
+                        .unwrap_or_else(|| crate::i18n::ui().text.into()),
                     size: 18,
                     color: pg_model::Color::rgba(230, 230, 235, 255),
                 })
