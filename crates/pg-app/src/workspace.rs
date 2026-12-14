@@ -67,7 +67,10 @@ impl Workspace {
             area.set_dock_size(DockPlacement::Left, px(240.), window, cx);
             area.set_dock_size(DockPlacement::Right, px(280.), window, cx);
             area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
-            // New docks start open; the bottom dock begins hidden.
+            // Docks start open; hide all three so the canvas fills the window
+            // and the toggle buttons reveal them on demand.
+            area.toggle_dock(DockPlacement::Left, window, cx);
+            area.toggle_dock(DockPlacement::Right, window, cx);
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
