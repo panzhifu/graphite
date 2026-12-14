@@ -413,3 +413,95 @@ fn orthogonal_routes_leave_and_enter_the_correct_sides() {
         }
     }
 }
+
+#[test]
+fn slice_recomputes_the_final_line_and_undoes_nodes_and_edges_together() {
+    let (mut s, [a, b, c]) = setup();
+    assert!(drag(
+        &mut s,
+        &Endpoint::new(a, "out"),
+        &Endpoint::new(b, "in")
+    ));
+    let edge = only(&s);
+    let (doc, w) = layout(&s);
+    let start = P::from_f64(170., -40.);
+    let end = P::from_f64(170., 190.);
+    assert!(!s.begin_slice(&doc, &w, P::from_f64(10., 10.)));
+    assert!(!s.begin_slice(&doc, &w, P::from_f64(170., 20.8)));
+    s.selection.add(a);
+    s.selection.add(c);
+    assert!(s.begin_slice(&doc, &w, start));
+    s.wiring.update(&doc, &w, end);
+    let preview = s.wiring.preview(&w);
+    assert_eq!(preview.points, [start, end]);
+    assert_eq!(preview.cut_nodes, [c].into());
+    assert_eq!(preview.cut, [edge].into());
+    assert!(s.document.nodes().contains(c));
+    assert_eq!(only(&s), edge);
+    s.wiring.update(&doc, &w, P::from_f64(400., -20.));
+    let preview = s.wiring.preview(&w);
+    assert!(preview.cut_nodes.is_empty() && preview.cut.is_empty());
+    s.finish_slice(&doc, &w, end);
+    assert!(!s.wiring.active());
+    assert_eq!(s.selection.to_vec(), [a]);
+    assert!(!s.document.nodes().contains(c));
+    assert!(s.document.edges().is_empty());
+    assert!(s.undo());
+    assert!(s.document.nodes().contains(c));
+    assert_eq!(only(&s), edge);
+    assert!(s.redo());
+    assert!(!s.document.nodes().contains(c));
+    assert!(s.document.edges().is_empty());
+}
+
+#[test]
+fn slice_cancellation_jitter_and_protected_nodes_do_not_delete() {
+    let (mut s, [a, b, c]) = setup();
+    for (id, flag) in [
+        (a, pg_model::NodeFlags::LOCKED),
+        (b, pg_model::NodeFlags::HIDDEN),
+    ] {
+        s.submit_payload(Cmd::SetNodeFlags {
+            id,
+            flags: flag.bits(),
+            enabled: true,
+        });
+    }
+    let (doc, w) = layout(&s);
+    let before = s.document.clone();
+    assert!(s.begin_slice(&doc, &w, P::from_f64(-20., 10.)));
+    s.finish_slice(&doc, &w, P::from_f64(400., 10.));
+    assert!(!s.begin_slice(&doc, &w, w.ports[&Endpoint::new(c, "in_top")]));
+    assert!(s.begin_slice(&doc, &w, P::from_f64(154., 99.)));
+    s.finish_slice(&doc, &w, P::from_f64(154., 101.));
+    let end = P::from_f64(170., 110.);
+    assert!(s.begin_slice(&doc, &w, P::from_f64(170., 60.)));
+    s.wiring.update(&doc, &w, end);
+    assert!(s.wiring.preview(&w).cut_nodes.contains(&c));
+    s.cancel_drag();
+    s.finish_slice(&doc, &w, end);
+    assert_eq!(s.document, before);
+}
+
+#[test]
+fn slice_previews_cascade_and_removes_incident_edge_only_once() {
+    let (mut s, [a, b, _]) = setup();
+    assert!(drag(
+        &mut s,
+        &Endpoint::new(a, "out"),
+        &Endpoint::new(b, "in")
+    ));
+    let edge = only(&s);
+    let (doc, w) = layout(&s);
+    let end = P::from_f64(20., 65.);
+    assert!(s.begin_slice(&doc, &w, P::from_f64(20., -15.)));
+    s.wiring.update(&doc, &w, end);
+    assert!(s.wiring.preview(&w).cut.contains(&edge));
+    s.finish_slice(&doc, &w, end);
+    assert!(!s.document.nodes().contains(a));
+    assert!(s.document.nodes().contains(b));
+    assert!(s.document.edges().is_empty());
+    assert!(s.undo());
+    assert_eq!(only(&s), edge);
+    assert!(s.document.nodes().contains(a));
+}

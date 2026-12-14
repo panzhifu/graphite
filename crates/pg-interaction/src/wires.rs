@@ -6,6 +6,8 @@ use pg_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod slice;
+
 pub const STYLE: &str = "wire.style";
 
 pub struct WireLayout {
@@ -117,6 +119,7 @@ impl WireLayout {
 
 #[derive(Clone, Debug)]
 enum Gesture {
+    Slice(slice::Slice),
     Connect {
         fixed: Endpoint,
         output: bool,
@@ -144,6 +147,7 @@ pub struct Preview {
     pub candidate: Option<Endpoint>,
     pub valid: bool,
     pub cut: BTreeSet<EdgeId>,
+    pub cut_nodes: BTreeSet<NodeId>,
     pub replacing: Option<EdgeId>,
     pub cutting: bool,
 }
@@ -204,6 +208,7 @@ impl Wiring {
                     ..Default::default()
                 }
             }
+            Some(Gesture::Slice(slice)) => slice.preview(),
             Some(Gesture::Cut { points, ids }) => Preview {
                 points: points.clone(),
                 cut: ids.clone(),
@@ -291,6 +296,7 @@ impl Wiring {
 
     pub fn update(&mut self, doc: &Document, layout: &WireLayout, at: P) {
         match &mut self.gesture {
+            Some(Gesture::Slice(slice)) => slice.update(doc, layout, at),
             Some(Gesture::Cut { points, ids }) => {
                 if let Some(&prev) = points.last()
                     && prev != at
@@ -342,6 +348,7 @@ impl Wiring {
     pub fn release(&mut self, doc: &Document, layout: &WireLayout, at: P) -> Vec<Cmd> {
         self.update(doc, layout, at);
         match self.gesture.take() {
+            Some(Gesture::Slice(slice)) => slice.commands(doc),
             Some(Gesture::Cut { ids, .. }) => {
                 ids.into_iter().map(|id| Cmd::RemoveEdge { id }).collect()
             }

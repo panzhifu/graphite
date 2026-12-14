@@ -2,6 +2,9 @@
 //! interaction. The canvas reads and mutates shared [`AppState`] rather than
 //! owning document state itself.
 
+mod paint;
+pub(crate) use paint::label;
+use paint::paint_canvas;
 use std::{sync::Arc, time::Instant};
 
 use crate::{
@@ -10,17 +13,17 @@ use crate::{
     clipboard_ui::{GpuiClipboard, SystemClipboard},
 };
 use gpui_kit::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyDownEvent,
-    KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Render, ScrollDelta, ScrollEvent, SharedString, Subscription, TextRun, Window, canvas,
+    App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, KeyUpEvent,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollDelta,
+    ScrollEvent, SharedString, Subscription, TextRun, Window, canvas,
     component::{
-        ActiveTheme, Icon, IconName, Sizable,
+        Icon, IconName, Sizable,
         dock::{BasePanel, Panel, PanelEvent},
         h_flex,
     },
-    div, fill, point,
+    div,
     prelude::*,
-    px, size,
+    px,
 };
 use pg_interaction::{
     ToolOutcome,
@@ -297,6 +300,11 @@ impl Render for CanvasPanel {
             .or(hovered)
             .map(crate::resize::cursor);
         let wires = Arc::new(WireLayout::new(&layout, state.camera.scale));
+        let slice_start = Arc::clone(&layout);
+        let slice_move = Arc::clone(&layout);
+        let slice_end = Arc::clone(&layout);
+        let slice_wires = Arc::clone(&wires);
+        let slice_release = Arc::clone(&wires);
         let moving = Arc::clone(&wires);
         let releasing = Arc::clone(&wires);
         let editor = self.editor.overlay(&layout, cx);
@@ -327,7 +335,13 @@ impl Render for CanvasPanel {
             .overflow_hidden()
             .track_focus(&focus_handle)
             .key_context("canvas")
-            .when_some(cursor, |surface, cursor| surface.cursor(cursor))
+            .when(state.wiring.slicing(), |surface| {
+                surface.cursor(gpui_kit::CursorStyle::Crosshair)
+            })
+            .when_some(
+                cursor.filter(|_| !state.wiring.slicing()),
+                |surface, cursor| surface.cursor(cursor),
+            )
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui_kit::ModifiersChangedEvent, window, cx| {
                     if this.state.read(cx).resize.is_some() {
@@ -432,8 +446,54 @@ impl Render for CanvasPanel {
                 }
             }))
             .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let started = this.state.update(cx, |s, _| {
+                        let at =
+                            s.screen_to_world(event.position.x.as_f32(), event.position.y.as_f32());
+                        handles.is_none_or(|h| h.hit(at).is_none())
+                            && s.begin_slice(&slice_start, &slice_wires, at)
+                    });
+                    if started {
+                        this.editor.menu = None;
+                        this.focus_handle.focus(window, cx);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                    if this.state.read(cx).wiring.slicing() {
+                        this.state.update(cx, |s, _| {
+                            let at = s.screen_to_world(
+                                event.position.x.as_f32(),
+                                event.position.y.as_f32(),
+                            );
+                            s.finish_slice(&slice_end, &slice_release, at);
+                        });
+                        App::notify(cx, this.state.entity_id());
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |s, _| {
+                        if s.wiring.slicing() {
+                            s.wiring.cancel();
+                        }
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if this.state.read(cx).wiring.slicing() {
+                        return;
+                    }
                     this.focus_handle.focus(window, cx);
                     let shift = event.modifiers.shift;
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
@@ -498,6 +558,9 @@ impl Render for CanvasPanel {
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     let point = (event.position.x.as_f32(), event.position.y.as_f32());
                     this.state.update(cx, |state, _| {
+                        if state.wiring.slicing() {
+                            state.wiring.cancel();
+                        }
                         state.panning = true;
                         state.last_screen = Some(point);
                     });
@@ -521,6 +584,14 @@ impl Render for CanvasPanel {
                     }
                     let world = state.screen_to_world(current.0, current.1);
                     state.cursor_world = (world.x.to_f64(), world.y.to_f64());
+                    if state.wiring.slicing() {
+                        if event.pressed_button == Some(MouseButton::Right) {
+                            state.wiring.update(&slice_move, &moving, world);
+                        } else {
+                            state.wiring.cancel();
+                        }
+                        return;
+                    }
                     if state.resize.is_some() {
                         if event.pressed_button == Some(MouseButton::Left) {
                             state.update_resize(world, event.modifiers.shift, event.modifiers.alt);
@@ -558,6 +629,9 @@ impl Render for CanvasPanel {
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
                     this.state.update(cx, |state, _| {
                         let world = state.screen_to_world(position.0, position.1);
+                        if state.wiring.slicing() {
+                            return;
+                        }
                         if state.resize.is_some() {
                             state.finish_resize(world, event.modifiers.shift, event.modifiers.alt);
                             return;
@@ -636,123 +710,4 @@ impl Render for CanvasPanel {
             .child(surface)
             .children(editor)
     }
-}
-
-/// Paint the dot grid, then every visible node using its own descriptor.
-fn paint_canvas(
-    bounds: Bounds<Pixels>,
-    snapshot: &CanvasSnapshot,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let width = bounds.size.width.as_f32();
-    let height = bounds.size.height.as_f32();
-    // Canvas matches the active theme so light and dark modes stay unified.
-    let theme = &cx.theme().colors;
-    let background = theme.background;
-    let grid_color = theme.border.alpha(0.9);
-    window.paint_quad(fill(bounds, background));
-
-    if snapshot.grid_visible {
-        paint_grid(bounds, &snapshot.camera, grid_color, window);
-    }
-
-    let viewport = pg_model::Size2D::from_f64(width as f64, height as f64);
-    // Draw edges beneath nodes.
-    crate::edges::paint_edges(bounds, snapshot, viewport, window, cx);
-    let tree = pg_model::build_render_tree_for_camera(
-        &snapshot.document,
-        &snapshot.plugins,
-        &snapshot.camera,
-        viewport,
-    );
-    for node in tree.visible() {
-        let Some(screen_bounds) = node.screen_bounds else {
-            continue;
-        };
-        let origin = point(
-            bounds.origin.x + px(screen_bounds.origin.x.to_f32()),
-            bounds.origin.y + px(screen_bounds.origin.y.to_f32()),
-        );
-        let node_size = size(
-            px(screen_bounds.size.width.to_f32().max(1.0)),
-            px(screen_bounds.size.height.to_f32().max(1.0)),
-        );
-        let node_bounds = Bounds::new(origin, node_size);
-        let is_selected = snapshot.selected.contains(&node.id);
-        if crate::node_ui::paint(node.id, node_bounds, snapshot, is_selected, window, cx) {
-            continue;
-        }
-        crate::node_paint::paint_node(
-            &node.descriptor,
-            node_bounds,
-            is_selected,
-            &snapshot.document,
-            snapshot.camera.scale.to_f32(),
-            window,
-            cx,
-        );
-    }
-    crate::edges::paint_ports(bounds, snapshot, viewport, window, cx);
-    if let Some(handles) = snapshot.handles {
-        handles.paint(bounds, snapshot, viewport, window, cx);
-    }
-}
-
-/// A 20-unit dot grid that scales with the camera.
-fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, color: Hsla, window: &mut Window) {
-    let step = 20.0 * camera.scale.to_f64() as f32;
-    if step < 4.0 {
-        return;
-    }
-    let mut x = 0.0;
-    while x <= bounds.size.width.as_f32() {
-        let mut y = 0.0;
-        while y <= bounds.size.height.as_f32() {
-            let dot = Bounds::new(
-                point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
-                size(px(1.0), px(1.0)),
-            );
-            window.paint_quad(fill(dot, color));
-            y += step;
-        }
-        x += step;
-    }
-}
-
-pub(crate) fn label(
-    text: &str,
-    at: gpui_kit::Point<Pixels>,
-    color: Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if text.is_empty() {
-        return;
-    }
-    let text = text.lines().next().unwrap_or_default();
-    let run = TextRun {
-        len: text.len(),
-        font: window.text_style().font(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_owned()), px(12.), &[run], None);
-    let background = cx.theme().colors.background;
-    window.paint_quad(
-        fill(
-            Bounds::new(
-                at - point(px(4.), px(2.)),
-                size(line.width() + px(8.), px(19.)),
-            ),
-            background,
-        )
-        .corner_radii(px(4.)),
-    );
-    let _ = line.paint(at, px(15.), gpui_kit::TextAlign::Left, None, window, cx);
 }

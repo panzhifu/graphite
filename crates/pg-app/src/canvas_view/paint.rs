@@ -1,0 +1,132 @@
+use super::CanvasSnapshot;
+use gpui_kit::{
+    App, Bounds, Hsla, Pixels, SharedString, TextRun, Window, component::ActiveTheme, fill, point,
+    px, size,
+};
+use pg_model::Camera;
+
+pub(super) fn paint_canvas(
+    bounds: Bounds<Pixels>,
+    snapshot: &CanvasSnapshot,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let width = bounds.size.width.as_f32();
+    let height = bounds.size.height.as_f32();
+    // Canvas matches the active theme so light and dark modes stay unified.
+    let theme = &cx.theme().colors;
+    let background = theme.background;
+    let grid_color = theme.border.alpha(0.9);
+    window.paint_quad(fill(bounds, background));
+
+    if snapshot.grid_visible {
+        paint_grid(bounds, &snapshot.camera, grid_color, window);
+    }
+
+    let viewport = pg_model::Size2D::from_f64(width as f64, height as f64);
+    // Draw edges beneath nodes.
+    crate::edges::paint_edges(bounds, snapshot, viewport, window, cx);
+    let tree = pg_model::build_render_tree_for_camera(
+        &snapshot.document,
+        &snapshot.plugins,
+        &snapshot.camera,
+        viewport,
+    );
+    for node in tree.visible() {
+        let Some(screen_bounds) = node.screen_bounds else {
+            continue;
+        };
+        let origin = point(
+            bounds.origin.x + px(screen_bounds.origin.x.to_f32()),
+            bounds.origin.y + px(screen_bounds.origin.y.to_f32()),
+        );
+        let node_size = size(
+            px(screen_bounds.size.width.to_f32().max(1.0)),
+            px(screen_bounds.size.height.to_f32().max(1.0)),
+        );
+        let node_bounds = Bounds::new(origin, node_size);
+        let is_selected = snapshot.selected.contains(&node.id);
+        if !crate::node_ui::paint(node.id, node_bounds, snapshot, is_selected, window, cx) {
+            crate::node_paint::paint_node(
+                &node.descriptor,
+                node_bounds,
+                is_selected,
+                &snapshot.document,
+                snapshot.camera.scale.to_f32(),
+                window,
+                cx,
+            );
+        }
+        if snapshot.wire_preview.cut_nodes.contains(&node.id) {
+            let red = crate::edges::RED;
+            window.paint_quad(
+                fill(node_bounds, red.alpha(0.22))
+                    .border_widths(px(2.))
+                    .border_color(red),
+            );
+        }
+    }
+    crate::edges::paint_ports(bounds, snapshot, viewport, window, cx);
+    if let Some(handles) = snapshot.handles {
+        handles.paint(bounds, snapshot, viewport, window, cx);
+    }
+}
+
+/// A 20-unit dot grid that scales with the camera.
+/// A 20-unit dot grid that scales with the camera.
+fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, color: Hsla, window: &mut Window) {
+    let step = 20.0 * camera.scale.to_f64() as f32;
+    if step < 4.0 {
+        return;
+    }
+    let mut x = 0.0;
+    while x <= bounds.size.width.as_f32() {
+        let mut y = 0.0;
+        while y <= bounds.size.height.as_f32() {
+            let dot = Bounds::new(
+                point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
+                size(px(1.0), px(1.0)),
+            );
+            window.paint_quad(fill(dot, color));
+            y += step;
+        }
+        x += step;
+    }
+}
+
+pub(crate) fn label(
+    text: &str,
+    at: gpui_kit::Point<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let text = text.lines().next().unwrap_or_default();
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(SharedString::from(text.to_owned()), px(12.), &[run], None);
+    let background = cx.theme().colors.background;
+    window.paint_quad(
+        fill(
+            Bounds::new(
+                at - point(px(4.), px(2.)),
+                size(line.width() + px(8.), px(19.)),
+            ),
+            background,
+        )
+        .corner_radii(px(4.)),
+    );
+    let _ = line.paint(at, px(15.), gpui_kit::TextAlign::Left, None, window, cx);
+}

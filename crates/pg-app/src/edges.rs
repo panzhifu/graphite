@@ -8,6 +8,32 @@ use pg_interaction::{ToolKind, wires::WireLayout};
 use pg_model::{AttrValue, Document, Point2D, PortDirection, ResolvedCommand as Cmd, Size2D};
 
 impl AppState {
+    pub fn begin_slice(&mut self, layout: &Document, wires: &WireLayout, at: Point2D) -> bool {
+        self.tool.tool() == ToolKind::Select
+            && self.create_kind == crate::app_state::CreateKind::None
+            && !self.panning
+            && !self.tool.is_dragging()
+            && self.slider.is_none()
+            && self.resize.is_none()
+            && self.wiring.begin_slice(layout, wires, at)
+    }
+
+    pub fn finish_slice(&mut self, layout: &Document, wires: &WireLayout, at: Point2D) {
+        if !self.wiring.slicing() {
+            return;
+        }
+        let commands = self.wiring.release(layout, wires, at);
+        if commands.is_empty() {
+            return;
+        }
+        self.submit_payloads(commands);
+        for id in self.selection.to_vec() {
+            if !self.document.nodes().contains(id) {
+                self.selection.remove(id);
+            }
+        }
+    }
+
     pub fn wire_press(
         &mut self,
         layout: &Document,
@@ -90,7 +116,7 @@ fn stroke(points: &[Point<Pixels>], color: Hsla, width: f32, arrow: bool, window
 }
 
 const BLUE: Hsla = hsla(0.58, 0.86, 0.57, 1.);
-const RED: Hsla = hsla(0.01, 0.84, 0.60, 1.);
+pub(super) const RED: Hsla = hsla(0.01, 0.84, 0.60, 1.);
 const GREEN: Hsla = hsla(0.43, 0.67, 0.45, 1.);
 
 pub(super) fn paint_edges(
