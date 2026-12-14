@@ -111,8 +111,25 @@ fn main() {
             // niri (and most tiling Wayland compositors) do not draw a traditional
             // system titlebar. Use GPUI's client-side TitleBar component instead:
             // its window_options hide the native bar so we draw our own with controls.
+            // GPUI only consumes WindowOptions::icon on Linux X11; Windows
+            // embeds it as an ID=1 ICO resource (see build.rs), and macOS uses
+            // the app bundle. Load the 256px PNG produced by build.rs here.
+            #[cfg(target_os = "linux")]
+            let icon = {
+                let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/graphite-icon-256.png"));
+                let rgba = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                    .expect("embed generated app icon")
+                    .to_rgba8();
+                Some(std::sync::Arc::new(rgba))
+            };
+            #[cfg(not(target_os = "linux"))]
+            let icon = None;
+
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                icon,
+                // Wayland desktop environments match `.desktop` icons by app id.
+                app_id: Some("com.graphite.editor".to_string()),
                 ..gpui_kit::component::TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {

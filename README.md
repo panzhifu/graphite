@@ -139,6 +139,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p <changed-crate>
 ```
 
+## 应用图标
+
+应用图标源图为 `assets/graphite-icon.svg`，各平台分发时使用同图生成的对应格式：
+
+| 平台 | 图标资源 | 生效方式 |
+| --- | --- | --- |
+| Windows | `assets/graphite.ico` | `crates/pg-app/build.rs` 在编译期把 ICO 作为 ID=1 的 `RT_ICON` 嵌入可执行文件，GPUI 启动时通过 `LoadImageW(ID=1)` 读取，标题栏与任务栏自动生效。 |
+| macOS | `assets/graphite.icns` | 打包 app bundle 时放入 `Contents/Resources/` 并在 `Info.plist` 设置 `CFBundleIconFile`。GPUI 不提供运行时设置应用图标的 API。 |
+| Linux | `assets/graphite.png` + `assets/com.graphite.editor.desktop` | X11 下 `WindowOptions.icon` 在启动时直接设置窗口图标；Wayland 协议无窗口图标属性，由桌面环境按 `app_id = com.graphite.editor` 匹配 `.desktop` 文件的 `Icon=`。安装时把 PNG 放到图标目录、`.desktop` 放到 applications 目录。 |
+
+Windows 的 ICO 由 `build.rs` 自动生成，无需手工维护；`graphite.icns` / `graphite.png` / `.desktop` 由源图生成后作为打包资源提供。
+
 ## 许可
 
 当前仓库以源码形式提供，第三方使用与分发方式待项目稳定后补充 LICENSE。

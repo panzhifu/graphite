@@ -4555,7 +4555,9 @@ name = "pg-app"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "embed-resource",
  "gpui-kit",
+ "image",
  "log",
  "pg-config",
  "pg-error",
@@ -4566,6 +4568,7 @@ dependencies = [
  "pg-shortcuts",
  "pg-storage",
  "pg-wasm",
+ "resvg",
  "serde_json",
 ]
 

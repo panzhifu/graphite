@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Graphite
+Comment=Graphite node graph editor
+Exec=graphite
+Icon=graphite
+Terminal=false
+Categories=Graphics;Editor;
+StartupWMClass=com.graphite.editor
