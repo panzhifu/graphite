@@ -41,6 +41,11 @@ pub trait CanvasPort: Send {
     /// Allocate the next revision for `actor` from the document's lamport clock.
     /// ToolContext uses this to seed unique CRDT character ids.
     fn next_revision(&mut self, actor: ActorId) -> Revision;
+
+    /// Replay the most recent transaction's inverse through the host's history
+    /// stack. The GUI host routes this to its `DocumentHistory`; an embedded
+    /// [`CommandEngine`] falls back to `Document::undo_last`.
+    fn undo_last(&mut self) -> Result<(), PortError>;
 }
 
 impl CanvasPort for CommandEngine {
@@ -54,6 +59,13 @@ impl CanvasPort for CommandEngine {
 
     fn next_revision(&mut self, actor: ActorId) -> Revision {
         self.document_mut().revision_for(actor)
+    }
+
+    fn undo_last(&mut self) -> Result<(), PortError> {
+        self.document_mut()
+            .undo_last()
+            .map(|_| ())
+            .map_err(|error| PortError::Rejected(EngineError::Document(error)))
     }
 }
 

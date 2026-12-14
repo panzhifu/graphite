@@ -148,10 +148,10 @@ Agent 不直接修改文档，全部工具映射为 `ResolvedCommand` 并经 `Co
 | `canvas.move_node` | `ResolvedCommand::SetTransform` |
 | `canvas.edit_text` | `ResolvedCommand::EditText`（CRDT `TextOp`） |
 | `canvas.connect_nodes` | `ResolvedCommand::AddEdge` |
-| `canvas.set_attribute` [设计中] | `ResolvedCommand::SetAttribute`（工具尚未注册） |
+| `canvas.set_attribute` [已实现] | `ResolvedCommand::SetAttribute`（节点/边，值支持 bool/int/string） |
 | `canvas.query_graph` | `Document` 只读查询（`query_rect` / `query_kind` / `text_of`） |
 | `canvas.invoke_node_operation` [已实现] | `ResolvedCommand::Custom`（插件定义节点操作，与 UI Inspector 共用注册表） |
-| `canvas.undo` [设计中] | 宿主历史栈回放（工具尚未注册） |
+| `canvas.undo` [已实现] | 通过 `CanvasPort::undo_last` 回放宿主历史栈的最近事务 |
 
 每个工具在 `ToolSpec` 中声明所需权限，对应 ABAC `Action`（`Create` / `Write` / `Delete` / `Read`）。
 
@@ -210,4 +210,4 @@ CommandEngine::submit
 - `pg-agent-core` 已建立，会话/模型适配/工具注册为基础实现，画布工具已注册
 - `pg-app` 中无 Agent UI（旧 `agent_panel.rs` 已删除）
 - 未配置 DeepSeek 相关环境变量读取
-- Agent 工具经 `CommandEngine` 写入会进入待接入队列，宿主可 drain 到撤销历史；`canvas.undo` 工具尚未注册
+- Agent 工具经 `CommandEngine` 写入会进入待接入队列，宿主可 drain 到撤销历史；`canvas.undo` 已注册，经 `CanvasPort::undo_last` 回放宿主历史栈（GUI 宿主需实现该方法）。

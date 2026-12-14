@@ -8,6 +8,7 @@ pub fn kind_name(kind: pg_model::KindId) -> &'static str {
         1 => "Rectangle",
         2 => "Ellipse",
         3 => "Text",
+        4 => "Image",
         _ => "Node",
     }
 }
@@ -28,6 +29,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                 KindId::from_u128(1),
                 KindId::from_u128(2),
                 KindId::from_u128(3),
+                KindId::from_u128(4),
             ]
         }
         fn node_type(&self, kind: KindId) -> Option<pg_model::NodeTypeDescriptor> {
@@ -86,6 +88,32 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                     size: 18,
                     color: pg_model::Color::rgba(230, 230, 235, 255),
                 })
+            } else if kind == KindId::from_u128(4) {
+                let attr = |key: &str| {
+                    view.attributes
+                        .get(key)
+                        .and_then(|value| match value {
+                            pg_model::AttrValue::Str(text) => Some(text.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                };
+                let asset_hash = attr("asset_hash");
+                if asset_hash.is_empty() {
+                    None
+                } else {
+                    Some(RenderDescriptor::Image {
+                        asset_hash,
+                        mime: {
+                            let mime = attr("mime");
+                            if mime.is_empty() {
+                                "image/png".into()
+                            } else {
+                                mime
+                            }
+                        },
+                    })
+                }
             } else {
                 Some(RenderDescriptor::Rect {
                     corner_radius: 6,
@@ -118,4 +146,59 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
     let mut plugins = PluginRegistry::new();
     plugins.register(Box::new(ShapePlugin));
     (document, plugins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pg_model::{AttrValue, Attributes, NodeView, RenderDescriptor, Transform2D};
+
+    fn image_view(attributes: Attributes) -> NodeView {
+        NodeView {
+            id: pg_model::NodeId::from_u128(1),
+            kind: pg_model::KindId::from_u128(4),
+            transform: Transform2D::at(0.0, 0.0, 100.0, 100.0),
+            hidden: false,
+            locked: false,
+            attributes,
+            components: vec![],
+        }
+    }
+
+    #[test]
+    fn image_kind_emits_image_descriptor_with_mime() {
+        let (_, plugins) = seed_document();
+        let attributes: Attributes = [
+            ("asset_hash".to_string(), AttrValue::Str("deadbeef".into())),
+            ("mime".to_string(), AttrValue::Str("image/png".into())),
+        ]
+        .into_iter()
+        .collect();
+
+        match plugins.render(&image_view(attributes)) {
+            Some(RenderDescriptor::Image { asset_hash, mime }) => {
+                assert_eq!(asset_hash, "deadbeef");
+                assert_eq!(mime, "image/png");
+            }
+            other => panic!("expected image descriptor, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn image_kind_without_hash_renders_nothing() {
+        let (_, plugins) = seed_document();
+        assert!(plugins.render(&image_view(Attributes::new())).is_none());
+    }
+
+    #[test]
+    fn image_kind_defaults_to_png_mime() {
+        let (_, plugins) = seed_document();
+        let attributes: Attributes = [("asset_hash".to_string(), AttrValue::Str("abc".into()))]
+            .into_iter()
+            .collect();
+        match plugins.render(&image_view(attributes)) {
+            Some(RenderDescriptor::Image { mime, .. }) => assert_eq!(mime, "image/png"),
+            other => panic!("expected image descriptor, got {other:?}"),
+        }
+    }
 }

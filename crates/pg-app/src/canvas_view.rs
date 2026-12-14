@@ -425,7 +425,14 @@ fn paint_canvas(
         );
         let node_bounds = Bounds::new(origin, node_size);
         let is_selected = snapshot.selected.contains(&node.id);
-        paint_node(&node.descriptor, node_bounds, is_selected, window, cx);
+        paint_node(
+            &node.descriptor,
+            node_bounds,
+            is_selected,
+            &snapshot.document,
+            window,
+            cx,
+        );
     }
 }
 
@@ -443,6 +450,7 @@ fn paint_node(
     descriptor: &pg_model::RenderDescriptor,
     bounds: Bounds<Pixels>,
     selected: bool,
+    document: &Document,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -546,12 +554,27 @@ fn paint_node(
                 cx,
             );
         }
-        pg_model::RenderDescriptor::Image { .. } => {
-            // Images need an Atom/SVG cache; draw a placeholder until the
-            // asset pipeline is wired into the canvas painter.
-            window.paint_quad(
-                fill(bounds, gpui_kit::hsla(0.35, 0.38, 0.42, 1.0)).corner_radii(px(4.0)),
-            );
+        pg_model::RenderDescriptor::Image { asset_hash, mime } => {
+            // Decode through GPUI's window asset cache so a given image is
+            // decoded only once regardless of how many frames paint it.
+            let decoded = document
+                .assets()
+                .get_by_hash(asset_hash)
+                .and_then(|bytes| {
+                    let format = gpui_kit::ImageFormat::from_mime_type(mime)?;
+                    Some(gpui_kit::Image::from_bytes(format, bytes.to_vec()))
+                })
+                .and_then(|image| Arc::new(image).get_render_image(window, cx));
+
+            if let Some(render_image) = decoded {
+                let corners = gpui_kit::Corners::default();
+                let _ = window.paint_image(bounds, bounds, corners, render_image, 0, false);
+            } else {
+                // Missing or undecodable asset: keep a visible placeholder.
+                window.paint_quad(
+                    fill(bounds, gpui_kit::hsla(0.35, 0.38, 0.42, 1.0)).corner_radii(px(4.0)),
+                );
+            }
         }
         pg_model::RenderDescriptor::Group { .. } | pg_model::RenderDescriptor::Hidden => {}
     }

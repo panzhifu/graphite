@@ -77,6 +77,11 @@ impl<'a> ToolContext<'a> {
         }
     }
 
+    /// Replay the most recent transaction's inverse via the host history.
+    pub fn undo_last(&mut self) -> Result<(), crate::port::PortError> {
+        self.port.undo_last()
+    }
+
     fn command_in(
         &mut self,
         transaction: TransactionId,

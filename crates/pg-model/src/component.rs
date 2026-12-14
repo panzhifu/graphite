@@ -224,6 +224,12 @@ impl AssetStore {
         self.blobs.get(&reference.hash).map(Vec::as_slice)
     }
 
+    /// Look up raw bytes by hash alone. Render descriptors carry only a hash,
+    /// so the canvas painter uses this when the MIME is supplied separately.
+    pub fn get_by_hash(&self, hash: &str) -> Option<&[u8]> {
+        self.blobs.get(hash).map(Vec::as_slice)
+    }
+
     pub fn contains(&self, hash: &str) -> bool {
         self.blobs.contains_key(hash)
     }
@@ -247,6 +253,8 @@ mod tests {
         let second = store.put("image/png", b"abc");
         assert_eq!(first, second);
         assert_eq!(store.get(&first), Some(b"abc".as_slice()));
+        assert_eq!(store.get_by_hash(&first.hash), Some(b"abc".as_slice()));
+        assert_eq!(store.get_by_hash("missing"), None);
     }
 
     #[test]

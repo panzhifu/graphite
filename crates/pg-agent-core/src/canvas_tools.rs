@@ -4,7 +4,10 @@
 //! call through the host's [`CanvasPort`]. That means agent edits share the
 //! plugin validation, ABAC, event log and history path with user edits.
 
-use pg_model::{CharId, EdgeId, KindId, NodeId, ResolvedCommand, TextBuffer, TextOp, Transform2D};
+use pg_model::{
+    AttrValue, AttributeTarget, CharId, EdgeId, KindId, NodeId, ReadSet, ResolvedCommand,
+    TextBuffer, TextOp, Transform2D,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -64,6 +67,51 @@ fn require_node(ctx: &ToolContext<'_>, id: NodeId) -> AgentResult<()> {
 fn to_json(value: &Value) -> AgentResult<String> {
     serde_json::to_string(value)
         .map_err(|error| AgentError::InvalidArguments(format!("serialize result: {error}")))
+}
+
+/// Parse an attribute value from its JSON representation.
+///
+/// `AttrValue` only carries bool / int / string, so a JSON floating-point
+/// number is rejected rather than silently truncated.
+fn parse_attr_value(args: &Value, key: &str) -> AgentResult<AttrValue> {
+    let value = args
+        .get(key)
+        .ok_or_else(|| AgentError::InvalidArguments(format!("`{key}` is required")))?;
+    match value {
+        Value::Bool(value) => Ok(AttrValue::Bool(*value)),
+        Value::String(value) => Ok(AttrValue::Str(value.clone())),
+        Value::Number(number) => number
+            .as_i64()
+            .map(AttrValue::Int)
+            .ok_or_else(|| AgentError::InvalidArguments("`value` must be an integer".into())),
+        _ => Err(AgentError::InvalidArguments(
+            "`value` must be a bool, integer or string".into(),
+        )),
+    }
+}
+
+/// Resolve the `SetAttribute` target from an id plus an optional `target_type`.
+fn parse_attribute_target(args: &Value) -> AgentResult<AttributeTarget> {
+    let id = require_str(args, "id")?;
+    match args.get("target_type").and_then(Value::as_str) {
+        None | Some("node") => Ok(AttributeTarget::Node(NodeId::parse(id).map_err(
+            |error| AgentError::InvalidArguments(format!("invalid `id`: {error}")),
+        )?)),
+        Some("edge") => Ok(AttributeTarget::Edge(EdgeId::parse(id).map_err(
+            |error| AgentError::InvalidArguments(format!("invalid `id`: {error}")),
+        )?)),
+        Some(other) => Err(AgentError::InvalidArguments(format!(
+            "`target_type` must be `node` or `edge`, got `{other}`"
+        ))),
+    }
+}
+
+/// ReadSet for an attribute target, used for optimistic-lock validation.
+fn attribute_read(ctx: &ToolContext<'_>, target: &AttributeTarget) -> ReadSet {
+    match target {
+        AttributeTarget::Node(id) => ctx.node_read(*id),
+        AttributeTarget::Edge(id) => ReadSet::Edge(*id),
+    }
 }
 
 /// `canvas.create_node` — add a node, optionally with initial text.
@@ -404,6 +452,69 @@ impl Tool for InvokeNodeOperationTool {
     }
 }
 
+/// `canvas.set_attribute` — set a node or edge attribute.
+pub struct SetAttributeTool;
+
+impl Tool for SetAttributeTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "canvas.set_attribute".into(),
+            description: "Set an attribute on a node (default) or edge.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "node or edge uuid"},
+                    "target_type": {"type": "string", "enum": ["node", "edge"], "description": "default node"},
+                    "key": {"type": "string", "description": "attribute name"},
+                    "value": {"description": "bool, integer or string value"}
+                },
+                "required": ["id", "key", "value"]
+            }),
+            risk: ToolRisk::Write,
+        }
+    }
+
+    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+        let target = parse_attribute_target(arguments)?;
+        let key = require_str(arguments, "key")?.to_string();
+        let value = parse_attr_value(arguments, "value")?;
+
+        let exists = match &target {
+            AttributeTarget::Node(id) => ctx.document().nodes().contains(*id),
+            AttributeTarget::Edge(id) => ctx.document().edges().contains(*id),
+        };
+        if !exists {
+            return Err(AgentError::InvalidArguments(format!(
+                "target {target:?} does not exist"
+            )));
+        }
+
+        let reads = vec![attribute_read(ctx, &target)];
+        ctx.submit_payload(ResolvedCommand::SetAttribute { target, key, value }, reads)?;
+        to_json(&json!({"set": true}))
+    }
+}
+
+/// `canvas.undo` — replay the most recent transaction's inverse through the
+/// host history stack.
+pub struct UndoTool;
+
+impl Tool for UndoTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "canvas.undo".into(),
+            description: "Undo the most recent canvas transaction.".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+            risk: ToolRisk::Write,
+        }
+    }
+
+    fn execute(&self, ctx: &mut ToolContext<'_>, _arguments: &Value) -> AgentResult<String> {
+        ctx.undo_last()?;
+        to_json(&json!({"undone": true}))
+    }
+}
+
 /// Register the built-in canvas tool set.
 pub fn register_canvas_tools(registry: &mut ToolRegistry) {
     registry.register(CreateNodeTool);
@@ -413,6 +524,8 @@ pub fn register_canvas_tools(registry: &mut ToolRegistry) {
     registry.register(ConnectNodesTool);
     registry.register(QueryGraphTool);
     registry.register(InvokeNodeOperationTool);
+    registry.register(SetAttributeTool);
+    registry.register(UndoTool);
 }
 
 /// A registry preloaded with the built-in canvas tools.
@@ -587,5 +700,86 @@ mod tests {
         let mut engine = CommandEngine::new(Document::new(DocumentId::new()));
         let port: &mut dyn CanvasPort = &mut engine;
         assert!(port.document().nodes().is_empty());
+    }
+
+    #[test]
+    fn set_attribute_writes_all_value_kinds() {
+        let registry = canvas_tool_registry();
+        let (mut engine, actor) = engine();
+        let id = create_node(&registry, &mut engine, actor);
+
+        for (key, value) in [
+            ("flag", json!(true)),
+            ("count", json!(7)),
+            ("label", json!("hello")),
+        ] {
+            let mut ctx = ToolContext::new(&mut engine, actor);
+            registry
+                .execute(
+                    "canvas.set_attribute",
+                    &mut ctx,
+                    &json!({"id": id.to_string(), "key": key, "value": value}),
+                )
+                .unwrap();
+        }
+
+        let node = engine.document().nodes().get(id).unwrap();
+        assert_eq!(node.attributes.get("flag"), Some(&AttrValue::Bool(true)));
+        assert_eq!(node.attributes.get("count"), Some(&AttrValue::Int(7)));
+        assert_eq!(
+            node.attributes.get("label"),
+            Some(&AttrValue::Str("hello".into()))
+        );
+    }
+
+    #[test]
+    fn set_attribute_rejects_bad_value_and_missing_target() {
+        let registry = canvas_tool_registry();
+        let (mut engine, actor) = engine();
+        let id = create_node(&registry, &mut engine, actor);
+
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let float = registry.execute(
+            "canvas.set_attribute",
+            &mut ctx,
+            &json!({"id": id.to_string(), "key": "x", "value": 1.5}),
+        );
+        assert!(float.is_err());
+
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let missing = registry.execute(
+            "canvas.set_attribute",
+            &mut ctx,
+            &json!({"id": NodeId::from_u128(999).to_string(), "key": "x", "value": 1}),
+        );
+        assert!(missing.is_err());
+    }
+
+    #[test]
+    fn undo_replays_last_transaction() {
+        let registry = canvas_tool_registry();
+        let (mut engine, actor) = engine();
+        let id = create_node(&registry, &mut engine, actor);
+        assert_eq!(engine.document().nodes().len(), 1);
+
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let out = registry
+            .execute("canvas.undo", &mut ctx, &json!({}))
+            .unwrap();
+        let value: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["undone"], true);
+        assert!(engine.document().nodes().get(id).is_none());
+    }
+
+    #[test]
+    fn undo_with_empty_history_fails() {
+        let registry = canvas_tool_registry();
+        let (mut engine, actor) = engine();
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        assert!(
+            registry
+                .execute("canvas.undo", &mut ctx, &json!({}))
+                .is_err()
+        );
     }
 }

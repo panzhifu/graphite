@@ -50,7 +50,10 @@ pub enum RenderDescriptor {
         color: Color,
     },
     Image {
+        /// SHA-256 hex hash of the stored asset bytes (`AssetStore` key).
         asset_hash: String,
+        /// MIME type used to select the decoder, e.g. `image/png`.
+        mime: String,
     },
     Group {
         child_ids: Vec<NodeId>,
