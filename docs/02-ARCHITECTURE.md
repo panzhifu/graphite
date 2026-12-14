@@ -23,6 +23,7 @@ graphite/
 ├── crates/
 │   ├── pg-geometry/           # 定点数几何、相机、变换
 │   ├── pg-model/              # 文档内核：命令/事件/事务、ABAC、CRDT、索引、快照、同步
+│   ├── pg-dataflow/           # 端口值传递与确定性数据流执行引擎
 │   ├── pg-history/            # 基于 undo crate 的全局撤销历史
 │   ├── pg-storage/            # .graphite 二进制持久化与云同步引擎
 │   ├── pg-wasm/               # wasmi 插件运行时
@@ -49,6 +50,8 @@ graph TD
     pg_geometry --> pg_interaction[pg-interaction]
     pg_error --> pg_interaction
     pg_model --> pg_interaction
+    pg_model --> pg_dataflow[pg-dataflow]
+    pg_geometry --> pg_dataflow
     pg_model --> pg_storage[pg-storage]
     pg_model --> pg_history[pg-history]
     pg_model --> pg_wasm[pg-wasm]
@@ -107,6 +110,18 @@ graph TD
 - 边必须引用存在的节点
 - 写入前先经插件 `validate` 与 ABAC `Decision`
 - 事件日志只追加，不原地修改
+
+### 4.2b pg-dataflow [已实现]
+
+确定性端口值传递与数据流执行：
+
+- `DataValue` / `PortValues`（定义于 `pg-model::data`）是命令载荷的一部分
+- `transfer`：沿连接边搬运端口值，多输入按 `EdgeId` 取最大值，保证确定性
+- `engine`：Kahn 拓扑排序 + `BTreeSet` 打破平局，环检测
+- `executor`：`NodeExecutor` trait 与 `ExecutorRegistry`，默认 `PassthroughExecutor`
+- 引擎只读文档，返回 `ResolvedCommand`，由宿主经 `CommandEngine` 提交
+
+详见 [13-DATAFLOW.md](13-DATAFLOW.md)。
 
 ### 4.3 pg-history [已实现]
 
@@ -236,6 +251,7 @@ GPUI 渲染与真实交互需要手动在 Linux 桌面环境验证。
 | --- | --- |
 | [10-STATUS_CONVENTIONS.md](10-STATUS_CONVENTIONS.md) | 文档状态标签与写法 |
 | [05-CANVAS_API.md](05-CANVAS_API.md) | 画布当前路径与目标 API |
+| [13-DATAFLOW.md](13-DATAFLOW.md) | 端口值传递与确定性执行引擎 |
 | [03-DATA_STRUCTURES.md](03-DATA_STRUCTURES.md) | 几何、图模型、存储结构 |
 | [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md) | 错误码、严重级别、跨层转换 |
 | [07-LOGGING.md](07-LOGGING.md) | 日志级别、target、脱敏、轮转 |

@@ -41,6 +41,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 | 事件订阅 | `EventLog` 已实现，UI 尚未消费事件流 |
 | 插件 / Agent 统一 API | `CommandEngine` + `Plugin` 已提供基础，Agent 工具已接入命令引擎 |
 | 节点类型注册 | `PluginRegistry` / 组件 schema / 节点操作注册表已提供 |
+| 端口值写回 | 已实现：`ResolvedCommand::set_port_values(node, values)` 走 `SetAttribute`，详见 [13-DATAFLOW.md](13-DATAFLOW.md) |
 | 剪贴板（复制 / 剪切 / 粘贴） | 已实现：`pg_model::clipboard` 生成 payload 与单事务命令；内部剪贴板 + 系统剪贴板 JSON；居中粘贴；外来纯文本回退为文本节点 |
 
 本文件第 3 节以下为 `[设计中]` 目标 API，其中大部分建立在已删除的 `pg-runtime` 类型上，重建时需按 `pg-model` 现有类型重新映射。

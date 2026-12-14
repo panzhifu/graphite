@@ -8,6 +8,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 
 pub const PORTS: &str = "graphite.ports";
 pub const ENDPOINTS: &str = "graphite.endpoints";
+pub const PORT_VALUES: &str = "graphite.port_values";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PortDirection {
@@ -115,6 +116,15 @@ impl Node {
     pub fn port(&self, id: &str) -> Option<&Port> {
         self.ports().iter().find(|p| p.id == id)
     }
+
+    /// Last computed values for this node's ports. Absent means the node has
+    /// not been executed yet.
+    pub fn port_values(&self) -> Option<&crate::PortValues> {
+        match self.attributes.get(PORT_VALUES) {
+            Some(AttrValue::PortValues(values)) => Some(values),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -182,6 +192,16 @@ impl ResolvedCommand {
             target: AttributeTarget::Node(node),
             key: PORTS.into(),
             value: AttrValue::Ports(ports),
+        }
+    }
+
+    /// Write computed port values through the normal `SetAttribute` path so
+    /// execution results are undoable and visible to plugins and agents.
+    pub fn set_port_values(node: NodeId, values: crate::PortValues) -> Self {
+        Self::SetAttribute {
+            target: AttributeTarget::Node(node),
+            key: PORT_VALUES.into(),
+            value: AttrValue::PortValues(values),
         }
     }
 }

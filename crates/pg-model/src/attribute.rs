@@ -9,6 +9,8 @@ pub enum AttrValue {
     Str(String),
     Ports(Vec<crate::Port>),
     PortPair(crate::PortPair),
+    /// Values produced by dataflow execution, keyed by port name.
+    PortValues(crate::PortValues),
 }
 
 impl AttrValue {
