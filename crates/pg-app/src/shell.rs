@@ -44,6 +44,7 @@ pub(super) fn floating_top_bar(
     };
     let tab_state = state.clone();
     let new_tab_state = state.clone();
+    let fit_state = state.clone();
 
     let drag = window.use_state(cx, |_, _| DragState { should_move: false });
 
@@ -59,6 +60,15 @@ pub(super) fn floating_top_bar(
         .gap_2()
         .bg(cx.theme().background.alpha(0.9))
         .child(panel_toggle_left(workspace))
+        .child(
+            Button::new("fit-view")
+                .ghost()
+                .icon(IconName::Scan)
+                .tooltip("缩放到适应内容 (F)")
+                .on_click(move |_, _, cx| {
+                    fit_state.update(cx, |state, _| state.fit_to_content());
+                }),
+        )
         .child(
             div()
                 .h(px(20.0))

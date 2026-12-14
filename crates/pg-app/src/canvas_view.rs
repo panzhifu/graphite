@@ -66,32 +66,13 @@ impl CanvasPanel {
     fn apply_outcome(outcome: ToolOutcome, state: &mut AppState) {
         match outcome {
             ToolOutcome::Commands(commands) => {
-                // Keep move commands inside the viewport too, so the committed
-                // position matches the clamped drag preview.
-                let clamped = commands
-                    .into_iter()
-                    .map(|mut command| {
-                        if let pg_model::ResolvedCommand::SetTransform { transform, .. } =
-                            &mut command.payload
-                        {
-                            *transform = state.clamp_transform_to_view(*transform);
-                        }
-                        command
-                    })
-                    .collect();
-                state.commit_commands(clamped);
+                state.commit_commands(commands);
                 state.preview_transforms.clear();
             }
             ToolOutcome::PreviewTransform(transforms) => {
-                state.preview_transforms = transforms
-                    .into_iter()
-                    .map(|(id, transform)| (id, state.clamp_transform_to_view(transform)))
-                    .collect();
+                state.preview_transforms = transforms.into_iter().collect();
             }
-            ToolOutcome::CameraPan(delta) => {
-                state.camera.pan_by_screen_delta(delta);
-                state.clamp_camera_to_content();
-            }
+            ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
         }
         state.drain_external_edits();
@@ -150,7 +131,6 @@ impl CanvasPanel {
         let held = state.update(cx, |state, _| {
             let delta = state.pan_keys.delta(seconds);
             state.camera.pan_by_screen_delta(delta);
-            state.clamp_camera_to_content();
             !state.pan_keys.is_idle()
         });
         let still_panning = held && panel.update(cx, |_, cx| cx.notify()).is_ok();
@@ -299,7 +279,6 @@ impl Render for CanvasPanel {
                                 state.viewport.1 as f64,
                             ),
                         );
-                        state.clamp_camera_to_content();
                     });
                     cx.notify();
                 }
@@ -364,7 +343,6 @@ impl Render for CanvasPanel {
                                 .pan_by_screen_delta(pg_model::Vector2D::from_f64(
                                     dx as f64, dy as f64,
                                 ));
-                            state.clamp_camera_to_content();
                         }
                         state.last_screen = Some(current);
                     }

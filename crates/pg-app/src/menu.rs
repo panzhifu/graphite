@@ -1,7 +1,7 @@
 //! Native application menu registration.
 
 use crate::actions::{
-    CopySelection, CreateEllipse, CreateRect, CutSelection, DeleteSelection, NewProject,
+    CopySelection, CreateEllipse, CreateRect, CutSelection, DeleteSelection, FitView, NewProject,
     OpenProject, PasteClipboard, SaveDocument, SelectAll, ToggleBottomDock, ToggleGrid,
     ToggleLeftDock, ToggleRightDock, ZoomIn, ZoomOut,
 };
@@ -34,6 +34,7 @@ pub fn register(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::action("Fit to Content", FitView),
         ]),
         Menu::new("Create").items([
             MenuItem::action("Rectangle", CreateRect),

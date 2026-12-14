@@ -102,6 +102,7 @@ fn main() {
                 KeyBinding::new("h", SetToolHand, Some("canvas")),
                 KeyBinding::new("r", CreateRect, Some("canvas")),
                 KeyBinding::new("o", CreateEllipse, Some("canvas")),
+                KeyBinding::new("f", FitView, Some("canvas")),
                 // Workspace context: global chrome shortcuts.
                 KeyBinding::new("cmd-b", ToggleLeftDock, None),
                 KeyBinding::new("ctrl-b", ToggleLeftDock, None),

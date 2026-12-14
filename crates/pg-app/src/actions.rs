@@ -44,6 +44,10 @@ pub struct OpenProject;
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
+pub struct FitView;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
 pub struct SetToolSelect;
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]

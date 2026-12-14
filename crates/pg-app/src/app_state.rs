@@ -259,48 +259,17 @@ impl AppState {
         )
     }
 
-    /// Clamp a node transform so the whole node stays inside the currently
-    /// visible world rect. Used during drags so a node can never be pushed
-    /// out of the viewport and become impossible to grab again.
-    pub fn clamp_transform_to_view(
-        &self,
-        transform: pg_model::Transform2D,
-    ) -> pg_model::Transform2D {
-        let view = self.camera.visible_world_rect(pg_model::Size2D::from_f64(
-            self.viewport.0 as f64,
-            self.viewport.1 as f64,
-        ));
-        let margin = pg_model::Fixed::from_f64(8.0);
-        let min = pg_model::Point2D::new(view.min().x + margin, view.min().y + margin);
-        let max = pg_model::Point2D::new(
-            view.max().x - transform.size.width - margin,
-            view.max().y - transform.size.height - margin,
-        );
-        // If the node is larger than the view, keep it at the top-left edge.
-        let clamped_x = if min.x > max.x {
-            view.min().x
-        } else {
-            transform.position.x.clamp(min.x, max.x)
-        };
-        let clamped_y = if min.y > max.y {
-            view.min().y
-        } else {
-            transform.position.y.clamp(min.y, max.y)
-        };
-        pg_model::Transform2D {
-            position: pg_model::Point2D::new(clamped_x, clamped_y),
-            ..transform
-        }
-    }
-
-    /// Clamp the camera center so the visible viewport always overlaps the
-    /// node content. Panning the canvas can then never push every node out of
-    /// view and make them impossible to recover.
-    pub fn clamp_camera_to_content(&mut self) {
+    /// Fit all nodes into the viewport: centre the camera on the content
+    /// bounding box and choose a scale that shows everything with a margin.
+    /// This is the recovery path for nodes panned out of view; it works for
+    /// any number of nodes, unlike hard clamping the camera or each node.
+    pub fn fit_to_content(&mut self) {
         if self.document.nodes().is_empty() {
+            self.camera.center = pg_model::Point2D::from_f64(0.0, 0.0);
+            self.camera.set_scale(pg_model::Fixed::ONE);
             return;
         }
-        let margin = 60.0_f64;
+        let margin = 40.0_f64;
         let mut min_x = f64::MAX;
         let mut min_y = f64::MAX;
         let mut max_x = f64::MIN;
@@ -308,39 +277,19 @@ impl AppState {
         for (_, node) in self.document.nodes().iter() {
             let x = node.transform.position.x.to_f64();
             let y = node.transform.position.y.to_f64();
-            let w = node.transform.size.width.to_f64();
-            let h = node.transform.size.height.to_f64();
             min_x = min_x.min(x);
             min_y = min_y.min(y);
-            max_x = max_x.max(x + w);
-            max_y = max_y.max(y + h);
+            max_x = max_x.max(x + node.transform.size.width.to_f64());
+            max_y = max_y.max(y + node.transform.size.height.to_f64());
         }
-
-        let scale = self.camera.scale.to_f64();
-        // Viewport is in screen pixels; convert its half-extent to world units.
-        let half_w = self.viewport.0 as f64 / 2.0 / scale;
-        let half_h = self.viewport.1 as f64 / 2.0 / scale;
-        // Allow the viewport edge to go `margin` (world units) past the
-        // content on each side, but no further, so content stays recoverable.
-        let min_center_x = min_x - half_w + margin;
-        let max_center_x = max_x + half_w - margin;
-        let min_center_y = min_y - half_h + margin;
-        let max_center_y = max_y + half_h - margin;
-        let cx = self.camera.center.x.to_f64();
-        let cy = self.camera.center.y.to_f64();
-        let clamped_cx = if min_center_x > max_center_x {
-            (min_x + max_x) / 2.0
-        } else {
-            cx.clamp(min_center_x, max_center_x)
-        };
-        let clamped_cy = if min_center_y > max_center_y {
-            (min_y + max_y) / 2.0
-        } else {
-            cy.clamp(min_center_y, max_center_y)
-        };
-        if clamped_cx != cx || clamped_cy != cy {
-            self.camera.center = pg_model::Point2D::from_f64(clamped_cx, clamped_cy);
-        }
+        let content_w = (max_x - min_x + margin * 2.0).max(1.0);
+        let content_h = (max_y - min_y + margin * 2.0).max(1.0);
+        let scale_x = self.viewport.0 as f64 / content_w;
+        let scale_y = self.viewport.1 as f64 / content_h;
+        let scale = scale_x.min(scale_y).min(1.0); // never zoom past 100%
+        self.camera.set_scale(pg_model::Fixed::from_f64(scale));
+        self.camera.center =
+            pg_model::Point2D::from_f64((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
     }
 
     /// The single write path for canvas commands.
@@ -576,7 +525,6 @@ impl AppState {
             pg_model::Fixed::from_f64(factor),
             pg_model::Size2D::from_f64(self.viewport.0 as f64, self.viewport.1 as f64),
         );
-        self.clamp_camera_to_content();
     }
 
     pub fn run_action(&mut self, action: &str) {

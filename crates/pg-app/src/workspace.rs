@@ -244,6 +244,10 @@ impl Render for Workspace {
                 this.state.update(cx, |state, _| state.save());
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &actions::FitView, _, cx| {
+                this.state.update(cx, |state, _| state.fit_to_content());
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &actions::NewProject, _, cx| {
                 this.state.update(cx, |state, _| {
                     if let Err(error) = state.create_project("新剧目") {

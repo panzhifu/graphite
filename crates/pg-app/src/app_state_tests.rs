@@ -271,59 +271,51 @@ fn screen_to_world_accounts_for_canvas_origin() {
 }
 
 #[test]
-fn drag_transform_is_clamped_to_visible_view() {
+fn fit_to_content_brings_far_apart_nodes_into_view() {
     let mut state = test_state();
     state.set_viewport(800.0, 600.0);
-    state.camera.center = pg_model::Point2D::from_f64(0.0, 0.0);
-    state.camera.scale = pg_model::Fixed::from_f64(1.0);
+    // Two nodes far apart in world space.
+    state.create_default_shape_at(pg_model::Point2D::from_f64(-2000.0, -1000.0));
+    state.create_default_shape_at(pg_model::Point2D::from_f64(2000.0, 1000.0));
+    assert!(state.document.nodes().len() >= 2);
 
-    let size = pg_model::Size2D::from_f64(160.0, 100.0);
-    // Drag far past the right/bottom edge of the 800x600 view.
-    let far = pg_model::Transform2D::at(5000.0, 5000.0, 160.0, 100.0);
-    let clamped = state.clamp_transform_to_view(far);
+    // Move the camera far away so nothing is visible.
+    state.camera.center = pg_model::Point2D::from_f64(100000.0, 100000.0);
+    state.camera.set_scale(pg_model::Fixed::ONE);
+    let view_before = state
+        .camera
+        .visible_world_rect(pg_model::Size2D::from_f64(800.0, 600.0));
+    let visible_before = state.document.nodes().iter().any(|(_, n)| {
+        view_before.intersects(pg_model::Rect::new(n.transform.position, n.transform.size))
+    });
+    assert!(!visible_before, "precondition: no node visible before fit");
+
+    state.fit_to_content();
 
     let view = state
         .camera
         .visible_world_rect(pg_model::Size2D::from_f64(800.0, 600.0));
-    // Node must stay fully inside the visible rect (with margin).
-    assert!(clamped.position.x >= view.min().x);
-    assert!(clamped.position.y >= view.min().y);
-    assert!(clamped.position.x + size.width <= view.max().x);
-    assert!(clamped.position.y + size.height <= view.max().y);
-
-    // Same for the top-left direction.
-    let far_neg = pg_model::Transform2D::at(-5000.0, -5000.0, 160.0, 100.0);
-    let clamped_neg = state.clamp_transform_to_view(far_neg);
-    assert!(clamped_neg.position.x >= view.min().x);
-    assert!(clamped_neg.position.y >= view.min().y);
+    let visible = state
+        .document
+        .nodes()
+        .iter()
+        .filter(|(_, n)| {
+            view.intersects(pg_model::Rect::new(n.transform.position, n.transform.size))
+        })
+        .count();
+    assert!(
+        visible >= 2,
+        "fit must bring all nodes into view, got {visible}"
+    );
 }
 
 #[test]
-fn panning_canvas_never_loses_all_nodes() {
+fn fit_to_content_centres_on_content() {
     let mut state = test_state();
     state.set_viewport(800.0, 600.0);
-    state.camera.center = pg_model::Point2D::from_f64(0.0, 0.0);
-    state.camera.scale = pg_model::Fixed::from_f64(1.0);
-    // Place a node at the world origin.
-    state.create_default_shape_at(pg_model::Point2D::from_f64(0.0, 0.0));
-    assert!(!state.document.nodes().is_empty());
-
-    // Pan far in each direction; content must stay partially visible.
-    for delta in [
-        pg_model::Vector2D::from_f64(100000.0, 0.0),
-        pg_model::Vector2D::from_f64(-100000.0, 0.0),
-        pg_model::Vector2D::from_f64(0.0, 100000.0),
-        pg_model::Vector2D::from_f64(0.0, -100000.0),
-    ] {
-        state.camera.pan_by_screen_delta(delta);
-        state.clamp_camera_to_content();
-        let view = state
-            .camera
-            .visible_world_rect(pg_model::Size2D::from_f64(800.0, 600.0));
-        let any_visible = state.document.nodes().iter().any(|(_, node)| {
-            let node_rect = pg_model::Rect::new(node.transform.position, node.transform.size);
-            view.intersects(node_rect)
-        });
-        assert!(any_visible, "all nodes lost after pan {delta:?}");
-    }
+    state.create_default_shape_at(pg_model::Point2D::from_f64(1000.0, 500.0));
+    state.fit_to_content();
+    // Camera centre should land near the node (default shape is centred on it).
+    assert!((state.camera.center.x.to_f64() - 1000.0).abs() < 1.0);
+    assert!((state.camera.center.y.to_f64() - 500.0).abs() < 1.0);
 }
