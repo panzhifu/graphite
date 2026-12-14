@@ -151,7 +151,10 @@ impl Workspace {
                         }
                     });
                 }
-                other => self.state.update(cx, |state, _| state.run_action(other)),
+                other => self.state.update(cx, |state, scx| {
+                    state.run_action(other);
+                    scx.notify();
+                }),
             }
             cx.notify();
             return;
@@ -233,6 +236,12 @@ impl Render for Workspace {
                     state.set_tool(pg_interaction::ToolKind::Hand);
                 });
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::CreateStoryboard, _, cx| {
+                this.state.update(cx, |s, ctx| {
+                    crate::node_ui::create_storyboard(s);
+                    ctx.notify();
+                });
             }))
             .on_action(cx.listener(|this, _: &actions::CreateRect, _, cx| {
                 this.set_create_kind(CreateKind::Rect, cx);

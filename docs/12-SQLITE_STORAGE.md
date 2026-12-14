@@ -334,7 +334,7 @@ DB schema 版本与业务格式版本相互独立：
 | --- | --- |
 | `schema_meta.schema_version` | SQLite 表结构版本，从 1 开始 |
 | `ProjectManifest::format_version` | 项目清单格式版本，当前 1 |
-| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | `.graphite` 容器 / 快照格式版本，当前 1 |
+| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | `.graphite` 容器版本 2，快照版本 1。端口直接存储方向和位置，不读取版本 1 的容器 |
 | `Document.schema_version` | 组件 schema 版本 |
 
 启动流程：

@@ -43,6 +43,9 @@ pub struct AppState {
     pub plugins: Arc<PluginRegistry>,
     pub selection: Selection,
     pub tool: ToolState,
+    pub(crate) resize: Option<pg_interaction::resize::ResizeDrag>,
+    pub(crate) slider: Option<crate::node_ui::SliderDrag>,
+    pub wiring: pg_interaction::wires::Wiring,
     pub create_kind: CreateKind,
     pub create_start: Option<pg_model::Point2D>,
     pub camera: Camera,
@@ -102,6 +105,9 @@ impl AppState {
             plugins: Arc::new(plugins),
             selection: Selection::new(),
             tool: ToolState::new(),
+            resize: None,
+            slider: None,
+            wiring: Default::default(),
             create_kind: CreateKind::None,
             create_start: None,
             camera: Camera::default(),
@@ -176,9 +182,8 @@ impl AppState {
             document,
             history: DocumentHistory::new(),
             selection: Selection::new(),
-            tool: ToolState::new(),
+            tool: ToolKind::Select,
             create_kind: CreateKind::None,
-            create_start: None,
             camera: Camera::default(),
             viewport: self.viewport,
             title,
@@ -225,6 +230,10 @@ impl AppState {
         self.history = DocumentHistory::new();
         self.selection = Selection::new();
         self.tool = ToolState::new();
+        self.resize = None;
+        self.slider = None;
+        self.wiring = Default::default();
+        self.preview_transforms.clear();
         self.create_kind = CreateKind::None;
         self.create_start = None;
         self.camera = Camera::default();
@@ -297,13 +306,23 @@ impl AppState {
         let Some(first) = commands.first() else {
             return;
         };
+        self.cancel_drag();
         let tx = first.transaction;
         match self.history.record(
             &mut self.document,
             Transaction::new(tx, self.actor, commands),
         ) {
-            Ok(()) => self.dirty = true,
-            Err(error) => log::warn!(target: "graphite", "commit rejected: {error:?}"),
+            Ok(()) => {
+                self.dirty = true;
+                self.wiring.selected = self
+                    .wiring
+                    .selected
+                    .filter(|id| self.document.edges().contains(*id));
+            }
+            Err(error) => {
+                self.wiring.hint = Some(format!("操作未提交 · {error:?}"));
+                log::warn!(target: "graphite", "commit rejected: {error:?}");
+            }
         }
     }
 
@@ -346,17 +365,56 @@ impl AppState {
 
     /// Submit one resolved command as its own undo unit.
     pub fn submit_payload(&mut self, payload: pg_model::ResolvedCommand) {
-        use pg_model::{Command, EventId, Revision};
-        let actor = self.actor;
-        let command = Command::new(
-            EventId::new(),
-            pg_model::TransactionId::new(),
-            actor,
-            Revision::new(1, actor),
-            vec![],
-            payload,
-        );
-        self.commit_commands(vec![command]);
+        self.submit_payloads(vec![payload]);
+    }
+
+    pub fn submit_payloads(&mut self, payloads: Vec<pg_model::ResolvedCommand>) {
+        use pg_model::{Command, EventId, Revision, TransactionId};
+        let tx = TransactionId::new();
+        let commands = payloads
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                Command::new(
+                    EventId::new(),
+                    tx,
+                    self.actor,
+                    Revision::new(self.document.lamport() + i as u64 + 1, self.actor),
+                    vec![],
+                    p,
+                )
+            })
+            .collect();
+        self.commit_commands(commands);
+    }
+
+    pub fn create_node(
+        &mut self,
+        kind: pg_model::KindId,
+        transform: pg_model::Transform2D,
+        label: Option<&str>,
+    ) -> pg_model::NodeId {
+        use pg_model::{NodeId, ResolvedCommand as Cmd};
+        let id = NodeId::new();
+        let mut commands = vec![Cmd::AddNode {
+            id,
+            kind,
+            parent: None,
+            position: self.document.roots().len() as u8,
+            transform,
+        }];
+        if let Some(ports) = crate::seed::ports_for_kind(kind) {
+            commands.push(Cmd::set_ports(id, ports));
+        }
+        if let Some(label) = label {
+            commands.push(Cmd::SetAttribute {
+                target: pg_model::AttributeTarget::Node(id),
+                key: "label".into(),
+                value: pg_model::AttrValue::Str(label.to_owned()),
+            });
+        }
+        self.submit_payloads(commands);
+        id
     }
 
     /// Invoke a plugin-declared operation on a node through the command path.
@@ -401,12 +459,16 @@ impl AppState {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.cancel_drag();
+        self.wiring.selected = None;
         let changed = self.history.undo(&mut self.document);
         self.dirty |= changed;
         changed
     }
 
     pub fn redo(&mut self) -> bool {
+        self.cancel_drag();
+        self.wiring.selected = None;
         let changed = self.history.redo(&mut self.document);
         self.dirty |= changed;
         changed
@@ -468,9 +530,8 @@ impl AppState {
                 document,
                 history: DocumentHistory::new(),
                 selection: Selection::new(),
-                tool: ToolState::new(),
+                tool: ToolKind::Select,
                 create_kind: CreateKind::None,
-                create_start: None,
                 camera: Camera::default(),
                 viewport: (800.0, 600.0),
                 title: format!("Untitled · {}", short_document_id(&canvas_id.to_string())),
@@ -509,9 +570,8 @@ impl AppState {
             document,
             history: DocumentHistory::new(),
             selection: Selection::new(),
-            tool: ToolState::new(),
+            tool: ToolKind::Select,
             create_kind: CreateKind::None,
-            create_start: None,
             camera: Camera::default(),
             viewport: self.viewport,
             title: title.clone(),
@@ -527,23 +587,38 @@ impl AppState {
         self.history = DocumentHistory::new();
         self.selection = Selection::new();
         self.tool = ToolState::new();
+        self.resize = None;
+        self.slider = None;
+        self.wiring = Default::default();
+        self.preview_transforms.clear();
         self.create_kind = CreateKind::None;
         self.create_start = None;
         self.camera = Camera::default();
         self.dirty = false;
     }
 
+    pub fn cancel_drag(&mut self) {
+        self.resize = None;
+        self.slider = None;
+        self.wiring.cancel();
+        self.tool.cancel();
+        self.preview_transforms.clear();
+        self.create_start = None;
+    }
+
     pub fn set_tool(&mut self, tool: ToolKind) {
+        self.cancel_drag();
+        self.wiring.selected = None;
         self.panning = false;
         self.last_screen = None;
         self.create_kind = CreateKind::None;
-        self.create_start = None;
         self.tool.set_tool(tool);
     }
 
     pub fn set_create_kind(&mut self, kind: CreateKind) {
+        self.cancel_drag();
+        self.wiring.selected = None;
         self.create_kind = kind;
-        self.create_start = None;
     }
 
     /// Dismiss the start-up navigation overlay.
@@ -562,6 +637,16 @@ impl AppState {
 
     pub fn run_action(&mut self, action: &str) {
         use pg_interaction::ActionOutcome as O;
+        if action == pg_interaction::action_names::DELETE
+            && self.selection.is_empty()
+            && let Some(id) = self.wiring.selected
+        {
+            self.submit_wires(vec![pg_model::ResolvedCommand::RemoveEdge { id }]);
+            return;
+        }
+        if action == pg_interaction::action_names::SELECT_ALL {
+            self.wiring.selected = None;
+        }
         let mut sequence = 0u64;
         let outcome = dispatch_action(
             action,
@@ -599,7 +684,7 @@ impl AppState {
         start: pg_model::Point2D,
         end: pg_model::Point2D,
     ) {
-        use pg_model::{Command, EventId, KindId, ResolvedCommand, Revision, Transform2D};
+        use pg_model::{KindId, Transform2D};
         let (CreateKind::Rect | CreateKind::Ellipse) = kind else {
             return;
         };
@@ -612,21 +697,7 @@ impl AppState {
             CreateKind::Ellipse => KindId::from_u128(2),
             CreateKind::None => return,
         };
-        let command = Command::new(
-            EventId::new(),
-            pg_model::TransactionId::new(),
-            self.actor,
-            Revision::new(1, self.actor),
-            vec![],
-            ResolvedCommand::AddNode {
-                id: pg_model::NodeId::new(),
-                kind: kind_id,
-                parent: None,
-                position: self.document.roots().len() as u8,
-                transform: Transform2D::at(min_x, min_y, width, height),
-            },
-        );
-        self.commit_commands(vec![command]);
+        self.create_node(kind_id, Transform2D::at(min_x, min_y, width, height), None);
     }
 
     /// Create a shape spanning the drag started by a press. A press that
@@ -668,4 +739,4 @@ impl AppState {
 
 #[cfg(test)]
 #[path = "app_state_tests.rs"]
-mod tests;
+pub(crate) mod tests;

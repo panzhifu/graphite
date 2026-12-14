@@ -140,14 +140,30 @@ impl Document {
             }
         })?;
 
+        // A paste or split can reference nodes/edges created earlier in this
+        // transaction. Validate against staged results before writing any event.
+        let mut staged = (transaction.commands.len() > 1
+            && transaction
+                .commands
+                .iter()
+                .any(|cmd| cmd.payload.touches_wiring()))
+        .then(|| self.clone());
         for command in &transaction.commands {
             let action = action_for(&command.payload);
-            let resource = self.resource_attributes(&command.payload)?;
+            let resource = staged
+                .as_ref()
+                .unwrap_or(self)
+                .resource_attributes(&command.payload)?;
             if self.policies.evaluate(&actor, &resource, action) == Decision::Deny {
                 log::warn!(target: "pg_model::document", "permission denied for principal {} on {:?}", actor.id, action);
                 return Err(Conflict::Invalid {
                     reason: "permission denied".into(),
                 });
+            }
+            if let Some(doc) = &mut staged {
+                doc.apply(&command.payload)?;
+            } else if command.payload.touches_wiring() {
+                self.check_wiring(&command.payload)?;
             }
             for read in &command.reads {
                 if let ReadSet::Node {
@@ -365,7 +381,9 @@ impl Document {
 
 fn action_for(command: &ResolvedCommand) -> Action {
     match command {
-        ResolvedCommand::AddNode { .. } | ResolvedCommand::AddEdge { .. } => Action::Create,
+        ResolvedCommand::AddNode { .. }
+        | ResolvedCommand::AddEdge { .. }
+        | ResolvedCommand::ConnectPorts { .. } => Action::Create,
         ResolvedCommand::RemoveNode { .. } | ResolvedCommand::RemoveEdge { .. } => Action::Delete,
         ResolvedCommand::SetAttribute { .. } => Action::Write,
         _ => Action::Write,

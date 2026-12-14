@@ -1,0 +1,415 @@
+use super::test_state;
+use crate::{
+    app_state::{AppState, CreateKind},
+    canvas_view::canvas_layout,
+};
+use pg_interaction::wires::{STYLE, WireLayout};
+use pg_model::{
+    AttrValue, AttributeTarget, Connection, Document, EdgeId, Endpoint, KindId, NodeId,
+    Point2D as P, Port, PortDirection as Dir, ResolvedCommand as Cmd,
+};
+
+fn setup() -> (AppState, [NodeId; 3]) {
+    let mut state = test_state();
+    state.create_project("wire test").unwrap();
+    let ids = [(0., 0.), (300., 0.), (150., 100.)].map(|(x, y)| {
+        state.create_shape(
+            CreateKind::Rect,
+            P::from_f64(x, y),
+            P::from_f64(x + 80., y + 50.),
+        );
+        state
+            .document
+            .spatial()
+            .query_point(P::from_f64(x + 1., y + 1.))[0]
+    });
+    (state, ids)
+}
+
+fn layout(s: &AppState) -> (Document, WireLayout) {
+    let doc = canvas_layout(s, |_| (0., 18.));
+    let wires = WireLayout::new(&doc, s.camera.scale);
+    (doc, wires)
+}
+
+fn drag(s: &mut AppState, from: &Endpoint, to: &Endpoint) -> bool {
+    let (doc, w) = layout(s);
+    assert!(s.wire_press(&doc, &w, w.ports[from], false, false));
+    let at = w.ports[to] + pg_model::Vector2D::from_f64(3., 1.);
+    s.wiring.update(&s.document, &w, at);
+    let preview = s.wiring.preview(&w);
+    assert_eq!(preview.candidate.as_ref(), Some(to));
+    let cmds = s.wiring.release(&s.document, &w, at);
+    assert_eq!(!cmds.is_empty(), preview.valid);
+    s.submit_wires(cmds);
+    preview.valid
+}
+
+fn only(s: &AppState) -> EdgeId {
+    assert_eq!(s.document.edges().len(), 1);
+    EdgeId::from_u128(*s.document.edges().iter().next().unwrap().0)
+}
+
+fn wire(s: &AppState, id: EdgeId) -> Connection {
+    s.document.edges().get(id).unwrap().connection().unwrap()
+}
+
+#[test]
+fn snap_reverse_reconnect_invalid_drop_cancel_delete_and_history() {
+    let (mut s, [a, b, c]) = setup();
+    let pin = Endpoint::new;
+    let (ao, bi, ci, co) = (pin(a, "out"), pin(b, "in"), pin(c, "in"), pin(c, "out"));
+    assert!(drag(&mut s, &bi, &ao));
+    let id = only(&s);
+    let original = wire(&s, id);
+    assert_eq!(original.source, ao);
+    assert_eq!(original.target, bi);
+    assert!(!drag(&mut s, &ao, &bi));
+    assert!(!drag(&mut s, &co, &bi));
+    assert!(!drag(&mut s, &ao, &co));
+    assert!(!drag(&mut s, &ao, &pin(a, "in")));
+    assert_eq!(wire(&s, id), original);
+    let (doc, w) = layout(&s);
+    assert!(s.wire_press(&doc, &w, w.ports[&bi], false, false));
+    s.wiring.update(&s.document, &w, w.ports[&ci]);
+    s.cancel_drag();
+    assert_eq!(wire(&s, id), original);
+    assert!(drag(&mut s, &bi, &ci));
+    assert_eq!(wire(&s, id).target, ci);
+    assert!(s.undo());
+    assert_eq!(wire(&s, id), original);
+    assert!(s.redo());
+    assert_eq!(wire(&s, id).target, ci);
+    let (doc, w) = layout(&s);
+    let path = &w.paths[&id];
+    assert!(s.wire_press(&doc, &w, path[path.len() / 2], false, false));
+    assert_eq!(s.wiring.selected, Some(id));
+    assert!(drag(&mut s, &ao, &pin(b, "out")));
+    assert_eq!(wire(&s, id).source, pin(b, "out"));
+    s.run_action(pg_interaction::action_names::DELETE);
+    assert!(s.document.edges().is_empty());
+    assert!(s.undo());
+    assert_eq!(only(&s), id);
+}
+
+#[test]
+fn split_and_multi_cut_are_atomic() {
+    let (mut s, [a, b, c]) = setup();
+    assert!(drag(
+        &mut s,
+        &Endpoint::new(a, "out"),
+        &Endpoint::new(b, "in")
+    ));
+    let id = only(&s);
+    let (doc, w) = layout(&s);
+    s.selection.select(c);
+    assert!(s.wire_press(&doc, &w, P::from_f64(170., 20.8), false, true));
+    assert_eq!(s.document.edges().len(), 2);
+    assert_eq!(wire(&s, id).target.node, c);
+    assert!(s.undo());
+    assert_eq!(only(&s), id);
+    assert!(s.redo());
+    let (doc, w) = layout(&s);
+    assert!(s.wire_press(&doc, &w, P::from_f64(-20., 70.), true, false));
+    let commands = s.wiring.release(&doc, &w, P::from_f64(400., 70.));
+    assert_eq!(commands.len(), 2);
+    s.submit_wires(commands);
+    assert!(s.document.edges().is_empty());
+    assert!(s.undo());
+    assert_eq!(s.document.edges().len(), 2);
+}
+
+#[test]
+fn typed_ports_and_presentation_survive_copy_and_project_reload() {
+    let (mut s, [a, b, _]) = setup();
+    let mut port = Port::new("result", Dir::Output, "text");
+    port.color = Some([45, 145, 243]);
+    s.submit_payload(Cmd::set_ports(a, vec![port.clone()]));
+    s.submit_payload(Cmd::set_ports(
+        b,
+        vec![Port::new("prompt", Dir::Input, "image")],
+    ));
+    let from = Endpoint::new(a, "result");
+    let to = Endpoint::new(b, "prompt");
+    assert!(!drag(&mut s, &from, &to));
+    s.submit_payload(Cmd::set_ports(
+        b,
+        vec![Port::new("prompt", Dir::Input, "text")],
+    ));
+    assert!(drag(&mut s, &from, &to));
+    let id = only(&s);
+    let before = s.document.clone();
+    s.submit_payload(Cmd::set_ports(a, vec![]));
+    assert_eq!(s.document, before);
+    port.label = "结果".into();
+    s.submit_payload(Cmd::set_ports(a, vec![port.clone()]));
+    for (key, value) in [("label", "传递文本"), (STYLE, "orthogonal")] {
+        s.submit_payload(Cmd::SetAttribute {
+            target: AttributeTarget::Edge(id),
+            key: key.into(),
+            value: AttrValue::Str(value.into()),
+        });
+    }
+    s.selection.set(vec![a, b]);
+    let payload = s.copy_selection().unwrap();
+    s.paste_payload(&payload).unwrap();
+    assert_eq!(s.document.edges().len(), 2);
+    let project = s.project_id.unwrap();
+    s.save();
+    assert!(!s.dirty);
+    s.open_project(project).unwrap();
+    assert_eq!(s.document.edges().len(), 2);
+    assert_eq!(s.document.port(&from), Some(&port));
+    for (key, e) in s.document.edges().iter() {
+        let c = e.connection().unwrap();
+        assert_eq!(c.source.port, "result");
+        assert_eq!(c.target.port, "prompt");
+        assert_eq!(
+            e.attributes.get("label").unwrap().as_str(),
+            Some("传递文本")
+        );
+        assert_eq!(
+            e.attributes.get(STYLE).unwrap().as_str(),
+            Some("orthogonal")
+        );
+        if *key != id.get().as_u128() {
+            assert_ne!(c.source.node, a);
+            assert_ne!(c.target.node, b);
+        }
+        assert!(
+            s.document
+                .validate_connection(&c, Some(EdgeId::from_u128(*key)))
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn invalid_second_connection_cannot_leave_partial_graph() {
+    let (mut s, [a, b, c]) = setup();
+    let before = s.document.clone();
+    let commands = [a, c].map(|source| Cmd::ConnectPorts {
+        id: EdgeId::new(),
+        kind: KindId::from_u128(1),
+        connection: Connection {
+            source: Endpoint::new(source, "out"),
+            target: Endpoint::new(b, "in"),
+        },
+    });
+    s.submit_wires(commands.to_vec());
+    assert_eq!(s.document, before);
+}
+
+#[test]
+fn line_styles_share_pick_geometry_and_orthogonal_avoids_middle_node() {
+    let (mut s, [a, b, c]) = setup();
+    assert!(drag(
+        &mut s,
+        &Endpoint::new(a, "out"),
+        &Endpoint::new(b, "in")
+    ));
+    let id = only(&s);
+    s.submit_payload(Cmd::SetTransform {
+        id: c,
+        transform: pg_model::Transform2D::at(150., 0., 80., 50.),
+    });
+    for style in ["straight", "orthogonal", "curve"] {
+        s.submit_payload(Cmd::SetAttribute {
+            target: AttributeTarget::Edge(id),
+            key: STYLE.into(),
+            value: AttrValue::Str(style.into()),
+        });
+        let (doc, w) = layout(&s);
+        let path = &w.paths[&id];
+        for pair in path.windows(2) {
+            let line = pg_model::Rect::from_min_max(pair[0].min(pair[1]), pair[0].max(pair[1]));
+            assert_eq!(w.edge_at(line.center()), Some(id));
+            if style == "orthogonal" {
+                assert!(!line.intersects(doc.spatial().bounds_of(c).unwrap().rect));
+                assert!(line.size.width.is_zero() || line.size.height.is_zero());
+            }
+        }
+    }
+}
+
+#[test]
+fn multiple_outputs_dynamic_inputs_and_cascade_undo() {
+    let (mut s, [a, b, c]) = setup();
+    let output = Endpoint::new(a, "out");
+    assert!(drag(&mut s, &output, &Endpoint::new(b, "in")));
+    assert!(drag(&mut s, &output, &Endpoint::new(c, "in")));
+    let mut ports = s.document.nodes().get(a).unwrap().ports().to_vec();
+    ports[1].multiple = false;
+    let before = s.document.clone();
+    s.submit_payload(Cmd::set_ports(a, ports));
+    assert_eq!(s.document, before);
+    let duplicate = Port::new("x", Dir::Input, "*");
+    s.submit_payload(Cmd::set_ports(a, vec![duplicate.clone(), duplicate]));
+    assert_eq!(s.document, before);
+    s.submit_payload(Cmd::RemoveNode { id: a });
+    assert!(s.document.edges().is_empty());
+    assert!(s.undo());
+    assert_eq!(s.document.edges(), before.edges());
+}
+
+#[test]
+fn custom_node_creation_and_plain_edge_coexist() {
+    let (mut s, [a, b, _]) = setup();
+    s.paste_plain_text("Graphite");
+    let id = s.selection.anchor().unwrap();
+    assert_eq!(
+        s.document
+            .nodes()
+            .get(id)
+            .unwrap()
+            .port("out")
+            .unwrap()
+            .data_type,
+        "text"
+    );
+    assert!(s.undo());
+    assert!(!s.document.nodes().contains(id));
+    let edge = EdgeId::new();
+    s.submit_payload(Cmd::AddEdge {
+        id: edge,
+        kind: KindId::from_u128(1),
+        source: a,
+        target: b,
+    });
+    assert!(layout(&s).1.paths.contains_key(&edge));
+    assert!(drag(
+        &mut s,
+        &Endpoint::new(a, "out"),
+        &Endpoint::new(b, "in")
+    ));
+    assert_eq!(s.document.edges().len(), 2);
+}
+
+#[test]
+fn node_drag_moves_wire_anchor_and_hidden_nodes_hide_wires() {
+    let (mut s, [a, b, _]) = setup();
+    let out = Endpoint::new(a, "out");
+    assert!(drag(&mut s, &out, &Endpoint::new(b, "in")));
+    let id = only(&s);
+    let (_, before) = layout(&s);
+    let mut t = s.document.nodes().get(a).unwrap().transform;
+    t.position = P::from_f64(60., 30.);
+    s.preview_transforms.insert(a, t);
+    let (_, preview) = layout(&s);
+    assert_eq!(preview.paths[&id][0], preview.ports[&out]);
+    assert_ne!(preview.ports[&out], before.ports[&out]);
+    s.cancel_drag();
+    s.submit_payload(Cmd::SetNodeFlag {
+        id: a,
+        flag: pg_model::NodeFlags::HIDDEN.bits(),
+        enabled: true,
+    });
+    let (_, hidden) = layout(&s);
+    assert!(!hidden.ports.contains_key(&out));
+    assert!(hidden.paths.is_empty());
+}
+
+#[test]
+fn vertical_and_mixed_connections_preview_reconnect_and_persist() {
+    use pg_model::PortSide;
+    let (mut s, [a, b, c]) = setup();
+    let bottom = Endpoint::new(a, "out_bottom");
+    let top = Endpoint::new(c, "in_top");
+    let (doc, w) = layout(&s);
+    for (pin, side) in [(&bottom, PortSide::Bottom), (&top, PortSide::Top)] {
+        let r = doc.spatial().bounds_of(pin.node).unwrap().rect;
+        assert_eq!(w.ports[pin].x, r.center().x);
+        assert_eq!(
+            w.ports[pin].y,
+            if side == PortSide::Bottom {
+                r.max().y
+            } else {
+                r.min().y
+            }
+        );
+    }
+    assert!(s.wire_press(&doc, &w, w.ports[&top], false, false));
+    s.wiring.update(&doc, &w, w.ports[&bottom]);
+    let preview = s.wiring.preview(&w);
+    assert!(preview.valid);
+    let commands = s.wiring.release(&doc, &w, w.ports[&bottom]);
+    s.submit_wires(commands);
+    let id = only(&s);
+    let (_, after) = layout(&s);
+    assert_eq!(after.paths[&id], preview.points);
+    let path = &after.paths[&id];
+    assert!(path[1].y > path[0].y && path[path.len() - 2].y < path.last().unwrap().y);
+    let left = Endpoint::new(b, "in");
+    assert!(drag(&mut s, &top, &left));
+    assert_eq!(wire(&s, id).target, left);
+    let mut ports = s.document.nodes().get(a).unwrap().ports().to_vec();
+    ports.iter_mut().find(|p| p.id == bottom.port).unwrap().side = PortSide::Left;
+    s.submit_payload(Cmd::set_ports(a, ports));
+    let (doc, w) = layout(&s);
+    assert_eq!(
+        w.ports[&bottom].x,
+        doc.spatial().bounds_of(a).unwrap().rect.min().x
+    );
+    assert_ne!(w.ports[&bottom], w.ports[&Endpoint::new(a, "in")]);
+    assert_eq!(wire(&s, id).source, bottom);
+    assert!(s.undo());
+    assert_eq!(s.document.port(&bottom).unwrap().side, PortSide::Bottom);
+    assert!(s.redo());
+    s.selection.set(vec![a, b]);
+    let payload = s.copy_selection().unwrap();
+    let json = payload.to_system_json().unwrap();
+    s.paste_payload(&pg_model::ClipboardPayload::parse_system_json(&json).unwrap())
+        .unwrap();
+    s.save();
+    s.open_project(s.project_id.unwrap()).unwrap();
+    assert_eq!(s.document.edges().len(), 2);
+    for (_, edge) in s.document.edges().iter() {
+        let conn = edge.connection().unwrap();
+        assert_eq!(s.document.port(&conn.source).unwrap().side, PortSide::Left);
+        assert_eq!(conn.source.port, "out_bottom");
+        assert_eq!(conn.target.port, "in");
+    }
+}
+
+#[test]
+fn orthogonal_routes_leave_and_enter_the_correct_sides() {
+    use pg_model::PortSide as Side;
+    let (mut s, [a, _, c]) = setup();
+    assert!(drag(
+        &mut s,
+        &Endpoint::new(a, "out"),
+        &Endpoint::new(c, "in")
+    ));
+    let id = only(&s);
+    s.submit_payload(Cmd::SetAttribute {
+        target: AttributeTarget::Edge(id),
+        key: STYLE.into(),
+        value: AttrValue::Str("orthogonal".into()),
+    });
+    let outward = |side, from: P, to: P| match side {
+        Side::Left => to.x < from.x,
+        Side::Right => to.x > from.x,
+        Side::Top => to.y < from.y,
+        Side::Bottom => to.y > from.y,
+    };
+    for source in Side::ALL {
+        for target in Side::ALL {
+            s.submit_payload(Cmd::set_ports(
+                a,
+                vec![Port::new("out", Dir::Output, "*").on(source)],
+            ));
+            s.submit_payload(Cmd::set_ports(
+                c,
+                vec![Port::new("in", Dir::Input, "*").on(target)],
+            ));
+            let (_, w) = layout(&s);
+            let path = &w.paths[&id];
+            assert!(
+                path.windows(2)
+                    .all(|p| p[0].x == p[1].x || p[0].y == p[1].y)
+            );
+            assert!(outward(source, path[0], path[1]));
+            assert!(outward(target, path[path.len() - 1], path[path.len() - 2]));
+        }
+    }
+}

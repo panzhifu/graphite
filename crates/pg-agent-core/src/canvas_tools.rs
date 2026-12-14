@@ -322,6 +322,8 @@ impl Tool for ConnectNodesTool {
                 "properties": {
                     "source": {"type": "string", "description": "source node uuid"},
                     "target": {"type": "string", "description": "target node uuid"},
+                    "source_port":{"type":"string","description":"output port ID, default out"},
+                    "target_port":{"type":"string","description":"input port ID, default in"},
                     "kind": {"type": "string", "description": "edge kind uuid, default built-in"}
                 },
                 "required": ["source", "target"]
@@ -339,12 +341,21 @@ impl Tool for ConnectNodesTool {
 
         let edge = EdgeId::new();
         let reads = vec![ctx.node_read(source), ctx.node_read(target)];
+        let port = |key: &str, default: &str| -> AgentResult<String> {
+            if arguments.get(key).is_some() {
+                Ok(require_str(arguments, key)?.to_owned())
+            } else {
+                Ok(default.into())
+            }
+        };
         ctx.submit_payload(
-            ResolvedCommand::AddEdge {
+            ResolvedCommand::ConnectPorts {
                 id: edge,
                 kind,
-                source,
-                target,
+                connection: pg_model::Connection {
+                    source: pg_model::Endpoint::new(source, port("source_port", "out")?),
+                    target: pg_model::Endpoint::new(target, port("target_port", "in")?),
+                },
             },
             reads,
         )?;
@@ -379,6 +390,7 @@ impl Tool for QueryGraphTool {
                     "width": node.transform.size.width.to_f64(),
                     "height": node.transform.size.height.to_f64(),
                     "text": document.text_of(NodeId::from_u128(*key)),
+                    "ports": node.ports(),
                 })
             })
             .collect();
@@ -391,6 +403,7 @@ impl Tool for QueryGraphTool {
                     "kind": edge.kind.to_string(),
                     "source": edge.source.to_string(),
                     "target": edge.target.to_string(),
+                    "ports":edge.port_pair(),
                 })
             })
             .collect();
@@ -576,6 +589,7 @@ mod tests {
         let value: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(value["nodes"].as_array().unwrap().len(), 1);
         assert_eq!(value["nodes"][0]["text"], "hello");
+        assert_eq!(value["nodes"][0]["ports"][0]["id"], "in");
         assert_eq!(value["nodes"][0]["id"], id.to_string());
     }
 

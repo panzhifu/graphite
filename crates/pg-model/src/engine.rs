@@ -128,7 +128,9 @@ impl CommandEngine {
 
 fn action_for(command: &ResolvedCommand) -> Action {
     match command {
-        ResolvedCommand::AddNode { .. } | ResolvedCommand::AddEdge { .. } => Action::Create,
+        ResolvedCommand::AddNode { .. }
+        | ResolvedCommand::AddEdge { .. }
+        | ResolvedCommand::ConnectPorts { .. } => Action::Create,
         ResolvedCommand::RemoveNode { .. } | ResolvedCommand::RemoveEdge { .. } => Action::Delete,
         _ => Action::Write,
     }

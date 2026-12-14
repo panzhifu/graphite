@@ -26,12 +26,29 @@ impl Document {
                     resource = node.attributes.clone();
                 }
             }
+            ResolvedCommand::ConnectPorts { connection, .. }
+            | ResolvedCommand::ReconnectPorts { connection, .. } => {
+                resource = self.inherited_attributes(connection.source.node)?;
+                resource.merge(&self.inherited_attributes(connection.target.node)?);
+                if let ResolvedCommand::ReconnectPorts { id, .. } = command {
+                    resource.merge(
+                        &self
+                            .edges
+                            .get(*id)
+                            .ok_or_else(|| Conflict::Invalid {
+                                reason: "missing edge".into(),
+                            })?
+                            .attributes,
+                    );
+                }
+            }
             ResolvedCommand::AddEdge { source, target, .. } => {
                 let mut inherited = self.inherited_attributes(*source).unwrap_or_default();
                 inherited.merge(&self.inherited_attributes(*target).unwrap_or_default());
                 resource = inherited;
             }
             ResolvedCommand::RemoveNode { id }
+            | ResolvedCommand::ResizeNode { id, .. }
             | ResolvedCommand::SetTransform { id, .. }
             | ResolvedCommand::SetNodeFlag { id, .. }
             | ResolvedCommand::SetParent { id, .. }
@@ -203,6 +220,30 @@ impl Document {
                     text_buffers: saved_text_buffers,
                 })
             }
+            ResolvedCommand::ResizeNode {
+                id,
+                transform,
+                mode,
+            } => {
+                if transform.size.is_empty() {
+                    return Err(Conflict::Invalid {
+                        reason: "invalid node size".into(),
+                    });
+                }
+                let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
+                    reason: "missing node".into(),
+                })?;
+                let inverse = InverseOp::RestoreSize {
+                    id: *id,
+                    transform: node.transform,
+                    mode: node.size_adjust,
+                };
+                node.transform = *transform;
+                node.size_adjust = *mode;
+                self.bump_version(*id);
+                self.refresh_subtree_bounds(*id);
+                Ok(inverse)
+            }
             ResolvedCommand::SetTransform { id, transform } => {
                 let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
                     reason: "missing node".into(),
@@ -228,7 +269,16 @@ impl Document {
                 self.bump_version(*id);
                 Ok(InverseOp::SetFlags { id: *id, old })
             }
+            ResolvedCommand::ConnectPorts {
+                id,
+                kind,
+                connection,
+            } => self.apply_connection(*id, Some(*kind), connection),
+            ResolvedCommand::ReconnectPorts { id, connection } => {
+                self.apply_connection(*id, None, connection)
+            }
             ResolvedCommand::SetAttribute { target, key, value } => {
+                self.validate_port_attribute(target, key, Some(value))?;
                 let old = match target {
                     crate::AttributeTarget::Node(id) => {
                         let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
@@ -424,6 +474,7 @@ impl Document {
                 Ok(InverseOp::SetFlags { id: *id, old })
             }
             ResolvedCommand::RemoveAttribute { target, key } => {
+                self.validate_port_attribute(target, key, None)?;
                 let old = match target {
                     crate::AttributeTarget::Node(id) => {
                         let node = self.nodes.get_mut(*id).ok_or(Conflict::Invalid {
@@ -559,6 +610,18 @@ impl Document {
                         .insert(node_id.get().as_u128(), buffer.clone());
                 }
                 self.refresh_bounds(*id);
+            }
+            InverseOp::RestoreSize {
+                id,
+                transform,
+                mode,
+            } => {
+                if let Some(node) = self.nodes.get_mut(*id) {
+                    node.transform = *transform;
+                    node.size_adjust = *mode;
+                    self.bump_version(*id);
+                    self.refresh_subtree_bounds(*id);
+                }
             }
             InverseOp::SetTransform { id, old } => {
                 if let Some(node) = self.nodes.get_mut(*id) {

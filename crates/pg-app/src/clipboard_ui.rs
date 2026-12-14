@@ -1,7 +1,7 @@
 //! Clipboard operations on `AppState` and the GPUI-backed system clipboard.
 
 use gpui_kit::{App, ClipboardItem, Window};
-use pg_model::{ClipboardError, ClipboardPayload, NodeId, PasteParams, Point2D, ResolvedCommand};
+use pg_model::{ClipboardError, ClipboardPayload, NodeId, PasteParams, Point2D};
 
 use crate::app_state::AppState;
 
@@ -80,6 +80,7 @@ impl AppState {
         }
         if !plan.commands.is_empty() {
             self.commit_commands(plan.commands);
+            self.wiring.selected = None;
             self.selection.set(plan.new_root_ids);
         }
         Ok(())
@@ -91,26 +92,14 @@ impl AppState {
             return;
         }
         let center: Point2D = self.camera.center;
-        self.submit_payload(ResolvedCommand::AddNode {
-            id: NodeId::new(),
-            kind: pg_model::KindId::from_u128(3),
-            parent: None,
-            position: self.document.roots().len() as u8,
-            transform: pg_model::Transform2D::at(
-                center.x.to_f64() - 80.0,
-                center.y.to_f64() - 20.0,
-                160.0,
-                40.0,
-            ),
-        });
-        // The newly added node is the last root; set its label for rendering.
-        if let Some(id) = self.document.roots().last().copied() {
-            self.submit_payload(ResolvedCommand::SetAttribute {
-                target: pg_model::AttributeTarget::Node(id),
-                key: "label".into(),
-                value: pg_model::AttrValue::Str(text.to_string()),
-            });
-            self.selection.set(vec![id]);
+        let id = self.create_node(
+            pg_model::KindId::from_u128(3),
+            pg_model::Transform2D::at(center.x.to_f64() - 80., center.y.to_f64() - 20., 160., 40.),
+            Some(text),
+        );
+        if self.document.nodes().contains(id) {
+            self.wiring.selected = None;
+            self.selection.select(id);
         }
     }
 

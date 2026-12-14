@@ -1,0 +1,185 @@
+use super::canvas_view::TEXT_PADDING;
+use gpui_kit::{
+    App, Bounds, PathBuilder, Pixels, SharedString, TextAlign, TextRun, Window,
+    component::ActiveTheme, fill, point, px,
+};
+use pg_model::Document;
+use std::sync::Arc;
+fn color_to_hsla(color: &pg_model::Color) -> gpui_kit::Hsla {
+    gpui_kit::hsla(
+        color.r as f32 / 255.0,
+        color.g as f32 / 255.0,
+        color.b as f32 / 255.0,
+        color.a as f32 / 255.0,
+    )
+}
+
+/// Draw one node according to its descriptor, then overlay the selection ring.
+pub(super) fn paint_node(
+    descriptor: &pg_model::RenderDescriptor,
+    bounds: Bounds<Pixels>,
+    selected: bool,
+    document: &Document,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    const FALLBACK: gpui_kit::Hsla = gpui_kit::hsla(0.25, 0.45, 0.7, 1.0);
+
+    match descriptor {
+        pg_model::RenderDescriptor::Rect {
+            corner_radius,
+            fill: fill_color,
+            stroke,
+        } => {
+            let background = fill_color.as_ref().map(color_to_hsla).unwrap_or(FALLBACK);
+            let mut shape = fill(bounds, background);
+            if *corner_radius > 0 {
+                let radius = px(*corner_radius as f32);
+                shape = shape.corner_radii(radius);
+            }
+            if let Some(outline) = stroke {
+                shape = shape
+                    .border_widths(px(outline.width.max(0) as f32))
+                    .border_color(color_to_hsla(&outline.color));
+            }
+            window.paint_quad(shape);
+        }
+        pg_model::RenderDescriptor::Ellipse {
+            fill: fill_color,
+            stroke,
+        } => {
+            let center = point(
+                bounds.origin.x + bounds.size.width / 2.0,
+                bounds.origin.y + bounds.size.height / 2.0,
+            );
+            let radii = point(bounds.size.width / 2.0, bounds.size.height / 2.0);
+            let background = fill_color.as_ref().map(color_to_hsla).unwrap_or(FALLBACK);
+            let mut path = PathBuilder::fill();
+            path.move_to(point(center.x + radii.x, center.y));
+            path.arc_to(
+                radii,
+                px(0.0),
+                true,
+                true,
+                point(center.x - radii.x, center.y),
+            );
+            path.arc_to(
+                radii,
+                px(0.0),
+                true,
+                true,
+                point(center.x + radii.x, center.y),
+            );
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, background);
+            }
+            if let Some(outline) = stroke {
+                let mut border = PathBuilder::stroke(px(outline.width.max(0) as f32));
+                border.move_to(point(center.x + radii.x, center.y));
+                border.arc_to(
+                    radii,
+                    px(0.0),
+                    true,
+                    true,
+                    point(center.x - radii.x, center.y),
+                );
+                border.arc_to(
+                    radii,
+                    px(0.0),
+                    true,
+                    true,
+                    point(center.x + radii.x, center.y),
+                );
+                border.close();
+                if let Ok(path) = border.build() {
+                    window.paint_path(path, color_to_hsla(&outline.color));
+                }
+            }
+        }
+        pg_model::RenderDescriptor::Text { body, size, color } => {
+            let text_style = window.text_style();
+            let font_size = px(*size as f32 * scale);
+            let run = TextRun {
+                len: body.len(),
+                font: text_style.font(),
+                color: color_to_hsla(color),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let pad = px(TEXT_PADDING as f32 * scale);
+            let width = (bounds.size.width - pad * 2.).max(px(1.));
+            if let Ok(lines) = window.text_system().shape_text(
+                SharedString::from(body.clone()),
+                font_size,
+                &[run],
+                Some(width),
+                None,
+            ) {
+                window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
+                    let mut at = bounds.origin + point(pad, pad);
+                    let line_height = font_size * 1.2;
+                    for line in lines {
+                        if at.y >= bounds.origin.y + bounds.size.height {
+                            break;
+                        }
+                        let _ = line.paint(at, line_height, TextAlign::Left, None, window, cx);
+                        at.y += line.size(line_height).height;
+                    }
+                });
+            }
+        }
+        pg_model::RenderDescriptor::Image { asset_hash, mime } => {
+            let decoded = asset_image(document, asset_hash, mime, window, cx);
+            if let Some(render_image) = decoded {
+                let corners = gpui_kit::Corners::default();
+                let fitted = contain_image(bounds, render_image.size(0));
+                let _ = window.paint_image(bounds, fitted, corners, render_image, 0, false);
+            } else {
+                // Missing or undecodable asset: keep a visible placeholder.
+                let placeholder = cx.theme().colors.muted;
+                window.paint_quad(fill(bounds, placeholder).corner_radii(px(4.0)));
+            }
+        }
+        pg_model::RenderDescriptor::Group { .. } | pg_model::RenderDescriptor::Hidden => {}
+    }
+
+    if selected {
+        let accent = cx.theme().colors.accent;
+        let ring = fill(bounds, accent.alpha(0.0))
+            .corner_radii(px(4.0))
+            .border_widths(px(2.0))
+            .border_color(accent);
+        window.paint_quad(ring);
+    }
+}
+
+pub(super) fn asset_image(
+    doc: &Document,
+    hash: &str,
+    mime: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<gpui_kit::RenderImage>> {
+    let bytes = doc.assets().get_by_hash(hash)?;
+    let format = gpui_kit::ImageFormat::from_mime_type(mime)?;
+    Arc::new(gpui_kit::Image::from_bytes(format, bytes.to_vec())).get_render_image(window, cx)
+}
+
+pub(crate) fn contain_image(
+    area: Bounds<Pixels>,
+    natural: gpui_kit::Size<gpui_kit::DevicePixels>,
+) -> Bounds<Pixels> {
+    let w = (natural.width.0 as f32).max(1.);
+    let h = (natural.height.0 as f32).max(1.);
+    let scale = (area.size.width.as_f32() / w).min(area.size.height.as_f32() / h);
+    let fitted = gpui_kit::size(px(w * scale), px(h * scale));
+    let origin = area.origin
+        + point(
+            (area.size.width - fitted.width) * 0.5,
+            (area.size.height - fitted.height) * 0.5,
+        );
+    Bounds::new(origin, fitted)
+}

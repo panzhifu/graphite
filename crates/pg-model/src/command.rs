@@ -94,6 +94,20 @@ pub enum ResolvedCommand {
         operation: String,
         payload: serde_json::Value,
     },
+    ConnectPorts {
+        id: EdgeId,
+        kind: KindId,
+        connection: crate::Connection,
+    },
+    ReconnectPorts {
+        id: EdgeId,
+        connection: crate::Connection,
+    },
+    ResizeNode {
+        id: NodeId,
+        transform: Transform2D,
+        mode: crate::SizeAdjust,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

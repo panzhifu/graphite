@@ -11,8 +11,11 @@ mod clipboard_ui;
 mod edges;
 mod menu;
 mod minimap;
+mod node_paint;
+mod node_ui;
 mod pan_keys;
 mod panels;
+mod resize;
 mod seed;
 mod shell;
 mod theme;
@@ -102,6 +105,7 @@ fn main() {
                 // with no keymap binding remain here.
                 KeyBinding::new("v", SetToolSelect, Some("canvas")),
                 KeyBinding::new("h", SetToolHand, Some("canvas")),
+                KeyBinding::new("n", CreateStoryboard, Some("canvas")),
                 KeyBinding::new("r", CreateRect, Some("canvas")),
                 KeyBinding::new("o", CreateEllipse, Some("canvas")),
                 KeyBinding::new("f", FitView, Some("canvas")),

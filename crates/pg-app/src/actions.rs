@@ -77,3 +77,7 @@ pub struct CreateRect;
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
 pub struct CreateEllipse;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct CreateStoryboard;

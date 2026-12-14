@@ -39,11 +39,122 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 | UI 唯一经 `CommandEngine` 写入 | 画布写入经 `DocumentHistory::record`（内含 `commit_collecting`）；`CommandEngine` 写入经待接入队列汇入历史 |
 | 命令自动驱动历史 | `DocumentHistory` 已实现，撤销/重做由可配置快捷键驱动，事件日志保持一致 |
 | 事件订阅 | `EventLog` 已实现，UI 尚未消费事件流 |
-| 插件 / Agent 统一 API | `CommandEngine` + `Plugin` 已提供基础，Agent 工具未实现 |
+| 插件 / Agent 统一 API | `CommandEngine` + `Plugin` 已提供基础，Agent 工具已接入命令引擎 |
 | 节点类型注册 | `PluginRegistry` / 组件 schema / 节点操作注册表已提供 |
 | 剪贴板（复制 / 剪切 / 粘贴） | 已实现：`pg_model::clipboard` 生成 payload 与单事务命令；内部剪贴板 + 系统剪贴板 JSON；居中粘贴；外来纯文本回退为文本节点 |
 
 本文件第 3 节以下为 `[设计中]` 目标 API，其中大部分建立在已删除的 `pg-runtime` 类型上，重建时需按 `pg-model` 现有类型重新映射。
+
+### 调整节点大小 [已实现]
+
+使用选择工具单选一个未锁定、已展开、未旋转的节点。选框四角和四边中点有八个方形控制柄，位于节点外侧，圆形端口仍供连线使用。
+
+| 操作 | 结果 |
+| --- | --- |
+| 拖动边或角 | 对边或对角保持不动。松开后保存为手动尺寸 |
+| 按住 Shift 拖动 | 保持开始拖动时的宽高比 |
+| 按住 Alt 拖动 | 围绕中心缩放。可以同时按 Shift |
+| 按 Esc 或在画布外松开 | 取消缩放和邻居推挤预览 |
+| 在属性面板点「自动尺寸」或「手动尺寸」 | 按内容重新计算大小，或固定当前显示大小 |
+| 在属性面板点「尺寸」并输入 `320 × 540` | 按输入尺寸调整并切换为手动模式 |
+
+基础节点手动调整时最小为 32 × 32 个画布单位。分镜卡根据固定控件和预览区计算下限，端口密集时会增加相应方向的最小尺寸。手动模式下折叠分镜卡会保留展开尺寸。图片按原比例居中显示。拖动时显示实时宽高，端口和连线随动。一次撤销同时恢复节点位置、尺寸、模式和被推开的邻居。
+
+在 Rust 代码中使用 `ResolvedCommand::ResizeNode { id, transform, mode }` 设置尺寸和模式。只改变位置时继续使用 `SetTransform`。控制柄和缩放计算见 [resize.rs](../crates/pg-interaction/src/resize.rs)，节点内部的绘制和命中共用 `Panel::fitted_rows`。
+
+### 自定义节点内部布局 [已实现]
+
+在画布按 `N`，或点击顶部的「＋ 分镜卡」。也可以从 Create 菜单创建。默认在视图中心创建，已有节点占位时向右寻找空位。
+
+| 操作 | 效果 |
+| --- | --- |
+| 拖动标题或预览背景 | 移动节点，端口和连线跟随 |
+| 点击标题右侧的加减号 | 折叠或展开，节点边界和标志一起撤销 |
+| 点击镜头描述 | 预览显示三行，点击后可滚动编辑完整内容。Enter 换行，Ctrl+Enter（macOS 上为 Cmd+Enter）或失焦提交，Esc 放弃 |
+| 点击景别 | 选择远景、全景、中景、近景或特写。没有参考图时，构图示意随景别变化 |
+| 点击预览右上角的「粘贴图片」 | 读取系统剪贴板的图片数据并按比例显示。也可以从参考图端口连接带图片资源的节点。卡片自身的图片优先 |
+| 点击镜号或时长数字 | 直接输入，Enter 或失焦提交，Esc 取消。镜号为 1–9999 的整数，时长为 0.1–30 秒，默认 3.0 秒。输入无效时保留原值 |
+| 点击数值两侧的加减号 | 镜号每次增减 1，时长每次增减 0.1 秒 |
+| 点击或拖动时长滑块 | 数字随拖动实时预览，松手提交，一次撤销恢复拖动前的值。按 Esc 或在画布外松手可取消 |
+| 点击「已确认」 | 切换该卡片的确认状态 |
+| 点击「重置卡片」 | 清空本地图片引用、描述、景别和确认状态，镜号和时长恢复默认，保留节点名称与连线。一次撤销可恢复 |
+
+缩放低于 42% 时暂停控件点击并隐藏文字，仍可移动卡片。参考图通过文档的资源哈希读取。粘贴图片、重置和撤销更改资源引用，未引用的图片数据仍保存在工程资源库内。
+
+#### 直接在 Rust 源码中扩展
+
+1. 在 [node_ui](../crates/pg-app/src/node_ui/mod.rs) 下参考 [storyboard.rs](../crates/pg-app/src/node_ui/storyboard.rs) 新增模块。声明唯一的节点类型 ID 和 `Panel`，用 `rows` 数组从上到下排列控件。宽度、高度和间距使用画布世界单位。
+2. 在 `node_ui::panel` 返回该类型的布局，在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `node_kinds`、`kind_name`、`ports_for_kind` 注册类型、显示名和端口。创建时使用 `Panel::size(false)` 和 `AppState::create_node`。
+3. 属性键在节点内保持唯一且稳定。文本、下拉框写入字符串，开关写入布尔值，按钮回调返回一组 `ResolvedCommand`。一次点击产生一个撤销单元。布局与命中共用 `Panel::rows`。临时输入状态由 [editor.rs](../crates/pg-app/src/node_ui/editor.rs) 管理，绘制由 [paint.rs](../crates/pg-app/src/node_ui/paint.rs) 负责。
+
+`Row::Text` 的 `lines` 为 1 时使用单行输入框，大于 1 时使用原生多行编辑器，行数决定预览高度。完整内容保存在字符串属性中。
+
+`Row::number` 的数值采用整数存储，`decimals` 指定小数位数。比如时长用十分之一秒为单位，`decimals: 1` 时的 `default: 30` 显示为 3.0 秒。步长须为正数，上限和默认值须从下限按步长可达。`slider: false` 只显示数值输入框和加减按钮。控件定义和校验见 [number.rs](../crates/pg-app/src/node_ui/number.rs)。
+
+下面是可放在 `node_ui` 子模块里的笔记节点示例。
+
+```rust
+use super::{Number, Panel, Row};
+
+pub(super) const PANEL: Panel = Panel {
+    title: "笔记",
+    width: 260.0,
+    rows: &[
+        Row::Text { key: "note.title", placeholder: "标题", lines: 1 },
+        Row::Text { key: "note.body", placeholder: "内容", lines: 4 },
+        Row::number(Number {
+            key: "note.progress", label: "进度 (%)",
+            min: 0, max: 100, step: 5, default: 0,
+            decimals: 0, slider: true,
+        }),
+        Row::Choice { key: "note.priority", label: "优先级", items: &["普通", "紧急"] },
+        Row::Toggle { key: "note.done", label: "已完成" },
+    ],
+};
+```
+
+运行 `cargo test -p pg-app --bin pg-app node_ui` 可验证布局、命中、端口、撤销及工程重开。
+
+### 端口与连线 [已实现]
+
+直接在仓库中开发节点。定义与校验见 [ports.rs](../crates/pg-model/src/ports.rs)，应用创建入口为 `AppState::create_node`。在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `ports_for_kind` 中按节点类型返回初始端口。返回 `None` 时采用默认的四侧端口，返回 `Some(vec![])` 时不显示端口。`Port::new` 默认把输入放在左侧、输出放在右侧。持久化时每个端口必须包含 `side` 和 `direction`，不迁移旧工程。
+
+默认布局中，左侧 `in` 和上侧 `in_top` 各接收一条连接，右侧 `out` 和下侧 `out_bottom` 各支持多条输出。四个端口有独立的 ID 和连接容量。选中节点，在属性面板的每个端口下面点击「左、右、上、下」即可移动端口，已连接的边会跟随移动。分镜卡优先使用本地参考图，再依次读取 `in` 和 `in_top` 的图片。
+
+其他应用可以调用 `pg_model::ports::four_sided_ports("text", "image")` 创建两组输入输出，也可用 `Port::new("result", D::Output, "image").on(pg_model::PortSide::Top)` 将输出放到上侧。位置独立于输入输出方向。移动端口时保留 ID，用 `ResolvedCommand::set_ports` 提交端口列表。Agent 的 `canvas.query_graph` 返回每个端口的 `side` 和 `direction` 字段。
+
+例如，在 `ports_for_kind` 的 `match` 中为项目自己的类型 42 增加一个分支。节点外观仍由项目的节点渲染代码定义。
+
+```rust
+42 => {
+    let mut input = Port::new("prompt", D::Input, "text");
+    input.label = "提示词".into();
+    input.required = true;
+    let mut output = Port::new("result", D::Output, "image");
+    output.label = "生成图像".into();
+    output.color = Some([177, 119, 232]);
+    return Some(vec![input, output]);
+}
+```
+
+- 端口 ID 在同一节点内唯一。显示名称可改，同侧端口按列表顺序等距排列，上下两侧从左向右排列，左右两侧从上向下排列。`multiple` 控制容量，`required` 和 `default_value` 是业务元数据，编辑时允许暂时缺少输入。
+- 通过 `ResolvedCommand::set_ports(node_id, ports)` 替换某个节点的端口列表。移除已连端口或修改为不兼容的类型前，先断开相应连线。修改显示名不影响端点。
+- `Endpoint::new(node_id, "result")` 指向一个端口。用 `Connection { source, target }` 组装方向，创建时提交 `ConnectPorts { id, kind, connection }`，重接时提交 `ReconnectPorts { id, connection }`。重接保留原有边 ID、标签和线型。
+- `Document::validate_connection` 要求从输出连到输入，类型名相同或任意一端为 `*`。拒绝同节点连接、重复连接及超出端口容量的连接。允许不同节点形成环。`AddEdge` 表示无端口的节点关系，按节点中心绘制。
+- 用 `Node::ports()` 和 `Edge::connection()` 读取端口及端点。底层保留属性 `graphite.ports`、`graphite.endpoints` 由模型维护。边的 `label` 是字符串，`wire.style` 支持 `curve`、`straight`、`orthogonal`。折线会尝试绕过附近节点，在密集布局下可能仍有交叉。
+
+| 在选择工具中的操作 | 结果 |
+| --- | --- |
+| 从任意一侧的输入或输出拖至另一个节点的对应端口 | 自动吸附，绿色可连接，红色提示冲突 |
+| 拖动已占用的单连接输入 | 更换目标，松开到空白处或按 Esc 保留原线 |
+| 点选连线，再拖动任意已绑定端点 | 更换该端点。多条线共用输出时先点选具体连线 |
+| 点选连线后按 Delete | 删除选中连线 |
+| 按住 Alt 拖过多条连线 | 松手时一次切断，撤销时一起恢复 |
+| 先选中一个已有节点，再按 Shift 单击端口连线 | 选择首对兼容端口，把该节点接入原线，保留节点位置 |
+| 选中节点后打开属性面板 | 增删端口、修改名称和类型、切换单连接与多连接 |
+| 选中边后打开属性面板 | 修改标签和线型 |
+
+测试入口为 `cargo test -p pg-app --bin pg-app wire_tests`。新工程的编辑者拥有删除权限。已有工程继续使用保存的权限策略。
 
 ## 1. 设计目标 [设计中]
 

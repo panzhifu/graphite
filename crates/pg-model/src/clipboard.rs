@@ -32,6 +32,7 @@ pub struct ClipboardNode {
     pub children: Vec<NodeId>,
     pub transform: Transform2D,
     pub flags: u32,
+    pub size_adjust: crate::SizeAdjust,
     pub attributes: Attributes,
     pub components: Vec<ClipboardComponent>,
     /// `None` means no text buffer; `Some("")` means an empty buffer.
@@ -267,6 +268,7 @@ fn collect_preorder(
             .collect(),
         transform: node.transform,
         flags: node.flags.bits(),
+        size_adjust: node.size_adjust,
         attributes: node.attributes.clone(),
         components,
         text,
@@ -310,7 +312,7 @@ pub fn paste_commands(
     for edge in &payload.edges {
         edge_map.insert(edge.id, EdgeId::new());
     }
-    let delta: Vector2D = params.target_center - payload.bounds.center();
+    let delta: Vector2D = payload.bounds.center().vector_to(params.target_center);
 
     let mut commands = Vec::new();
     let mut push = |payload: ResolvedCommand, sequence: &mut u64| {
@@ -358,6 +360,16 @@ pub fn paste_commands(
             },
             sequence,
         );
+        if node.size_adjust == crate::SizeAdjust::Manual {
+            push(
+                ResolvedCommand::ResizeNode {
+                    id: new_id,
+                    transform,
+                    mode: node.size_adjust,
+                },
+                sequence,
+            );
+        }
     }
     for node in &payload.nodes {
         let new_id = node_map[&node.id];
@@ -409,16 +421,30 @@ pub fn paste_commands(
     }
     for edge in &payload.edges {
         let new_id = edge_map[&edge.id];
-        push(
-            ResolvedCommand::AddEdge {
+        let source = node_map[&edge.source];
+        let target = node_map[&edge.target];
+        let command = match edge.attributes.get(crate::ports::ENDPOINTS) {
+            Some(crate::AttrValue::PortPair(pair)) => ResolvedCommand::ConnectPorts {
                 id: new_id,
                 kind: edge.kind,
-                source: node_map[&edge.source],
-                target: node_map[&edge.target],
+                connection: crate::Connection {
+                    source: crate::Endpoint::new(source, &pair.source),
+                    target: crate::Endpoint::new(target, &pair.target),
+                },
             },
-            sequence,
-        );
+            None => ResolvedCommand::AddEdge {
+                id: new_id,
+                kind: edge.kind,
+                source,
+                target,
+            },
+            _ => return Err(ClipboardError::Malformed("invalid port pair".into())),
+        };
+        push(command, sequence);
         for (key, value) in edge.attributes.iter() {
+            if key == crate::ports::ENDPOINTS {
+                continue;
+            }
             push(
                 ResolvedCommand::SetAttribute {
                     target: crate::AttributeTarget::Edge(new_id),

@@ -29,15 +29,16 @@ pub enum ToolOutcome {
     CameraPan(pg_geometry::Vector2D),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum Drag {
     Marquee {
         start: Point2D,
         additive: bool,
+        index: Box<pg_model::SpatialIndex>,
     },
     MoveNodes {
         start: Point2D,
-        originals: Vec<(NodeId, Transform2D)>,
+        scene: Box<pg_model::collision::CollisionDrag>,
     },
     Pan {
         start: Point2D,
@@ -108,13 +109,12 @@ impl ToolState {
                     } else if !selection.contains(id) {
                         selection.select(id);
                     }
-                    let originals = selection
-                        .ids()
-                        .filter_map(|id| document.nodes().get(id).map(|node| (id, node.transform)))
-                        .collect();
                     self.drag = Some(Drag::MoveNodes {
                         start: point,
-                        originals,
+                        scene: Box::new(pg_model::collision::CollisionDrag::new(
+                            document,
+                            selection.ids().collect(),
+                        )),
                     });
                     ToolOutcome::SelectionChanged
                 } else {
@@ -124,6 +124,7 @@ impl ToolState {
                     self.drag = Some(Drag::Marquee {
                         start: point,
                         additive,
+                        index: Box::new(document.spatial().clone()),
                     });
                     ToolOutcome::SelectionChanged
                 }
@@ -140,23 +141,9 @@ impl ToolState {
                 *last = point;
                 ToolOutcome::None
             }
-            Some(Drag::MoveNodes { start, originals }) => {
-                // `Point2D::Sub` is reversed (self.vector_to(rhs) = rhs - self),
-                // so `start - point` is the forward drag delta.
-                let delta = *start - point;
-                let previews = originals
-                    .iter()
-                    .map(|(id, original)| {
-                        (
-                            *id,
-                            Transform2D {
-                                position: original.position + delta,
-                                ..*original
-                            },
-                        )
-                    })
-                    .collect();
-                ToolOutcome::PreviewTransform(previews)
+            Some(Drag::MoveNodes { start, scene }) => {
+                let changes = scene.advance(start.vector_to(point));
+                ToolOutcome::PreviewTransform(changes.iter().map(|(&id, &t)| (id, t)).collect())
             }
             Some(Drag::Marquee { .. }) | None => ToolOutcome::None,
         }
@@ -183,9 +170,16 @@ impl ToolState {
                     ToolOutcome::CameraPan(world_delta)
                 }
             }
-            Some(Drag::Marquee { start, additive }) => {
+            Some(Drag::Marquee {
+                start,
+                additive,
+                index,
+            }) => {
                 let rect = rect_from_points(start, point);
-                let ids = document.query_rect(rect);
+                let ids = index
+                    .query_rect(rect)
+                    .into_iter()
+                    .filter(|id| visible(document, *id));
                 if additive {
                     for id in ids {
                         selection.add(id);
@@ -195,49 +189,21 @@ impl ToolState {
                 }
                 ToolOutcome::SelectionChanged
             }
-            Some(Drag::MoveNodes { start, originals }) => {
-                let delta = start - point;
-                if delta.x.is_zero() && delta.y.is_zero() {
-                    return ToolOutcome::None;
-                }
-                // Final transforms of the nodes the user actually dragged.
-                let moved: Vec<(NodeId, Transform2D)> = originals
-                    .into_iter()
-                    .map(|(id, original)| {
-                        (
+            Some(Drag::MoveNodes { start, mut scene }) => {
+                let changes = scene.advance(start.vector_to(point));
+                // Only positions belong to the gesture. Preserve authored sizes
+                // even when the host used measured bounds for picking.
+                let commands: Vec<Command> = changes
+                    .iter()
+                    .filter_map(|(&id, t)| {
+                        let original = document.nodes().get(id)?.transform;
+                        (original.position != t.position).then_some((
                             id,
                             Transform2D {
-                                position: original.position + delta,
+                                position: t.position,
                                 ..original
                             },
-                        )
-                    })
-                    .collect();
-
-                // Resolve overlaps on a pure snapshot of all node positions,
-                // not the document's stale spatial index. The dragged nodes
-                // instigate pushes; pushed nodes chain to their neighbours.
-                let mut positions: std::collections::BTreeMap<NodeId, Transform2D> = document
-                    .nodes()
-                    .iter()
-                    .map(|(key, node)| (NodeId::from_u128(*key), node.transform))
-                    .collect();
-                for (id, transform) in &moved {
-                    positions.insert(*id, *transform);
-                }
-                let dragged: std::collections::BTreeSet<NodeId> =
-                    moved.iter().map(|(id, _)| *id).collect();
-                let final_positions =
-                    pg_model::collision::resolve_collisions(positions, document.nodes(), &dragged);
-
-                let commands: Vec<Command> = final_positions
-                    .into_iter()
-                    // Only emit nodes whose position actually changed.
-                    .filter(|(id, transform)| {
-                        document
-                            .nodes()
-                            .get(*id)
-                            .is_some_and(|node| node.transform != *transform)
+                        ))
                     })
                     .map(|(id, transform)| {
                         *sequence += 1;
@@ -251,7 +217,11 @@ impl ToolState {
                         )
                     })
                     .collect();
-                ToolOutcome::Commands(commands)
+                if commands.is_empty() {
+                    ToolOutcome::None
+                } else {
+                    ToolOutcome::Commands(commands)
+                }
             }
         }
     }
@@ -263,10 +233,17 @@ fn rect_from_points(a: Point2D, b: Point2D) -> Rect {
     Rect::new(min, size)
 }
 
-fn hit_test(document: &Document, point: Point2D) -> Option<NodeId> {
+fn visible(document: &Document, id: NodeId) -> bool {
+    document
+        .nodes()
+        .get(id)
+        .is_some_and(|n| !n.flags.contains(pg_model::NodeFlags::HIDDEN))
+}
+
+pub fn hit_test(document: &Document, point: Point2D) -> Option<NodeId> {
     let mut hits = document.spatial().query_point(point);
     hits.reverse();
-    hits.into_iter().next()
+    hits.into_iter().find(|id| visible(document, *id))
 }
 
 #[cfg(test)]
@@ -466,5 +443,42 @@ mod tests {
             outcome,
             ToolOutcome::CameraPan(pg_geometry::Vector2D::from_f64(20.0, -10.0))
         );
+    }
+
+    #[test]
+    fn fast_drag_keeps_pushed_neighbour_on_retreat_and_release() {
+        let mut doc = document_with_two_nodes();
+        let b = NodeId::from_u128(2);
+        doc.preview_transform(b, Transform2D::at(50., 0., 10., 10.));
+        let mut tool = ToolState::new();
+        let mut selection = Selection::new();
+        tool.pointer_down(&doc, &mut selection, Point2D::from_f64(5., 5.), false);
+        tool.pointer_move(Point2D::from_f64(105., 5.));
+        let end = Point2D::from_f64(25., 5.);
+        let ToolOutcome::PreviewTransform(preview) = tool.pointer_move(end) else {
+            panic!()
+        };
+        assert!(
+            preview
+                .iter()
+                .any(|(id, t)| *id == b && t.position.x.to_f64() == 110.)
+        );
+        let ToolOutcome::Commands(commands) = tool.pointer_up(
+            &doc,
+            &mut selection,
+            end,
+            ActorId::from_u128(1),
+            TransactionId::new(),
+            &mut 0,
+        ) else {
+            panic!()
+        };
+        assert_eq!(commands.len(), preview.len());
+        for cmd in commands {
+            let ResolvedCommand::SetTransform { id, transform } = cmd.payload else {
+                panic!()
+            };
+            assert!(preview.contains(&(id, transform)));
+        }
     }
 }

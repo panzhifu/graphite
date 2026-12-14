@@ -1,0 +1,344 @@
+use super::{Hit, MIN_SCALE, Menu, Row, apply, hit, number, panel, property, string};
+use crate::{
+    app_state::{AppState, CreateKind},
+    canvas_view::CanvasPanel,
+};
+use gpui_kit::{
+    AnyElement, Context, Entity, FocusHandle, Focusable, Window,
+    component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState},
+    div,
+    prelude::*,
+    px,
+};
+use pg_model::{AttrValue, Document, DocumentId, NodeFlags, NodeId, Point2D, Size2D};
+
+#[derive(Clone, Copy)]
+struct Draft {
+    doc: DocumentId,
+    id: NodeId,
+    key: &'static str,
+    row: Row,
+}
+
+impl Draft {
+    fn multiline(self) -> bool {
+        matches!(self.row,Row::Text{lines,..} if lines>1)
+    }
+}
+
+pub(super) fn commit_value(
+    state: &mut AppState,
+    id: NodeId,
+    key: &str,
+    value: String,
+) -> Result<(), String> {
+    let Some(node) = state.document.nodes().get(id) else {
+        return Ok(());
+    };
+    if node.flags.contains(NodeFlags::LOCKED) {
+        return Ok(());
+    }
+    let Some((row, _)) =
+        panel(node.kind).and_then(|p| p.rows().find(|(r, _)| r.key() == Some(key)))
+    else {
+        return Ok(());
+    };
+    let cmd = match row {
+        Row::Number(n) => n.change(node, id, n.parse(&value)?),
+        Row::Text { .. } if string(node, key).unwrap_or_default() != value => {
+            Some(property(id, key, AttrValue::Str(value)))
+        }
+        _ => None,
+    };
+    if let Some(cmd) = cmd {
+        state.submit_payload(cmd);
+    }
+    Ok(())
+}
+
+pub(crate) struct Editor {
+    state: Entity<AppState>,
+    canvas: FocusHandle,
+    input: Entity<InputState>,
+    textarea: Entity<TextareaState>,
+    draft: Option<Draft>,
+    pub(crate) error: Option<String>,
+    pub(crate) menu: Menu,
+}
+
+impl Editor {
+    pub(crate) fn new(
+        state: Entity<AppState>,
+        canvas: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<CanvasPanel>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let textarea = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
+        cx.subscribe_in(
+            &input,
+            window,
+            |panel, _, event: &InputEvent, window, cx| {
+                panel.editor.on_event(false, event, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &textarea,
+            window,
+            |panel, _, event: &InputEvent, window, cx| {
+                panel.editor.on_event(true, event, window, cx);
+            },
+        )
+        .detach();
+        Self {
+            state,
+            canvas,
+            input,
+            textarea,
+            error: None,
+            draft: None,
+            menu: None,
+        }
+    }
+
+    fn on_event(
+        &mut self,
+        multi: bool,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<CanvasPanel>,
+    ) {
+        if !self.draft.is_some_and(|d| d.multiline() == multi) {
+            return;
+        }
+        match event {
+            InputEvent::PressEnter { secondary, .. } if !multi || *secondary => {
+                if self.finish(true, cx) {
+                    self.canvas.focus(window, cx);
+                }
+            }
+            InputEvent::Blur => {
+                let focused = if multi {
+                    self.textarea.focus_handle(cx)
+                } else {
+                    self.input.focus_handle(cx)
+                };
+                if !focused.is_focused(window) {
+                    self.finish(false, cx);
+                }
+            }
+            InputEvent::Change => {
+                if self.error.take().is_some() {
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(&mut self, keep_invalid: bool, cx: &mut Context<CanvasPanel>) -> bool {
+        let Some(d) = self.draft.take() else {
+            return true;
+        };
+        let value = if d.multiline() {
+            self.textarea.read(cx).value()
+        } else {
+            self.input.read(cx).value()
+        };
+        self.error = self.state.update(cx, |s, ctx| {
+            if s.document.id != d.doc {
+                return None;
+            }
+            let error = commit_value(s, d.id, d.key, value.to_string()).err();
+            ctx.notify();
+            error
+        });
+        if keep_invalid && self.error.is_some() {
+            self.draft = Some(d);
+        }
+        cx.notify();
+        self.draft.is_none()
+    }
+
+    pub(crate) fn press(
+        &mut self,
+        layout: &Document,
+        position: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<CanvasPanel>,
+    ) -> bool {
+        let committed = self.draft.is_some();
+        self.error = None;
+        self.finish(false, cx);
+        let s = self.state.read(cx);
+        let layout = if committed { &s.document } else { layout };
+        let menu = self.menu.take();
+        if s.create_kind != CreateKind::None
+            || s.tool.tool() != pg_interaction::ToolKind::Select
+            || s.camera.scale.to_f64() < MIN_SCALE
+        {
+            return false;
+        }
+        let at = s.screen_to_world(position.0, position.1);
+        let Some(action) = hit(layout, at, menu) else {
+            return false;
+        };
+        let (id, commands) = match action {
+            Hit::Paste(id) => {
+                let image = cx.read_from_clipboard().and_then(|item| {
+                    item.entries().iter().find_map(|e| match e {
+                        gpui_kit::ClipboardEntry::Image(img) => Some(img.clone()),
+                        _ => None,
+                    })
+                });
+                self.state.update(cx, |s, ctx| {
+                    if let Some(image) = image {
+                        paste_image(s, id, &image);
+                    } else {
+                        s.wiring.hint = Some("剪贴板中没有图片，请先复制一张图片".into());
+                    }
+                    ctx.notify();
+                });
+                return true;
+            }
+            Hit::Slide(slider) => {
+                self.state.update(cx, |s, ctx| {
+                    apply(s, slider.id, vec![]);
+                    s.slider = Some(slider);
+                    ctx.notify();
+                });
+                cx.notify();
+                return true;
+            }
+            Hit::Edit(id, key) => {
+                let Some(node) = layout.nodes().get(id) else {
+                    return false;
+                };
+                let Some((row, _)) = panel(node.kind)
+                    .and_then(|spec| spec.rows().find(|(r, _)| r.key() == Some(key)))
+                else {
+                    return false;
+                };
+                let text = match row {
+                    Row::Number(n) => n.format(n.read(node)),
+                    _ => string(node, key).unwrap_or_default().to_owned(),
+                };
+                let d = Draft {
+                    doc: layout.id,
+                    id,
+                    key,
+                    row,
+                };
+                self.draft = Some(d);
+                if d.multiline() {
+                    self.textarea
+                        .update(cx, |input, ctx| input.set_value(text, window, ctx));
+                    self.textarea.focus_handle(cx).focus(window, cx);
+                } else {
+                    self.input.update(cx, |input, ctx| {
+                        input.set_value(text, window, ctx);
+                        if matches!(row, Row::Number(_)) {
+                            input.select_all(window, ctx);
+                        }
+                    });
+                    self.input.focus_handle(cx).focus(window, cx);
+                }
+                (id, vec![])
+            }
+            Hit::Choose(id, key) => {
+                self.menu = Some((id, key));
+                (id, vec![])
+            }
+            Hit::Submit(id, commands) => (id, commands),
+            Hit::Dismiss => {
+                cx.notify();
+                return true;
+            }
+        };
+        self.state.update(cx, |s, ctx| {
+            apply(s, id, commands);
+            ctx.notify();
+        });
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn overlay(
+        &self,
+        layout: &Document,
+        cx: &Context<CanvasPanel>,
+    ) -> Option<AnyElement> {
+        let draft = self.draft?;
+        let Draft { doc, id, key, .. } = draft;
+        if doc != layout.id {
+            return None;
+        }
+        let state = self.state.read(cx);
+        let node = layout.nodes().get(id)?;
+        let spec = panel(node.kind)?;
+        let (_, r) = spec
+            .fitted_rows(node.transform.size)
+            .find(|(row, _)| row.key() == Some(key))?;
+        let numeric = matches!(draft.row, Row::Number(_));
+        let r = if numeric { number::parts(r).input } else { r };
+        let origin = layout.spatial().bounds_of(id)?.rect.origin;
+        let point = origin + Point2D::ORIGIN.vector_to(r.origin);
+        let view = Size2D::from_f64(state.viewport.0 as f64, state.viewport.1 as f64);
+        let p = state.camera.world_to_screen(point, view);
+        let scale = state.camera.scale.to_f32();
+        let height =
+            (r.size.height.to_f32() * scale).max(if draft.multiline() { 76. } else { 32. });
+        let width = (r.size.width.to_f32() * scale).max(if numeric { 76. } else { 144. });
+        Some(
+            div()
+                .absolute()
+                .left(px(p.x.to_f32()))
+                .top(px(
+                    p.y.to_f32() + (r.size.height.to_f32() * scale - height) / 2.
+                ))
+                .w(px(width))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .occlude()
+                .capture_action(cx.listener(|panel, _: &Escape, window, cx| {
+                    panel.editor.draft = None;
+                    panel.editor.error = None;
+                    panel.editor.canvas.focus(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .on_key_down(|_, _, cx| cx.stop_propagation())
+                .child(if draft.multiline() {
+                    Textarea::new(&self.textarea)
+                        .h(px(height))
+                        .into_any_element()
+                } else {
+                    Input::new(&self.input).into_any_element()
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+pub(super) fn paste_image(state: &mut AppState, id: NodeId, image: &gpui_kit::Image) {
+    let Some(node) = state.document.nodes().get(id) else {
+        return;
+    };
+    if node.flags.contains(NodeFlags::LOCKED)
+        || panel(node.kind).is_none()
+        || image.bytes().is_empty()
+    {
+        return;
+    }
+    let asset = state
+        .document
+        .assets_mut()
+        .put(image.format().mime_type(), image.bytes());
+    let commands = vec![
+        property(id, "asset_hash", AttrValue::Str(asset.hash)),
+        property(id, "mime", AttrValue::Str(asset.mime)),
+    ];
+    apply(state, id, commands);
+}

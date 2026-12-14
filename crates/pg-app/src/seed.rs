@@ -9,8 +9,32 @@ pub fn kind_name(kind: pg_model::KindId) -> &'static str {
         2 => "Ellipse",
         3 => "Text",
         4 => "Image",
+        crate::node_ui::STORYBOARD => "分镜卡",
         _ => "Node",
     }
+}
+
+/// Project-specific defaults for newly created nodes. None uses the model's
+/// four-sided layout. An empty list explicitly disables all ports.
+pub(crate) fn ports_for_kind(kind: pg_model::KindId) -> Option<Vec<pg_model::Port>> {
+    use pg_model::PortDirection;
+    let (input, output, label, color) = match kind.get().as_u128() {
+        crate::node_ui::STORYBOARD => ("image", "shot", "分镜", None),
+        3 => ("*", "text", "文本", Some([66, 149, 240])),
+        4 => ("*", "image", "图像", Some([177, 119, 232])),
+        _ => return None,
+    };
+    let mut ports = pg_model::ports::four_sided_ports(input, output);
+    for port in &mut ports {
+        if port.direction == PortDirection::Output {
+            port.label = label.into();
+            port.color = color;
+        } else if input == "image" {
+            port.label = "参考图".into();
+            port.color = Some([177, 119, 232]);
+        }
+    }
+    Some(ports.into())
 }
 
 pub(crate) fn seed_document() -> (Document, PluginRegistry) {
@@ -30,6 +54,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                 KindId::from_u128(2),
                 KindId::from_u128(3),
                 KindId::from_u128(4),
+                KindId::from_u128(crate::node_ui::STORYBOARD),
             ]
         }
         fn node_type(&self, kind: KindId) -> Option<pg_model::NodeTypeDescriptor> {
@@ -38,7 +63,12 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                 kind,
                 display_name: name,
                 icon: None,
-                default_size: (160.0, 100.0),
+                default_size: crate::node_ui::panel(kind)
+                    .map(|spec| {
+                        let size = spec.size(false);
+                        (size.width.to_f64(), size.height.to_f64())
+                    })
+                    .unwrap_or((160., 100.)),
             })
         }
         fn operations(&self) -> Vec<pg_model::NodeOperationDescriptor> {
@@ -141,6 +171,15 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
         resource: pg_model::Attributes::new(),
         actor: pg_model::Attributes::new(),
         actions: vec![pg_model::Action::Create, pg_model::Action::Write],
+    });
+    document.policies_mut().add(Policy {
+        id: "editor-delete".into(),
+        effect: Decision::Allow,
+        resource: pg_model::Attributes::new(),
+        actor: [("role".to_owned(), AttrValue::Str("editor".into()))]
+            .into_iter()
+            .collect(),
+        actions: vec![pg_model::Action::Delete],
     });
 
     let mut plugins = PluginRegistry::new();

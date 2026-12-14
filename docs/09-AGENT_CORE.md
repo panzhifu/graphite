@@ -147,9 +147,9 @@ Agent 不直接修改文档，全部工具映射为 `ResolvedCommand` 并经 `Co
 | `canvas.delete_node` | `ResolvedCommand::RemoveNode` |
 | `canvas.move_node` | `ResolvedCommand::SetTransform` |
 | `canvas.edit_text` | `ResolvedCommand::EditText`（CRDT `TextOp`） |
-| `canvas.connect_nodes` | `ResolvedCommand::AddEdge` |
+| `canvas.connect_nodes` | `ResolvedCommand::ConnectPorts`。可传 `source_port` 和 `target_port`，默认使用 `out` 和 `in` |
 | `canvas.set_attribute` [已实现] | `ResolvedCommand::SetAttribute`（节点/边，值支持 bool/int/string） |
-| `canvas.query_graph` | `Document` 只读查询（`query_rect` / `query_kind` / `text_of`） |
+| `canvas.query_graph` | 返回节点和边，节点的 `ports` 包含端口定义，边的 `ports` 为两端的端口 ID 或 `null` |
 | `canvas.invoke_node_operation` [已实现] | `ResolvedCommand::Custom`（插件定义节点操作，与 UI Inspector 共用注册表） |
 | `canvas.undo` [已实现] | 通过 `CanvasPort::undo_last` 回放宿主历史栈的最近事务 |
 

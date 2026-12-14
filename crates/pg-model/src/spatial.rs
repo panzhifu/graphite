@@ -129,6 +129,18 @@ impl SpatialIndex {
     }
 
     pub fn query_rect(&self, rect: Rect) -> Vec<NodeId> {
+        // Long diagonal sweeps can span millions of empty cells.
+        if self.cell_size > Fixed::ZERO {
+            let span = |length: Fixed| i128::from(length.raw() / self.cell_size.raw()) + 2;
+            if span(rect.size.width) * span(rect.size.height) > self.len().max(64) as i128 {
+                return self
+                    .bounds
+                    .iter()
+                    .filter(|(_, b)| b.rect.intersects(rect))
+                    .map(|(&key, _)| NodeId::from_u128(key))
+                    .collect();
+            }
+        }
         let mut result = std::collections::BTreeSet::new();
         for cell in cells_for(rect, self.cell_size) {
             if let Some(tree) = self.cells.get(&cell) {
@@ -303,5 +315,17 @@ mod tests {
         let bytes = bincode::serialize(&index).unwrap();
         let restored: SpatialIndex = bincode::deserialize(&bytes).unwrap();
         assert_eq!(index, restored);
+    }
+
+    #[test]
+    fn sparse_sweep_filters_far_nodes_in_id_order() {
+        let mut index = SpatialIndex::new(256.);
+        for (i, x) in [(3, 0.), (2, 1e8), (1, -1e6)] {
+            index.upsert(NodeId::from_u128(i), bounds(x, 0., 10., 10.));
+        }
+        assert_eq!(
+            index.query_rect(bounds(-1e6, -1e6, 2e6, 2e6).rect),
+            vec![NodeId::from_u128(1), NodeId::from_u128(3)]
+        );
     }
 }

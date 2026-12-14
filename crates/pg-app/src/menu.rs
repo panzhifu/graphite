@@ -1,9 +1,9 @@
 //! Native application menu registration.
 
 use crate::actions::{
-    CopySelection, CreateEllipse, CreateRect, CutSelection, DeleteSelection, FitView, NewProject,
-    OpenProject, PasteClipboard, SaveDocument, SelectAll, ToggleBottomDock, ToggleGrid,
-    ToggleLeftDock, ToggleRightDock, ZoomIn, ZoomOut,
+    CopySelection, CreateEllipse, CreateRect, CreateStoryboard, CutSelection, DeleteSelection,
+    FitView, NewProject, OpenProject, PasteClipboard, SaveDocument, SelectAll, ToggleBottomDock,
+    ToggleGrid, ToggleLeftDock, ToggleRightDock, ZoomIn, ZoomOut,
 };
 use gpui_kit::{App, Menu, MenuItem};
 
@@ -37,6 +37,7 @@ pub fn register(cx: &mut App) {
             MenuItem::action("Fit to Content", FitView),
         ]),
         Menu::new("Create").items([
+            MenuItem::action("分镜卡", CreateStoryboard),
             MenuItem::action("Rectangle", CreateRect),
             MenuItem::action("Ellipse", CreateEllipse),
         ]),

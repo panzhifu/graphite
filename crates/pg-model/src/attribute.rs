@@ -7,6 +7,8 @@ pub enum AttrValue {
     Bool(bool),
     Int(i64),
     Str(String),
+    Ports(Vec<crate::Port>),
+    PortPair(crate::PortPair),
 }
 
 impl AttrValue {

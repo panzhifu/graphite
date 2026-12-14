@@ -3,7 +3,7 @@ use crate::pan_keys::PAN_SPEED;
 use crate::pan_keys::PanKeys;
 use pg_interaction::action_names;
 
-fn test_state() -> AppState {
+pub(crate) fn test_state() -> AppState {
     let root = std::env::temp_dir().join(format!(
         "graphite-app-state-{}-{}",
         std::process::id(),
@@ -39,12 +39,7 @@ fn tab_lifecycle_switches_and_closes() {
 
 #[test]
 fn project_create_and_open_round_trip() {
-    let root = std::path::PathBuf::from("graphite-documents").join("test-projects");
-    let _ = std::fs::remove_dir_all(&root);
     let mut state = test_state();
-    state.project_store =
-        SqliteProjectStore::open(root.join("graphite.db"), root.join("projects")).unwrap();
-
     state.create_project("漫剧测试").unwrap();
     let project_id = state.project_id.unwrap();
     let canvas_id = state.document.id;
@@ -54,8 +49,6 @@ fn project_create_and_open_round_trip() {
     state.open_project(project_id).unwrap();
     assert_eq!(state.document.id, canvas_id);
     assert_eq!(state.project.as_ref().unwrap().name, "漫剧测试");
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -320,3 +313,92 @@ fn fit_to_content_centres_on_content() {
     assert!((state.camera.center.x.to_f64() - 1000.0).abs() < 1.0);
     assert!((state.camera.center.y.to_f64() - 500.0).abs() < 1.0);
 }
+
+#[test]
+fn measured_layout_drives_picking_drag_and_one_undo_unit() {
+    use pg_interaction::{ToolOutcome, tool::hit_test};
+    use pg_model::{Point2D, TransactionId};
+    let mut state = test_state();
+    let point = |x| Point2D::from_f64(x, 5.);
+    for x in [0., 100.] {
+        state.create_shape(
+            CreateKind::Rect,
+            Point2D::from_f64(x, 0.),
+            Point2D::from_f64(x + 160., 100.),
+        );
+    }
+    let layout = crate::canvas_view::canvas_layout(&state, |_| (0., 18.));
+    let a = hit_test(&layout, point(5.)).unwrap();
+    let b = hit_test(&layout, point(105.)).unwrap();
+    assert!(hit_test(&layout, point(70.)).is_none());
+    state
+        .tool
+        .pointer_down(&layout, &mut state.selection, point(5.), false);
+    let ToolOutcome::PreviewTransform(first) = state.tool.pointer_move(point(55.)) else {
+        panic!()
+    };
+    assert_eq!(first.len(), 1);
+    let ToolOutcome::PreviewTransform(preview) = state.tool.pointer_move(point(80.)) else {
+        panic!()
+    };
+    assert_eq!(preview.len(), 2);
+    state.preview_transforms = preview.into_iter().collect();
+    let visual = crate::canvas_view::canvas_layout(&state, |_| (0., 18.));
+    assert_eq!(
+        visual.nodes().get(b).unwrap().transform.position.x.to_f64(),
+        115.
+    );
+    let ToolOutcome::Commands(commands) = state.tool.pointer_up(
+        &state.document,
+        &mut state.selection,
+        point(80.),
+        state.actor,
+        TransactionId::new(),
+        &mut 0,
+    ) else {
+        panic!()
+    };
+    state.commit_commands(commands);
+    let check = |state: &AppState, x, y| {
+        for (id, expected) in [(a, x), (b, y)] {
+            let t = state.document.nodes().get(id).unwrap().transform;
+            assert_eq!(t.position.x.to_f64(), expected);
+            assert_eq!(t.size.width.to_f64(), 160.);
+        }
+    };
+    check(&state, 75., 115.);
+    assert!(state.undo());
+    check(&state, 0., 100.);
+    assert!(state.redo());
+    check(&state, 75., 115.);
+}
+
+#[test]
+fn wide_text_is_pickable_and_cancel_discards_preview() {
+    use pg_model::Point2D;
+    let mut state = test_state();
+    state.paste_plain_text("wide label");
+    let layout = crate::canvas_view::canvas_layout(&state, |s| {
+        assert_eq!(s, "wide label");
+        (300., 18.)
+    });
+    let pos = Point2D::from_f64(200., 0.);
+    let id = pg_interaction::tool::hit_test(&layout, pos).unwrap();
+    let before = state.document.nodes().get(id).unwrap().transform;
+    state
+        .tool
+        .pointer_down(&layout, &mut state.selection, pos, false);
+    let pg_interaction::ToolOutcome::PreviewTransform(preview) =
+        state.tool.pointer_move(Point2D::from_f64(255., 0.))
+    else {
+        panic!()
+    };
+    state.preview_transforms = preview.into_iter().collect();
+    state.cancel_drag();
+    assert!(!state.tool.is_dragging());
+    assert!(state.preview_transforms.is_empty());
+    assert_eq!(state.document.nodes().get(id).unwrap().transform, before);
+}
+
+#[path = "wire_tests.rs"]
+mod wire_tests;

@@ -59,6 +59,11 @@ pub enum InverseOp {
         operation: String,
         inverse: Option<serde_json::Value>,
     },
+    RestoreSize {
+        id: NodeId,
+        transform: Transform2D,
+        mode: crate::SizeAdjust,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

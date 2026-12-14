@@ -43,6 +43,67 @@ pub fn separation(a: Rect, b: Rect) -> Option<Vector2D> {
     }
 }
 
+/// Push along the first face contacted during a linear translation. Stop
+/// carrying the neighbour when the perpendicular projections cease to overlap.
+pub fn swept_push(start: Rect, delta: Vector2D, other: Rect) -> Option<Vector2D> {
+    if start.size.is_empty() || other.size.is_empty() {
+        return None;
+    }
+    if separation(start, other).is_some() {
+        return separation(start.translate(delta), other);
+    }
+    // Distances are signed in the direction of travel. Entry and exit times
+    // are fractions of the frame, compared by cross multiplication.
+    let interval = |a: Fixed, b: Fixed, c: Fixed, d: Fixed, v: Fixed| {
+        if v.is_zero() {
+            return (a < d && c < b).then_some((-1_i128, 2_i128, 1_i128));
+        }
+        let (enter, exit) = if v.is_negative() {
+            (a - d, b - c)
+        } else {
+            (c - b, d - a)
+        };
+        Some((
+            i128::from(enter.raw()),
+            i128::from(exit.raw()),
+            i128::from(v.abs().raw()),
+        ))
+    };
+    let x = interval(
+        start.min().x,
+        start.max().x,
+        other.min().x,
+        other.max().x,
+        delta.x,
+    )?;
+    let y = interval(
+        start.min().y,
+        start.max().y,
+        other.min().y,
+        other.max().y,
+        delta.y,
+    )?;
+    let horizontal = x.0 * y.2 > y.0 * x.2;
+    let ((entry, _, speed), (_, exit, cross_speed), velocity) = if horizontal {
+        (x, y, delta.x)
+    } else {
+        (y, x, delta.y)
+    };
+    if entry < 0 || entry >= speed || exit * speed <= entry * cross_speed {
+        return None;
+    }
+    let travel = speed * exit.min(cross_speed) / cross_speed - entry;
+    if travel <= 0 {
+        return None;
+    }
+    let push = Fixed::from_raw(travel as i64 * velocity.raw().signum());
+    Some(if horizontal {
+        Vector2D::new(push, Fixed::ZERO)
+    } else {
+        Vector2D::new(Fixed::ZERO, push)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +143,22 @@ mod tests {
         let a = rect(0.0, 0.0, 10.0, 10.0);
         let b = rect(50.0, 50.0, 10.0, 10.0);
         assert!(separation(a, b).is_none());
+    }
+
+    #[test]
+    fn sweep_respects_direction_touching_and_diagonal_exit() {
+        let a = rect(0., 0., 10., 10.);
+        let push = |x, y, b| swept_push(a, Vector2D::from_f64(x, y), b);
+        assert_eq!(
+            push(-100., 0., rect(-50., 0., 10., 10.)),
+            Some(Vector2D::from_f64(-60., 0.))
+        );
+        assert_eq!(push(100., 0., rect(50., 10., 10., 10.)), None);
+        assert_eq!(push(100., 100., rect(50., 0., 10., 10.)), None);
+        assert_eq!(
+            push(100., 100., rect(50., 45., 10., 10.)),
+            Some(Vector2D::from_f64(15., 0.))
+        );
+        assert_eq!(push(40., 0., rect(50., 0., 10., 10.)), None);
     }
 }

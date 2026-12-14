@@ -31,6 +31,7 @@ pub(super) fn floating_top_bar(
     };
     let tab_state = state.clone();
     let new_tab_state = state.clone();
+    let cards = state.clone();
 
     div()
         .absolute()
@@ -119,6 +120,19 @@ pub(super) fn floating_top_bar(
                 .flex_1()
                 .h(px(40.0))
                 .window_control_area(gpui_kit::WindowControlArea::Drag),
+        )
+        .child(
+            Button::new("create-storyboard")
+                .ghost()
+                .icon(IconName::Plus)
+                .child("分镜卡")
+                .tooltip("新建分镜卡 (N)")
+                .on_click(move |_, _, cx| {
+                    cards.update(cx, |s, ctx| {
+                        crate::node_ui::create_storyboard(s);
+                        ctx.notify();
+                    });
+                }),
         )
         .child(panel_toggle_right(workspace))
         .child(window_controls(cx))

@@ -1,71 +1,232 @@
-//! Edge rendering: bezier curves with arrow heads drawn beneath the nodes.
+use crate::canvas_view::label;
+use crate::{app_state::AppState, canvas_view::CanvasSnapshot};
+use gpui_kit::{
+    App, Bounds, Hsla, PathBuilder, Pixels, Point, Window, component::ActiveTheme, fill, hsla,
+    point, px, size,
+};
+use pg_interaction::{ToolKind, wires::WireLayout};
+use pg_model::{AttrValue, Document, Point2D, PortDirection, ResolvedCommand as Cmd, Size2D};
 
-use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Window, point, px};
-use pg_model::Size2D;
+impl AppState {
+    pub fn wire_press(
+        &mut self,
+        layout: &Document,
+        wires: &WireLayout,
+        at: Point2D,
+        cut: bool,
+        shift: bool,
+    ) -> bool {
+        if self.tool.tool() != ToolKind::Select {
+            return false;
+        }
+        let insert = if shift && self.selection.len() == 1 {
+            self.selection.anchor()
+        } else {
+            None
+        };
+        let Some(commands) = self.wiring.press(layout, wires, at, cut, insert) else {
+            return false;
+        };
+        self.tool.cancel();
+        self.selection.clear();
+        self.submit_wires(commands);
+        true
+    }
 
-use crate::canvas_view::CanvasSnapshot;
+    pub fn submit_wires(&mut self, payloads: Vec<Cmd>) {
+        if payloads.is_empty() {
+            return;
+        }
+        let select = payloads.first().and_then(|p| match p {
+            Cmd::ReconnectPorts { id, .. } => Some(*id),
+            _ => None,
+        });
+        self.submit_payloads(payloads);
+        self.wiring.selected = select.filter(|id| self.document.edges().contains(*id));
+    }
+}
 
-/// Draw a bezier curve with an arrow head for each edge, beneath the nodes.
-/// Anchors are the centre of each node's world bounds.
+fn screen(bounds: Bounds<Pixels>, s: &CanvasSnapshot, v: Size2D, p: Point2D) -> Point<Pixels> {
+    let q = s.camera.world_to_screen(p, v);
+    bounds.origin + point(px(q.x.to_f32()), px(q.y.to_f32()))
+}
+
+fn stroke(points: &[Point<Pixels>], color: Hsla, width: f32, arrow: bool, window: &mut Window) {
+    if points.len() < 2 {
+        return;
+    }
+    let mut line = PathBuilder::stroke(px(width));
+    line.move_to(points[0]);
+    for &p in &points[1..] {
+        line.line_to(p);
+    }
+    if let Ok(path) = line.build() {
+        window.paint_path(path, color);
+    }
+    if !arrow {
+        return;
+    }
+    let end = points[points.len() - 1];
+    let Some(d) = points
+        .iter()
+        .rev()
+        .map(|&p| end - p)
+        .find(|d| d.x.as_f32().hypot(d.y.as_f32()) >= 12.)
+    else {
+        return;
+    };
+    let len = d.x.as_f32().hypot(d.y.as_f32());
+    let (x, y) = (d.x.as_f32() / len, d.y.as_f32() / len);
+    let tip = end - point(px(x * 5.), px(y * 5.));
+    let mut head = PathBuilder::fill();
+    head.move_to(tip);
+    for side in [-4., 4.] {
+        head.line_to(tip - point(px(8. * x + side * y), px(8. * y - side * x)));
+    }
+    head.close();
+    if let Ok(path) = head.build() {
+        window.paint_path(path, color);
+    }
+}
+
+const BLUE: Hsla = hsla(0.58, 0.86, 0.57, 1.);
+const RED: Hsla = hsla(0.01, 0.84, 0.60, 1.);
+const GREEN: Hsla = hsla(0.43, 0.67, 0.45, 1.);
+
 pub(super) fn paint_edges(
     bounds: Bounds<Pixels>,
-    snapshot: &CanvasSnapshot,
-    viewport: Size2D,
-    stroke_color: Hsla,
+    s: &CanvasSnapshot,
+    v: Size2D,
     window: &mut Window,
+    cx: &mut App,
 ) {
-    let doc = &snapshot.document;
-    for (_, edge) in doc.edges().iter() {
-        let (Some(from), Some(to)) = (
-            pg_model::compute_world_bounds(edge.source, doc.nodes()),
-            pg_model::compute_world_bounds(edge.target, doc.nodes()),
-        ) else {
+    let preview = &s.wire_preview;
+    let project = |p: &Point2D| screen(bounds, s, v, *p);
+    for (&id, path) in &s.wires.paths {
+        if preview.replacing == Some(id) {
+            continue;
+        }
+        let selected = s.edge == Some(id);
+        let color = if preview.cut.contains(&id) {
+            RED
+        } else if selected {
+            BLUE
+        } else {
+            cx.theme().muted_foreground
+        };
+        let points: Vec<_> = path.iter().map(project).collect();
+        stroke(
+            &points,
+            color,
+            if selected { 3.5 } else { 2. },
+            true,
+            window,
+        );
+        if let Some(text) = s
+            .document
+            .edges()
+            .get(id)
+            .and_then(|e| e.attributes.get("label"))
+            .and_then(AttrValue::as_str)
+        {
+            label(
+                text,
+                if points.len() == 2 {
+                    point(
+                        (points[0].x + points[1].x) * 0.5,
+                        (points[0].y + points[1].y) * 0.5,
+                    )
+                } else {
+                    points[points.len() / 2]
+                } - point(px(0.), px(18.)),
+                color,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+pub(super) fn paint_ports(
+    bounds: Bounds<Pixels>,
+    s: &CanvasSnapshot,
+    v: Size2D,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let preview = &s.wire_preview;
+    let color = if preview.valid {
+        GREEN
+    } else if preview.candidate.is_some() || preview.cutting {
+        RED
+    } else {
+        BLUE
+    };
+    let points: Vec<_> = preview
+        .points
+        .iter()
+        .map(|&p| screen(bounds, s, v, p))
+        .collect();
+    stroke(&points, color, 2.5, !preview.cutting, window);
+    let hover = s.wires.port_at(s.cursor, false);
+    for (pin, &pos) in &s.wires.ports {
+        let Some(port) = s.document.port(pin) else {
             continue;
         };
-        let a = snapshot
-            .camera
-            .world_to_screen(from.rect.center(), viewport);
-        let b = snapshot.camera.world_to_screen(to.rect.center(), viewport);
-        let start = point(
-            bounds.origin.x + px(a.x.to_f32()),
-            bounds.origin.y + px(a.y.to_f32()),
-        );
-        let end = point(
-            bounds.origin.x + px(b.x.to_f32()),
-            bounds.origin.y + px(b.y.to_f32()),
-        );
-
-        let mut path = PathBuilder::stroke(px(2.0));
-        path.move_to(start);
-        // Horizontal control points give a smooth S-curve between nodes.
-        let dx = (end.x - start.x) * 0.5;
-        path.cubic_bezier_to(point(start.x + dx, start.y), point(end.x - dx, end.y), end);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, stroke_color);
+        let center = screen(bounds, s, v, pos);
+        if !bounds.contains(&center) {
+            continue;
         }
-
-        // Arrow head at the target end, pointing along the curve direction.
-        let dir = end - start;
-        let len = (dir.x.as_f32().powi(2) + dir.y.as_f32().powi(2)).sqrt();
-        if len > 1.0 {
-            let ux = dir.x.as_f32() / len;
-            let uy = dir.y.as_f32() / len;
-            let arrow = px(10.0);
-            let spread = 0.45_f32;
-            let mut head = PathBuilder::fill();
-            head.move_to(end);
-            head.line_to(point(
-                end.x - arrow * (ux * (1.0 - spread) - uy * spread),
-                end.y - arrow * (uy * (1.0 - spread) + ux * spread),
-            ));
-            head.line_to(point(
-                end.x - arrow * (ux * (1.0 - spread) + uy * spread),
-                end.y - arrow * (uy * (1.0 - spread) - ux * spread),
-            ));
-            head.close();
-            if let Ok(head) = head.build() {
-                window.paint_path(head, stroke_color);
-            }
+        let active = preview.candidate.as_ref() == Some(pin);
+        let r = if active || hover == Some(pin) {
+            6.
+        } else {
+            (s.camera.scale.to_f32() * 5.).clamp(2., 5.)
+        };
+        let tint = if active {
+            color
+        } else if let Some([r, g, b]) = port.color {
+            gpui_kit::rgb(u32::from_be_bytes([0, r, g, b])).into()
+        } else if port.direction == PortDirection::Input {
+            GREEN
+        } else {
+            BLUE
+        };
+        let circle = Bounds::new(center - point(px(r), px(r)), size(px(2. * r), px(2. * r)));
+        window.paint_quad(
+            fill(circle, tint)
+                .corner_radii(px(r))
+                .border_widths(px(1.))
+                .border_color(cx.theme().colors.background),
+        );
+        if hover == Some(pin) && s.wire_hint.is_none() {
+            let direction = if port.direction == PortDirection::Input {
+                "输入"
+            } else {
+                "输出"
+            };
+            let side = match port.side {
+                pg_model::PortSide::Top => "上",
+                pg_model::PortSide::Bottom => "下",
+                pg_model::PortSide::Left => "左",
+                pg_model::PortSide::Right => "右",
+            };
+            label(
+                &format!("{side}侧{direction} · {} · {}", port.label, port.data_type),
+                center + point(px(9.), px(-25.)),
+                cx.theme().foreground,
+                window,
+                cx,
+            );
         }
+    }
+    if let Some(text) = &s.wire_hint {
+        label(
+            text,
+            bounds.origin + point(px(14.), px(12.)),
+            RED,
+            window,
+            cx,
+        );
     }
 }

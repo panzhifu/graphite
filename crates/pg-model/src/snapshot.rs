@@ -8,7 +8,7 @@ use crate::{
 /// Magic bytes identifying a Graphite binary document.
 pub const MAGIC: &[u8; 8] = b"GRAPHITE";
 /// Version of the binary container, independent of `DocumentSnapshot::FORMAT_VERSION`.
-pub const BINARY_VERSION: u32 = 1;
+pub const BINARY_VERSION: u32 = 2;
 
 /// On-disk / on-wire representation of a document.
 ///
@@ -232,7 +232,7 @@ mod tests {
 
         let mut bytes = original.to_binary().unwrap();
         let version_offset = crate::MAGIC.len();
-        bytes[version_offset] = 9;
+        bytes[version_offset..version_offset + 4].copy_from_slice(&1u32.to_le_bytes());
         let error = Document::from_binary(&bytes).unwrap_err();
         assert!(error.contains("unsupported binary document version"));
     }

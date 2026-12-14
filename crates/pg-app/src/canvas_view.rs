@@ -11,9 +11,8 @@ use crate::{
 };
 use gpui_kit::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyDownEvent,
-    KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Subscription, TextAlign, TextRun,
-    Window, canvas,
+    KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Render, ScrollDelta, ScrollEvent, SharedString, Subscription, TextRun, Window, canvas,
     component::{
         ActiveTheme, Icon, IconName, Sizable,
         dock::{BasePanel, Panel, PanelEvent},
@@ -23,8 +22,11 @@ use gpui_kit::{
     prelude::*,
     px, size,
 };
-use pg_interaction::ToolOutcome;
-use pg_model::{Camera, Document, NodeId, PluginRegistry, Transform2D};
+use pg_interaction::{
+    ToolOutcome,
+    wires::{Preview, WireLayout},
+};
+use pg_model::{Camera, Document, NodeId, PluginRegistry};
 
 /// Longest stretch of panning credited to a single frame, so a stalled frame
 /// never turns into one large jump.
@@ -32,12 +34,12 @@ const MAX_FRAME_SECONDS: f64 = 0.05;
 
 /// Text metrics used for auto-sizing nodes (matches the built-in text plugin).
 const DEFAULT_TEXT_SIZE: i32 = 18;
-const TEXT_PADDING: f64 = 10.0;
+pub(crate) const TEXT_PADDING: f64 = 10.0;
 const MIN_NODE_SIZE: (f64, f64) = (40.0, 28.0);
 
-/// The dockable canvas. Owns only its focus handle; all document state lives
-/// in [`AppState`].
+/// The canvas owns focus and transient editor widgets. Document edits go through AppState.
 pub struct CanvasPanel {
+    pub(crate) editor: crate::node_ui::Editor,
     state: gpui_kit::Entity<AppState>,
     focus_handle: FocusHandle,
     /// Dropping this would stop the blur listener that releases held pan keys.
@@ -52,14 +54,20 @@ impl CanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let focus_handle = cx.focus_handle();
         // A key released after the canvas lost focus or the window went
         // inactive is never delivered, so drop the held pan keys on blur
         // instead of panning forever.
         let _blur_subscription = cx.on_blur(&focus_handle, window, |this, _, cx| {
-            this.state.update(cx, |state, _| state.pan_keys.clear());
+            this.editor.menu = None;
+            this.state.update(cx, |state, _| {
+                state.pan_keys.clear();
+                state.cancel_drag();
+            });
         });
         Self {
+            editor: crate::node_ui::Editor::new(state.clone(), focus_handle.clone(), window, cx),
             state,
             focus_handle,
             _blur_subscription,
@@ -75,38 +83,9 @@ impl CanvasPanel {
         match outcome {
             ToolOutcome::Commands(commands) => {
                 state.commit_commands(commands);
-                state.preview_transforms.clear();
             }
             ToolOutcome::PreviewTransform(transforms) => {
-                // Live collision preview on a pure position snapshot (the
-                // document's spatial index still holds pre-drag positions).
-                let mut positions: std::collections::BTreeMap<NodeId, Transform2D> = state
-                    .document
-                    .nodes()
-                    .iter()
-                    .map(|(key, node)| (NodeId::from_u128(*key), node.transform))
-                    .collect();
-                let instigators: std::collections::BTreeSet<NodeId> =
-                    transforms.iter().map(|(id, _)| *id).collect();
-                for (id, transform) in transforms {
-                    positions.insert(id, transform);
-                }
-                let resolved = pg_model::collision::resolve_collisions(
-                    positions,
-                    state.document.nodes(),
-                    &instigators,
-                );
-                // Keep only changed nodes in the preview overlay.
-                state.preview_transforms = resolved
-                    .into_iter()
-                    .filter(|(id, transform)| {
-                        state
-                            .document
-                            .nodes()
-                            .get(*id)
-                            .is_some_and(|node| node.transform != *transform)
-                    })
-                    .collect();
+                state.preview_transforms = transforms.into_iter().collect();
             }
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
@@ -185,9 +164,17 @@ impl CanvasPanel {
 pub(crate) struct CanvasSnapshot {
     pub(crate) camera: Camera,
     pub(crate) plugins: Arc<PluginRegistry>,
-    pub(crate) document: Document,
+    pub(crate) document: Arc<Document>,
     pub(crate) selected: Vec<NodeId>,
+    pub(crate) wires: Arc<WireLayout>,
+    pub(crate) wire_preview: Preview,
+    pub(crate) edge: Option<pg_model::EdgeId>,
+    pub(crate) wire_hint: Option<String>,
+    pub(crate) cursor: pg_model::Point2D,
     pub(crate) grid_visible: bool,
+    pub(crate) slider: Option<crate::node_ui::SliderDrag>,
+    pub(crate) handles: Option<crate::resize::Handles>,
+    pub(crate) card_menu: Option<(NodeId, &'static str)>,
 }
 
 impl BasePanel for CanvasPanel {
@@ -213,83 +200,156 @@ impl Focusable for CanvasPanel {
     }
 }
 
+pub(crate) fn measure_text(window: &Window, text: &str) -> (f64, f64) {
+    let font_size = px(DEFAULT_TEXT_SIZE as f32);
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: gpui_kit::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_owned()),
+        font_size,
+        &[run],
+        None,
+    );
+    (line.width().as_f32() as f64, font_size.as_f32() as f64)
+}
+
+pub(crate) fn auto_size(
+    doc: &Document,
+    id: NodeId,
+    node: &pg_model::Node,
+    measure: &mut impl FnMut(&str) -> (f64, f64),
+) -> pg_model::Size2D {
+    if let Some(spec) = crate::node_ui::panel(node.kind) {
+        return node
+            .port_layout_size(spec.size(node.flags.contains(pg_model::NodeFlags::COLLAPSED)));
+    }
+    let mut text = doc.text_of(id);
+    if text.is_empty() {
+        if let Some(pg_model::AttrValue::Str(label)) = node.attributes.get("label") {
+            text.clone_from(label);
+        } else if node.kind == pg_model::KindId::from_u128(3) {
+            text = "Text".into();
+        }
+    }
+    let (w, h) = text
+        .split('\n')
+        .map(measure)
+        .fold((0_f64, 0_f64), |(width, height), (w, h)| {
+            (width.max(w), height + h)
+        });
+    node.port_layout_size(pg_model::Size2D::from_f64(
+        (w + 2. * TEXT_PADDING).max(MIN_NODE_SIZE.0),
+        (h * 1.2 + 2. * TEXT_PADDING).max(MIN_NODE_SIZE.1),
+    ))
+}
+
+pub(crate) fn canvas_layout(
+    state: &AppState,
+    mut measure: impl FnMut(&str) -> (f64, f64),
+) -> Document {
+    let mut layout = state.document.clone();
+    for (key, node) in state.document.nodes().iter() {
+        let id = NodeId::from_u128(*key);
+        let mut t = state
+            .preview_transforms
+            .get(&id)
+            .copied()
+            .unwrap_or(node.transform);
+        if !state.preview_transforms.contains_key(&id)
+            || state.resize.as_ref().is_none_or(|drag| drag.id != id)
+        {
+            t.size = match node.size_adjust {
+                pg_model::SizeAdjust::Auto => auto_size(&state.document, id, node, &mut measure),
+                pg_model::SizeAdjust::Manual => crate::node_ui::size_for(node)
+                    .unwrap_or_else(|| crate::node_ui::manual_size(node, t.size)),
+            };
+        }
+        if t != node.transform {
+            layout.preview_transform(id, t);
+        }
+    }
+    layout
+}
+
 impl Render for CanvasPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
-        let mut snapshot_document = state.document.clone();
-        // Overlay live drag positions onto the render-only copy so nodes track
-        // the cursor without polluting the committed document / history.
-        for (id, transform) in &state.preview_transforms {
-            snapshot_document.preview_transform(*id, *transform);
-        }
-
-        // Auto-sized nodes: measure their text (canonical CRDT text projected
-        // to "label" by the model) and fit the render size to the content.
-        // Render-only overlay keeps history clean and is recomputed each frame.
-        let text_style = window.text_style();
-        let font = text_style.font();
-        let nodes: Vec<(NodeId, pg_model::SizeAdjust)> = snapshot_document
-            .nodes()
-            .iter()
-            .map(|(key, node)| (NodeId::from_u128(*key), node.size_adjust))
-            .collect();
-        for (id, size_adjust) in nodes {
-            if size_adjust != pg_model::SizeAdjust::Auto {
-                continue;
-            }
-            let text = snapshot_document.text_of(id);
-            let key = (text.clone(), DEFAULT_TEXT_SIZE);
-            let (w, h) = if let Some(metrics) = self.text_metrics.get(&key) {
-                *metrics
-            } else {
-                let font_size = px(DEFAULT_TEXT_SIZE as f32);
-                let run = TextRun {
-                    len: text.len(),
-                    font: font.clone(),
-                    color: gpui_kit::hsla(0.0, 0.0, 0.0, 1.0),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let line = window.text_system().shape_line(
-                    SharedString::from(text.clone()),
-                    font_size,
-                    &[run],
-                    None,
-                );
-                let metrics = (line.width().as_f32() as f64, font_size.as_f32() as f64);
-                self.text_metrics.insert(key.clone(), metrics);
-                metrics
-            };
-            // Fit to the longest line; no width-based wrapping, matching how
-            // the text is actually painted. Keep a minimum footprint.
-            let new_w = (w + 2.0 * TEXT_PADDING).max(MIN_NODE_SIZE.0);
-            let new_h = (h * 1.2 + 2.0 * TEXT_PADDING).max(MIN_NODE_SIZE.1);
-            if let Some(node) = snapshot_document.nodes().get(id) {
-                let transform = Transform2D {
-                    size: pg_model::Size2D::from_f64(new_w, new_h),
-                    position: node.transform.position,
-                    ..node.transform
-                };
-                snapshot_document.preview_transform(id, transform);
-            }
-        }
+        let layout = Arc::new(canvas_layout(state, |text| {
+            *self
+                .text_metrics
+                .entry((text.to_owned(), DEFAULT_TEXT_SIZE))
+                .or_insert_with(|| measure_text(window, text))
+        }));
+        let handles = crate::resize::Handles::new(state, &layout);
+        let mouse = window.mouse_position();
+        let hovered =
+            handles.and_then(|h| h.hit(state.screen_to_world(mouse.x.as_f32(), mouse.y.as_f32())));
+        let cursor = state
+            .resize
+            .as_ref()
+            .map(|drag| drag.handle)
+            .or(hovered)
+            .map(crate::resize::cursor);
+        let wires = Arc::new(WireLayout::new(&layout, state.camera.scale));
+        let moving = Arc::clone(&wires);
+        let releasing = Arc::clone(&wires);
+        let editor = self.editor.overlay(&layout, cx);
         let snapshot = CanvasSnapshot {
+            handles,
+            slider: state.slider,
+            card_menu: self.editor.menu,
+            wires: Arc::clone(&wires),
+            edge: state.wiring.selected,
+            wire_preview: state.wiring.preview(&wires),
+            wire_hint: self
+                .editor
+                .error
+                .clone()
+                .or_else(|| state.wiring.hint.clone()),
+            cursor: pg_model::Point2D::from_f64(state.cursor_world.0, state.cursor_world.1),
             camera: state.camera.clone(),
             plugins: Arc::clone(&state.plugins),
-            document: snapshot_document,
+            document: Arc::clone(&layout),
             selected: state.selection.ids().collect(),
             grid_visible: state.grid_visible,
         };
         let focus_handle = self.focus_handle.clone();
 
-        div()
+        let surface = div()
             .size_full()
             .relative()
             .overflow_hidden()
             .track_focus(&focus_handle)
             .key_context("canvas")
+            .when_some(cursor, |surface, cursor| surface.cursor(cursor))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui_kit::ModifiersChangedEvent, window, cx| {
+                    if this.state.read(cx).resize.is_some() {
+                        let p = window.mouse_position();
+                        this.state.update(cx, |s, _| {
+                            s.update_resize(
+                                s.screen_to_world(p.x.as_f32(), p.y.as_f32()),
+                                event.modifiers.shift,
+                                event.modifiers.alt,
+                            );
+                        });
+                        cx.notify();
+                    }
+                },
+            ))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.editor.menu = None;
+                    this.editor.error = None;
+                    this.state.update(cx, |state, _| state.cancel_drag());
+                    cx.notify();
+                }
                 this.set_pan_key(&event.keystroke, true, window, cx);
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
@@ -373,9 +433,32 @@ impl Render for CanvasPanel {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.focus_handle.focus(window, cx);
                     let shift = event.modifiers.shift;
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
+                    if let Some(handles) = handles {
+                        let at = this.state.read(cx).screen_to_world(position.0, position.1);
+                        if let Some(handle) = handles.hit(at) {
+                            this.editor.menu = None;
+                            this.state
+                                .update(cx, |s, _| s.begin_resize(&layout, handles.id, handle, at));
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    let over_port = wires
+                        .port_at(
+                            this.state.read(cx).screen_to_world(position.0, position.1),
+                            false,
+                        )
+                        .is_some();
+                    if !event.modifiers.alt
+                        && !over_port
+                        && this.editor.press(&layout, position, window, cx)
+                    {
+                        return;
+                    }
                     this.state.update(cx, |state, _| {
                         let world = state.screen_to_world(position.0, position.1);
                         if state.create_kind != crate::app_state::CreateKind::None {
@@ -388,23 +471,25 @@ impl Render for CanvasPanel {
                             }
                             return;
                         }
+                        if state.wire_press(&layout, &wires, world, event.modifiers.alt, shift) {
+                            return;
+                        }
                         // Double-clicking empty canvas drops a default shape
                         // without requiring a creation tool to be armed first.
                         if event.click_count >= 2
-                            && state.document.spatial().query_point(world).is_empty()
+                            && pg_interaction::tool::hit_test(&layout, world).is_none()
                         {
-                            state.tool.cancel();
+                            state.cancel_drag();
                             state.create_default_shape_at(world);
                             return;
                         }
-                        let outcome = state.tool.pointer_down(
-                            &state.document,
-                            &mut state.selection,
-                            world,
-                            shift,
-                        );
+                        let outcome =
+                            state
+                                .tool
+                                .pointer_down(&layout, &mut state.selection, world, shift);
                         Self::apply_outcome(outcome, state);
                     });
+                    App::notify(cx, this.state.entity_id());
                     cx.notify();
                 }),
             )
@@ -419,7 +504,7 @@ impl Render for CanvasPanel {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let current = Self::screen_point(event);
                 this.state.update(cx, |state, _| {
                     if state.panning {
@@ -436,6 +521,21 @@ impl Render for CanvasPanel {
                     }
                     let world = state.screen_to_world(current.0, current.1);
                     state.cursor_world = (world.x.to_f64(), world.y.to_f64());
+                    if state.resize.is_some() {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            state.update_resize(world, event.modifiers.shift, event.modifiers.alt);
+                        } else {
+                            state.cancel_drag();
+                        }
+                        return;
+                    }
+                    if state.move_slider(world) {
+                        return;
+                    }
+                    if state.wiring.active() {
+                        state.wiring.update(&state.document, &moving, world);
+                        return;
+                    }
                     let outcome = state.tool.pointer_move(world);
                     Self::apply_outcome(outcome, state);
                 });
@@ -447,18 +547,29 @@ impl Render for CanvasPanel {
                     this.state.update(cx, |state, _| {
                         state.panning = false;
                         state.last_screen = None;
-                        state.tool.cancel();
-                        state.preview_transforms.clear();
+                        state.cancel_drag();
                     });
                     cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
                     this.state.update(cx, |state, _| {
                         let world = state.screen_to_world(position.0, position.1);
+                        if state.resize.is_some() {
+                            state.finish_resize(world, event.modifiers.shift, event.modifiers.alt);
+                            return;
+                        }
+                        if state.release_slider(world) {
+                            return;
+                        }
+                        if state.wiring.active() {
+                            let commands = state.wiring.release(&state.document, &releasing, world);
+                            state.submit_wires(commands);
+                            return;
+                        }
                         if state.create_start.is_some() {
                             state.finish_create_drag(world);
                             return;
@@ -473,9 +584,25 @@ impl Render for CanvasPanel {
                             &mut sequence,
                         );
                         Self::apply_outcome(outcome, state);
-                        // Drop any stale drag preview (e.g. a drag that ended
-                        // back at its origin produces no command).
+
                         state.preview_transforms.clear();
+                    });
+                    App::notify(cx, this.state.entity_id());
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |state, _| {
+                        if state.tool.is_dragging()
+                            || state.resize.is_some()
+                            || state.slider.is_some()
+                            || state.wiring.active()
+                            || state.create_start.is_some()
+                        {
+                            state.cancel_drag();
+                        }
                     });
                     cx.notify();
                 }),
@@ -501,7 +628,13 @@ impl Render for CanvasPanel {
                     },
                 )
                 .size_full()
-            })
+            });
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(surface)
+            .children(editor)
     }
 }
 
@@ -526,7 +659,7 @@ fn paint_canvas(
 
     let viewport = pg_model::Size2D::from_f64(width as f64, height as f64);
     // Draw edges beneath nodes.
-    crate::edges::paint_edges(bounds, snapshot, viewport, theme.border.alpha(0.95), window);
+    crate::edges::paint_edges(bounds, snapshot, viewport, window, cx);
     let tree = pg_model::build_render_tree_for_camera(
         &snapshot.document,
         &snapshot.plugins,
@@ -547,166 +680,22 @@ fn paint_canvas(
         );
         let node_bounds = Bounds::new(origin, node_size);
         let is_selected = snapshot.selected.contains(&node.id);
-        paint_node(
+        if crate::node_ui::paint(node.id, node_bounds, snapshot, is_selected, window, cx) {
+            continue;
+        }
+        crate::node_paint::paint_node(
             &node.descriptor,
             node_bounds,
             is_selected,
             &snapshot.document,
+            snapshot.camera.scale.to_f32(),
             window,
             cx,
         );
     }
-}
-
-fn color_to_hsla(color: &pg_model::Color) -> gpui_kit::Hsla {
-    gpui_kit::hsla(
-        color.r as f32 / 255.0,
-        color.g as f32 / 255.0,
-        color.b as f32 / 255.0,
-        color.a as f32 / 255.0,
-    )
-}
-
-/// Draw one node according to its descriptor, then overlay the selection ring.
-fn paint_node(
-    descriptor: &pg_model::RenderDescriptor,
-    bounds: Bounds<Pixels>,
-    selected: bool,
-    document: &Document,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    const FALLBACK: gpui_kit::Hsla = gpui_kit::hsla(0.25, 0.45, 0.7, 1.0);
-
-    match descriptor {
-        pg_model::RenderDescriptor::Rect {
-            corner_radius,
-            fill: fill_color,
-            stroke,
-        } => {
-            let background = fill_color.as_ref().map(color_to_hsla).unwrap_or(FALLBACK);
-            let mut shape = fill(bounds, background);
-            if *corner_radius > 0 {
-                let radius = px(*corner_radius as f32);
-                shape = shape.corner_radii(radius);
-            }
-            if let Some(outline) = stroke {
-                shape = shape
-                    .border_widths(px(outline.width.max(0) as f32))
-                    .border_color(color_to_hsla(&outline.color));
-            }
-            window.paint_quad(shape);
-        }
-        pg_model::RenderDescriptor::Ellipse {
-            fill: fill_color,
-            stroke,
-        } => {
-            let center = point(
-                bounds.origin.x + bounds.size.width / 2.0,
-                bounds.origin.y + bounds.size.height / 2.0,
-            );
-            let radii = point(bounds.size.width / 2.0, bounds.size.height / 2.0);
-            let background = fill_color.as_ref().map(color_to_hsla).unwrap_or(FALLBACK);
-            let mut path = PathBuilder::fill();
-            path.move_to(point(center.x + radii.x, center.y));
-            path.arc_to(
-                radii,
-                px(0.0),
-                true,
-                true,
-                point(center.x - radii.x, center.y),
-            );
-            path.arc_to(
-                radii,
-                px(0.0),
-                true,
-                true,
-                point(center.x + radii.x, center.y),
-            );
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, background);
-            }
-            if let Some(outline) = stroke {
-                let mut border = PathBuilder::stroke(px(outline.width.max(0) as f32));
-                border.move_to(point(center.x + radii.x, center.y));
-                border.arc_to(
-                    radii,
-                    px(0.0),
-                    true,
-                    true,
-                    point(center.x - radii.x, center.y),
-                );
-                border.arc_to(
-                    radii,
-                    px(0.0),
-                    true,
-                    true,
-                    point(center.x + radii.x, center.y),
-                );
-                border.close();
-                if let Ok(path) = border.build() {
-                    window.paint_path(path, color_to_hsla(&outline.color));
-                }
-            }
-        }
-        pg_model::RenderDescriptor::Text { body, size, color } => {
-            let text_style = window.text_style();
-            let font_size = px(*size as f32);
-            let run = TextRun {
-                len: body.len(),
-                font: text_style.font(),
-                color: color_to_hsla(color),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window.text_system().shape_line(
-                SharedString::from(body.clone()),
-                font_size,
-                &[run],
-                None,
-            );
-            let _ = line.paint(
-                bounds.origin,
-                font_size * 1.2,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        }
-        pg_model::RenderDescriptor::Image { asset_hash, mime } => {
-            // Decode through GPUI's window asset cache so a given image is
-            // decoded only once regardless of how many frames paint it.
-            let decoded = document
-                .assets()
-                .get_by_hash(asset_hash)
-                .and_then(|bytes| {
-                    let format = gpui_kit::ImageFormat::from_mime_type(mime)?;
-                    Some(gpui_kit::Image::from_bytes(format, bytes.to_vec()))
-                })
-                .and_then(|image| Arc::new(image).get_render_image(window, cx));
-
-            if let Some(render_image) = decoded {
-                let corners = gpui_kit::Corners::default();
-                let _ = window.paint_image(bounds, bounds, corners, render_image, 0, false);
-            } else {
-                // Missing or undecodable asset: keep a visible placeholder.
-                let placeholder = cx.theme().colors.muted;
-                window.paint_quad(fill(bounds, placeholder).corner_radii(px(4.0)));
-            }
-        }
-        pg_model::RenderDescriptor::Group { .. } | pg_model::RenderDescriptor::Hidden => {}
-    }
-
-    if selected {
-        let accent = cx.theme().colors.accent;
-        let ring = fill(bounds, accent.alpha(0.0))
-            .corner_radii(px(4.0))
-            .border_widths(px(2.0))
-            .border_color(accent);
-        window.paint_quad(ring);
+    crate::edges::paint_ports(bounds, snapshot, viewport, window, cx);
+    if let Some(handles) = snapshot.handles {
+        handles.paint(bounds, snapshot, viewport, window, cx);
     }
 }
 
@@ -729,4 +718,41 @@ fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, color: Hsla, window: &mut
         }
         x += step;
     }
+}
+
+pub(crate) fn label(
+    text: &str,
+    at: gpui_kit::Point<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let text = text.lines().next().unwrap_or_default();
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(SharedString::from(text.to_owned()), px(12.), &[run], None);
+    let background = cx.theme().colors.background;
+    window.paint_quad(
+        fill(
+            Bounds::new(
+                at - point(px(4.), px(2.)),
+                size(line.width() + px(8.), px(19.)),
+            ),
+            background,
+        )
+        .corner_radii(px(4.)),
+    );
+    let _ = line.paint(at, px(15.), gpui_kit::TextAlign::Left, None, window, cx);
 }

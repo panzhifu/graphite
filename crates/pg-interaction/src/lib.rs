@@ -11,3 +11,8 @@ pub use action::{
 };
 pub use selection::Selection;
 pub use tool::{ToolKind, ToolOutcome, ToolState};
+
+mod wire_path;
+pub mod wires;
+
+pub mod resize;
