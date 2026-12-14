@@ -4,42 +4,25 @@
 
 use crate::{app_state::AppState, workspace::Workspace};
 use gpui_kit::{
-    Context, Entity, IntoElement, MouseButton, MouseMoveEvent, Render, Window,
+    Context, Entity, IntoElement, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable,
+        ActiveTheme, Icon, Selectable,
         button::{Button, ButtonVariants as _},
         dock::DockPlacement,
-        h_flex,
-        input::{Input, InputState},
-        kbd::Kbd,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::*,
     px,
 };
 
-/// Per-window state for the top bar drag gesture, mirroring gpui-component's
-/// own title bar: a press only records intent; the window actually moves on
-/// the first mouse-move, which keeps buttons from turning into drags.
-struct DragState {
-    should_move: bool,
-}
-
-impl Render for DragState {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
 /// Floating top bar: side-panel toggles, canvas tabs, window controls.
 /// The empty space between tabs and controls drags the window.
 pub(super) fn floating_top_bar(
     state: &Entity<AppState>,
-    search_input: &Entity<InputState>,
     workspace: &Entity<Workspace>,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let (titles, active, dirty) = {
@@ -48,8 +31,6 @@ pub(super) fn floating_top_bar(
     };
     let tab_state = state.clone();
     let new_tab_state = state.clone();
-
-    let drag = window.use_state(cx, |_, _| DragState { should_move: false });
 
     div()
         .absolute()
@@ -133,54 +114,11 @@ pub(super) fn floating_top_bar(
                     cx.notify(new_tab_state.entity_id());
                 }),
         )
-        // Only this empty region drags the window. Keeping the gesture off
-        // the buttons lets their down/up pair complete so clicks work.
         .child(
             div()
                 .flex_1()
                 .h(px(40.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    window.listener_for(&drag, |drag, _, window, _cx| {
-                        drag.should_move = !window.default_prevented();
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    window.listener_for(&drag, |drag, _, _, _| {
-                        drag.should_move = false;
-                    }),
-                )
-                .on_mouse_move(window.listener_for(
-                    &drag,
-                    |drag, event: &MouseMoveEvent, window, cx| {
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            drag.should_move = false;
-                            return;
-                        }
-                        if drag.should_move {
-                            drag.should_move = false;
-                            cx.stop_active_drag(window);
-                            window.start_window_move();
-                        }
-                    },
-                )),
-        )
-        // Centred search box with a shortcut hint, Fluent style.
-        .child(
-            h_flex()
-                .w(px(280.0))
-                .h(px(28.0))
-                .items_center()
-                .gap_2()
-                .px_2()
-                .rounded(px(5.0))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().background)
-                .child(Icon::new(IconName::Search).small())
-                .child(Input::new(search_input).flex_1())
-                .child(Kbd::label("Ctrl F")),
+                .window_control_area(gpui_kit::WindowControlArea::Drag),
         )
         .child(panel_toggle_right(workspace))
         .child(window_controls(cx))
