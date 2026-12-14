@@ -270,6 +270,39 @@ impl Document {
         self.spatial.query_rect(rect)
     }
 
+    /// Find non-related, visible nodes strictly overlapping `bounds` and the
+    /// minimal vector that pushes each of them out. Ancestors and descendants
+    /// are excluded: their world bounds intentionally include this node.
+    pub fn colliding_neighbors(
+        &self,
+        id: NodeId,
+        bounds: Rect,
+    ) -> Vec<(NodeId, pg_geometry::Vector2D)> {
+        let mut result = Vec::new();
+        for other in self.spatial.query_rect(bounds) {
+            if other == id {
+                continue;
+            }
+            let Some(node) = self.nodes.get(other) else {
+                continue;
+            };
+            if node.flags.contains(crate::NodeFlags::HIDDEN) {
+                continue;
+            }
+            // Exclude family: world bounds of a node include its ancestors.
+            if self.is_ancestor(id, other) || self.is_ancestor(other, id) {
+                continue;
+            }
+            let Some(other_bounds) = self.spatial.bounds_of(other) else {
+                continue;
+            };
+            if let Some(delta) = pg_geometry::separation(bounds, other_bounds.rect) {
+                result.push((other, delta));
+            }
+        }
+        result
+    }
+
     pub fn query_kind(&self, kind: KindId) -> Vec<NodeId> {
         let mut result: Vec<NodeId> = self
             .nodes

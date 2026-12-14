@@ -51,7 +51,7 @@ pub use id::{
     TransactionId,
 };
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
-pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags};
+pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
 pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
 pub use plugin::{
     Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke, ToolDescriptor,

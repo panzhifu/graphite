@@ -200,13 +200,67 @@ impl ToolState {
                 if delta.x.is_zero() && delta.y.is_zero() {
                     return ToolOutcome::None;
                 }
-                let commands: Vec<Command> = originals
+                // Final transforms of the nodes the user actually dragged.
+                let moved: Vec<(NodeId, Transform2D)> = originals
                     .into_iter()
                     .map(|(id, original)| {
-                        let transform = Transform2D {
-                            position: original.position + delta,
-                            ..original
-                        };
+                        (
+                            id,
+                            Transform2D {
+                                position: original.position + delta,
+                                ..original
+                            },
+                        )
+                    })
+                    .collect();
+
+                // Resolve overlaps by pushing non-related neighbours away.
+                // Same algorithm as the live preview, committed in one
+                // transaction so a drag is a single undo step.
+                let mut final_positions: std::collections::BTreeMap<NodeId, Transform2D> =
+                    moved.iter().cloned().collect();
+                let dragged: std::collections::BTreeSet<NodeId> =
+                    moved.iter().map(|(id, _)| *id).collect();
+                for _ in 0..4 {
+                    let mut pushes: Vec<(NodeId, Transform2D)> = Vec::new();
+                    for (id, transform) in final_positions.iter() {
+                        if !dragged.contains(id) {
+                            continue; // only dragged nodes initiate pushes
+                        }
+                        let bounds = Rect::new(transform.position, transform.size);
+                        for (other, push) in document.colliding_neighbors(*id, bounds) {
+                            let base = final_positions
+                                .get(&other)
+                                .copied()
+                                .or_else(|| document.nodes().get(other).map(|n| n.transform))
+                                .unwrap_or(*transform);
+                            pushes.push((
+                                other,
+                                Transform2D {
+                                    position: base.position.translate(push),
+                                    ..base
+                                },
+                            ));
+                        }
+                    }
+                    if pushes.is_empty() {
+                        break;
+                    }
+                    let mut changed = false;
+                    for (id, transform) in pushes {
+                        if final_positions.get(&id) != Some(&transform) {
+                            final_positions.insert(id, transform);
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+
+                let commands: Vec<Command> = final_positions
+                    .into_iter()
+                    .map(|(id, transform)| {
                         *sequence += 1;
                         Command::new(
                             EventId::new(),

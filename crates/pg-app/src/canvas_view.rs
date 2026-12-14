@@ -24,11 +24,16 @@ use gpui_kit::{
     px, size,
 };
 use pg_interaction::ToolOutcome;
-use pg_model::{Camera, Document, NodeId, PluginRegistry};
+use pg_model::{Camera, Document, NodeId, PluginRegistry, Rect, Transform2D};
 
 /// Longest stretch of panning credited to a single frame, so a stalled frame
 /// never turns into one large jump.
 const MAX_FRAME_SECONDS: f64 = 0.05;
+
+/// Text metrics used for auto-sizing nodes (matches the built-in text plugin).
+const DEFAULT_TEXT_SIZE: i32 = 18;
+const TEXT_PADDING: f64 = 10.0;
+const MIN_NODE_SIZE: (f64, f64) = (40.0, 28.0);
 
 /// The dockable canvas. Owns only its focus handle; all document state lives
 /// in [`AppState`].
@@ -37,6 +42,8 @@ pub struct CanvasPanel {
     focus_handle: FocusHandle,
     /// Dropping this would stop the blur listener that releases held pan keys.
     _blur_subscription: Subscription,
+    /// Cached measured text extents for auto-sized nodes: (text, font px) -> (w, h).
+    text_metrics: std::collections::BTreeMap<(String, i32), (f64, f64)>,
 }
 
 impl CanvasPanel {
@@ -56,6 +63,7 @@ impl CanvasPanel {
             state,
             focus_handle,
             _blur_subscription,
+            text_metrics: std::collections::BTreeMap::new(),
         }
     }
 
@@ -70,7 +78,49 @@ impl CanvasPanel {
                 state.preview_transforms.clear();
             }
             ToolOutcome::PreviewTransform(transforms) => {
-                state.preview_transforms = transforms.into_iter().collect();
+                // Keep the drag preview collision-free: a dragged node pushes
+                // overlapping neighbours out of the way (live, no history).
+                let mut previews: std::collections::BTreeMap<NodeId, Transform2D> =
+                    transforms.into_iter().collect();
+                let mut rounds = 0;
+                loop {
+                    if rounds >= 4 {
+                        break;
+                    }
+                    rounds += 1;
+                    let mut pushes: Vec<(NodeId, Transform2D)> = Vec::new();
+                    for (id, transform) in previews.iter() {
+                        let bounds = Rect::new(transform.position, transform.size);
+                        for (other, delta) in state.document.colliding_neighbors(*id, bounds) {
+                            let base = previews
+                                .get(&other)
+                                .copied()
+                                .or_else(|| state.document.nodes().get(other).map(|n| n.transform))
+                                .unwrap_or(*transform);
+                            pushes.push((
+                                other,
+                                Transform2D {
+                                    position: base.position.translate(delta),
+                                    ..base
+                                },
+                            ));
+                        }
+                    }
+                    if pushes.is_empty() {
+                        break;
+                    }
+                    let mut changed = false;
+                    for (id, transform) in pushes {
+                        if previews.get(&id) != Some(&transform) {
+                            previews.insert(id, transform);
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+                state.preview_transforms = previews;
             }
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
@@ -178,13 +228,65 @@ impl Focusable for CanvasPanel {
 }
 
 impl Render for CanvasPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
         let mut snapshot_document = state.document.clone();
         // Overlay live drag positions onto the render-only copy so nodes track
         // the cursor without polluting the committed document / history.
         for (id, transform) in &state.preview_transforms {
             snapshot_document.preview_transform(*id, *transform);
+        }
+
+        // Auto-sized nodes: measure their text (canonical CRDT text projected
+        // to "label" by the model) and fit the render size to the content.
+        // Render-only overlay keeps history clean and is recomputed each frame.
+        let text_style = window.text_style();
+        let font = text_style.font();
+        let nodes: Vec<(NodeId, pg_model::SizeAdjust)> = snapshot_document
+            .nodes()
+            .iter()
+            .map(|(key, node)| (NodeId::from_u128(*key), node.size_adjust))
+            .collect();
+        for (id, size_adjust) in nodes {
+            if size_adjust != pg_model::SizeAdjust::Auto {
+                continue;
+            }
+            let text = snapshot_document.text_of(id);
+            let key = (text.clone(), DEFAULT_TEXT_SIZE);
+            let (w, h) = if let Some(metrics) = self.text_metrics.get(&key) {
+                *metrics
+            } else {
+                let font_size = px(DEFAULT_TEXT_SIZE as f32);
+                let run = TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color: gpui_kit::hsla(0.0, 0.0, 0.0, 1.0),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    SharedString::from(text.clone()),
+                    font_size,
+                    &[run],
+                    None,
+                );
+                let metrics = (line.width().as_f32() as f64, font_size.as_f32() as f64);
+                self.text_metrics.insert(key.clone(), metrics);
+                metrics
+            };
+            // Fit to the longest line; no width-based wrapping, matching how
+            // the text is actually painted. Keep a minimum footprint.
+            let new_w = (w + 2.0 * TEXT_PADDING).max(MIN_NODE_SIZE.0);
+            let new_h = (h * 1.2 + 2.0 * TEXT_PADDING).max(MIN_NODE_SIZE.1);
+            if let Some(node) = snapshot_document.nodes().get(id) {
+                let transform = Transform2D {
+                    size: pg_model::Size2D::from_f64(new_w, new_h),
+                    position: node.transform.position,
+                    ..node.transform
+                };
+                snapshot_document.preview_transform(id, transform);
+            }
         }
         let snapshot = CanvasSnapshot {
             camera: state.camera.clone(),

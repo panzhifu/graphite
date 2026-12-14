@@ -4,6 +4,7 @@
 //! history are byte-for-byte reproducible across machines.
 
 pub mod camera;
+pub mod collision;
 pub mod fixed;
 pub mod point;
 pub mod rect;
@@ -12,6 +13,7 @@ pub mod transform;
 pub mod vector;
 
 pub use camera::{Camera, DEFAULT_SCALE, MAX_SCALE, MIN_SCALE};
+pub use collision::separation;
 pub use fixed::{FIXED_SCALE, Fixed};
 pub use point::Point2D;
 pub use rect::Rect;

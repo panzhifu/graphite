@@ -189,13 +189,20 @@ fn descriptor_for(
     document: &Document,
     plugins: &PluginRegistry,
 ) -> Option<RenderDescriptor> {
+    let mut view_attrs = node.attributes.clone();
+    // The CRDT text buffer is the canonical text store; project it into the
+    // plugin-visible "label" attribute so renderers read a single source.
+    let crdt_text = document.text_of(id);
+    if !crdt_text.is_empty() {
+        view_attrs.insert("label", crate::AttrValue::Str(crdt_text));
+    }
     let view = NodeView {
         id,
         kind: node.kind,
         transform: node.transform,
         hidden: node.flags.contains(NodeFlags::HIDDEN),
         locked: node.flags.contains(NodeFlags::LOCKED),
-        attributes: node.attributes.clone(),
+        attributes: view_attrs,
         components: document.components().components_for_node(id),
     };
     plugins.render(&view)

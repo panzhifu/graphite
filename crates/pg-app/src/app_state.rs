@@ -307,6 +307,43 @@ impl AppState {
         }
     }
 
+    /// Replace a node's text via the CRDT path (single undo unit). This is the
+    /// canonical text store; rendering projects it into the node view.
+    pub fn set_node_text(&mut self, node: pg_model::NodeId, text: &str) {
+        use pg_model::{CharId, Command, EventId, ResolvedCommand, Revision, TextBuffer, TextOp};
+        let (live, existing) = {
+            let doc = &self.document;
+            (
+                doc.text_buffer(node)
+                    .map(TextBuffer::live_chars)
+                    .unwrap_or_default(),
+                doc.text_buffer(node).cloned().unwrap_or_default(),
+            )
+        };
+        let anchor: Option<CharId> = live.last().map(|(id, _)| *id);
+        let mut ops: Vec<TextOp> = live
+            .iter()
+            .map(|(target, _)| TextOp::Delete { target: *target })
+            .collect();
+        if !text.is_empty() {
+            let mut scratch = existing;
+            let base = self.document.revision_for(self.actor);
+            ops.extend(scratch.insert_ops(text, anchor, base));
+        }
+        if ops.is_empty() {
+            return;
+        }
+        let command = Command::new(
+            EventId::new(),
+            pg_model::TransactionId::new(),
+            self.actor,
+            Revision::new(1, self.actor),
+            vec![],
+            ResolvedCommand::EditText { node, ops },
+        );
+        self.commit_commands(vec![command]);
+    }
+
     /// Submit one resolved command as its own undo unit.
     pub fn submit_payload(&mut self, payload: pg_model::ResolvedCommand) {
         use pg_model::{Command, EventId, Revision};
@@ -337,11 +374,7 @@ impl AppState {
                     .and_then(|value| value.as_str())
                     .unwrap_or("")
                     .to_string();
-                self.submit_payload(ResolvedCommand::SetAttribute {
-                    target: pg_model::AttributeTarget::Node(node),
-                    key: "label".into(),
-                    value: pg_model::AttrValue::Str(label),
-                });
+                self.set_node_text(node, &label);
             }
             other => {
                 let kind = self
