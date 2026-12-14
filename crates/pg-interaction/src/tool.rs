@@ -20,6 +20,10 @@ pub enum ToolOutcome {
     None,
     SelectionChanged,
     Commands(Vec<Command>),
+    /// Live node transforms during a drag. The host applies these as a visual
+    /// preview without recording history; the final position is committed by
+    /// a `Commands` outcome on pointer release.
+    PreviewTransform(Vec<(NodeId, Transform2D)>),
     /// Screen-space pan delta produced by the Hand tool; the host applies it
     /// to its camera.
     CameraPan(pg_geometry::Vector2D),
@@ -127,15 +131,34 @@ impl ToolState {
         }
     }
 
-    /// Pointer move in world coordinates. Returns move commands only on release
-    /// so a transaction contains the final result, not every intermediate step.
+    /// Pointer move in world coordinates. During a node drag this returns a
+    /// live transform preview so the selection follows the cursor; the actual
+    /// command is still produced only on pointer release.
     pub fn pointer_move(&mut self, point: Point2D) -> ToolOutcome {
         match self.drag.as_mut() {
             Some(Drag::Pan { last, .. }) => {
                 *last = point;
                 ToolOutcome::None
             }
-            Some(Drag::Marquee { .. }) | Some(Drag::MoveNodes { .. }) | None => ToolOutcome::None,
+            Some(Drag::MoveNodes { start, originals }) => {
+                // `Point2D::Sub` is reversed (self.vector_to(rhs) = rhs - self),
+                // so `start - point` is the forward drag delta.
+                let delta = *start - point;
+                let previews = originals
+                    .iter()
+                    .map(|(id, original)| {
+                        (
+                            *id,
+                            Transform2D {
+                                position: original.position + delta,
+                                ..*original
+                            },
+                        )
+                    })
+                    .collect();
+                ToolOutcome::PreviewTransform(previews)
+            }
+            Some(Drag::Marquee { .. }) | None => ToolOutcome::None,
         }
     }
 
@@ -347,6 +370,42 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn drag_preview_follows_pointer_without_mutating_document() {
+        let document = document_with_two_nodes();
+        let original = document
+            .nodes()
+            .get(NodeId::from_u128(1))
+            .unwrap()
+            .transform;
+        let mut selection = Selection::new();
+        let mut tool = ToolState::new();
+        tool.pointer_down(
+            &document,
+            &mut selection,
+            Point2D::from_f64(5.0, 5.0),
+            false,
+        );
+
+        let outcome = tool.pointer_move(Point2D::from_f64(25.0, 35.0));
+        let ToolOutcome::PreviewTransform(previews) = outcome else {
+            panic!("expected preview transforms");
+        };
+        assert_eq!(previews.len(), 1);
+        let (id, transform) = previews[0];
+        assert_eq!(id, NodeId::from_u128(1));
+        assert_eq!(transform.position, Point2D::from_f64(20.0, 30.0));
+        // The committed document is untouched during preview.
+        assert_eq!(
+            document
+                .nodes()
+                .get(NodeId::from_u128(1))
+                .unwrap()
+                .transform,
+            original
+        );
     }
 
     #[test]

@@ -65,7 +65,13 @@ impl CanvasPanel {
 
     fn apply_outcome(outcome: ToolOutcome, state: &mut AppState) {
         match outcome {
-            ToolOutcome::Commands(commands) => state.commit_commands(commands),
+            ToolOutcome::Commands(commands) => {
+                state.commit_commands(commands);
+                state.preview_transforms.clear();
+            }
+            ToolOutcome::PreviewTransform(transforms) => {
+                state.preview_transforms = transforms.into_iter().collect();
+            }
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
         }
@@ -174,10 +180,16 @@ impl Focusable for CanvasPanel {
 impl Render for CanvasPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
+        let mut snapshot_document = state.document.clone();
+        // Overlay live drag positions onto the render-only copy so nodes track
+        // the cursor without polluting the committed document / history.
+        for (id, transform) in &state.preview_transforms {
+            snapshot_document.preview_transform(*id, *transform);
+        }
         let snapshot = CanvasSnapshot {
             camera: state.camera.clone(),
             plugins: Arc::clone(&state.plugins),
-            document: state.document.clone(),
+            document: snapshot_document,
             selected: state.selection.ids().collect(),
             grid_visible: state.grid_visible,
         };
@@ -348,6 +360,7 @@ impl Render for CanvasPanel {
                         state.panning = false;
                         state.last_screen = None;
                         state.tool.cancel();
+                        state.preview_transforms.clear();
                     });
                     cx.notify();
                 }),
@@ -372,6 +385,9 @@ impl Render for CanvasPanel {
                             &mut sequence,
                         );
                         Self::apply_outcome(outcome, state);
+                        // Drop any stale drag preview (e.g. a drag that ended
+                        // back at its origin produces no command).
+                        state.preview_transforms.clear();
                     });
                     cx.notify();
                 }),

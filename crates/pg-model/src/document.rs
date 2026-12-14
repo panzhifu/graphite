@@ -100,6 +100,16 @@ impl Document {
         &self.spatial
     }
 
+    /// Temporarily move a node without touching the event log, history or
+    /// version. Used for live drag previews: the final position is committed
+    /// as a normal `SetTransform` command on pointer release.
+    pub fn preview_transform(&mut self, id: NodeId, transform: crate::Transform2D) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.transform = transform;
+            self.refresh_bounds(id);
+        }
+    }
+
     pub fn event_log(&self) -> &EventLog {
         &self.event_log
     }

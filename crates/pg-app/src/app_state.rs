@@ -70,6 +70,9 @@ pub struct AppState {
     pub project_store: SqliteProjectStore,
     /// Typed in-memory clipboard for graph copy/paste.
     pub internal_clipboard: Option<pg_model::ClipboardPayload>,
+    /// Live drag preview transforms (not committed to history). Applied to the
+    /// render snapshot only so nodes follow the cursor during a drag.
+    pub preview_transforms: std::collections::BTreeMap<pg_model::NodeId, pg_model::Transform2D>,
     /// Whether the start-up navigation overlay is visible.
     pub show_welcome: bool,
 }
@@ -119,6 +122,7 @@ impl AppState {
             project_id: None,
             project_store,
             internal_clipboard: None,
+            preview_transforms: std::collections::BTreeMap::new(),
             show_welcome: true,
         };
         state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
