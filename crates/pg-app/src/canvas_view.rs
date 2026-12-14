@@ -382,10 +382,13 @@ impl Render for CanvasPanel {
                     move |bounds, _window, cx| {
                         let (width, height) =
                             (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+                        let (origin_x, origin_y) =
+                            (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
                         // Keep the shared viewport in step with the real panel
                         // size so coordinate math never uses the stale default.
                         viewport_state.update(cx, |state, _| {
                             state.set_viewport(width, height);
+                            state.set_canvas_origin(origin_x, origin_y);
                         });
                         snapshot
                     },

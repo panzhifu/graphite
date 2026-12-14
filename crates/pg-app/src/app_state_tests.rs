@@ -248,3 +248,24 @@ fn paste_plain_text_creates_a_node() {
     state.paste_plain_text("hello");
     assert_eq!(state.document.nodes().len(), before + 1);
 }
+
+#[test]
+fn screen_to_world_accounts_for_canvas_origin() {
+    let mut state = test_state();
+    state.set_viewport(800.0, 600.0);
+    state.camera.center = pg_model::Point2D::from_f64(0.0, 0.0);
+    state.camera.scale = pg_model::Fixed::from_f64(1.0);
+
+    // With the canvas at the window origin, the window point is the local point.
+    state.set_canvas_origin(0.0, 0.0);
+    let at_origin = state.screen_to_world(600.0, 400.0);
+
+    // Move the canvas 240px right / 30px down (e.g. an open left dock and a
+    // top bar): the same window point must map to the same canvas-local point,
+    // i.e. the same world position.
+    state.set_canvas_origin(240.0, 30.0);
+    let with_origin = state.screen_to_world(600.0 + 240.0, 400.0 + 30.0);
+
+    assert_eq!(with_origin.x.to_f64(), at_origin.x.to_f64());
+    assert_eq!(with_origin.y.to_f64(), at_origin.y.to_f64());
+}

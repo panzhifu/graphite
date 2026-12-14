@@ -48,6 +48,10 @@ pub struct AppState {
     pub camera: Camera,
     pub actor: ActorId,
     pub viewport: (f32, f32),
+    /// Origin of the canvas element within the window, in pixels. Mouse event
+    /// positions are window-relative, so they must be offset by this before
+    /// converting to world space.
+    pub canvas_origin: (f32, f32),
     pub grid_visible: bool,
     pub panning: bool,
     pub last_screen: Option<(f32, f32)>,
@@ -100,6 +104,7 @@ impl AppState {
             camera: Camera::default(),
             actor,
             viewport: (800.0, 600.0),
+            canvas_origin: (0.0, 0.0),
             grid_visible: true,
             panning: false,
             last_screen: None,
@@ -234,9 +239,18 @@ impl AppState {
         }
     }
 
+    /// Record where the canvas element sits inside the window so window-space
+    /// mouse coordinates can be converted to canvas-local coordinates.
+    pub fn set_canvas_origin(&mut self, x: f32, y: f32) {
+        self.canvas_origin = (x, y);
+    }
+
+    /// Convert a window-space mouse position to world coordinates.
     pub fn screen_to_world(&self, x: f32, y: f32) -> pg_model::Point2D {
+        let local_x = x - self.canvas_origin.0;
+        let local_y = y - self.canvas_origin.1;
         self.camera.screen_to_world(
-            pg_model::Point2D::from_f64(x as f64, y as f64),
+            pg_model::Point2D::from_f64(local_x as f64, local_y as f64),
             pg_model::Size2D::from_f64(self.viewport.0 as f64, self.viewport.1 as f64),
         )
     }
