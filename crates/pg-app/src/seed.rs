@@ -4,14 +4,7 @@ use pg_model::{ActorId, Document, DocumentId, PluginRegistry};
 
 /// Display name of a node kind registered by [`seed_document`].
 pub fn kind_name(kind: pg_model::KindId) -> &'static str {
-    match kind.get().as_u128() {
-        1 => crate::i18n::ui().rectangle,
-        2 => crate::i18n::ui().ellipse,
-        3 => crate::i18n::ui().text,
-        4 => crate::i18n::ui().image,
-        crate::node_ui::STORYBOARD => crate::i18n::ui().storyboard,
-        _ => crate::i18n::ui().node,
-    }
+    crate::node_registry::NodeKindRegistry::kind_name(kind)
 }
 
 /// Project-specific defaults for newly created nodes. None uses the model's
@@ -49,13 +42,9 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
             "builtin-shape"
         }
         fn node_kinds(&self) -> Vec<KindId> {
-            vec![
-                KindId::from_u128(1),
-                KindId::from_u128(2),
-                KindId::from_u128(3),
-                KindId::from_u128(4),
-                KindId::from_u128(crate::node_ui::STORYBOARD),
-            ]
+            crate::node_registry::NodeKindRegistry::all()
+                .map(|entry| entry.kind())
+                .collect()
         }
         fn node_type(&self, kind: KindId) -> Option<pg_model::NodeTypeDescriptor> {
             let name = kind_name(kind).to_string();
@@ -75,7 +64,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
             vec![pg_model::NodeOperationDescriptor {
                 id: "shape.set_label".into(),
                 label: "编辑标签".into(),
-                kind: Some(KindId::from_u128(3)),
+                kind: Some(KindId::from_u128(crate::node_registry::TEXT)),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {"label": {"type": "string"}},
@@ -86,7 +75,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
         fn component_schemas(&self) -> Vec<ComponentSchema> {
             vec![ComponentSchema {
                 id: pg_model::ComponentId::from_u128(1),
-                kind: KindId::from_u128(1),
+                kind: KindId::from_u128(crate::node_registry::RECT),
                 version: 1,
                 fields: vec![FieldDef {
                     name: "label".into(),
@@ -97,7 +86,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
         }
         fn render(&self, view: &pg_model::NodeView) -> Option<RenderDescriptor> {
             let kind = view.kind;
-            if kind == KindId::from_u128(2) {
+            if kind == KindId::from_u128(crate::node_registry::ELLIPSE) {
                 Some(RenderDescriptor::Ellipse {
                     fill: Some(pg_model::Color::rgba(140, 70, 120, 255)),
                     stroke: Some(pg_model::Stroke {
@@ -105,7 +94,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                         width: 2,
                     }),
                 })
-            } else if kind == KindId::from_u128(3) {
+            } else if kind == KindId::from_u128(crate::node_registry::TEXT) {
                 Some(RenderDescriptor::Text {
                     body: view
                         .attributes
@@ -118,7 +107,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                     size: 18,
                     color: pg_model::Color::rgba(230, 230, 235, 255),
                 })
-            } else if kind == KindId::from_u128(4) {
+            } else if kind == KindId::from_u128(crate::node_registry::IMAGE) {
                 let attr = |key: &str| {
                     view.attributes
                         .get(key)
@@ -195,7 +184,7 @@ mod tests {
     fn image_view(attributes: Attributes) -> NodeView {
         NodeView {
             id: pg_model::NodeId::from_u128(1),
-            kind: pg_model::KindId::from_u128(4),
+            kind: pg_model::KindId::from_u128(crate::node_registry::IMAGE),
             transform: Transform2D::at(0.0, 0.0, 100.0, 100.0),
             hidden: false,
             locked: false,

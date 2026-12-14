@@ -48,13 +48,18 @@ pub(super) const PANEL: Panel = Panel {
             decimals: 1,
             slider: true,
         }),
-        Row::Toggle {
-            key: CHECKED,
-            label: "已确认",
-        },
-        Row::Button {
-            label: "重置卡片",
-            action: reset,
+        Row::Group {
+            gap: 8.,
+            children: &[
+                Row::Toggle {
+                    key: CHECKED,
+                    label: "已确认",
+                },
+                Row::Button {
+                    label: "重置卡片",
+                    action: reset,
+                },
+            ],
         },
     ],
 };
@@ -70,17 +75,26 @@ fn framing(node: &Node) -> f64 {
 }
 
 fn reset(id: NodeId, node: &Node) -> Vec<Cmd> {
-    PANEL
-        .rows
-        .iter()
-        .filter_map(|row| row.key())
-        .chain(["asset_hash", "mime"])
-        .filter(|key| node.attributes.get(key).is_some())
-        .map(|key| Cmd::RemoveAttribute {
-            target: AttributeTarget::Node(id),
-            key: key.into(),
-        })
-        .collect()
+    fn keys<'a>(rows: &'a [Row], out: &mut Vec<&'a str>) {
+        for row in rows {
+            match row {
+                Row::Group { children, .. } => keys(children, out),
+                row => out.extend(row.key()),
+            }
+        }
+    }
+    let mut owned = vec![];
+    keys(PANEL.rows, &mut owned);
+    let mut commands = vec![];
+    for key in owned.into_iter().chain(["asset_hash", "mime"]) {
+        if node.attributes.get(key).is_some() {
+            commands.push(Cmd::RemoveAttribute {
+                target: AttributeTarget::Node(id),
+                key: key.into(),
+            });
+        }
+    }
+    commands
 }
 
 /// Toolbar creation has no canvas pointer, so find a free spot in the viewport.

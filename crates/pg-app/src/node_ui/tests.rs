@@ -21,6 +21,12 @@ fn world(s: &AppState, id: NodeId, r: Rect) -> Point2D {
 fn row(index: usize) -> Rect {
     storyboard::PANEL.rows().nth(index).unwrap().1
 }
+fn key_row(key: &str) -> Rect {
+    storyboard::PANEL
+        .rows()
+        .find_map(|(row, r)| (row.key() == Some(key)).then_some(r))
+        .unwrap_or_else(|| panic!("expected row {key}"))
+}
 fn submit(s: &mut AppState, id: NodeId, r: Rect, menu: Menu) {
     let Some(Hit::Submit(target, commands)) = hit(&layout(s), world(s, id, r), menu) else {
         panic!("expected a control")
@@ -205,11 +211,71 @@ fn repeated_fields_can_be_composed_in_a_new_layout() {
     assert!(spec.owns("body"));
 }
 
-fn numeric(index: usize) -> Number {
-    let Row::Number(n) = storyboard::PANEL.rows[index] else {
-        panic!("expected a number row")
+#[test]
+fn horizontal_and_nested_groups_share_a_band_without_overlap() {
+    let spec = Panel {
+        title: "组合",
+        width: 240.,
+        rows: &[
+            Row::Text {
+                key: "top",
+                placeholder: "标题",
+                lines: 1,
+            },
+            Row::Group {
+                gap: 8.,
+                children: &[
+                    Row::Text {
+                        key: "left",
+                        placeholder: "左",
+                        lines: 1,
+                    },
+                    Row::Group {
+                        gap: 4.,
+                        children: &[
+                            Row::Toggle {
+                                key: "a",
+                                label: "A",
+                            },
+                            Row::Toggle {
+                                key: "b",
+                                label: "B",
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
     };
-    n
+    let flat: Vec<_> = spec.rows().collect();
+    let keys: Vec<_> = flat
+        .iter()
+        .map(|(row, _)| row.key().unwrap_or("?"))
+        .collect();
+    assert_eq!(keys, ["top", "left", "a", "b"]);
+    // 横向第一行与嵌套组共享同一纵向带，左右分布不重叠。
+    assert_eq!(flat[1].1.min().y, flat[2].1.min().y);
+    assert_eq!(flat[2].1.min().y, flat[3].1.min().y);
+    assert!(flat[1].1.max().x < flat[2].1.min().x);
+    assert!(flat[2].1.max().x < flat[3].1.min().x);
+    assert!(spec.owns("a") && spec.owns("b"));
+    // 折叠状态只有一个 header，不渲染组内控件。
+    assert_eq!(spec.size(true).height.to_f64(), HEADER);
+}
+
+fn numeric(index: usize) -> Number {
+    let key = match index {
+        3 => "shot.number",
+        4 => "shot.duration_ds",
+        _ => panic!("unexpected numeric row index {index}"),
+    };
+    storyboard::PANEL
+        .rows()
+        .find_map(|(row, _)| match row {
+            Row::Number(n) if n.key == key => Some(n),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected number row {key}"))
 }
 
 #[test]
@@ -256,7 +322,7 @@ fn numeric_fields_reject_invalid_values_and_respect_step_limits() {
             "accepted {invalid}"
         );
     }
-    let parts = number::parts(row(3));
+    let parts = number::parts(key_row("shot.number"));
     submit(&mut s, id, parts.minus, None);
     assert_eq!(s.document, before);
     assert!(matches!(
@@ -267,9 +333,19 @@ fn numeric_fields_reject_invalid_values_and_respect_step_limits() {
     assert_eq!(numeric(3).read(s.document.nodes().get(id).unwrap()), 2);
     let n = numeric(4);
     editor::commit_value(&mut s, id, n.key, "29.9".into()).unwrap();
-    submit(&mut s, id, number::parts(row(4)).plus, None);
+    submit(
+        &mut s,
+        id,
+        number::parts(key_row("shot.duration_ds")).plus,
+        None,
+    );
     assert_eq!(n.read(s.document.nodes().get(id).unwrap()), 300);
-    submit(&mut s, id, number::parts(row(4)).plus, None);
+    submit(
+        &mut s,
+        id,
+        number::parts(key_row("shot.duration_ds")).plus,
+        None,
+    );
     assert!(s.undo());
     assert_eq!(n.read(s.document.nodes().get(id).unwrap()), 299);
 }
@@ -277,7 +353,7 @@ fn numeric_fields_reject_invalid_values_and_respect_step_limits() {
 #[test]
 fn slider_previews_without_committing_then_undoes_in_one_step() {
     let (mut s, id) = setup();
-    let middle = world(&s, id, number::parts(row(4)).track);
+    let middle = world(&s, id, number::parts(key_row("shot.duration_ds")).track);
     let Some(Hit::Slide(drag)) = hit(&layout(&s), middle, None) else {
         panic!("missing slider")
     };

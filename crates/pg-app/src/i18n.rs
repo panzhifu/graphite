@@ -132,6 +132,8 @@ messages! {
     paste: "Paste", "粘贴";
     select_all: "Select All", "全选";
     delete: "Delete", "删除";
+    duplicate_node: "Duplicate", "复制节点";
+    inspect_node: "Properties", "属性";
     toggle_left: "Toggle Left Panel", "显示或隐藏左侧面板";
     toggle_right: "Toggle Right Panel", "显示或隐藏右侧面板";
     toggle_bottom: "Toggle Bottom Panel", "显示或隐藏底部面板";

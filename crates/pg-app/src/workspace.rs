@@ -254,6 +254,36 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::CreateEllipse, _, cx| {
                 this.set_create_kind(CreateKind::Ellipse, cx);
             }))
+            .on_action(
+                cx.listener(|this, action: &actions::CreateNode, window, cx| {
+                    let kind = pg_model::KindId::from_u128(action.kind);
+                    let p = window.mouse_position();
+                    this.state.update(cx, |s, ctx| {
+                        let local = s.canvas_point(p.x.as_f32(), p.y.as_f32());
+                        let center = if s.viewport.0 > 0. && s.viewport.1 > 0. {
+                            let viewport = pg_model::Rect::new(
+                                pg_model::Point2D::ORIGIN,
+                                pg_model::Size2D::from_f64(
+                                    s.viewport.0 as f64,
+                                    s.viewport.1 as f64,
+                                ),
+                            );
+                            if viewport.contains(local) {
+                                s.screen_to_world(p.x.as_f32(), p.y.as_f32())
+                            } else {
+                                s.camera.center
+                            }
+                        } else {
+                            s.camera.center
+                        };
+                        let id = s.create_kind_at(kind, center);
+                        if s.document.nodes().contains(id) {
+                            s.selection.select(id);
+                        }
+                        ctx.notify();
+                    });
+                }),
+            )
             .on_action(cx.listener(|this, _: &actions::SaveDocument, _, cx| {
                 this.state.update(cx, |state, _| state.save());
                 cx.notify();

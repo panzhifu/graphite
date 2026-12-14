@@ -73,6 +73,9 @@ pub(super) fn paint_canvas(
     if let Some(handles) = snapshot.handles {
         handles.paint(bounds, snapshot, viewport, window, cx);
     }
+    if let Some(menu) = snapshot.context_menu.as_ref() {
+        crate::context_menu::paint(menu, bounds, snapshot.context_menu_hovered, window, cx);
+    }
 }
 
 /// A 20-unit dot grid that scales with the camera.

@@ -18,6 +18,12 @@ pub(crate) use storyboard::{STORYBOARD, create_storyboard, storyboard_at_pointer
 
 #[derive(Clone, Copy)]
 pub(crate) enum Row {
+    /// A horizontal group of rows. Children share one vertical band and are
+    /// laid out left to right; the group itself can be nested in another group.
+    Group {
+        children: &'static [Row],
+        gap: f64,
+    },
     Preview {
         inputs: &'static [&'static str],
         height: f64,
@@ -54,6 +60,11 @@ impl Row {
     }
     fn height(self) -> f64 {
         match self {
+            Self::Group { children, .. } => children
+                .iter()
+                .copied()
+                .map(Self::height)
+                .fold(0., f64::max),
             Self::Preview { height, .. } => height,
             Self::Text { lines, .. } if lines > 1 => lines as f64 * 20. + 18.,
             Self::Number(n) if n.slider => 58.,
@@ -78,7 +89,14 @@ pub(crate) struct Panel {
 }
 
 pub(crate) fn panel(kind: KindId) -> Option<&'static Panel> {
-    match kind.get().as_u128() {
+    crate::node_registry::NodeKindRegistry::entry(kind).and_then(|entry| panel_for_id(entry.id))
+}
+
+/// Resolve a panel from a stable kind ID. This is the single dispatch point
+/// for rich panels; the registry only stores the ID so `pg-app` keeps GPUI
+/// panel definitions to itself.
+fn panel_for_id(id: u128) -> Option<&'static Panel> {
+    match id {
         STORYBOARD => Some(&storyboard::PANEL),
         _ => None,
     }
@@ -100,21 +118,64 @@ impl Panel {
     }
     fn fitted_rows(&self, size: Size2D) -> impl Iterator<Item = (Row, Rect)> + '_ {
         let extra = size.height.to_f64() - self.size(false).height.to_f64();
-        let previews = self
-            .rows
-            .iter()
-            .filter(|r| matches!(r, Row::Preview { .. }))
-            .count();
-        self.rows.iter().copied().scan(HEADER, move |y, row| {
-            let height = if matches!(row, Row::Preview { .. }) {
-                row.height() + extra / previews as f64
-            } else {
-                row.height()
-            };
-            let r = rect(PAD, *y, size.width.to_f64() - 2. * PAD, height);
-            *y += height + GAP;
-            Some((row, r))
-        })
+        let previews = self.preview_counts();
+        let width = size.width.to_f64() - 2. * PAD;
+        let mut pending = Vec::new();
+        for (slot, row) in self.rows.iter().copied().enumerate() {
+            let height = Self::row_height(row, width, extra, previews);
+            let origin_y = HEADER
+                + (0..slot)
+                    .map(|i| Self::row_height(self.rows[i], width, extra, previews) + GAP)
+                    .sum::<f64>();
+            Self::flatten_row(row, rect(PAD, origin_y, width, height), &mut pending);
+        }
+        pending.into_iter()
+    }
+    /// Number of preview rows in the panel.
+    fn preview_counts(&self) -> f64 {
+        fn count(rows: &[Row]) -> f64 {
+            rows.iter()
+                .map(|row| match row {
+                    Row::Preview { .. } => 1.,
+                    Row::Group { children, .. } => count(children),
+                    _ => 0.,
+                })
+                .sum()
+        }
+        count(self.rows)
+    }
+    fn row_height(row: Row, width: f64, extra: f64, previews: f64) -> f64 {
+        match row {
+            Row::Preview { height, .. } => height + extra / previews.max(1.),
+            Row::Group { children, gap } => {
+                let n = children.len() as f64;
+                let child_width = ((width - gap * (n - 1.)) / n).max(0.);
+                children
+                    .iter()
+                    .copied()
+                    .map(|child| Self::row_height(child, child_width, extra, previews))
+                    .fold(0., f64::max)
+            }
+            _ => row.height(),
+        }
+    }
+    fn flatten_row(row: Row, r: Rect, out: &mut Vec<(Row, Rect)>) {
+        match row {
+            Row::Group { children, gap } => {
+                let width = r.size.width.to_f64();
+                let height = r.size.height.to_f64();
+                let n = children.len() as f64;
+                let child_width = ((width - gap * (n - 1.)) / n).max(0.);
+                let x0 = r.min().x.to_f64();
+                let y0 = r.min().y.to_f64();
+                for (i, child) in children.iter().copied().enumerate() {
+                    let child_r =
+                        rect(x0 + i as f64 * (child_width + gap), y0, child_width, height);
+                    Self::flatten_row(child, child_r, out);
+                }
+            }
+            other => out.push((other, r)),
+        }
     }
     fn fold(&self, width: f64) -> Rect {
         rect(width - 44., 5., 28., 28.)
@@ -150,7 +211,13 @@ impl Panel {
         Size2D::from_f64(self.width, h)
     }
     pub(crate) fn owns(&self, key: &str) -> bool {
-        self.rows.iter().any(|r| r.key() == Some(key)) || matches!(key, "asset_hash" | "mime")
+        fn owns(rows: &[Row], key: &str) -> bool {
+            rows.iter().any(|r| match r {
+                Row::Group { children, .. } => owns(children, key),
+                row => row.key() == Some(key),
+            })
+        }
+        owns(self.rows, key) || matches!(key, "asset_hash" | "mime")
     }
 }
 
@@ -298,6 +365,7 @@ fn hit(doc: &Document, at: Point2D, menu: Menu) -> Option<Hit> {
         .fitted_rows(node.transform.size)
         .find(|(_, r)| r.contains(local))?;
     match row {
+        Row::Group { .. } => unreachable!("groups are flattened by fitted_rows"),
         Row::Preview { .. } => paste_button(bounds)
             .contains(local)
             .then_some(Hit::Paste(id)),

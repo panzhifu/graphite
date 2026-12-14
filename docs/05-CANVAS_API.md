@@ -89,13 +89,22 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 | 点击「已确认」 | 切换该卡片的确认状态 |
 | 点击「重置卡片」 | 清空本地图片引用、描述、景别和确认状态，镜号和时长恢复默认，保留节点名称与连线。一次撤销可恢复 |
 
+### 节点右键菜单与快捷创建 [已实现]
+
+- 右键单击**节点**：弹出节点菜单（复制节点 / 删除 / 属性），菜单项只修改选择或经命令总线提交，均可撤销。
+- 右键单击**空白处**：弹出「在光标处创建」菜单，列出统一节点注册中心中所有可创建类型；点击后以光标位置为中心创建对应节点，尺寸由注册表给出，一次撤销即可移除。
+- 右键**拖拽**（超过 5 像素）：保持原有的划线切割行为，不弹菜单；Esc 取消菜单或切割。
+- 原生 Create 菜单与 `N` / `R` / `O` 快捷键同样从注册表读取类型，新增内置节点类型后自动出现。
+
 缩放低于 42% 时暂停控件点击并隐藏文字，仍可移动卡片。参考图通过文档的资源哈希读取。粘贴图片、重置和撤销更改资源引用，未引用的图片数据仍保存在工程资源库内。
 
 #### 直接在 Rust 源码中扩展
 
 1. 在 [node_ui](../crates/pg-app/src/node_ui/mod.rs) 下参考 [storyboard.rs](../crates/pg-app/src/node_ui/storyboard.rs) 新增模块。声明唯一的节点类型 ID 和 `Panel`，用 `rows` 数组从上到下排列控件。宽度、高度和间距使用画布世界单位。
-2. 在 `node_ui::panel` 返回该类型的布局，在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `node_kinds`、`kind_name`、`ports_for_kind` 注册类型、显示名和端口。创建时使用 `Panel::size(false)` 和 `AppState::create_node`。
-3. 属性键在节点内保持唯一且稳定。文本、下拉框写入字符串，开关写入布尔值，按钮回调返回一组 `ResolvedCommand`。一次点击产生一个撤销单元。布局与命中共用 `Panel::rows`。临时输入状态由 [editor.rs](../crates/pg-app/src/node_ui/editor.rs) 管理，绘制由 [paint.rs](../crates/pg-app/src/node_ui/paint.rs) 负责。
+
+节点内部控件支持**横向布局与嵌套布局**：`rows` 中放入 `Row::Group { children, gap }` 会把子控件横向排列在同一纵向带内；`children` 可以再包含 `Row::Group` 形成嵌套分组。`Panel::rows()` 对外仍返回扁平的 `(Row, Rect)`，绘制、命中和编辑无需感知分组。分组宽度平分，组内控件过窄时数值输入框的加减按钮可能与相邻控件重叠，因此只把紧凑控件（Toggle / Button / 短文本）放进横向组。宽度、高度和间距仍使用画布世界单位。分镜卡底部就把「已确认」与「重置卡片」放在一个横向组中。
+2. 在 [node_registry.rs](../crates/pg-app/src/node_registry.rs) 的 `ENTRIES` 注册类型 ID、显示名和默认尺寸；在 `node_ui::panel_for_id` 返回该类型的富面板布局，在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `ports_for_kind` 注册初始端口。创建时使用 `NodeKindRegistry::default_size(kind)` 和 `AppState::create_node`。原生 Create 菜单、快捷键和右键快捷创建都会自动包含新类型。
+3. 属性键在节点内保持唯一且稳定，嵌套分组内的键也必须唯一。文本、下拉框写入字符串，开关写入布尔值，按钮回调返回一组 `ResolvedCommand`。一次点击产生一个撤销单元。布局与命中共用 `Panel::rows`。临时输入状态由 [editor.rs](../crates/pg-app/src/node_ui/editor.rs) 管理，绘制由 [paint.rs](../crates/pg-app/src/node_ui/paint.rs) 负责。
 
 `Row::Text` 的 `lines` 为 1 时使用单行输入框，大于 1 时使用原生多行编辑器，行数决定预览高度。完整内容保存在字符串属性中。
 
@@ -118,7 +127,19 @@ pub(super) const PANEL: Panel = Panel {
             decimals: 0, slider: true,
         }),
         Row::Choice { key: "note.priority", label: "优先级", items: &["普通", "紧急"] },
-        Row::Toggle { key: "note.done", label: "已完成" },
+        Row::Group {
+            gap: 8.,
+            children: &[
+                Row::Toggle { key: "note.done", label: "已完成" },
+                Row::Group {
+                    gap: 4.,
+                    children: &[
+                        Row::Toggle { key: "note.star", label: "星标" },
+                        Row::Toggle { key: "note.archived", label: "归档" },
+                    ],
+                },
+            ],
+        },
     ],
 };
 ```

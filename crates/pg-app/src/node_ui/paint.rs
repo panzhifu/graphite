@@ -297,6 +297,7 @@ pub(crate) fn paint(
         let width = r.size.width.to_f64();
         let inset = rect(x + 10., y, width - 20., 34.);
         match row {
+            Row::Group { .. } => unreachable!("groups are flattened by fitted_rows"),
             Row::Preview {
                 inputs, framing, ..
             } => {

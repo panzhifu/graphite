@@ -1,9 +1,9 @@
 //! Native application menu registration.
 
 use crate::actions::{
-    CopySelection, CreateEllipse, CreateRect, CreateStoryboard, CutSelection, DeleteSelection,
-    FitView, NewProject, OpenProject, PasteClipboard, SaveDocument, SelectAll, ToggleBottomDock,
-    ToggleGrid, ToggleLeftDock, ToggleRightDock, ZoomIn, ZoomOut,
+    CopySelection, CreateNode, CutSelection, DeleteSelection, FitView, NewProject, OpenProject,
+    PasteClipboard, SaveDocument, SelectAll, ToggleBottomDock, ToggleGrid, ToggleLeftDock,
+    ToggleRightDock, ZoomIn, ZoomOut,
 };
 use gpui_kit::{App, Menu, MenuItem};
 
@@ -11,6 +11,13 @@ use gpui_kit::{App, Menu, MenuItem};
 /// `on_action` listeners (GPUI dispatches them through the focus chain).
 pub fn register(cx: &mut App) {
     let ui = crate::i18n::ui();
+    let mut create = vec![];
+    for entry in crate::node_registry::NodeKindRegistry::creatable() {
+        create.push(MenuItem::action(
+            (entry.name)(),
+            CreateNode { kind: entry.id },
+        ));
+    }
     cx.set_menus([
         Menu::new(ui.file).items([
             MenuItem::action(ui.new_project, NewProject),
@@ -37,10 +44,6 @@ pub fn register(cx: &mut App) {
             MenuItem::action(ui.zoom_out, ZoomOut),
             MenuItem::action(ui.fit, FitView),
         ]),
-        Menu::new(ui.create).items([
-            MenuItem::action(ui.storyboard, CreateStoryboard),
-            MenuItem::action(ui.rectangle, CreateRect),
-            MenuItem::action(ui.ellipse, CreateEllipse),
-        ]),
+        Menu::new(ui.create).items(create),
     ]);
 }

@@ -31,10 +31,6 @@ use pg_interaction::{
 };
 use pg_model::{Camera, Document, NodeId, PluginRegistry};
 
-/// Longest stretch of panning credited to a single frame, so a stalled frame
-/// never turns into one large jump.
-const MAX_FRAME_SECONDS: f64 = 0.05;
-
 /// Text metrics used for auto-sizing nodes (matches the built-in text plugin).
 const DEFAULT_TEXT_SIZE: i32 = 18;
 pub(crate) const TEXT_PADDING: f64 = 10.0;
@@ -44,6 +40,9 @@ const MIN_NODE_SIZE: (f64, f64) = (40.0, 28.0);
 pub struct CanvasPanel {
     empty_click: crate::creation::EmptyClick,
     pub(crate) editor: crate::node_ui::Editor,
+    /// Right-click menu state and the press that may become one.
+    context_menu: Option<crate::context_menu::State>,
+    right_press: Option<crate::context_menu::Press>,
     state: gpui_kit::Entity<AppState>,
     focus_handle: FocusHandle,
     /// Dropping this would stop the blur listener that releases held pan keys.
@@ -65,6 +64,8 @@ impl CanvasPanel {
         // instead of panning forever.
         let _blur_subscription = cx.on_blur(&focus_handle, window, |this, _, cx| {
             this.editor.menu = None;
+            this.context_menu = None;
+            this.right_press = None;
             this.empty_click.clear();
             this.state.update(cx, |state, _| {
                 state.pan_keys.clear();
@@ -73,6 +74,8 @@ impl CanvasPanel {
         });
         Self {
             empty_click: Default::default(),
+            context_menu: None,
+            right_press: None,
             editor: crate::node_ui::Editor::new(state.clone(), focus_handle.clone(), window, cx),
             state,
             focus_handle,
@@ -99,6 +102,25 @@ impl CanvasPanel {
         state.drain_external_edits();
     }
 
+    /// Run a right-click menu item. Returns true when a menu was open.
+    fn activate_menu_item(
+        &mut self,
+        item: crate::context_menu::Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let menu = match self.context_menu.take() {
+            Some(menu) => menu,
+            None => return false,
+        };
+        self.state.update(cx, |state, _| {
+            crate::context_menu::activate(state, menu, item)
+        });
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+        true
+    }
+
     /// Feed a key press or release into keyboard panning.
     fn set_pan_key(
         &mut self,
@@ -107,61 +129,9 @@ impl CanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Modified keys keep their normal meaning; only bare W/A/S/D pan.
-        if keystroke.modifiers.modified() {
-            return;
+        if crate::pan_loop::set_pan_key(&self.state, keystroke, pressed, cx) {
+            crate::pan_loop::start_pan_loop(&self.state, cx.weak_entity(), window, cx);
         }
-        let is_pan_key = self
-            .state
-            .update(cx, |state, _| state.pan_keys.set(&keystroke.key, pressed));
-        if pressed && is_pan_key {
-            self.start_pan_loop(window, cx);
-        }
-    }
-
-    /// Start the frame-by-frame pan loop unless it is already running.
-    fn start_pan_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let already_running = self.state.update(cx, |state, _| {
-            let already_running = state.pan_loop_active;
-            state.pan_loop_active = true;
-            already_running
-        });
-        if already_running {
-            return;
-        }
-        let state = self.state.clone();
-        let panel = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
-            Self::pan_frame(state, panel, Instant::now(), window, cx);
-        });
-    }
-
-    /// Pan by one frame's worth, then keep looping while a pan key is held.
-    fn pan_frame(
-        state: gpui_kit::Entity<AppState>,
-        panel: gpui_kit::WeakEntity<Self>,
-        since: Instant,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let now = Instant::now();
-        let seconds = now
-            .duration_since(since)
-            .as_secs_f64()
-            .min(MAX_FRAME_SECONDS);
-        let held = state.update(cx, |state, _| {
-            let delta = state.pan_keys.delta(seconds);
-            state.camera.pan_by_screen_delta(delta);
-            !state.pan_keys.is_idle()
-        });
-        let still_panning = held && panel.update(cx, |_, cx| cx.notify()).is_ok();
-        if !still_panning {
-            state.update(cx, |state, _| state.pan_loop_active = false);
-            return;
-        }
-        window.on_next_frame(move |window, cx| {
-            Self::pan_frame(state, panel, now, window, cx);
-        });
     }
 }
 
@@ -169,6 +139,8 @@ impl CanvasPanel {
 /// `render` and handed to the canvas paint closure.
 pub(crate) struct CanvasSnapshot {
     creation: Option<(pg_model::Rect, pg_model::RenderDescriptor)>,
+    pub(crate) context_menu: Option<crate::context_menu::State>,
+    pub(crate) context_menu_hovered: Option<crate::context_menu::Item>,
     pub(crate) camera: Camera,
     pub(crate) plugins: Arc<PluginRegistry>,
     pub(crate) document: Arc<Document>,
@@ -311,9 +283,16 @@ impl Render for CanvasPanel {
         let slice_release = Arc::clone(&wires);
         let moving = Arc::clone(&wires);
         let releasing = Arc::clone(&wires);
+        let menu_layout = Arc::clone(&layout);
         let editor = self.editor.overlay(&layout, cx);
+        let origin = state.canvas_origin;
+        let menu_hovered = self
+            .context_menu
+            .and_then(|menu| menu.hit(mouse.x.as_f32() - origin.0, mouse.y.as_f32() - origin.1));
         let snapshot = CanvasSnapshot {
             creation: crate::creation::preview(state),
+            context_menu: self.context_menu,
+            context_menu_hovered: menu_hovered,
             handles,
             slider: state.slider,
             card_menu: self.editor.menu,
@@ -377,6 +356,8 @@ impl Render for CanvasPanel {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.editor.menu = None;
+                    this.context_menu = None;
+                    this.right_press = None;
                     this.editor.error = None;
                     this.empty_click.clear();
                     this.state.update(cx, |state, _| state.cancel_drag());
@@ -457,22 +438,26 @@ impl Render for CanvasPanel {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.empty_click.clear();
-                    let started = this.state.update(cx, |s, _| {
-                        let at =
-                            s.screen_to_world(event.position.x.as_f32(), event.position.y.as_f32());
-                        handles.is_none_or(|h| h.hit(at).is_none())
-                            && s.begin_slice(&slice_start, &slice_wires, at)
+                    this.editor.menu = None;
+                    this.context_menu = None;
+                    let (x, y) = (event.position.x.as_f32(), event.position.y.as_f32());
+                    let at = this.state.read(cx).screen_to_world(x, y);
+                    let node = pg_interaction::tool::hit_test(&menu_layout, at);
+                    let origin = this.state.read(cx).canvas_origin;
+                    this.right_press = Some(crate::context_menu::Press {
+                        at: (x - origin.0, y - origin.1),
+                        world: at,
+                        node,
                     });
-                    if started {
-                        this.editor.menu = None;
-                        this.focus_handle.focus(window, cx);
-                        cx.notify();
-                    }
+                    // Focus the canvas so keyboard shortcuts keep working.
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                    let press = this.right_press.take();
                     if this.state.read(cx).wiring.slicing() {
                         this.state.update(cx, |s, _| {
                             let at = s.screen_to_world(
@@ -482,13 +467,22 @@ impl Render for CanvasPanel {
                             s.finish_slice(&slice_end, &slice_release, at);
                         });
                         App::notify(cx, this.state.entity_id());
-                        cx.notify();
+                    } else if let Some(press) = press {
+                        let origin = this.state.read(cx).canvas_origin;
+                        let at = (
+                            event.position.x.as_f32() - origin.0,
+                            event.position.y.as_f32() - origin.1,
+                        );
+                        this.context_menu =
+                            Some(crate::context_menu::State::new(at, press.world, press.node));
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Right,
                 cx.listener(|this, _, _, cx| {
+                    this.right_press = None;
                     this.state.update(cx, |s, _| {
                         if s.wiring.slicing() {
                             s.wiring.cancel();
@@ -500,6 +494,23 @@ impl Render for CanvasPanel {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // The right-click menu is canvas-local; consume the click
+                    // before any canvas interaction if it lands on an item.
+                    if let Some(menu) = this.context_menu {
+                        let origin = this.state.read(cx).canvas_origin;
+                        let local = (
+                            event.position.x.as_f32() - origin.0,
+                            event.position.y.as_f32() - origin.1,
+                        );
+                        if let Some(item) = menu.hit(local.0, local.1)
+                            && this.activate_menu_item(item, window, cx)
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        this.context_menu = None;
+                        cx.notify();
+                    }
                     if this.state.read(cx).wiring.slicing() {
                         return;
                     }
@@ -603,6 +614,19 @@ impl Render for CanvasPanel {
                     }
                     let world = state.screen_to_world(current.0, current.1);
                     state.cursor_world = (world.x.to_f64(), world.y.to_f64());
+                    // A held right button starts as a pending click; crossing
+                    // the slice threshold turns it into a wire-cut drag.
+                    if let Some(press) = this.right_press
+                        && crate::context_menu::crossed_slice_threshold(
+                            press.at,
+                            state.canvas_origin,
+                            current,
+                        )
+                    {
+                        this.right_press = None;
+                        state.begin_slice(&slice_start, &slice_wires, press.world);
+                        state.wiring.update(&slice_move, &moving, world);
+                    }
                     if state.wiring.slicing() {
                         if event.pressed_button == Some(MouseButton::Right) {
                             state.wiring.update(&slice_move, &moving, world);

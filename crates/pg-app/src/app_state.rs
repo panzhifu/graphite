@@ -405,6 +405,24 @@ impl AppState {
         self.add_node(kind, transform, label, pg_model::SizeAdjust::Auto)
     }
 
+    /// Create a registered node kind centred at a world position, using the
+    /// kind's default footprint. Shared by menus and quick-create so every
+    /// creation path applies the same size and undo semantics.
+    pub fn create_kind_at(
+        &mut self,
+        kind: pg_model::KindId,
+        center: pg_model::Point2D,
+    ) -> pg_model::NodeId {
+        let size = crate::node_registry::NodeKindRegistry::default_size(kind);
+        let transform = pg_model::Transform2D::at(
+            center.x.to_f64() - size.width.to_f64() / 2.,
+            center.y.to_f64() - size.height.to_f64() / 2.,
+            size.width.to_f64(),
+            size.height.to_f64(),
+        );
+        self.create_node(kind, transform, None)
+    }
+
     pub(crate) fn add_node(
         &mut self,
         kind: pg_model::KindId,
