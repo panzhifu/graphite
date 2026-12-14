@@ -361,6 +361,11 @@ impl Document {
         self.text_buffers.get(&node.get().as_u128())
     }
 
+    /// Computed port values of a node, if it has been executed.
+    pub fn port_values(&self, node: NodeId) -> Option<&crate::PortValues> {
+        self.nodes.get(node)?.port_values()
+    }
+
     pub fn text_of(&self, node: NodeId) -> String {
         self.text_buffer(node)
             .map(|buffer| buffer.to_string())

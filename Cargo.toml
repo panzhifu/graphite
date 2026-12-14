@@ -2,6 +2,7 @@
 members = [
     "crates/pg-geometry",
     "crates/pg-model",
+    "crates/pg-dataflow",
     "crates/pg-storage",
     "crates/pg-history",
     "crates/pg-wasm",

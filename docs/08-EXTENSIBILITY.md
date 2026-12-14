@@ -61,6 +61,7 @@ ResolvedCommand::SetAttribute { target, key, value }
 | 节点类型 / 组件 schema 注册 | 已实现（`PluginRegistry` + `ComponentStore`） |
 | 内置节点类型统一注册中心 | 已实现（`pg-app::node_registry`：ID、显示名、默认尺寸、可创建列表；菜单、快捷键、创建、默认端口均从此读取） |
 | 声明式渲染描述符 | 已实现（`RenderDescriptor`） |
+| 节点执行器注册 | 已实现（`pg-dataflow::ExecutorRegistry`，见 [13-DATAFLOW.md](13-DATAFLOW.md)） |
 | WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas ABI） |
 | `CommandEngine` 统一写入 | 已实现；`pg-app` 完整接入进行中 |
 | Agent 画布工具 | 未实现（见 [09-AGENT_CORE.md](09-AGENT_CORE.md)） |
@@ -267,7 +268,8 @@ RegisterPanel
 ## 12. 暂不实现 [未来]
 
 - 插件市场
-- 自动布局插件
+- 自动布局插件（后续默认采用分层有向布局）
+- 节点生命周期事件订阅（后续以 `pg-model` 订阅机制实现）
 - 完整脚本引擎
 - 多人协同扩展
 

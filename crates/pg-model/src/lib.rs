@@ -11,6 +11,7 @@ pub mod command;
 pub mod component;
 pub mod conflict;
 pub mod crdt;
+pub mod data;
 pub mod document;
 pub mod document_access;
 pub mod document_apply;
@@ -45,6 +46,7 @@ pub use component::{
     AssetRef, AssetStore, ComponentId, ComponentSchema, ComponentStore, FieldDef, FieldType,
 };
 pub use conflict::{CommitResult, Conflict};
+pub use data::{DataValue, PortValues};
 pub use document::Document;
 pub use engine::{CommandEngine, CommittedEdit, EngineError};
 pub use event::{Event, EventLog, InverseOp, Transaction};

@@ -1,0 +1,348 @@
+//! Deterministic dataflow execution over a document graph.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use pg_model::{Document, EdgeId, NodeId, PortValues, ResolvedCommand, Transaction};
+
+use crate::{
+    ExecutionError, ExecutorRegistry, PassthroughExecutor, executor::ExecutionContext, transfer,
+};
+
+/// Determines how unknown node kinds are handled during execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionMode {
+    /// Use the passthrough executor for kinds without a registered executor.
+    Permissive,
+    /// Reject execution when any kind lacks a registered executor.
+    Strict,
+}
+
+/// What one execution produced. Commands are created but never applied here:
+/// the host submits them through `CommandEngine` to keep one write path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutionReport {
+    /// Nodes in the order they were executed.
+    pub order: Vec<NodeId>,
+    /// Final port values of every executed node.
+    pub values: BTreeMap<NodeId, PortValues>,
+    /// One `set_port_values` command per executed node, in execution order.
+    pub commands: Vec<ResolvedCommand>,
+}
+
+pub struct DataflowEngine {
+    mode: ExecutionMode,
+}
+
+impl Default for DataflowEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DataflowEngine {
+    pub fn new() -> Self {
+        Self {
+            mode: ExecutionMode::Permissive,
+        }
+    }
+
+    pub fn with_mode(mode: ExecutionMode) -> Self {
+        Self { mode }
+    }
+
+    /// Execute the whole document graph and return commands that write the
+    /// computed port values back through the normal command pipeline.
+    pub fn execute(
+        &self,
+        document: &Document,
+        registry: &ExecutorRegistry,
+    ) -> Result<ExecutionReport, ExecutionError> {
+        let order = topological_order(document)?;
+        let incoming = transfer::incoming_values(document)?;
+        let mut values = transfer::apply_incoming(document, &incoming);
+        let passthrough = PassthroughExecutor;
+        let mut commands = Vec::with_capacity(order.len());
+
+        for id in &order {
+            let node = document
+                .nodes()
+                .get(*id)
+                .ok_or(ExecutionError::UnknownNode(*id))?;
+            let executor = match registry.get(node.kind) {
+                Some(executor) => executor,
+                None if self.mode == ExecutionMode::Permissive => &passthrough,
+                None => return Err(ExecutionError::MissingExecutor(node.kind)),
+            };
+            let inputs = values.get(id).cloned().unwrap_or_else(PortValues::new);
+            let context = ExecutionContext {
+                node: *id,
+                kind: node.kind,
+                inputs: &inputs,
+            };
+            let outputs =
+                executor
+                    .execute(&context)
+                    .map_err(|reason| ExecutionError::ExecutorFailed {
+                        node: *id,
+                        kind: node.kind,
+                        reason,
+                    })?;
+            let mut final_values = inputs.clone();
+            for (port, value) in outputs.iter() {
+                final_values.insert(port, value.clone());
+            }
+            commands.push(ResolvedCommand::set_port_values(*id, final_values.clone()));
+            values.insert(*id, final_values);
+        }
+
+        Ok(ExecutionReport {
+            order,
+            values,
+            commands,
+        })
+    }
+}
+
+/// Kahn topological sort. Ties are broken by `NodeId` so the order is stable
+/// across machines. Cycles are reported with the nodes that remain unvisited.
+fn topological_order(document: &Document) -> Result<Vec<NodeId>, ExecutionError> {
+    let mut indegree: BTreeMap<NodeId, usize> = BTreeMap::new();
+    let mut successors: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+
+    for (key, _) in document.nodes().iter() {
+        let id = NodeId::from_u128(*key);
+        indegree.insert(id, 0);
+        successors.entry(id).or_default();
+    }
+    let mut edges: Vec<(EdgeId, NodeId, NodeId)> = Vec::new();
+    for (key, edge) in document.edges().iter() {
+        edges.push((EdgeId::from_u128(*key), edge.source, edge.target));
+    }
+    edges.sort_by_key(|edge| edge.0);
+    for (_, source, target) in edges {
+        if !indegree.contains_key(&source) || !indegree.contains_key(&target) {
+            return Err(ExecutionError::UnknownNode(
+                if !indegree.contains_key(&source) {
+                    source
+                } else {
+                    target
+                },
+            ));
+        }
+        if successors.entry(source).or_default().insert(target) {
+            let degree = indegree.entry(target).or_default();
+            *degree = degree.saturating_add(1);
+        }
+    }
+
+    let mut ready: VecDeque<NodeId> = indegree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut initial: Vec<NodeId> = ready.drain(..).collect();
+    initial.sort();
+    ready.extend(initial);
+
+    let mut order = Vec::with_capacity(indegree.len());
+    while let Some(id) = ready.pop_front() {
+        order.push(id);
+        if let Some(next) = successors.get(&id) {
+            for target in next {
+                let degree = indegree.entry(*target).or_default();
+                *degree = degree.saturating_sub(1);
+                if *degree == 0 {
+                    ready.push_back(*target);
+                }
+            }
+        }
+    }
+
+    if order.len() != indegree.len() {
+        let remaining: Vec<NodeId> = indegree
+            .into_iter()
+            .filter(|(_, degree)| *degree > 0)
+            .map(|(id, _)| id)
+            .collect();
+        return Err(ExecutionError::Cycle(remaining));
+    }
+    Ok(order)
+}
+
+/// Build a transaction from an execution report for the given actor.
+pub fn report_transaction(
+    report: &ExecutionReport,
+    actor: pg_model::ActorId,
+    transaction: pg_model::TransactionId,
+) -> Transaction {
+    use pg_model::Command;
+
+    let commands = report
+        .commands
+        .iter()
+        .enumerate()
+        .map(|(index, payload)| {
+            Command::new(
+                pg_model::EventId::new(),
+                transaction,
+                actor,
+                pg_model::Revision::new(index as u64 + 1, actor),
+                vec![],
+                payload.clone(),
+            )
+        })
+        .collect();
+    Transaction::new(transaction, actor, commands)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pg_model::{
+        Action, ActorId, AttrValue, Attributes, Command, Decision, DocumentId, EventId, KindId,
+        Policy, Port, PortDirection, Principal, PrincipalKind, Revision, TransactionId,
+        Transform2D,
+    };
+
+    const ACTOR_U128: u128 = 1;
+
+    fn test_document(kinds: &[(u128, u128)]) -> Document {
+        let mut document = Document::new(DocumentId::new());
+        let actor = ActorId::from_u128(ACTOR_U128);
+        let mut principal = Principal::new(actor, PrincipalKind::User);
+        principal
+            .attributes
+            .insert("role", AttrValue::Str("editor".into()));
+        document.register_principal(principal);
+        document.policies_mut().add(Policy {
+            id: "allow".into(),
+            effect: Decision::Allow,
+            resource: Attributes::new(),
+            actor: Attributes::new(),
+            actions: vec![Action::Create, Action::Write],
+        });
+        for (index, (id, kind)) in kinds.iter().enumerate() {
+            let node_id = NodeId::from_u128(*id);
+            let tx = TransactionId::from_u128(100);
+            let command = Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(index as u64 + 1, actor),
+                vec![],
+                ResolvedCommand::AddNode {
+                    id: node_id,
+                    kind: KindId::from_u128(*kind),
+                    parent: None,
+                    position: 0,
+                    transform: Transform2D::identity(),
+                },
+            );
+            document
+                .commit(Transaction::new(tx, actor, vec![command]))
+                .unwrap();
+            let command = Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(index as u64 + 1, actor),
+                vec![],
+                ResolvedCommand::set_ports(
+                    node_id,
+                    vec![
+                        Port::new("in", PortDirection::Input, "*"),
+                        Port::new("out", PortDirection::Output, "*"),
+                    ],
+                ),
+            );
+            document
+                .commit(Transaction::new(tx, actor, vec![command]))
+                .unwrap();
+        }
+        document
+    }
+
+    fn connect(document: &mut Document, id: u128, from: u128, to: u128) {
+        let actor = ActorId::from_u128(ACTOR_U128);
+        let tx = TransactionId::from_u128(200);
+        let command = Command::new(
+            EventId::new(),
+            tx,
+            actor,
+            Revision::new(1, actor),
+            vec![],
+            ResolvedCommand::ConnectPorts {
+                id: EdgeId::from_u128(id),
+                kind: KindId::from_u128(9),
+                connection: pg_model::Connection {
+                    source: pg_model::Endpoint::new(NodeId::from_u128(from), "out"),
+                    target: pg_model::Endpoint::new(NodeId::from_u128(to), "in"),
+                },
+            },
+        );
+        document
+            .commit(Transaction::new(tx, actor, vec![command]))
+            .unwrap();
+    }
+
+    #[test]
+    fn execution_is_deterministic() {
+        let mut document = test_document(&[(1, 1), (2, 1), (3, 1)]);
+        connect(&mut document, 10, 1, 2);
+        connect(&mut document, 11, 2, 3);
+        let registry = ExecutorRegistry::new();
+        let engine = DataflowEngine::new();
+
+        let first = engine.execute(&document, &registry).unwrap();
+        let second = engine.execute(&document, &registry).unwrap();
+        assert_eq!(first.order, second.order);
+        assert_eq!(
+            bincode::serialize(&first.commands).unwrap(),
+            bincode::serialize(&second.commands).unwrap()
+        );
+    }
+
+    #[test]
+    fn cycles_are_detected() {
+        let mut document = test_document(&[(1, 1), (2, 1)]);
+        connect(&mut document, 10, 1, 2);
+        connect(&mut document, 11, 2, 1);
+        let registry = ExecutorRegistry::new();
+        assert!(matches!(
+            DataflowEngine::new().execute(&document, &registry),
+            Err(ExecutionError::Cycle(_))
+        ));
+    }
+
+    #[test]
+    fn strict_mode_rejects_unregistered_kinds() {
+        let document = test_document(&[(1, 7)]);
+        let registry = ExecutorRegistry::new();
+        assert_eq!(
+            DataflowEngine::with_mode(ExecutionMode::Strict).execute(&document, &registry),
+            Err(ExecutionError::MissingExecutor(KindId::from_u128(7)))
+        );
+    }
+
+    #[test]
+    fn registered_executor_shapes_outputs() {
+        struct Constant;
+        impl crate::NodeExecutor for Constant {
+            fn execute(&self, _context: &ExecutionContext<'_>) -> Result<PortValues, String> {
+                let mut outputs = PortValues::new();
+                outputs.insert("out", pg_model::DataValue::Int(42));
+                Ok(outputs)
+            }
+        }
+        let document = test_document(&[(1, 5)]);
+        let mut registry = ExecutorRegistry::new();
+        registry
+            .register(KindId::from_u128(5), Box::new(Constant))
+            .unwrap();
+        let report = DataflowEngine::new().execute(&document, &registry).unwrap();
+        assert_eq!(
+            report.values[&NodeId::from_u128(1)].get("out"),
+            Some(&pg_model::DataValue::Int(42))
+        );
+    }
+}

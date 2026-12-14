@@ -396,7 +396,9 @@ fn node_section(
                     AttrValue::Bool(flag) => flag.to_string(),
                     AttrValue::Int(number) => number.to_string(),
                     AttrValue::Str(text) => text.clone(),
-                    AttrValue::Ports(_) | AttrValue::PortPair(_) => String::new(),
+                    AttrValue::Ports(_) | AttrValue::PortPair(_) | AttrValue::PortValues(_) => {
+                        String::new()
+                    }
                 })
                 .unwrap_or_default();
             rows = rows.child(edit_row(
@@ -417,7 +419,7 @@ fn node_section(
             AttrValue::Bool(flag) => flag.to_string(),
             AttrValue::Int(number) => number.to_string(),
             AttrValue::Str(text) => text.clone(),
-            AttrValue::Ports(_) | AttrValue::PortPair(_) => continue,
+            AttrValue::Ports(_) | AttrValue::PortPair(_) | AttrValue::PortValues(_) => continue,
         };
         rows = rows.child(edit_row(
             panel,

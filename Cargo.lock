@@ -4589,6 +4589,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-dataflow"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "pg-geometry",
+ "pg-model",
+]
+
+[[package]]
 name = "pg-error"
 version = "0.1.0"
 
