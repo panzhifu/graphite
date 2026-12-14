@@ -207,6 +207,13 @@ impl AssetStore {
         Self::default()
     }
 
+    pub(crate) fn from_blobs(blobs: BTreeMap<String, Vec<u8>>) -> Self {
+        Self {
+            blobs,
+            mimes: BTreeMap::new(),
+        }
+    }
+
     pub fn put(&mut self, mime: impl Into<String>, bytes: &[u8]) -> AssetRef {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);

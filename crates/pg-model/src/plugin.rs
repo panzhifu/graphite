@@ -55,6 +55,10 @@ pub enum RenderDescriptor {
         /// MIME type used to select the decoder, e.g. `image/png`.
         mime: String,
     },
+    Group {
+        child_ids: Vec<NodeId>,
+    },
+    Hidden,
     /// A video resource. Playback is host-provided; the descriptor carries
     /// only content-addressed references and an optional poster frame.
     Video {
@@ -68,10 +72,6 @@ pub enum RenderDescriptor {
         asset_hash: String,
         mime: String,
     },
-    Group {
-        child_ids: Vec<NodeId>,
-    },
-    Hidden,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -302,6 +302,19 @@ mod tests {
             locked: NodeFlags::NONE.bits() != 0,
             attributes: Attributes::new(),
             components,
+        }
+    }
+
+    #[test]
+    fn media_kinds_preserve_existing_wasm_descriptor_tags() {
+        let group = RenderDescriptor::Group {
+            child_ids: Vec::new(),
+        };
+        for (descriptor, tag) in [(group, 4_u32), (RenderDescriptor::Hidden, 5)] {
+            assert_eq!(
+                &bincode::serialize(&descriptor).unwrap()[..4],
+                &tag.to_le_bytes()
+            );
         }
     }
 

@@ -8,7 +8,7 @@ use crate::{
 /// Magic bytes identifying a Graphite binary document.
 pub const MAGIC: &[u8; 8] = b"GRAPHITE";
 /// Version of the binary container, independent of `DocumentSnapshot::FORMAT_VERSION`.
-pub const BINARY_VERSION: u32 = 2;
+pub const BINARY_VERSION: u32 = 3;
 
 /// On-disk / on-wire representation of a document.
 ///
@@ -116,10 +116,13 @@ impl DocumentSnapshot {
             bytes[MAGIC.len() + 2],
             bytes[MAGIC.len() + 3],
         ]);
-        if version != BINARY_VERSION {
-            return Err(format!("unsupported binary document version {version}"));
+        let payload = &bytes[HEADER..];
+        match version {
+            BINARY_VERSION => bincode::deserialize(payload),
+            2 => decode_v2(payload),
+            _ => return Err(format!("unsupported binary document version {version}")),
         }
-        bincode::deserialize(&bytes[HEADER..]).map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
@@ -129,6 +132,48 @@ impl DocumentSnapshot {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         Self::from_binary(bytes)
     }
+}
+
+// Bincode stores fields by position. In v2 the event log follows the blob
+// map immediately, so serde defaults cannot supply the new MIME map.
+fn decode_v2(payload: &[u8]) -> bincode::Result<DocumentSnapshot> {
+    #[derive(Deserialize)]
+    struct SnapshotV2 {
+        format_version: u32,
+        id: DocumentId,
+        schema_version: u32,
+        nodes: Arena<Node>,
+        edges: Arena<Edge>,
+        components: ComponentStore,
+        blobs: std::collections::BTreeMap<String, Vec<u8>>,
+        event_log: EventLog,
+        root_ids: Vec<NodeId>,
+        principals: Vec<(u128, Principal)>,
+        policies: PolicySet,
+        version: Vec<(u128, u64)>,
+        text_buffers: Vec<(u128, crate::TextBuffer)>,
+        lamport: u64,
+        clock: u64,
+    }
+
+    let old: SnapshotV2 = bincode::deserialize(payload)?;
+    Ok(DocumentSnapshot {
+        format_version: old.format_version,
+        id: old.id,
+        schema_version: old.schema_version,
+        nodes: old.nodes,
+        edges: old.edges,
+        components: old.components,
+        assets: AssetStore::from_blobs(old.blobs),
+        event_log: old.event_log,
+        root_ids: old.root_ids,
+        principals: old.principals,
+        policies: old.policies,
+        version: old.version,
+        text_buffers: old.text_buffers,
+        lamport: old.lamport,
+        clock: old.clock,
+    })
 }
 
 impl Document {
@@ -215,12 +260,63 @@ mod tests {
 
     #[test]
     fn binary_round_trip_preserves_document() {
-        let original = seeded_document();
+        let mut original = seeded_document();
+        let clip = original.assets_mut().put("video/mp4", b"clip");
         let bytes = original.to_bytes().unwrap();
         assert!(bytes.starts_with(crate::MAGIC));
         let restored = Document::from_bytes(&bytes).unwrap();
         assert_eq!(original.snapshot(), restored.snapshot());
+        assert_eq!(restored.assets().mime_of(&clip.hash), Some("video/mp4"));
         assert_eq!(restored.spatial().len(), 1);
+    }
+
+    #[test]
+    fn reads_v2_assets_without_consuming_the_following_event_log() {
+        let mut doc = seeded_document();
+        let asset = doc.assets_mut().put("image/png", b"legacy-image");
+        let snap = doc.snapshot();
+        // Version 2 stored only the blob map at the asset position.
+        let blobs =
+            std::collections::BTreeMap::from([(asset.hash.clone(), b"legacy-image".to_vec())]);
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&2_u32.to_le_bytes());
+        bincode::serialize_into(
+            &mut bytes,
+            &(
+                snap.format_version,
+                snap.id,
+                snap.schema_version,
+                &snap.nodes,
+                &snap.edges,
+                &snap.components,
+                blobs,
+                &snap.event_log,
+                &snap.root_ids,
+                &snap.principals,
+                &snap.policies,
+                &snap.version,
+                &snap.text_buffers,
+                snap.lamport,
+                snap.clock,
+            ),
+        )
+        .unwrap();
+        let restored = Document::from_binary(&bytes).unwrap();
+        assert_eq!(
+            restored.assets().get(&asset),
+            Some(b"legacy-image".as_slice())
+        );
+        assert_eq!(restored.assets().mime_of(&asset.hash), None);
+        assert_eq!(restored.event_log(), doc.event_log());
+        assert_eq!(restored.nodes(), doc.nodes());
+        assert_eq!(restored.roots(), doc.roots());
+        assert_eq!(restored.clock(), doc.clock());
+        assert_eq!(
+            Document::from_binary(&restored.to_binary().unwrap())
+                .unwrap()
+                .snapshot(),
+            restored.snapshot()
+        );
     }
 
     #[test]
