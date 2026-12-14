@@ -484,19 +484,23 @@ project.json v2 + graph.json + camera.json
 - 每个版本实现明确迁移函数
 - 插件状态缺失时使用默认值
 
-### 11.5 自动保存
+### 11.5 自动保存 [已实现]
 
 ```text
 command applied
   ↓
 mark dirty
   ↓
-debounce 2s
+autosave tick (editor.autosave_interval_secs, 默认 30s)
   ↓
-background save
+write recovery/<project>/<canvas>.graphite (原子写 + sync_all)
   ↓
-emit DocumentSaved
+startup: list_recovery → 询问是否恢复 → 载入快照（不覆盖正式文件）
+  ↓
+explicit save → clear_recovery
 ```
+
+当前实现使用 GPUI UI 线程定时器（`SqliteProjectStore` 持有 `Rc<Connection>`，不适合任意后台线程），写的是独立恢复快照而不是正式画布文件；恢复后需显式保存才覆盖正式文件。
 
 ## 12. 配置管理
 

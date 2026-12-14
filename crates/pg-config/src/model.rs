@@ -127,6 +127,8 @@ pub struct EditorConfig {
     #[serde(default = "default_autosave")]
     pub autosave_interval_secs: u64,
     #[serde(default = "default_true")]
+    pub autosave_enabled: bool,
+    #[serde(default = "default_true")]
     pub grid_visible: bool,
     #[serde(default)]
     pub snap_to_grid: bool,
@@ -150,6 +152,7 @@ impl Default for EditorConfig {
     fn default() -> Self {
         Self {
             autosave_interval_secs: default_autosave(),
+            autosave_enabled: default_true(),
             grid_visible: default_true(),
             snap_to_grid: false,
             collision_strategy: default_collision_strategy(),
@@ -220,6 +223,7 @@ mod tests {
         assert_eq!(config.appearance.theme, "light");
         assert_eq!(config.appearance.font_size, 14);
         assert_eq!(config.editor.autosave_interval_secs, 30);
+        assert!(config.editor.autosave_enabled);
         assert_eq!(config.editor.collision_strategy, "push");
         assert_eq!(config.version, CONFIG_VERSION);
     }

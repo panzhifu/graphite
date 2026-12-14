@@ -5,6 +5,8 @@
 
 mod actions;
 mod app_state;
+mod app_state_recovery;
+mod autosave;
 mod canvas_tab;
 mod canvas_view;
 mod clipboard_ui;
@@ -91,6 +93,10 @@ fn main() {
 
     let keymap = load_keymap(&config_store, &config);
     let language = i18n::Language::parse(&config.appearance.locale);
+    let autosave = (
+        config.editor.autosave_enabled,
+        config.editor.autosave_interval_secs,
+    );
     let collision_options = pg_model::collision::CollisionOptions::new(
         match config.editor.collision_strategy.as_str() {
             "block" => pg_model::collision::CollisionStrategy::Block,
@@ -161,7 +167,13 @@ fn main() {
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Graphite");
                 let view = cx.new(|cx| {
-                    workspace::Workspace::new(window, cx, keymap.clone(), collision_options)
+                    workspace::Workspace::new(
+                        window,
+                        cx,
+                        keymap.clone(),
+                        collision_options,
+                        autosave,
+                    )
                 });
                 let canvas_focus = view.read(cx).canvas_focus_handle(cx);
                 canvas_focus.focus(window, cx);

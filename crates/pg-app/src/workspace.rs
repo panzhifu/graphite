@@ -43,6 +43,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         keymap: Keymap,
         collision_options: pg_model::collision::CollisionOptions,
+        autosave: (bool, u64),
     ) -> Self {
         let state = cx.new(|_| {
             let mut state = AppState::new();
@@ -87,6 +88,17 @@ impl Workspace {
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
+        let recovery_store = pg_storage::AutosaveStore::new("graphite-documents/recovery");
+        Self::prompt_recovery(window, cx, state.clone(), recovery_store.clone());
+        crate::autosave::start_autosave(
+            window,
+            cx,
+            state.clone(),
+            recovery_store,
+            std::time::Duration::from_secs(autosave.1),
+            autosave.0,
+        );
+
         // Track OS light/dark changes for the whole session. Prefer the
         // window's cached appearance, which is reliable on Linux too.
         cx.observe_window_appearance(window, |_, window, cx| {
@@ -102,6 +114,50 @@ impl Workspace {
             keymap,
             pending_chord: None,
         }
+    }
+
+    /// Ask whether to restore the newest crash-recovery snapshot, if any.
+    fn prompt_recovery(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        state: Entity<AppState>,
+        store: pg_storage::AutosaveStore,
+    ) {
+        let candidates = match store.list_recovery() {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                log::warn!(target: "graphite", "failed to scan recovery snapshots: {error}");
+                return;
+            }
+        };
+        let Some(newest) = candidates.into_iter().max_by_key(|entry| entry.saved_at) else {
+            return;
+        };
+        let ui = crate::i18n::ui();
+        let answer = window.prompt(
+            gpui_kit::PromptLevel::Info,
+            ui.recover_title,
+            Some(ui.recover_detail),
+            &[ui.recover_yes, ui.recover_no],
+            cx,
+        );
+        cx.spawn(async move |_this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            let recovered = store.load_recovery(newest.project, newest.canvas);
+            let Ok(document) = recovered else {
+                log::warn!(target: "graphite", "recovery snapshot could not be loaded");
+                return;
+            };
+            cx.update(|cx| {
+                state.update(cx, |s, cx| {
+                    s.restore_recovery(document);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     fn dispatch_shortcut(

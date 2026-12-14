@@ -16,7 +16,7 @@ use crate::seed::seed_document;
 const STORE_DIRECTORY: &str = "graphite-documents";
 
 /// Short, readable document identity for the title bar.
-fn short_document_id(id: &str) -> &str {
+pub(crate) fn short_document_id(id: &str) -> &str {
     id.rsplit('-').next().unwrap_or(id)
 }
 
@@ -70,8 +70,8 @@ pub struct AppState {
     /// Collision strategy applied to move and resize gestures.
     pub collision_options: pg_model::collision::CollisionOptions,
     /// Snapshots of inactive canvas tabs; the active one lives in the fields above.
-    tabs: Vec<CanvasTabSnapshot>,
-    active_tab: usize,
+    pub(crate) tabs: Vec<CanvasTabSnapshot>,
+    pub(crate) active_tab: usize,
     /// The currently open 剧目, if any.
     pub project: Option<ProjectManifest>,
     pub project_id: Option<ProjectId>,
@@ -562,6 +562,12 @@ impl AppState {
         match result {
             Ok(()) => {
                 self.dirty = false;
+                if let Some(project_id) = self.project_id {
+                    let recovery = pg_storage::AutosaveStore::new("graphite-documents/recovery");
+                    if let Err(error) = recovery.clear_recovery(project_id, self.document.id) {
+                        log::warn!(target: "graphite", "failed to clear recovery snapshot: {error}");
+                    }
+                }
                 // Refresh the cached manifest after a successful project save.
                 if let Some(project_id) = self.project_id
                     && let Ok(manifest) = self.project_store.open_project(project_id)
