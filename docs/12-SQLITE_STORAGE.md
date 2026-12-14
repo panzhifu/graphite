@@ -72,10 +72,9 @@
 
 ## 4. 依赖选型（未来实施时）
 
-- 使用 `rusqlite = "0.40.2"`，在根 `Cargo.toml` 的 `[workspace.dependencies]` 声明，`pg-storage` 中用 `rusqlite.workspace = true`。
+- 采用 `bundled` 构建：`rusqlite = { version = "0.40.2", features = ["bundled"] }`，使用 sqlite amalgamation 编译进产物，跨机器可复现（代价是编译 C）。
 - `libsqlite3-sys 0.38.2` 为 rusqlite 对应版本，本地 registry 已解包。
-- 先用**系统链接**（不开 `bundled`）：当前环境 `/usr/lib/libsqlite3.so` 3.55.0、`/usr/include/sqlite3.h`、`pkg-config` 元数据齐全，构建最快。
-- 如需跨机器可复现构建，可改为 `rusqlite = { version = "0.40.2", features = ["bundled"] }`，使用已缓存的 sqlite amalgamation（代价是编译 C）。
+- 早期版本曾用系统链接（不开 `bundled`），但 Windows 本地缺少 `sqlite3.lib` 会导致 `LNK1181` 链接失败，故改为 bundled。
 - 不选用 `sqlx`（本地未缓存，且对项目规模过重）。
 
 ## 5. 详细 Schema
