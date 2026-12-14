@@ -42,12 +42,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
         keymap: Keymap,
-        collision_options: pg_model::collision::CollisionOptions,
-        autosave: (bool, u64),
+        editor: &pg_config::EditorConfig,
     ) -> Self {
         let state = cx.new(|_| {
             let mut state = AppState::new();
-            state.set_collision_options(collision_options);
+            state.configure_editor(editor);
             state
         });
         let (area, _skin) = DockSkin::dock_area("graphite-workspace", Some(1), window, cx);
@@ -88,15 +87,15 @@ impl Workspace {
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
-        let recovery_store = pg_storage::AutosaveStore::new("graphite-documents/recovery");
+        let recovery_store = state.read(cx).recovery_store();
         Self::prompt_recovery(window, cx, state.clone(), recovery_store.clone());
         crate::autosave::start_autosave(
             window,
             cx,
             state.clone(),
             recovery_store,
-            std::time::Duration::from_secs(autosave.1),
-            autosave.0,
+            std::time::Duration::from_secs(editor.autosave_interval_secs),
+            editor.autosave_enabled,
         );
 
         // Track OS light/dark changes for the whole session. Prefer the
@@ -152,8 +151,12 @@ impl Workspace {
             };
             cx.update(|cx| {
                 state.update(cx, |s, cx| {
-                    s.restore_recovery(document);
-                    cx.notify();
+                    match s.restore_recovery(newest.project, document) {
+                        Ok(()) => cx.notify(),
+                        Err(error) => {
+                            log::warn!(target: "graphite", "failed to restore canvas: {error}")
+                        }
+                    }
                 });
             });
         })

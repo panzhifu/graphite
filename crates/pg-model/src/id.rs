@@ -25,7 +25,7 @@ macro_rules! define_id {
                 Ok(Self(Uuid::parse_str(value)?))
             }
 
-            pub fn get(self) -> Uuid {
+            pub const fn get(self) -> Uuid {
                 self.0
             }
         }

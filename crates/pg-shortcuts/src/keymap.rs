@@ -41,6 +41,8 @@ pub mod actions {
     pub const COPY: &str = "canvas.copy";
     pub const CUT: &str = "canvas.cut";
     pub const PASTE: &str = "canvas.paste";
+    pub const GROUP: &str = "canvas.group";
+    pub const UNGROUP: &str = "canvas.ungroup";
 
     pub fn action(id: &str) -> ActionId {
         ActionId::new(id)
@@ -219,6 +221,10 @@ impl Keymap {
             ("Super+X", actions::CUT, &canvas),
             ("Ctrl+V", actions::PASTE, &canvas),
             ("Super+V", actions::PASTE, &canvas),
+            ("Ctrl+G", actions::GROUP, &canvas),
+            ("Super+G", actions::GROUP, &canvas),
+            ("Ctrl+Shift+G", actions::UNGROUP, &canvas),
+            ("Super+Shift+G", actions::UNGROUP, &canvas),
             ("Ctrl+A", actions::SELECT_ALL, &text),
         ] {
             map.raw_bind(

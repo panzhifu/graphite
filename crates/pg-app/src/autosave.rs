@@ -19,30 +19,36 @@ pub fn start_autosave(
     interval: Duration,
     enabled: bool,
 ) {
-    tick(state, store, interval, enabled, Instant::now(), window, cx);
+    if enabled {
+        tick(
+            state,
+            store,
+            interval.max(Duration::from_secs(1)),
+            Instant::now(),
+            window,
+            cx,
+        );
+    }
 }
 
 fn tick(
     state: Entity<AppState>,
     store: pg_storage::AutosaveStore,
     interval: Duration,
-    enabled: bool,
     since: Instant,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if enabled && since.elapsed() >= interval {
-        let dirty = state.read(cx).dirty;
-        if dirty && let Err(error) = state.read(cx).autosave_active(&store) {
+    let since = if since.elapsed() >= interval {
+        let current = state.read(cx);
+        if current.dirty
+            && let Err(error) = current.autosave_active(&store)
+        {
             log::warn!(target: "graphite", "autosave failed: {error}");
         }
-        let since = Instant::now();
-        window.on_next_frame(move |window, cx| {
-            tick(state, store, interval, enabled, since, window, cx)
-        });
+        Instant::now()
     } else {
-        window.on_next_frame(move |window, cx| {
-            tick(state, store, interval, enabled, since, window, cx)
-        });
-    }
+        since
+    };
+    window.on_next_frame(move |window, cx| tick(state, store, interval, since, window, cx));
 }

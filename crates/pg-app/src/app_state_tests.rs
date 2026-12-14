@@ -315,6 +315,11 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
     use pg_interaction::{ToolOutcome, tool::hit_test};
     use pg_model::{Point2D, TransactionId};
     let mut state = test_state();
+    // This test checks collision push semantics, not snapping.
+    state.tool.set_snap_settings(pg_interaction::SnapSettings {
+        enabled: false,
+        ..Default::default()
+    });
     let point = |x| Point2D::from_f64(x, 5.);
     for x in [0., 100.] {
         state.create_node(
@@ -432,4 +437,223 @@ fn ellipse_tool_responds_to_one_click() {
         doc.nodes().get(id).unwrap().kind,
         pg_model::KindId::from_u128(2)
     );
+}
+
+#[test]
+fn grouping_snap_and_style_survive_undo_and_reload() {
+    use pg_model::{AttrValue, NodeId, NodeStyle, ResolvedCommand};
+
+    let mut state = test_state();
+    state.tool.set_snap_settings(pg_interaction::SnapSettings {
+        enabled: false,
+        ..Default::default()
+    });
+    let a = state.create_node(
+        pg_model::KindId::from_u128(1),
+        pg_model::Transform2D::at(100.0, 100.0, 160.0, 100.0),
+        None,
+    );
+    let b = state.create_node(
+        pg_model::KindId::from_u128(1),
+        pg_model::Transform2D::at(400.0, 100.0, 160.0, 100.0),
+        None,
+    );
+
+    // Group two nodes, then verify they keep their visual positions.
+    state.selection.set(vec![a, b]);
+    state.run_action(pg_interaction::action_names::GROUP);
+    let group = state
+        .selection
+        .ids()
+        .find(|&id| pg_model::is_group_id(&state.document, id))
+        .expect("a group container should be selected");
+    assert_eq!(
+        pg_model::group_members(&state.document, group)
+            .unwrap()
+            .len(),
+        2
+    );
+    let a_before = pg_model::visual_rect(a, state.document.nodes()).unwrap();
+
+    // Editing the style is undoable and survives a binary round trip.
+    let style = NodeStyle {
+        fill: Some(pg_model::Color::rgba(12, 34, 56, 255)),
+        corner_radius: 9,
+        ..NodeStyle::default()
+    };
+    state.submit_payload(ResolvedCommand::SetAttribute {
+        target: pg_model::AttributeTarget::Node(a),
+        key: pg_model::STYLE_KEY.into(),
+        value: AttrValue::Str(style.to_json()),
+    });
+    let bytes = state.document.to_bytes().unwrap();
+    let restored = pg_model::Document::from_bytes(&bytes).unwrap();
+    let a_id: NodeId = a;
+    assert_eq!(
+        pg_model::NodeStyle::from_attributes(&restored.nodes().get(a_id).unwrap().attributes),
+        Some(style)
+    );
+
+    // Undo style, then undo grouping; node a keeps its authored position.
+    state.undo();
+    state.undo();
+    assert!(!state.document.nodes().contains(group));
+    assert!(
+        (pg_model::visual_rect(a, state.document.nodes())
+            .unwrap()
+            .center()
+            .x
+            - a_before.center().x)
+            .to_f64()
+            .abs()
+            < 0.001
+    );
+}
+
+#[test]
+fn grouped_media_retains_world_bounds_ports_and_render_descriptors() {
+    use crate::{
+        canvas_view::canvas_layout,
+        node_registry::{MEDIA_AUDIO, MEDIA_VIDEO},
+    };
+    use pg_model::{KindId, Point2D, RenderDescriptor, build_render_tree};
+
+    let mut state = test_state();
+    let video = state.create_media_node(
+        KindId::from_u128(MEDIA_VIDEO),
+        "clip",
+        "video/mp4",
+        Point2D::from_f64(600., 450.),
+        None,
+    );
+    let audio = state.create_kind_at(
+        KindId::from_u128(MEDIA_AUDIO),
+        Point2D::from_f64(960., 510.),
+    );
+    let bounds = |doc: &Document, id| doc.spatial().bounds_of(id).unwrap().rect;
+    let before = [video, audio].map(|id| bounds(&state.document, id));
+    state.selection.set([video, audio]);
+    state.run_action(action_names::GROUP);
+    let group = state
+        .selection
+        .ids()
+        .find(|&id| pg_model::is_group_id(&state.document, id))
+        .unwrap();
+    let layout = canvas_layout(&state, |_| (0., 18.));
+    let tree = build_render_tree(&layout, &state.plugins);
+    assert_eq!([video, audio].map(|id| bounds(&layout, id)), before);
+    assert_eq!(tree.get(video).unwrap().world_bounds, before[0]);
+    assert_eq!(tree.get(audio).unwrap().world_bounds, before[1]);
+    assert!(bounds(&layout, group).contains(before[0].min()));
+    assert!(bounds(&layout, group).contains(before[1].max()));
+    assert!(layout.nodes().get(group).unwrap().ports().is_empty());
+    assert_eq!(layout.nodes().get(video).unwrap().ports().len(), 4);
+    assert!(matches!(
+        tree.get(video).unwrap().descriptor,
+        RenderDescriptor::Video { .. }
+    ));
+    assert!(matches!(
+        tree.get(audio).unwrap().descriptor,
+        RenderDescriptor::Audio { .. }
+    ));
+    assert!(matches!(
+        tree.get(group).unwrap().descriptor,
+        RenderDescriptor::Rect { .. }
+    ));
+    assert!(state.undo());
+    assert!(!state.document.nodes().contains(group));
+    assert_eq!([video, audio].map(|id| bounds(&state.document, id)), before);
+}
+
+#[test]
+fn configured_snapping_tracks_zoom_and_survives_a_canvas_reset() {
+    use crate::node_registry::RECT;
+    use pg_interaction::ToolOutcome;
+    use pg_model::{KindId, Point2D};
+    let mut state = test_state();
+    let editor = pg_config::EditorConfig {
+        collision_strategy: "none".into(),
+        smart_snap: true,
+        snap_threshold_px: 6,
+        ..Default::default()
+    };
+    state.configure_editor(&editor);
+    state.close_tab(0);
+    let id = state.create_kind_at(KindId::from_u128(RECT), Point2D::ORIGIN);
+    state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(260., 0.));
+    let layout = state.document.clone();
+    let drag = |state: &mut AppState, dx| {
+        state.tool_pointer_down(&layout, Point2D::ORIGIN, false);
+        let result = state.tool.pointer_move(Point2D::from_f64(dx, 0.));
+        let (ToolOutcome::PreviewTransform(transforms)
+        | ToolOutcome::PreviewSnapped { transforms, .. }) = result
+        else {
+            panic!("expected a live drag preview")
+        };
+        let (_, t) = transforms.iter().find(|(node, _)| *node == id).unwrap();
+        t.position.x.to_f64() + 80.
+    };
+    assert_eq!(drag(&mut state, 96.), 100.);
+    assert!(!state.tool.snap_guides().is_empty());
+    state.cancel_drag();
+    assert!(state.tool.snap_guides().is_empty());
+    state.zoom(2.);
+    assert_eq!(drag(&mut state, 96.), 96.);
+    state.cancel_drag();
+    state.configure_editor(&pg_config::EditorConfig {
+        smart_snap: false,
+        ..editor
+    });
+    assert_eq!(drag(&mut state, 99.), 99.);
+    assert!(state.tool.snap_guides().is_empty());
+    state.cancel_drag();
+    assert_eq!(drag(&mut state, 150.), 150.);
+}
+
+#[test]
+fn moving_a_group_and_refitting_one_member_preserves_other_members() {
+    use crate::node_registry::RECT;
+    use pg_model::{KindId, Point2D, ResolvedCommand, Vector2D};
+    let mut state = test_state();
+    let a = state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(100., 200.));
+    let b = state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(400., 300.));
+    state.selection.set([a, b]);
+    state.run_action(action_names::GROUP);
+    let group = state.selection.anchor().unwrap();
+    let world = |doc: &Document, id| doc.spatial().bounds_of(id).unwrap().rect;
+    let before = [a, b].map(|id| world(&state.document, id));
+    assert_eq!(
+        pg_interaction::tool::hit_test(&state.document, before[0].center()),
+        Some(a)
+    );
+    let moved = |state: &AppState, id, delta| {
+        let mut transform = state.document.nodes().get(id).unwrap().transform;
+        transform.position = transform.position + delta;
+        ResolvedCommand::SetTransform { id, transform }
+    };
+    let pan = Vector2D::from_f64(60., -55.);
+    state.submit_payload(moved(&state, group, pan));
+    assert_eq!(
+        [a, b].map(|id| world(&state.document, id)),
+        before.map(|r| r.translate(pan))
+    );
+    assert!(state.undo());
+    assert_eq!([a, b].map(|id| world(&state.document, id)), before);
+
+    let drag = Vector2D::from_f64(-135., -25.);
+    state.submit_payload(moved(&state, a, drag));
+    let expected = [before[0].translate(drag), before[1]];
+    assert_eq!([a, b].map(|id| world(&state.document, id)), expected);
+    assert_eq!(
+        world(&state.document, group),
+        expected[0]
+            .union(expected[1])
+            .inflate(pg_model::Fixed::from_f64(pg_model::DEFAULT_PADDING))
+    );
+    assert!(state.undo());
+    assert_eq!([a, b].map(|id| world(&state.document, id)), before);
+    assert!(state.redo());
+    state.run_action(action_names::UNGROUP);
+    assert!(!state.document.nodes().contains(group));
+    assert_eq!([a, b].map(|id| world(&state.document, id)), expected);
 }

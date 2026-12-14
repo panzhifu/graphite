@@ -106,7 +106,7 @@ impl Document {
     pub fn preview_transform(&mut self, id: NodeId, transform: crate::Transform2D) {
         if let Some(node) = self.nodes.get_mut(id) {
             node.transform = transform;
-            self.refresh_bounds(id);
+            self.refresh_subtree_bounds(id);
         }
     }
 

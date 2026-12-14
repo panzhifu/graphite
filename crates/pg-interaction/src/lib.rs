@@ -16,3 +16,6 @@ mod wire_path;
 pub mod wires;
 
 pub mod resize;
+pub mod snap;
+
+pub use snap::{GuideAxis, SnapGuide, SnapResult, SnapSettings, snap_move, threshold_world};

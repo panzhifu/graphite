@@ -62,6 +62,8 @@ pub struct AppState {
     pub panning: bool,
     pub last_screen: Option<(f32, f32)>,
     pub pan_keys: PanKeys,
+    /// Screen-pixel distance, converted at the start of each gesture.
+    snap_threshold_px: Option<u32>,
     /// Whether the canvas is running its frame-by-frame keyboard pan loop.
     pub pan_loop_active: bool,
     pub cursor_world: (f64, f64),
@@ -124,6 +126,7 @@ impl AppState {
             panning: false,
             last_screen: None,
             pan_keys: PanKeys::default(),
+            snap_threshold_px: Some(pg_config::EditorConfig::default().snap_threshold_px),
             pan_loop_active: false,
             cursor_world: (0.0, 0.0),
             document_title,
@@ -142,10 +145,34 @@ impl AppState {
         state
     }
 
-    /// Apply the configured collision strategy to future gestures.
-    pub fn set_collision_options(&mut self, options: pg_model::collision::CollisionOptions) {
-        self.collision_options = options;
-        self.tool = ToolState::with_collision_options(options);
+    pub(crate) fn configure_editor(&mut self, editor: &pg_config::EditorConfig) {
+        use pg_model::collision::{CollisionOptions, CollisionStrategy};
+        self.grid_visible = editor.grid_visible;
+        self.snap_threshold_px = editor.smart_snap.then_some(editor.snap_threshold_px);
+        self.collision_options = CollisionOptions::new(match editor.collision_strategy.as_str() {
+            "block" => CollisionStrategy::Block,
+            "none" => CollisionStrategy::None,
+            _ => CollisionStrategy::Push,
+        });
+        self.tool = ToolState::with_collision_options(self.collision_options);
+    }
+
+    pub(crate) fn tool_pointer_down(
+        &mut self,
+        layout: &Document,
+        world: pg_model::Point2D,
+        shift: bool,
+    ) -> pg_interaction::ToolOutcome {
+        self.tool.set_snap_settings(pg_interaction::SnapSettings {
+            enabled: self.snap_threshold_px.is_some(),
+            threshold: pg_interaction::threshold_world(
+                self.snap_threshold_px.unwrap_or_default() as f32,
+                self.camera.scale.to_f32(),
+            ),
+            ..Default::default()
+        });
+        self.tool
+            .pointer_down(layout, &mut self.selection, world, shift)
     }
 
     /// Number of open canvas tabs (including the active one).
@@ -240,22 +267,11 @@ impl AppState {
         let (mut document, _) = seed_document();
         document.set_local_actor(self.actor);
         self.document = document;
-        self.history = DocumentHistory::new();
-        self.selection = Selection::new();
-        self.tool = ToolState::with_collision_options(self.collision_options);
-        self.resize = None;
-        self.slider = None;
-        self.edit_error = None;
-        self.wiring = Default::default();
-        self.preview_transforms.clear();
-        self.create_kind = CreateKind::None;
-        self.create_start = None;
-        self.camera = Camera::default();
+        self.reset_canvas_state();
         self.document_title = format!(
             "Untitled · {}",
             short_document_id(&self.document.id.to_string())
         );
-        self.dirty = false;
         self.active_tab = 0;
         self.tabs = vec![CanvasTabSnapshot::from_state(self)];
     }
@@ -327,6 +343,8 @@ impl AppState {
         };
         self.cancel_drag();
         let tx = first.transaction;
+        let mut commands = commands;
+        pg_model::group::append_fit_commands(&self.document, &mut commands);
         match self.history.record(
             &mut self.document,
             Transaction::new(tx, self.actor, commands),
@@ -474,7 +492,7 @@ impl AppState {
             Ok(()) => {
                 self.dirty = false;
                 if let Some(project_id) = self.project_id {
-                    let recovery = pg_storage::AutosaveStore::new("graphite-documents/recovery");
+                    let recovery = self.recovery_store();
                     if let Err(error) = recovery.clear_recovery(project_id, self.document.id) {
                         log::warn!(target: "graphite", "failed to clear recovery snapshot: {error}");
                     }
@@ -579,7 +597,7 @@ impl AppState {
         Ok(())
     }
 
-    fn reset_canvas_state(&mut self) {
+    pub(crate) fn reset_canvas_state(&mut self) {
         self.history = DocumentHistory::new();
         self.selection = Selection::new();
         self.tool = ToolState::with_collision_options(self.collision_options);
@@ -656,6 +674,14 @@ impl AppState {
         );
         match outcome {
             Ok(O::Commands(commands)) => self.commit_commands(commands),
+            Ok(O::CommandsAndSelection {
+                commands,
+                selection,
+            }) => {
+                self.commit_commands(commands);
+                self.selection.set(selection);
+                self.wiring.selected = None;
+            }
             Ok(O::SetSelection(ids)) => self.selection.set(ids),
             Ok(O::Zoom(factor)) => self.zoom(factor.to_f64()),
             Ok(O::Undo) => {

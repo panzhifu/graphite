@@ -81,7 +81,11 @@ impl AutosaveStore {
         canvas: DocumentId,
     ) -> Result<Document, String> {
         let bytes = fs::read(self.path_for(project, canvas)).map_err(|e| e.to_string())?;
-        Document::from_bytes(&bytes)
+        let document = Document::from_bytes(&bytes)?;
+        if document.id != canvas {
+            return Err("recovery snapshot canvas ID mismatch".into());
+        }
+        Ok(document)
     }
 
     /// List all valid recovery snapshots with their timestamps.

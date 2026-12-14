@@ -11,6 +11,7 @@ pub(crate) const RECT: u128 = 1;
 pub(crate) const ELLIPSE: u128 = 2;
 pub(crate) const TEXT: u128 = 3;
 pub(crate) const IMAGE: u128 = 4;
+pub(crate) const GROUP: u128 = pg_model::GROUP_KIND.get().as_u128();
 pub(crate) const MEDIA_AUDIO: u128 = 7;
 pub(crate) const MEDIA_VIDEO: u128 = 8;
 pub(crate) const STORYBOARD: u128 = crate::node_ui::STORYBOARD;
@@ -57,6 +58,7 @@ const ENTRIES: &[NodeKindEntry] = &[
         (288., 0.),
         true,
     ),
+    NodeKindEntry::new(GROUP, || crate::i18n::ui().group, SHAPE_SIZE, false),
     NodeKindEntry::new(MEDIA_VIDEO, || crate::i18n::ui().video, SHAPE_SIZE, true),
     NodeKindEntry::new(MEDIA_AUDIO, || crate::i18n::ui().audio, SHAPE_SIZE, true),
 ];
@@ -108,6 +110,7 @@ mod tests {
                 TEXT,
                 IMAGE,
                 STORYBOARD,
+                GROUP,
                 MEDIA_VIDEO,
                 MEDIA_AUDIO
             ]
@@ -119,8 +122,13 @@ mod tests {
     }
 
     #[test]
-    fn creatable_kinds_cover_all_builtin_kinds() {
-        assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len());
+    fn group_is_registered_but_created_only_from_selection() {
+        assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len() - 1);
+        assert!(
+            !NodeKindRegistry::entry(pg_model::GROUP_KIND)
+                .unwrap()
+                .creatable
+        );
         assert!(NodeKindRegistry::entry(KindId::from_u128(99)).is_none());
     }
 
@@ -131,6 +139,9 @@ mod tests {
         assert_eq!(TEXT, 3);
         assert_eq!(IMAGE, 4);
         assert_eq!(STORYBOARD, 5);
+        assert_eq!(GROUP, 6);
+        assert_eq!(MEDIA_AUDIO, 7);
+        assert_eq!(MEDIA_VIDEO, 8);
     }
 
     #[test]

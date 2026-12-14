@@ -251,7 +251,7 @@ impl Document {
                 let old = node.transform;
                 node.transform = *transform;
                 self.bump_version(*id);
-                self.refresh_bounds(*id);
+                self.refresh_subtree_bounds(*id);
                 Ok(InverseOp::SetTransform { id: *id, old })
             }
             ResolvedCommand::SetNodeFlag { id, flag, enabled } => {
@@ -627,7 +627,7 @@ impl Document {
                 if let Some(node) = self.nodes.get_mut(*id) {
                     node.transform = *old;
                     self.bump_version(*id);
-                    self.refresh_bounds(*id);
+                    self.refresh_subtree_bounds(*id);
                 }
             }
             InverseOp::SetFlags { id, old } => {
@@ -776,6 +776,14 @@ impl Document {
     }
 
     pub(crate) fn refresh_subtree_bounds(&mut self, id: NodeId) {
+        if self
+            .nodes
+            .get(id)
+            .is_none_or(|node| node.children.is_empty())
+        {
+            self.refresh_bounds(id);
+            return;
+        }
         let mut ids = descendants(id, &self.nodes);
         ids.push(id);
         for node_id in ids {

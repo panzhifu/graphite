@@ -4,6 +4,7 @@ pub mod console;
 pub mod inspector;
 pub mod outline;
 pub mod resources;
+pub mod style_editor;
 
 use std::collections::HashMap;
 

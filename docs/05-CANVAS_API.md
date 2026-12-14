@@ -52,6 +52,13 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 欢迎页与顶部工具栏的语言按钮显示可切换到的语言。点击「简体中文」或「English」立即切换，同时更新应用菜单和 GPUI 控件。选择会写入应用配置的 `appearance.locale`，支持 `zh-CN` 和 `en`。未识别的语言回退到英语。
 - 翻译集中在 [i18n.rs](../crates/pg-app/src/i18n.rs)。切换语言只更新界面，保留工程名、节点名、输入内容、连线标签、端口 ID 和数据类型。节点选项的显示文字与保存值分开处理。
 
+### 分组容器、智能吸附与节点样式 [已实现]
+
+- 分组复用模型已有的 `parent/children` 关系。`pg_model::plan_group` / `plan_ungroup` 在单个事务里创建或移除容器并保持成员世界坐标不变。成员坐标相对于容器左上角。`pg_model::group::append_fit_commands` 把容器尺寸调整和成员坐标修正加入同一次移动，方便一次撤销。
+- 按 `Ctrl/Cmd+G` 分组，按 `Ctrl/Cmd+Shift+G` 取消分组。按 `Ctrl+Alt+G`（macOS 上为 `Cmd+Option+G`）切换网格。
+- 拖动节点时 `pg_interaction::snap_move` 比较移动集与其他节点的左/中/右、上/中/下边缘，在阈值内吸附并输出 `SnapGuide`，由画布叠加层绘制辅助线。`config.editor.smart_snap` 与 `snap_threshold_px` 控制开关和像素阈值。
+- 节点样式是 `Node.attributes["graphite.style"]` 中的序列化 `NodeStyle`（填充/边框/宽度/圆角/文字色/字号），经 `SetAttribute` 提交、可撤销并随工程保存。`resolve_style` 按节点 → 父容器 → kind 默认值合并；检查器提供色板、数值增减、复制/粘贴/重置。
+
 ### 在鼠标位置创建图形 [已实现]
 
 选择工具下双击空白处创建矩形，单击空白保留取消选择功能。按 `R` 或 `O` 切换到矩形或椭圆工具，单击即可在鼠标位置放置 160 × 100 的图形。拖动至少 4 个屏幕像素时，按拖出的矩形实时预览并创建，最小尺寸为 32 × 32。按 `V` 回到选择工具。图形默认使用手动尺寸，创建时的位置、尺寸和显示边界保持一致，一次撤销可移除整个图形。
@@ -97,7 +104,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 右键单击**节点**：弹出节点菜单（复制节点 / 删除 / 属性），菜单项只修改选择或经命令总线提交，均可撤销。
 - 右键单击**空白处**：弹出「在光标处创建」菜单，列出统一节点注册中心中所有可创建类型；点击后以光标位置为中心创建对应节点，尺寸由注册表给出，一次撤销即可移除。
 - 右键**拖拽**（超过 5 像素）：保持原有的划线切割行为，不弹菜单；Esc 取消菜单或切割。
-- 原生 Create 菜单与 `N` / `R` / `O` 快捷键同样从注册表读取类型，新增内置节点类型后自动出现。
+- 原生 Create 菜单和空白处的右键菜单都读取注册表里的可创建类型。分组容器（类型 6）通过选区创建，不出现在这两个菜单中。音频（类型 7）和视频（类型 8）也可以用 `Shift+A` 和 `Shift+V` 选择创建工具。资源面板放置媒体时，节点及资源引用一起撤销。
 
 缩放低于 42% 时暂停控件点击并隐藏文字，仍可移动卡片。参考图通过文档的资源哈希读取。粘贴图片、重置和撤销更改资源引用，未引用的图片数据仍保存在工程资源库内。
 
@@ -106,7 +113,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 1. 在 [node_ui](../crates/pg-app/src/node_ui/mod.rs) 下参考 [storyboard.rs](../crates/pg-app/src/node_ui/storyboard.rs) 新增模块。声明唯一的节点类型 ID 和 `Panel`，用 `rows` 数组从上到下排列控件。宽度、高度和间距使用画布世界单位。
 
 节点内部控件支持**横向布局与嵌套布局**：`rows` 中放入 `Row::Group { children, gap }` 会把子控件横向排列在同一纵向带内；`children` 可以再包含 `Row::Group` 形成嵌套分组。`Panel::rows()` 对外仍返回扁平的 `(Row, Rect)`，绘制、命中和编辑无需感知分组。分组宽度平分，组内控件过窄时数值输入框的加减按钮可能与相邻控件重叠，因此只把紧凑控件（Toggle / Button / 短文本）放进横向组。宽度、高度和间距仍使用画布世界单位。分镜卡底部就把「已确认」与「重置卡片」放在一个横向组中。
-2. 在 [node_registry.rs](../crates/pg-app/src/node_registry.rs) 的 `ENTRIES` 注册类型 ID、显示名和默认尺寸；在 `node_ui::panel_for_id` 返回该类型的富面板布局，在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `ports_for_kind` 注册初始端口。创建时使用 `NodeKindRegistry::default_size(kind)` 和 `AppState::create_node`。原生 Create 菜单、快捷键和右键快捷创建都会自动包含新类型。
+2. 在 [node_registry.rs](../crates/pg-app/src/node_registry.rs) 的 `ENTRIES` 注册类型 ID、显示名和默认尺寸。在 `node_ui::panel_for_id` 返回该类型的富面板布局，在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `ports_for_kind` 注册初始端口。菜单通过 `AppState::create_kind_at` 在指定位置创建节点。新类型的键盘快捷键需单独绑定。
 3. 属性键在节点内保持唯一且稳定，嵌套分组内的键也必须唯一。文本、下拉框写入字符串，开关写入布尔值，按钮回调返回一组 `ResolvedCommand`。一次点击产生一个撤销单元。布局与命中共用 `Panel::rows`。临时输入状态由 [editor.rs](../crates/pg-app/src/node_ui/editor.rs) 管理，绘制由 [paint.rs](../crates/pg-app/src/node_ui/paint.rs) 负责。
 
 `Row::Text` 的 `lines` 为 1 时使用单行输入框，大于 1 时使用原生多行编辑器，行数决定预览高度。完整内容保存在字符串属性中。

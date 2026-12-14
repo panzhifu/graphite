@@ -557,7 +557,8 @@ fn main() {
             pg_interaction::ActionOutcome::Save | pg_interaction::ActionOutcome::SaveAs => {
                 log::info!(target: "graphite", "action {action_id}: persist document to storage");
             }
-            pg_interaction::ActionOutcome::Commands(commands) => {
+            pg_interaction::ActionOutcome::Commands(commands)
+            | pg_interaction::ActionOutcome::CommandsAndSelection { commands, .. } => {
                 log::info!(target: "graphite", "action {action_id}: {} commands to commit", commands.len());
             }
             pg_interaction::ActionOutcome::None => {}

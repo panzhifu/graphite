@@ -30,6 +30,7 @@ pub fn compute_world_bounds(node_id: NodeId, nodes: &Arena<Node>) -> Option<Worl
 
     let mut rect = Rect::ZERO;
     let mut combined_revision = None;
+    let mut parent_is_group = false;
 
     for node in chain.iter().rev() {
         let local = local_rotated_bounds(&node.transform);
@@ -38,9 +39,13 @@ pub fn compute_world_bounds(node_id: NodeId, nodes: &Arena<Node>) -> Option<Worl
         let rect_in_parent = local.translate(offset);
         rect = if combined_revision.is_none() {
             rect_in_parent
+        } else if parent_is_group {
+            // A group defines a local origin. Its border is not part of the child.
+            rect_in_parent.translate(Point2D::ORIGIN.vector_to(rect.origin))
         } else {
             rect.union(rect_in_parent)
         };
+        parent_is_group = crate::is_group(node);
         combined_revision = Some(node.revision);
     }
 
