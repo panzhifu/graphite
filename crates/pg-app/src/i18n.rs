@@ -166,6 +166,16 @@ messages! {
     ellipse: "Ellipse", "椭圆";
     text: "Text", "文本";
     image: "Image", "图像";
+    video: "Video", "视频";
+    audio: "Audio", "音频";
+    resources: "Resources", "资源";
+    no_resources: "No assets imported yet.", "尚未导入资源";
+    create_video: "New video node", "新建视频节点";
+    create_audio: "New audio node", "新建音频节点";
+    recover_title: "Recover unsaved work?", "恢复未保存的工作？";
+    recover_detail: "A crash-recovery snapshot was found. Restoring it keeps the original project file untouched until you save.", "发现崩溃恢复快照。恢复后原工程文件保持不变，直到你手动保存。";
+    recover_yes: "Restore", "恢复";
+    recover_no: "Ignore", "忽略";
     node: "Node", "节点";
     storyboard: "Storyboard", "分镜卡";
     new_storyboard: "New storyboard card (N)", "新建分镜卡 (N)";

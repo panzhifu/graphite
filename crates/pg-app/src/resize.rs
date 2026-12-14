@@ -139,7 +139,14 @@ impl AppState {
             return;
         };
         self.cancel_drag();
-        self.resize = ResizeDrag::begin(layout, id, handle, at, node_ui::minimum(node));
+        self.resize = ResizeDrag::begin(
+            layout,
+            id,
+            handle,
+            at,
+            node_ui::minimum(node),
+            self.collision_options,
+        );
     }
 
     pub fn update_resize(&mut self, at: Point2D, shift: bool, alt: bool) {
@@ -194,7 +201,7 @@ impl AppState {
         if t == node.transform && node.size_adjust == mode {
             return;
         }
-        let mut scene = CollisionDrag::new(layout, [id].into());
+        let mut scene = CollisionDrag::new(layout, [id].into(), self.collision_options);
         let mut changes = scene.resize(id, t).clone();
         changes.insert(id, t);
         self.submit_payloads(commands(&self.document, id, mode, &changes));

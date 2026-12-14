@@ -2,7 +2,9 @@
 //! interaction. The canvas reads and mutates shared [`AppState`] rather than
 //! owning document state itself.
 
+mod layout;
 mod paint;
+pub(crate) use layout::{TEXT_PADDING, auto_size, canvas_layout, measure_text};
 pub(crate) use paint::label;
 use paint::paint_canvas;
 use std::{sync::Arc, time::Instant};
@@ -15,7 +17,7 @@ use crate::{
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollEvent,
-    SharedString, Subscription, TextRun, Window, canvas,
+    Subscription, Window, canvas,
     component::{
         Icon, IconName, Sizable,
         dock::{BasePanel, Panel, PanelEvent},
@@ -23,18 +25,12 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
 };
 use pg_interaction::{
     ToolOutcome,
     wires::{Preview, WireLayout},
 };
 use pg_model::{Camera, Document, NodeId, PluginRegistry};
-
-/// Text metrics used for auto-sizing nodes (matches the built-in text plugin).
-const DEFAULT_TEXT_SIZE: i32 = 18;
-pub(crate) const TEXT_PADDING: f64 = 10.0;
-const MIN_NODE_SIZE: (f64, f64) = (40.0, 28.0);
 
 /// The canvas owns focus and transient editor widgets. Document edits go through AppState.
 pub struct CanvasPanel {
@@ -47,8 +43,7 @@ pub struct CanvasPanel {
     focus_handle: FocusHandle,
     /// Dropping this would stop the blur listener that releases held pan keys.
     _blur_subscription: Subscription,
-    /// Cached measured text extents for auto-sized nodes: (text, font px) -> (w, h).
-    text_metrics: std::collections::BTreeMap<(String, i32), (f64, f64)>,
+    layout: layout::LayoutCache,
 }
 
 impl CanvasPanel {
@@ -80,7 +75,7 @@ impl CanvasPanel {
             state,
             focus_handle,
             _blur_subscription,
-            text_metrics: std::collections::BTreeMap::new(),
+            layout: layout::LayoutCache::default(),
         }
     }
 
@@ -144,7 +139,7 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) camera: Camera,
     pub(crate) plugins: Arc<PluginRegistry>,
     pub(crate) document: Arc<Document>,
-    pub(crate) selected: Vec<NodeId>,
+    pub(crate) selected: std::collections::BTreeSet<NodeId>,
     pub(crate) wires: Arc<WireLayout>,
     pub(crate) wire_preview: Preview,
     pub(crate) edge: Option<pg_model::EdgeId>,
@@ -179,92 +174,10 @@ impl Focusable for CanvasPanel {
     }
 }
 
-pub(crate) fn measure_text(window: &Window, text: &str) -> (f64, f64) {
-    let font_size = px(DEFAULT_TEXT_SIZE as f32);
-    let run = TextRun {
-        len: text.len(),
-        font: window.text_style().font(),
-        color: gpui_kit::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window.text_system().shape_line(
-        SharedString::from(text.to_owned()),
-        font_size,
-        &[run],
-        None,
-    );
-    (line.width().as_f32() as f64, font_size.as_f32() as f64)
-}
-
-pub(crate) fn auto_size(
-    doc: &Document,
-    id: NodeId,
-    node: &pg_model::Node,
-    measure: &mut impl FnMut(&str) -> (f64, f64),
-) -> pg_model::Size2D {
-    if let Some(spec) = crate::node_ui::panel(node.kind) {
-        return node
-            .port_layout_size(spec.size(node.flags.contains(pg_model::NodeFlags::COLLAPSED)));
-    }
-    let mut text = doc.text_of(id);
-    if text.is_empty() {
-        if let Some(pg_model::AttrValue::Str(label)) = node.attributes.get("label") {
-            text.clone_from(label);
-        } else if node.kind == pg_model::KindId::from_u128(3) {
-            text = crate::i18n::ui().text.into();
-        }
-    }
-    let (w, h) = text
-        .split('\n')
-        .map(measure)
-        .fold((0_f64, 0_f64), |(width, height), (w, h)| {
-            (width.max(w), height + h)
-        });
-    node.port_layout_size(pg_model::Size2D::from_f64(
-        (w + 2. * TEXT_PADDING).max(MIN_NODE_SIZE.0),
-        (h * 1.2 + 2. * TEXT_PADDING).max(MIN_NODE_SIZE.1),
-    ))
-}
-
-pub(crate) fn canvas_layout(
-    state: &AppState,
-    mut measure: impl FnMut(&str) -> (f64, f64),
-) -> Document {
-    let mut layout = state.document.clone();
-    for (key, node) in state.document.nodes().iter() {
-        let id = NodeId::from_u128(*key);
-        let mut t = state
-            .preview_transforms
-            .get(&id)
-            .copied()
-            .unwrap_or(node.transform);
-        if !state.preview_transforms.contains_key(&id)
-            || state.resize.as_ref().is_none_or(|drag| drag.id != id)
-        {
-            t.size = match node.size_adjust {
-                pg_model::SizeAdjust::Auto => auto_size(&state.document, id, node, &mut measure),
-                pg_model::SizeAdjust::Manual => crate::node_ui::size_for(node)
-                    .unwrap_or_else(|| crate::node_ui::manual_size(node, t.size)),
-            };
-        }
-        if t != node.transform {
-            layout.preview_transform(id, t);
-        }
-    }
-    layout
-}
-
 impl Render for CanvasPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
-        let layout = Arc::new(canvas_layout(state, |text| {
-            *self
-                .text_metrics
-                .entry((text.to_owned(), DEFAULT_TEXT_SIZE))
-                .or_insert_with(|| measure_text(window, text))
-        }));
+        let (layout, wires) = self.layout.get(state, |text| measure_text(window, text));
         let handles = crate::resize::Handles::new(state, &layout);
         let mouse = window.mouse_position();
         let hovered =
@@ -275,7 +188,6 @@ impl Render for CanvasPanel {
             .map(|drag| drag.handle)
             .or(hovered)
             .map(crate::resize::cursor);
-        let wires = Arc::new(WireLayout::new(&layout, state.camera.scale));
         let slice_start = Arc::clone(&layout);
         let slice_move = Arc::clone(&layout);
         let slice_end = Arc::clone(&layout);

@@ -12,9 +12,11 @@ pub fn kind_name(kind: pg_model::KindId) -> &'static str {
 pub(crate) fn ports_for_kind(kind: pg_model::KindId) -> Option<Vec<pg_model::Port>> {
     use pg_model::PortDirection;
     let (input, output, label, color) = match kind.get().as_u128() {
-        crate::node_ui::STORYBOARD => ("image", "shot", "分镜", None),
-        3 => ("*", "text", "文本", Some([66, 149, 240])),
-        4 => ("*", "image", "图像", Some([177, 119, 232])),
+        crate::node_registry::STORYBOARD => ("image", "shot", "分镜", None),
+        crate::node_registry::TEXT => ("*", "text", "文本", Some([66, 149, 240])),
+        crate::node_registry::IMAGE => ("*", "image", "图像", Some([177, 119, 232])),
+        crate::node_registry::MEDIA_VIDEO => ("*", "video", "视频", Some([240, 160, 80])),
+        crate::node_registry::MEDIA_AUDIO => ("*", "audio", "音频", Some([120, 200, 140])),
         _ => return None,
     };
     let mut ports = pg_model::ports::four_sided_ports(input, output);
@@ -48,16 +50,12 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
         }
         fn node_type(&self, kind: KindId) -> Option<pg_model::NodeTypeDescriptor> {
             let name = kind_name(kind).to_string();
+            let size = crate::node_registry::NodeKindRegistry::default_size(kind);
             Some(pg_model::NodeTypeDescriptor {
                 kind,
                 display_name: name,
                 icon: None,
-                default_size: crate::node_ui::panel(kind)
-                    .map(|spec| {
-                        let size = spec.size(false);
-                        (size.width.to_f64(), size.height.to_f64())
-                    })
-                    .unwrap_or((160., 100.)),
+                default_size: (size.width.to_f64(), size.height.to_f64()),
             })
         }
         fn operations(&self) -> Vec<pg_model::NodeOperationDescriptor> {
@@ -131,6 +129,30 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                                 mime
                             }
                         },
+                    })
+                }
+            } else if matches!(
+                kind.get().as_u128(),
+                crate::node_registry::MEDIA_VIDEO | crate::node_registry::MEDIA_AUDIO
+            ) {
+                let attr = |key: &str| {
+                    view.attributes
+                        .get(key)
+                        .and_then(AttrValue::as_str)
+                        .filter(|text| !text.is_empty())
+                };
+                // Media created from the menu has a placeholder until an asset is attached.
+                let asset_hash = attr("asset_hash").unwrap_or_default().to_owned();
+                if kind == KindId::from_u128(crate::node_registry::MEDIA_VIDEO) {
+                    Some(RenderDescriptor::Video {
+                        asset_hash,
+                        mime: attr("mime").unwrap_or("video/mp4").to_owned(),
+                        poster_hash: attr("poster_hash").unwrap_or_default().to_owned(),
+                    })
+                } else {
+                    Some(RenderDescriptor::Audio {
+                        asset_hash,
+                        mime: attr("mime").unwrap_or("audio/mpeg").to_owned(),
                     })
                 }
             } else {

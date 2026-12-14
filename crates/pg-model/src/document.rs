@@ -114,6 +114,12 @@ impl Document {
         &self.event_log
     }
 
+    /// Each applied command advances the clock. Undo truncates the event log
+    /// without advancing the clock, so caches must also check the log length.
+    pub fn change_count(&self) -> u64 {
+        self.clock
+    }
+
     pub fn version_of(&self, id: NodeId) -> u64 {
         self.version.get(&id.get().as_u128()).copied().unwrap_or(0)
     }

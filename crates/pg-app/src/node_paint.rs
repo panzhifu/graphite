@@ -143,6 +143,35 @@ pub(super) fn paint_node(
                 window.paint_quad(fill(bounds, placeholder).corner_radii(px(4.0)));
             }
         }
+        pg_model::RenderDescriptor::Video {
+            asset_hash,
+            mime: _,
+            poster_hash,
+        } => {
+            let poster = if poster_hash.is_empty() {
+                None
+            } else {
+                asset_image(document, poster_hash, "image/png", window, cx)
+            };
+            if let Some(render_image) = poster {
+                let corners = gpui_kit::Corners::default();
+                let fitted = contain_image(bounds, render_image.size(0));
+                let _ = window.paint_image(bounds, fitted, corners, render_image, 0, false);
+            }
+            paint_media_badge(bounds, "▶", window, cx);
+            if document.assets().get_by_hash(asset_hash).is_none() {
+                paint_missing_placeholder(bounds, window, cx);
+            }
+        }
+        pg_model::RenderDescriptor::Audio {
+            asset_hash,
+            mime: _,
+        } => {
+            paint_media_badge(bounds, "♫", window, cx);
+            if document.assets().get_by_hash(asset_hash).is_none() {
+                paint_missing_placeholder(bounds, window, cx);
+            }
+        }
         pg_model::RenderDescriptor::Group { .. } | pg_model::RenderDescriptor::Hidden => {}
     }
 
@@ -154,6 +183,45 @@ pub(super) fn paint_node(
             .border_color(accent);
         window.paint_quad(ring);
     }
+}
+
+fn paint_media_badge(bounds: Bounds<Pixels>, glyph: &str, window: &mut Window, cx: &mut App) {
+    let center = point(
+        bounds.origin.x + bounds.size.width / 2.0,
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    let style = window.text_style();
+    let size = px(28.0);
+    let run = TextRun {
+        len: glyph.len(),
+        font: style.font(),
+        color: cx.theme().colors.accent,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    if let Ok(lines) = window.text_system().shape_text(
+        SharedString::from(glyph.to_owned()),
+        size,
+        &[run],
+        None,
+        None,
+    ) && let Some(line) = lines.first()
+    {
+        let _ = line.paint(
+            center - point(px(10.0), px(14.0)),
+            size * 1.2,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
+}
+
+fn paint_missing_placeholder(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let placeholder = cx.theme().colors.muted;
+    window.paint_quad(fill(bounds, placeholder).corner_radii(px(4.0)));
 }
 
 pub(super) fn asset_image(

@@ -1,6 +1,9 @@
 //! Geometry shared by the creation preview and the committed shape.
 use crate::app_state::{AppState, CreateKind, DEFAULT_SHAPE_SIZE, MIN_CREATE_DRAG_PX};
-use pg_model::{Fixed, KindId, Point2D, Rect, Size2D, SizeAdjust, Transform2D, Vector2D};
+use pg_model::{
+    AttrValue, AttributeTarget, Fixed, KindId, NodeId, Point2D, Rect, ResolvedCommand as Cmd,
+    Size2D, SizeAdjust, Transform2D, Vector2D,
+};
 use std::time::{Duration, Instant};
 
 fn centered(center: Point2D) -> Rect {
@@ -21,19 +24,110 @@ fn drawn(start: Point2D, end: Point2D) -> Rect {
     Rect::new(Point2D::new(x, y), Size2D::new(w, h))
 }
 
+fn default_transform(kind: KindId, center: Point2D) -> Transform2D {
+    let size = crate::node_registry::NodeKindRegistry::default_size(kind);
+    Transform2D {
+        position: center - Vector2D::from_f64(size.width.to_f64() / 2., size.height.to_f64() / 2.),
+        size,
+        ..Transform2D::identity()
+    }
+}
+
 impl AppState {
+    pub fn create_node(
+        &mut self,
+        kind: KindId,
+        transform: Transform2D,
+        label: Option<&str>,
+    ) -> NodeId {
+        self.add_node(
+            kind,
+            transform,
+            SizeAdjust::Auto,
+            label.map(|text| ("label", text)),
+        )
+    }
+
+    pub fn create_kind_at(&mut self, kind: KindId, center: Point2D) -> NodeId {
+        let mode = match kind.get().as_u128() {
+            crate::node_registry::TEXT | crate::node_registry::STORYBOARD => SizeAdjust::Auto,
+            _ => SizeAdjust::Manual,
+        };
+        self.add_node(kind, default_transform(kind, center), mode, [])
+    }
+
+    /// Store the asset reference in the same undo unit as the new node.
+    pub fn create_media_node(
+        &mut self,
+        kind: KindId,
+        hash: &str,
+        mime: &str,
+        center: Point2D,
+        poster_hash: Option<&str>,
+    ) -> NodeId {
+        let attributes = [("asset_hash", hash), ("mime", mime)]
+            .into_iter()
+            .chain(poster_hash.map(|poster| ("poster_hash", poster)));
+        self.add_node(
+            kind,
+            default_transform(kind, center),
+            SizeAdjust::Manual,
+            attributes,
+        )
+    }
+
+    fn add_node<'a>(
+        &mut self,
+        kind: KindId,
+        transform: Transform2D,
+        mode: SizeAdjust,
+        attributes: impl IntoIterator<Item = (&'static str, &'a str)>,
+    ) -> NodeId {
+        let id = NodeId::new();
+        let mut commands = vec![Cmd::AddNode {
+            id,
+            kind,
+            parent: None,
+            position: self.document.roots().len() as u8,
+            transform,
+        }];
+        if mode == SizeAdjust::Manual {
+            commands.push(Cmd::ResizeNode {
+                id,
+                transform,
+                mode,
+            });
+        }
+        if let Some(ports) = crate::seed::ports_for_kind(kind) {
+            commands.push(Cmd::set_ports(id, ports));
+        }
+        commands.extend(
+            attributes
+                .into_iter()
+                .map(|(key, value)| Cmd::SetAttribute {
+                    target: AttributeTarget::Node(id),
+                    key: key.into(),
+                    value: AttrValue::Str(value.to_owned()),
+                }),
+        );
+        self.submit_payloads(commands);
+        id
+    }
+
     fn place_shape(&mut self, kind: CreateKind, r: Rect) {
         let kind = match kind {
             CreateKind::None => return,
-            CreateKind::Rect => KindId::from_u128(1),
-            CreateKind::Ellipse => KindId::from_u128(2),
+            CreateKind::Rect => KindId::from_u128(crate::node_registry::RECT),
+            CreateKind::Ellipse => KindId::from_u128(crate::node_registry::ELLIPSE),
+            CreateKind::Video => KindId::from_u128(crate::node_registry::MEDIA_VIDEO),
+            CreateKind::Audio => KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
         };
         let t = Transform2D {
             position: r.origin,
             size: r.size,
             ..Transform2D::identity()
         };
-        let id = self.add_node(kind, t, None, SizeAdjust::Manual);
+        let id = self.add_node(kind, t, SizeAdjust::Manual, []);
         if self.document.nodes().contains(id) {
             self.wiring.selected = None;
             self.selection.select(id);
@@ -137,6 +231,14 @@ pub(crate) fn preview(state: &AppState) -> Option<(Rect, pg_model::RenderDescrip
             stroke,
         },
         CreateKind::Ellipse => RenderDescriptor::Ellipse { fill, stroke },
+        CreateKind::Video | CreateKind::Audio => {
+            let placeholder = pg_model::Color::rgba(120, 120, 130, 255);
+            RenderDescriptor::Rect {
+                corner_radius: 6,
+                fill: Some(placeholder),
+                stroke,
+            }
+        }
         CreateKind::None => return None,
     };
     Some((bounds, shape))
@@ -146,6 +248,28 @@ pub(crate) fn preview(state: &AppState) -> Option<(Rect, pg_model::RenderDescrip
 mod tests {
     use super::*;
     use crate::{app_state::tests::test_state, canvas_view::canvas_layout};
+
+    #[test]
+    fn media_placement_preserves_ports_and_undoes_the_whole_node() {
+        let mut state = test_state();
+        let kind = KindId::from_u128(crate::node_registry::MEDIA_VIDEO);
+        let center = Point2D::from_f64(100., 50.);
+        let id = state.create_media_node(kind, "clip", "video/mp4", center, Some("cover"));
+        let tree = pg_model::build_render_tree(&state.document, &state.plugins);
+        assert!(matches!(&tree.get(id).unwrap().descriptor,
+            pg_model::RenderDescriptor::Video { asset_hash, mime, poster_hash }
+            if asset_hash == "clip" && mime == "video/mp4" && poster_hash == "cover"
+        ));
+        assert_eq!(tree.get(id).unwrap().world_bounds.center(), center);
+        assert_eq!(
+            state.document.nodes().get(id).unwrap().ports(),
+            crate::seed::ports_for_kind(kind).unwrap()
+        );
+        assert!(state.undo());
+        assert!(!state.document.nodes().contains(id));
+        assert!(state.redo());
+        assert_eq!(state.document.nodes().get(id).unwrap().kind, kind);
+    }
 
     #[test]
     fn reverse_drag_matches_preview_and_undo_removes_whole_creation() {

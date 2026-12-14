@@ -102,6 +102,7 @@ impl ResizeDrag {
         handle: Handle,
         origin: Point2D,
         minimum: Size2D,
+        options: pg_model::collision::CollisionOptions,
     ) -> Option<Self> {
         let node = layout.nodes().get(id)?;
         if node.transform.size.is_empty()
@@ -116,7 +117,7 @@ impl ResizeDrag {
             origin,
             start: node.transform,
             minimum,
-            scene: CollisionDrag::new(layout, [id].into()),
+            scene: CollisionDrag::new(layout, [id].into(), options),
         })
     }
     pub fn update(

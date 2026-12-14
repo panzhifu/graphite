@@ -16,7 +16,7 @@ use crate::seed::seed_document;
 const STORE_DIRECTORY: &str = "graphite-documents";
 
 /// Short, readable document identity for the title bar.
-fn short_document_id(id: &str) -> &str {
+pub(crate) fn short_document_id(id: &str) -> &str {
     id.rsplit('-').next().unwrap_or(id)
 }
 
@@ -27,6 +27,8 @@ pub enum CreateKind {
     None,
     Rect,
     Ellipse,
+    Video,
+    Audio,
 }
 
 /// Footprint of a shape dropped with a double-click, in world units.
@@ -65,9 +67,11 @@ pub struct AppState {
     pub cursor_world: (f64, f64),
     pub document_title: String,
     pub dirty: bool,
+    /// Collision strategy applied to move and resize gestures.
+    pub collision_options: pg_model::collision::CollisionOptions,
     /// Snapshots of inactive canvas tabs; the active one lives in the fields above.
-    tabs: Vec<CanvasTabSnapshot>,
-    active_tab: usize,
+    pub(crate) tabs: Vec<CanvasTabSnapshot>,
+    pub(crate) active_tab: usize,
     /// The currently open 剧目, if any.
     pub project: Option<ProjectManifest>,
     pub project_id: Option<ProjectId>,
@@ -124,6 +128,7 @@ impl AppState {
             cursor_world: (0.0, 0.0),
             document_title,
             dirty: false,
+            collision_options: pg_model::collision::CollisionOptions::default(),
             tabs: Vec::new(),
             active_tab: 0,
             project: None,
@@ -135,6 +140,12 @@ impl AppState {
         };
         state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
         state
+    }
+
+    /// Apply the configured collision strategy to future gestures.
+    pub fn set_collision_options(&mut self, options: pg_model::collision::CollisionOptions) {
+        self.collision_options = options;
+        self.tool = ToolState::with_collision_options(options);
     }
 
     /// Number of open canvas tabs (including the active one).
@@ -231,7 +242,7 @@ impl AppState {
         self.document = document;
         self.history = DocumentHistory::new();
         self.selection = Selection::new();
-        self.tool = ToolState::new();
+        self.tool = ToolState::with_collision_options(self.collision_options);
         self.resize = None;
         self.slider = None;
         self.edit_error = None;
@@ -396,70 +407,6 @@ impl AppState {
         self.commit_commands(commands);
     }
 
-    pub fn create_node(
-        &mut self,
-        kind: pg_model::KindId,
-        transform: pg_model::Transform2D,
-        label: Option<&str>,
-    ) -> pg_model::NodeId {
-        self.add_node(kind, transform, label, pg_model::SizeAdjust::Auto)
-    }
-
-    /// Create a registered node kind centred at a world position, using the
-    /// kind's default footprint. Shared by menus and quick-create so every
-    /// creation path applies the same size and undo semantics.
-    pub fn create_kind_at(
-        &mut self,
-        kind: pg_model::KindId,
-        center: pg_model::Point2D,
-    ) -> pg_model::NodeId {
-        let size = crate::node_registry::NodeKindRegistry::default_size(kind);
-        let transform = pg_model::Transform2D::at(
-            center.x.to_f64() - size.width.to_f64() / 2.,
-            center.y.to_f64() - size.height.to_f64() / 2.,
-            size.width.to_f64(),
-            size.height.to_f64(),
-        );
-        self.create_node(kind, transform, None)
-    }
-
-    pub(crate) fn add_node(
-        &mut self,
-        kind: pg_model::KindId,
-        transform: pg_model::Transform2D,
-        label: Option<&str>,
-        mode: pg_model::SizeAdjust,
-    ) -> pg_model::NodeId {
-        use pg_model::{NodeId, ResolvedCommand as Cmd};
-        let id = NodeId::new();
-        let mut commands = vec![Cmd::AddNode {
-            id,
-            kind,
-            parent: None,
-            position: self.document.roots().len() as u8,
-            transform,
-        }];
-        if mode == pg_model::SizeAdjust::Manual {
-            commands.push(Cmd::ResizeNode {
-                id,
-                transform,
-                mode: pg_model::SizeAdjust::Manual,
-            });
-        }
-        if let Some(ports) = crate::seed::ports_for_kind(kind) {
-            commands.push(Cmd::set_ports(id, ports));
-        }
-        if let Some(label) = label {
-            commands.push(Cmd::SetAttribute {
-                target: pg_model::AttributeTarget::Node(id),
-                key: "label".into(),
-                value: pg_model::AttrValue::Str(label.to_owned()),
-            });
-        }
-        self.submit_payloads(commands);
-        id
-    }
-
     /// Invoke a plugin-declared operation on a node through the command path.
     pub fn invoke_node_operation(
         &mut self,
@@ -526,6 +473,12 @@ impl AppState {
         match result {
             Ok(()) => {
                 self.dirty = false;
+                if let Some(project_id) = self.project_id {
+                    let recovery = pg_storage::AutosaveStore::new("graphite-documents/recovery");
+                    if let Err(error) = recovery.clear_recovery(project_id, self.document.id) {
+                        log::warn!(target: "graphite", "failed to clear recovery snapshot: {error}");
+                    }
+                }
                 // Refresh the cached manifest after a successful project save.
                 if let Some(project_id) = self.project_id
                     && let Ok(manifest) = self.project_store.open_project(project_id)
@@ -629,7 +582,7 @@ impl AppState {
     fn reset_canvas_state(&mut self) {
         self.history = DocumentHistory::new();
         self.selection = Selection::new();
-        self.tool = ToolState::new();
+        self.tool = ToolState::with_collision_options(self.collision_options);
         self.resize = None;
         self.slider = None;
         self.edit_error = None;

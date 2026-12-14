@@ -45,7 +45,6 @@ pub(crate) enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
-    pub label: &'static str,
     pub action: Action,
 }
 
@@ -69,7 +68,7 @@ impl State {
             items: if node.is_some() {
                 NODE_ITEMS
             } else {
-                BLANK_ITEMS
+                &BLANK_ITEMS
             },
         }
     }
@@ -91,40 +90,22 @@ impl State {
 
 const NODE_ITEMS: &[Item] = &[
     Item {
-        label: "duplicate",
         action: Action::Duplicate,
     },
     Item {
-        label: "delete",
         action: Action::Delete,
     },
     Item {
-        label: "inspect",
         action: Action::Inspect,
     },
 ];
-const BLANK_ITEMS: &[Item] = &[
-    Item {
-        label: "rect",
-        action: Action::Create(crate::node_registry::RECT),
-    },
-    Item {
-        label: "ellipse",
-        action: Action::Create(crate::node_registry::ELLIPSE),
-    },
-    Item {
-        label: "text",
-        action: Action::Create(crate::node_registry::TEXT),
-    },
-    Item {
-        label: "image",
-        action: Action::Create(crate::node_registry::IMAGE),
-    },
-    Item {
-        label: "storyboard",
-        action: Action::Create(crate::node_registry::STORYBOARD),
-    },
-];
+static BLANK_ITEMS: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| {
+    crate::node_registry::NodeKindRegistry::creatable()
+        .map(|entry| Item {
+            action: Action::Create(entry.id),
+        })
+        .collect()
+});
 
 /// Localized label of a menu item.
 pub(crate) fn label(item: Item) -> String {
@@ -235,7 +216,7 @@ mod tests {
     #[test]
     fn blank_menu_lists_all_creatable_kinds() {
         let menu = State::new((10., 20.), pg_model::Point2D::ORIGIN, None);
-        assert_eq!(menu.items.len(), 5);
+        assert_eq!(menu.items.len(), 7);
         let creates: Vec<_> = menu
             .items
             .iter()
@@ -252,6 +233,8 @@ mod tests {
                 crate::node_registry::TEXT,
                 crate::node_registry::IMAGE,
                 crate::node_registry::STORYBOARD,
+                crate::node_registry::MEDIA_VIDEO,
+                crate::node_registry::MEDIA_AUDIO,
             ]
         );
     }

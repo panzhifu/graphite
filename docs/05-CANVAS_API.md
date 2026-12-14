@@ -71,6 +71,8 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 
 基础节点手动调整时最小为 32 × 32 个画布单位。分镜卡根据固定控件和预览区计算下限，端口密集时会增加相应方向的最小尺寸。手动模式下折叠分镜卡会保留展开尺寸。图片按原比例居中显示。拖动时显示实时宽高，端口和连线随动。一次撤销同时恢复节点位置、尺寸、模式和被推开的邻居。
 
+碰撞行为由配置 `editor.collision_strategy` 决定，默认 `push` 保持链式推挤：`block` 在发生接触时停止移动/缩放，不推动邻居；`none` 关闭碰撞，允许节点重叠。该配置只影响手势预览和静态冲突求解，不改变文档持久化格式。
+
 在 Rust 代码中使用 `ResolvedCommand::ResizeNode { id, transform, mode }` 设置尺寸和模式。只改变位置时继续使用 `SetTransform`。控制柄和缩放计算见 [resize.rs](../crates/pg-interaction/src/resize.rs)，节点内部的绘制和命中共用 `Panel::fitted_rows`。
 
 ### 自定义节点内部布局 [已实现]

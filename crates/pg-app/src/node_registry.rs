@@ -11,6 +11,8 @@ pub(crate) const RECT: u128 = 1;
 pub(crate) const ELLIPSE: u128 = 2;
 pub(crate) const TEXT: u128 = 3;
 pub(crate) const IMAGE: u128 = 4;
+pub(crate) const MEDIA_AUDIO: u128 = 7;
+pub(crate) const MEDIA_VIDEO: u128 = 8;
 pub(crate) const STORYBOARD: u128 = crate::node_ui::STORYBOARD;
 
 /// One built-in node kind. All fields are static so the registry can be a
@@ -55,6 +57,8 @@ const ENTRIES: &[NodeKindEntry] = &[
         (288., 0.),
         true,
     ),
+    NodeKindEntry::new(MEDIA_VIDEO, || crate::i18n::ui().video, SHAPE_SIZE, true),
+    NodeKindEntry::new(MEDIA_AUDIO, || crate::i18n::ui().audio, SHAPE_SIZE, true),
 ];
 
 pub(crate) struct NodeKindRegistry;
@@ -96,7 +100,18 @@ mod tests {
     #[test]
     fn all_builtin_kinds_are_registered_once() {
         let ids: Vec<_> = NodeKindRegistry::all().map(|entry| entry.id).collect();
-        assert_eq!(ids, [RECT, ELLIPSE, TEXT, IMAGE, STORYBOARD]);
+        assert_eq!(
+            ids,
+            [
+                RECT,
+                ELLIPSE,
+                TEXT,
+                IMAGE,
+                STORYBOARD,
+                MEDIA_VIDEO,
+                MEDIA_AUDIO
+            ]
+        );
         let mut unique = ids.clone();
         unique.sort_unstable();
         unique.dedup();

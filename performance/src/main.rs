@@ -119,6 +119,44 @@ fn main() {
     });
 
     results.push(Benchmark {
+        name: "document_clone_per_frame",
+        time: measure(20, || {
+            let _ = document.clone();
+        }),
+    });
+
+    results.push(Benchmark {
+        name: "render_tree_camera_build",
+        time: measure(20, || {
+            let camera = pg_model::Camera::default();
+            let plugins = pg_model::PluginRegistry::new();
+            let _ = pg_model::build_render_tree_for_camera(
+                &document,
+                &plugins,
+                &camera,
+                pg_model::Size2D::from_f64(1280.0, 800.0),
+            );
+        }),
+    });
+
+    results.push(Benchmark {
+        name: "collision_static_resolve",
+        time: measure(20, || {
+            let mut positions = std::collections::BTreeMap::new();
+            for (&id, node) in document.nodes().iter().take(1000) {
+                positions.insert(pg_model::NodeId::from_u128(id), node.transform);
+            }
+            let instigators = positions.keys().take(1).copied().collect();
+            let _ = pg_model::collision::resolve_collisions(
+                positions,
+                document.nodes(),
+                &instigators,
+                Default::default(),
+            );
+        }),
+    });
+
+    results.push(Benchmark {
         name: "undo_redo_last",
         time: measure(1, || {
             let mut doc = seeded_document(100);
