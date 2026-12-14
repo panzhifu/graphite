@@ -107,6 +107,8 @@ fn main() {
         .execute(&document, &registry)
         .expect("execute");
 
+    assert_eq!(report.values[&b].get("in"), Some(&DataValue::Int(42)));
+    assert_eq!(report.values[&b].get("out"), Some(&DataValue::Int(84)));
     println!("execution order: {:?}", report.order);
     for (node, values) in &report.values {
         println!("node {node}: {:?}", values);
@@ -138,8 +140,10 @@ fn main() {
         .commit(Transaction::new(tx, actor, commands))
         .expect("write results through command path");
     let value = document.port_values(b).and_then(|v| v.get("in"));
+    assert_eq!(value, Some(&DataValue::Int(42)));
     println!("after write, b.in = {value:?}");
     document.undo(tx).expect("undo");
+    assert!(document.port_values(b).is_none());
     println!("after undo, b.in = {:?}", document.port_values(b));
 
     let cycle_error = DataflowEngine::new()

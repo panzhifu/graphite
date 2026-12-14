@@ -1,6 +1,6 @@
 //! Deterministic dataflow execution over a document graph.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use pg_model::{Document, EdgeId, NodeId, PortValues, ResolvedCommand, Transaction};
 
@@ -58,8 +58,8 @@ impl DataflowEngine {
         registry: &ExecutorRegistry,
     ) -> Result<ExecutionReport, ExecutionError> {
         let order = topological_order(document)?;
-        let incoming = transfer::incoming_values(document)?;
-        let mut values = transfer::apply_incoming(document, &incoming);
+        let incoming = transfer::incoming_edges(document);
+        let mut values = BTreeMap::<NodeId, PortValues>::new();
         let passthrough = PassthroughExecutor;
         let mut commands = Vec::with_capacity(order.len());
 
@@ -73,7 +73,16 @@ impl DataflowEngine {
                 None if self.mode == ExecutionMode::Permissive => &passthrough,
                 None => return Err(ExecutionError::MissingExecutor(node.kind)),
             };
-            let inputs = values.get(id).cloned().unwrap_or_else(PortValues::new);
+            let mut inputs = crate::value::initial_inputs(node.ports());
+            for &(source, pair) in incoming.get(id).into_iter().flatten() {
+                let output = values
+                    .get(&source)
+                    .and_then(|ports| ports.get(&pair.source))
+                    .or_else(|| document.port_values(source)?.get(&pair.source));
+                if let Some(output) = output {
+                    crate::value::assign_input(&mut inputs, node.ports(), &pair.target, output);
+                }
+            }
             let context = ExecutionContext {
                 node: *id,
                 kind: node.kind,
@@ -87,7 +96,7 @@ impl DataflowEngine {
                         kind: node.kind,
                         reason,
                     })?;
-            let mut final_values = inputs.clone();
+            let mut final_values = inputs;
             for (port, value) in outputs.iter() {
                 final_values.insert(port, value.clone());
             }
@@ -135,24 +144,21 @@ fn topological_order(document: &Document) -> Result<Vec<NodeId>, ExecutionError>
         }
     }
 
-    let mut ready: VecDeque<NodeId> = indegree
+    let mut ready: BTreeSet<NodeId> = indegree
         .iter()
         .filter(|(_, degree)| **degree == 0)
         .map(|(id, _)| *id)
         .collect();
-    let mut initial: Vec<NodeId> = ready.drain(..).collect();
-    initial.sort();
-    ready.extend(initial);
 
     let mut order = Vec::with_capacity(indegree.len());
-    while let Some(id) = ready.pop_front() {
+    while let Some(id) = ready.pop_first() {
         order.push(id);
         if let Some(next) = successors.get(&id) {
             for target in next {
                 let degree = indegree.entry(*target).or_default();
                 *degree = degree.saturating_sub(1);
                 if *degree == 0 {
-                    ready.push_back(*target);
+                    ready.insert(*target);
                 }
             }
         }
@@ -300,6 +306,47 @@ mod tests {
             bincode::serialize(&first.commands).unwrap(),
             bincode::serialize(&second.commands).unwrap()
         );
+    }
+
+    #[test]
+    fn current_outputs_flow_through_the_entire_chain_before_commit() {
+        use pg_model::DataValue;
+
+        struct Increment;
+        impl crate::NodeExecutor for Increment {
+            fn execute(&self, context: &ExecutionContext<'_>) -> Result<PortValues, String> {
+                let input = match context.inputs.get("in") {
+                    Some(DataValue::Int(n)) => *n,
+                    _ => 0,
+                };
+                let mut outputs = PortValues::new();
+                outputs.insert("out", DataValue::Int(input + 1));
+                Ok(outputs)
+            }
+        }
+        let mut document = test_document(&[(1, 5), (2, 5), (3, 5)]);
+        connect(&mut document, 10, 3, 1);
+        connect(&mut document, 11, 1, 2);
+        let mut registry = ExecutorRegistry::new();
+        registry
+            .register(KindId::from_u128(5), Box::new(Increment))
+            .unwrap();
+        let engine = DataflowEngine::new();
+        let [a, b, c] = [3, 1, 2].map(NodeId::from_u128);
+        let report = engine.execute(&document, &registry).unwrap();
+        assert_eq!(report.order, [a, b, c]);
+        assert_eq!(report.values[&b].get("in"), Some(&DataValue::Int(1)));
+        assert_eq!(report.values[&c].get("out"), Some(&DataValue::Int(3)));
+        assert!(document.port_values(c).is_none());
+
+        let actor = ActorId::from_u128(ACTOR_U128);
+        let tx = TransactionId::new();
+        document
+            .commit(report_transaction(&report, actor, tx))
+            .unwrap();
+        assert_eq!(document.port_values(c), Some(&report.values[&c]));
+        document.undo(tx).unwrap();
+        assert!(document.port_values(c).is_none());
     }
 
     #[test]

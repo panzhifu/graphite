@@ -62,7 +62,7 @@ pub struct ExecutionReport {
 流程：
 
 1. Kahn 拓扑排序，就绪队列按 `NodeId` 排序打破平局；环返回 `ExecutionError::Cycle`，不挂起。
-2. 每个节点按输入端口取当前值，调用 `NodeExecutor`。
+2. 每个节点执行前，先读取输入端口的默认值，再按边 ID 顺序接收上游输出。优先使用本轮已计算的值，源端口本轮没有输出时才查阅文档中已保存的值。然后调用 `NodeExecutor`。
 3. 输出写回该节点端口值，并生成一条 `ResolvedCommand::set_port_values`。
 4. 引擎**不修改文档**。宿主调用 `report_transaction` 构造事务，经 `CommandEngine::submit` 提交。
 
@@ -86,16 +86,17 @@ pub struct ExecutorRegistry { /* kind → executor */ }
 1. 相同图与相同注册表执行两次，`ExecutionReport::commands` 的 bincode 字节完全相同。
 2. 有环图不产生任何命令。
 3. 引擎不写文档；所有写回都通过命令总线。
-4. 执行器失败只影响该节点的输出，不中断整图提交（错误在报告中体现为 `ExecutionError::ExecutorFailed`，宿主可选择回滚整个事务）。
+4. 执行器失败时返回 `ExecutionError::ExecutorFailed`，本轮不会生成可提交的执行报告，文档保持原状。
 
 ## 7. 测试
 
 ```bash
 cargo test -p pg-dataflow
 cargo test -p pg-model
+cargo run -p pg-dataflow --example execution_artifact
 ```
 
-覆盖：确定性、环检测、端口值传递、默认值、类型兼容、重复注册、严格模式、passthrough。
+示例中的两个节点依次将输入翻倍。首个节点将默认值 21 变为 42，第二个节点在同一轮接收 42 并输出 84。示例还验证命令写回、撤销和环检测。
 
 ## 8. 非目标 [未来]
 

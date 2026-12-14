@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use pg_model::{DataValue, Document, EdgeId, NodeId, PortValues};
+use pg_model::{Document, NodeId, PortPair, PortValues};
 
 use crate::{ExecutionError, value};
 
@@ -17,49 +17,43 @@ use crate::{ExecutionError, value};
 pub fn incoming_values(
     document: &Document,
 ) -> Result<BTreeMap<NodeId, PortValues>, ExecutionError> {
-    let mut incoming: BTreeMap<NodeId, PortValues> = BTreeMap::new();
-    let mut edges: Vec<(EdgeId, NodeId, String, DataValue)> = Vec::new();
-
-    for (key, edge) in document.edges().iter() {
-        let id = EdgeId::from_u128(*key);
-        let Some(connection) = edge.connection() else {
-            continue;
-        };
-        let Some(value) = document
-            .port_values(connection.source.node)
-            .and_then(|values| values.get(&connection.source.port))
-        else {
-            continue;
-        };
-        let Some(node) = document.nodes().get(connection.target.node) else {
-            return Err(ExecutionError::UnknownNode(connection.target.node));
-        };
-        if !node
-            .ports()
-            .iter()
-            .any(|port| port.id == connection.target.port)
-        {
-            continue;
-        }
-        edges.push((
-            id,
-            connection.target.node,
-            connection.target.port,
-            value.clone(),
-        ));
-    }
-
-    edges.sort_by_key(|edge| edge.0);
-    for (_, target, port, value) in edges {
-        let ports = document
+    let mut incoming = BTreeMap::new();
+    for (target, edges) in incoming_edges(document) {
+        let node = document
             .nodes()
             .get(target)
-            .ok_or(ExecutionError::UnknownNode(target))?
-            .ports();
-        let values = incoming.entry(target).or_default();
-        let _ = value::assign_input(values, ports, &port, &value);
+            .ok_or(ExecutionError::UnknownNode(target))?;
+        for (source, pair) in edges {
+            if let Some(value) = document
+                .port_values(source)
+                .and_then(|ports| ports.get(&pair.source))
+                && node.port(&pair.target).is_some()
+            {
+                value::assign_input(
+                    incoming.entry(target).or_default(),
+                    node.ports(),
+                    &pair.target,
+                    value,
+                );
+            }
+        }
     }
     Ok(incoming)
+}
+
+/// Arena iteration is ordered by EdgeId. Keeping that order within each bucket
+/// lets the last compatible edge win independently of node execution order.
+pub(crate) fn incoming_edges(document: &Document) -> BTreeMap<NodeId, Vec<(NodeId, &PortPair)>> {
+    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    for (_, edge) in document.edges().iter() {
+        if let Some(pair) = edge.port_pair() {
+            incoming
+                .entry(edge.target)
+                .or_default()
+                .push((edge.source, pair));
+        }
+    }
+    incoming
 }
 
 /// Merge transferred values into each node's initial input values.
@@ -85,9 +79,9 @@ pub fn apply_incoming(
 mod tests {
     use super::*;
     use pg_model::{
-        Action, ActorId, AttrValue, Attributes, Command, Decision, DocumentId, EventId, KindId,
-        Policy, Port, PortDirection, Principal, PrincipalKind, ResolvedCommand, Revision,
-        Transaction, TransactionId, Transform2D,
+        Action, ActorId, AttrValue, Attributes, Command, DataValue, Decision, DocumentId, EdgeId,
+        EventId, KindId, Policy, Port, PortDirection, Principal, PrincipalKind, ResolvedCommand,
+        Revision, Transaction, TransactionId, Transform2D,
     };
 
     const ACTOR_U128: u128 = 1;
