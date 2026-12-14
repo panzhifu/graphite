@@ -288,6 +288,15 @@ impl Render for CanvasPanel {
                             }
                             return;
                         }
+                        // Double-clicking empty canvas drops a default shape
+                        // without requiring a creation tool to be armed first.
+                        if event.click_count >= 2
+                            && state.document.spatial().query_point(world).is_empty()
+                        {
+                            state.tool.cancel();
+                            state.create_default_shape_at(world);
+                            return;
+                        }
                         let outcome = state.tool.pointer_down(
                             &state.document,
                             &mut state.selection,
