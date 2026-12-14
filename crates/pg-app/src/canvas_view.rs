@@ -10,16 +10,16 @@ use crate::{
     clipboard_ui::{GpuiClipboard, SystemClipboard},
 };
 use gpui_kit::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent,
+    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyDownEvent,
     KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Subscription, TextAlign, TextRun,
     Window, canvas,
     component::{
-        Icon, IconName, Sizable,
+        ActiveTheme, Icon, IconName, Sizable,
         dock::{BasePanel, Panel, PanelEvent},
         h_flex,
     },
-    div, fill, hsla, point,
+    div, fill, point,
     prelude::*,
     px, size,
 };
@@ -398,10 +398,14 @@ fn paint_canvas(
 ) {
     let width = bounds.size.width.as_f32();
     let height = bounds.size.height.as_f32();
-    window.paint_quad(fill(bounds, hsla(0.11, 0.12, 0.14, 1.0)));
+    // Canvas matches the active theme so light and dark modes stay unified.
+    let theme = &cx.theme().colors;
+    let background = theme.background;
+    let grid_color = theme.border.alpha(0.9);
+    window.paint_quad(fill(bounds, background));
 
     if snapshot.grid_visible {
-        paint_grid(bounds, &snapshot.camera, window);
+        paint_grid(bounds, &snapshot.camera, grid_color, window);
     }
 
     let viewport = pg_model::Size2D::from_f64(width as f64, height as f64);
@@ -571,25 +575,25 @@ fn paint_node(
                 let _ = window.paint_image(bounds, bounds, corners, render_image, 0, false);
             } else {
                 // Missing or undecodable asset: keep a visible placeholder.
-                window.paint_quad(
-                    fill(bounds, gpui_kit::hsla(0.35, 0.38, 0.42, 1.0)).corner_radii(px(4.0)),
-                );
+                let placeholder = cx.theme().colors.muted;
+                window.paint_quad(fill(bounds, placeholder).corner_radii(px(4.0)));
             }
         }
         pg_model::RenderDescriptor::Group { .. } | pg_model::RenderDescriptor::Hidden => {}
     }
 
     if selected {
-        let ring = fill(bounds, gpui_kit::hsla(0.95, 0.65, 0.25, 0.0))
+        let accent = cx.theme().colors.accent;
+        let ring = fill(bounds, accent.alpha(0.0))
             .corner_radii(px(4.0))
             .border_widths(px(2.0))
-            .border_color(gpui_kit::hsla(1.0, 0.72, 0.25, 1.0));
+            .border_color(accent);
         window.paint_quad(ring);
     }
 }
 
 /// A 20-unit dot grid that scales with the camera.
-fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, window: &mut Window) {
+fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, color: Hsla, window: &mut Window) {
     let step = 20.0 * camera.scale.to_f64() as f32;
     if step < 4.0 {
         return;
@@ -602,7 +606,7 @@ fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, window: &mut Window) {
                 point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
                 size(px(1.0), px(1.0)),
             );
-            window.paint_quad(fill(dot, hsla(0.11, 0.14, 0.18, 0.9)));
+            window.paint_quad(fill(dot, color));
             y += step;
         }
         x += step;

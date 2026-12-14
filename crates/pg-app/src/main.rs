@@ -13,6 +13,7 @@ mod pan_keys;
 mod panels;
 mod seed;
 mod shell;
+mod theme;
 mod workspace;
 
 use actions::*;
@@ -87,6 +88,10 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+
+            // Follow the OS light/dark appearance from the first frame.
+            theme::apply_system_appearance(cx.window_appearance(), cx);
+
             menu::register(cx);
             cx.bind_keys([
                 // Editing/save/zoom shortcuts are owned by pg-shortcuts and

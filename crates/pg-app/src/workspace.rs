@@ -71,6 +71,14 @@ impl Workspace {
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
+        // Track OS light/dark changes for the whole session. Prefer the
+        // window's cached appearance, which is reliable on Linux too.
+        cx.observe_window_appearance(window, |_, window, cx| {
+            crate::theme::apply_system_appearance(window.appearance(), cx);
+            cx.notify();
+        })
+        .detach();
+
         Self {
             area,
             canvas,
