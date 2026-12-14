@@ -293,6 +293,56 @@ impl AppState {
         }
     }
 
+    /// Clamp the camera center so the visible viewport always overlaps the
+    /// node content. Panning the canvas can then never push every node out of
+    /// view and make them impossible to recover.
+    pub fn clamp_camera_to_content(&mut self) {
+        if self.document.nodes().is_empty() {
+            return;
+        }
+        let margin = 60.0_f64;
+        let mut min_x = f64::MAX;
+        let mut min_y = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut max_y = f64::MIN;
+        for (_, node) in self.document.nodes().iter() {
+            let x = node.transform.position.x.to_f64();
+            let y = node.transform.position.y.to_f64();
+            let w = node.transform.size.width.to_f64();
+            let h = node.transform.size.height.to_f64();
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x + w);
+            max_y = max_y.max(y + h);
+        }
+
+        let scale = self.camera.scale.to_f64();
+        // Viewport is in screen pixels; convert its half-extent to world units.
+        let half_w = self.viewport.0 as f64 / 2.0 / scale;
+        let half_h = self.viewport.1 as f64 / 2.0 / scale;
+        // Allow the viewport edge to go `margin` (world units) past the
+        // content on each side, but no further, so content stays recoverable.
+        let min_center_x = min_x - half_w + margin;
+        let max_center_x = max_x + half_w - margin;
+        let min_center_y = min_y - half_h + margin;
+        let max_center_y = max_y + half_h - margin;
+        let cx = self.camera.center.x.to_f64();
+        let cy = self.camera.center.y.to_f64();
+        let clamped_cx = if min_center_x > max_center_x {
+            (min_x + max_x) / 2.0
+        } else {
+            cx.clamp(min_center_x, max_center_x)
+        };
+        let clamped_cy = if min_center_y > max_center_y {
+            (min_y + max_y) / 2.0
+        } else {
+            cy.clamp(min_center_y, max_center_y)
+        };
+        if clamped_cx != cx || clamped_cy != cy {
+            self.camera.center = pg_model::Point2D::from_f64(clamped_cx, clamped_cy);
+        }
+    }
+
     /// The single write path for canvas commands.
     pub fn commit_commands(&mut self, commands: Vec<Command>) {
         let Some(first) = commands.first() else {
@@ -526,6 +576,7 @@ impl AppState {
             pg_model::Fixed::from_f64(factor),
             pg_model::Size2D::from_f64(self.viewport.0 as f64, self.viewport.1 as f64),
         );
+        self.clamp_camera_to_content();
     }
 
     pub fn run_action(&mut self, action: &str) {

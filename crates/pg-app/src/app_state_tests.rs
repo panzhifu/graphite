@@ -297,3 +297,33 @@ fn drag_transform_is_clamped_to_visible_view() {
     assert!(clamped_neg.position.x >= view.min().x);
     assert!(clamped_neg.position.y >= view.min().y);
 }
+
+#[test]
+fn panning_canvas_never_loses_all_nodes() {
+    let mut state = test_state();
+    state.set_viewport(800.0, 600.0);
+    state.camera.center = pg_model::Point2D::from_f64(0.0, 0.0);
+    state.camera.scale = pg_model::Fixed::from_f64(1.0);
+    // Place a node at the world origin.
+    state.create_default_shape_at(pg_model::Point2D::from_f64(0.0, 0.0));
+    assert!(!state.document.nodes().is_empty());
+
+    // Pan far in each direction; content must stay partially visible.
+    for delta in [
+        pg_model::Vector2D::from_f64(100000.0, 0.0),
+        pg_model::Vector2D::from_f64(-100000.0, 0.0),
+        pg_model::Vector2D::from_f64(0.0, 100000.0),
+        pg_model::Vector2D::from_f64(0.0, -100000.0),
+    ] {
+        state.camera.pan_by_screen_delta(delta);
+        state.clamp_camera_to_content();
+        let view = state
+            .camera
+            .visible_world_rect(pg_model::Size2D::from_f64(800.0, 600.0));
+        let any_visible = state.document.nodes().iter().any(|(_, node)| {
+            let node_rect = pg_model::Rect::new(node.transform.position, node.transform.size);
+            view.intersects(node_rect)
+        });
+        assert!(any_visible, "all nodes lost after pan {delta:?}");
+    }
+}
