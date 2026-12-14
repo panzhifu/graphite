@@ -670,3 +670,82 @@ fn colliding_neighbors_finds_overlap_and_excludes_family() {
         "child must be excluded from collisions"
     );
 }
+
+#[test]
+fn collision_resolution_chains_and_excludes_family() {
+    use pg_model::collision::resolve_collisions;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let (mut doc, actor) = doc_with_editor();
+    // Three unrelated nodes in a row: A at 0, B at 90 (overlaps A), C at 170
+    // (overlaps B). Moving A right should push B, which then pushes C.
+    let a = NodeId::from_u128(1);
+    let b = NodeId::from_u128(2);
+    let c = NodeId::from_u128(3);
+    let tx = TransactionId::new();
+    doc.commit(Transaction::new(
+        tx,
+        actor,
+        vec![
+            command(
+                tx,
+                actor,
+                1,
+                vec![],
+                ResolvedCommand::AddNode {
+                    id: a,
+                    kind: KindId::from_u128(1),
+                    parent: None,
+                    position: 0,
+                    transform: Transform2D::at(0.0, 0.0, 100.0, 100.0),
+                },
+            ),
+            command(
+                tx,
+                actor,
+                2,
+                vec![],
+                ResolvedCommand::AddNode {
+                    id: b,
+                    kind: KindId::from_u128(1),
+                    parent: None,
+                    position: 1,
+                    transform: Transform2D::at(90.0, 0.0, 100.0, 100.0),
+                },
+            ),
+            command(
+                tx,
+                actor,
+                3,
+                vec![],
+                ResolvedCommand::AddNode {
+                    id: c,
+                    kind: KindId::from_u128(1),
+                    parent: None,
+                    position: 2,
+                    transform: Transform2D::at(170.0, 0.0, 100.0, 100.0),
+                },
+            ),
+        ],
+    ))
+    .unwrap();
+    let mut positions = BTreeMap::new();
+    positions.insert(a, Transform2D::at(0.0, 0.0, 100.0, 100.0));
+    positions.insert(b, Transform2D::at(90.0, 0.0, 100.0, 100.0));
+    positions.insert(c, Transform2D::at(170.0, 0.0, 100.0, 100.0));
+    let instigators: BTreeSet<NodeId> = [a].into_iter().collect();
+
+    let resolved = resolve_collisions(positions, doc.nodes(), &instigators);
+    // A unchanged; B pushed right to >= 100; C pushed further right (>= 200).
+    assert_eq!(resolved[&a].position.x.to_f64(), 0.0);
+    assert!(
+        resolved[&b].position.x.to_f64() >= 100.0,
+        "B pushed: {}",
+        resolved[&b].position.x.to_f64()
+    );
+    assert!(
+        resolved[&c].position.x.to_f64() >= 200.0,
+        "C chained: {}",
+        resolved[&c].position.x.to_f64()
+    );
+}

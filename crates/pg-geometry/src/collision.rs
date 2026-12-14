@@ -7,11 +7,12 @@
 
 use crate::{Fixed, Rect, Vector2D};
 
-/// Strict AABB overlap between `a` and `b`.
+/// Minimum translation vector that moves `b` completely out of `a`.
 ///
-/// Returns the minimal translation vector that moves `b` so it no longer
-/// overlaps `a`, or `None` when the rectangles do not overlap (including the
-/// case where they only touch at an edge or corner).
+/// Returns `None` when the rectangles do not strictly overlap (touching edges
+/// are not a collision). The push is along the axis with the smaller required
+/// displacement, using `a`'s edges as the target so that even a fully contained
+/// `b` is separated in one step. Mirrors Project Graph's `collideWithOtherEntity`.
 pub fn separation(a: Rect, b: Rect) -> Option<Vector2D> {
     let overlap_x = a.max().x.min(b.max().x) - a.min().x.max(b.min().x);
     let overlap_y = a.max().y.min(b.max().y) - a.min().y.max(b.min().y);
@@ -21,21 +22,24 @@ pub fn separation(a: Rect, b: Rect) -> Option<Vector2D> {
 
     let center_a = a.center();
     let center_b = b.center();
-    if overlap_x <= overlap_y {
-        // Push along x, away from a's centre.
-        let dir = if center_b.x >= center_a.x {
-            Fixed::ONE
-        } else {
-            -Fixed::ONE
-        };
-        Some(Vector2D::new(overlap_x * dir, Fixed::ZERO))
+    // Required displacement to push b past a's edge on each axis. Unlike the
+    // raw overlap, this also separates contained rectangles in one step.
+    let dx = if center_b.x >= center_a.x {
+        a.max().x - b.min().x
     } else {
-        let dir = if center_b.y >= center_a.y {
-            Fixed::ONE
-        } else {
-            -Fixed::ONE
-        };
-        Some(Vector2D::new(Fixed::ZERO, overlap_y * dir))
+        a.min().x - b.max().x
+    };
+    let dy = if center_b.y >= center_a.y {
+        a.max().y - b.min().y
+    } else {
+        a.min().y - b.max().y
+    };
+    // Strict `<` means ties pick the Y axis, matching Project Graph's entity
+    // collision (its Section solver picks X on ties, a known inconsistency).
+    if dx.abs() < dy.abs() {
+        Some(Vector2D::new(dx, Fixed::ZERO))
+    } else {
+        Some(Vector2D::new(Fixed::ZERO, dy))
     }
 }
 

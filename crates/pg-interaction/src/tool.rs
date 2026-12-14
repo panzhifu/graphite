@@ -214,52 +214,31 @@ impl ToolState {
                     })
                     .collect();
 
-                // Resolve overlaps by pushing non-related neighbours away.
-                // Same algorithm as the live preview, committed in one
-                // transaction so a drag is a single undo step.
-                let mut final_positions: std::collections::BTreeMap<NodeId, Transform2D> =
-                    moved.iter().cloned().collect();
+                // Resolve overlaps on a pure snapshot of all node positions,
+                // not the document's stale spatial index. The dragged nodes
+                // instigate pushes; pushed nodes chain to their neighbours.
+                let mut positions: std::collections::BTreeMap<NodeId, Transform2D> = document
+                    .nodes()
+                    .iter()
+                    .map(|(key, node)| (NodeId::from_u128(*key), node.transform))
+                    .collect();
+                for (id, transform) in &moved {
+                    positions.insert(*id, *transform);
+                }
                 let dragged: std::collections::BTreeSet<NodeId> =
                     moved.iter().map(|(id, _)| *id).collect();
-                for _ in 0..4 {
-                    let mut pushes: Vec<(NodeId, Transform2D)> = Vec::new();
-                    for (id, transform) in final_positions.iter() {
-                        if !dragged.contains(id) {
-                            continue; // only dragged nodes initiate pushes
-                        }
-                        let bounds = Rect::new(transform.position, transform.size);
-                        for (other, push) in document.colliding_neighbors(*id, bounds) {
-                            let base = final_positions
-                                .get(&other)
-                                .copied()
-                                .or_else(|| document.nodes().get(other).map(|n| n.transform))
-                                .unwrap_or(*transform);
-                            pushes.push((
-                                other,
-                                Transform2D {
-                                    position: base.position.translate(push),
-                                    ..base
-                                },
-                            ));
-                        }
-                    }
-                    if pushes.is_empty() {
-                        break;
-                    }
-                    let mut changed = false;
-                    for (id, transform) in pushes {
-                        if final_positions.get(&id) != Some(&transform) {
-                            final_positions.insert(id, transform);
-                            changed = true;
-                        }
-                    }
-                    if !changed {
-                        break;
-                    }
-                }
+                let final_positions =
+                    pg_model::collision::resolve_collisions(positions, document.nodes(), &dragged);
 
                 let commands: Vec<Command> = final_positions
                     .into_iter()
+                    // Only emit nodes whose position actually changed.
+                    .filter(|(id, transform)| {
+                        document
+                            .nodes()
+                            .get(*id)
+                            .is_some_and(|node| node.transform != *transform)
+                    })
                     .map(|(id, transform)| {
                         *sequence += 1;
                         Command::new(

@@ -6,6 +6,7 @@
 pub mod abac;
 pub mod attribute;
 pub mod clipboard;
+pub mod collision;
 pub mod command;
 pub mod component;
 pub mod conflict;

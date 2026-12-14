@@ -24,7 +24,7 @@ use gpui_kit::{
     px, size,
 };
 use pg_interaction::ToolOutcome;
-use pg_model::{Camera, Document, NodeId, PluginRegistry, Rect, Transform2D};
+use pg_model::{Camera, Document, NodeId, PluginRegistry, Transform2D};
 
 /// Longest stretch of panning credited to a single frame, so a stalled frame
 /// never turns into one large jump.
@@ -78,49 +78,35 @@ impl CanvasPanel {
                 state.preview_transforms.clear();
             }
             ToolOutcome::PreviewTransform(transforms) => {
-                // Keep the drag preview collision-free: a dragged node pushes
-                // overlapping neighbours out of the way (live, no history).
-                let mut previews: std::collections::BTreeMap<NodeId, Transform2D> =
-                    transforms.into_iter().collect();
-                let mut rounds = 0;
-                loop {
-                    if rounds >= 4 {
-                        break;
-                    }
-                    rounds += 1;
-                    let mut pushes: Vec<(NodeId, Transform2D)> = Vec::new();
-                    for (id, transform) in previews.iter() {
-                        let bounds = Rect::new(transform.position, transform.size);
-                        for (other, delta) in state.document.colliding_neighbors(*id, bounds) {
-                            let base = previews
-                                .get(&other)
-                                .copied()
-                                .or_else(|| state.document.nodes().get(other).map(|n| n.transform))
-                                .unwrap_or(*transform);
-                            pushes.push((
-                                other,
-                                Transform2D {
-                                    position: base.position.translate(delta),
-                                    ..base
-                                },
-                            ));
-                        }
-                    }
-                    if pushes.is_empty() {
-                        break;
-                    }
-                    let mut changed = false;
-                    for (id, transform) in pushes {
-                        if previews.get(&id) != Some(&transform) {
-                            previews.insert(id, transform);
-                            changed = true;
-                        }
-                    }
-                    if !changed {
-                        break;
-                    }
+                // Live collision preview on a pure position snapshot (the
+                // document's spatial index still holds pre-drag positions).
+                let mut positions: std::collections::BTreeMap<NodeId, Transform2D> = state
+                    .document
+                    .nodes()
+                    .iter()
+                    .map(|(key, node)| (NodeId::from_u128(*key), node.transform))
+                    .collect();
+                let instigators: std::collections::BTreeSet<NodeId> =
+                    transforms.iter().map(|(id, _)| *id).collect();
+                for (id, transform) in transforms {
+                    positions.insert(id, transform);
                 }
-                state.preview_transforms = previews;
+                let resolved = pg_model::collision::resolve_collisions(
+                    positions,
+                    state.document.nodes(),
+                    &instigators,
+                );
+                // Keep only changed nodes in the preview overlay.
+                state.preview_transforms = resolved
+                    .into_iter()
+                    .filter(|(id, transform)| {
+                        state
+                            .document
+                            .nodes()
+                            .get(*id)
+                            .is_some_and(|node| node.transform != *transform)
+                    })
+                    .collect();
             }
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
