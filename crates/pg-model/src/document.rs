@@ -114,6 +114,12 @@ impl Document {
         &self.event_log
     }
 
+    /// Monotonic change counter derived from the event clock. Safe as a cheap
+    /// cache key for derived state: every applied command advances it.
+    pub fn change_count(&self) -> u64 {
+        self.clock
+    }
+
     pub fn version_of(&self, id: NodeId) -> u64 {
         self.version.get(&id.get().as_u128()).copied().unwrap_or(0)
     }

@@ -161,9 +161,16 @@ fn build_filtered_node(
         return;
     };
     if let Some(descriptor) = descriptor_for(id, node, context.document, context.plugins) {
-        let bounds = compute_world_bounds(id, context.document.nodes())
+        let bounds = context
+            .document
+            .spatial()
+            .bounds_of(id)
             .map(|bounds| bounds.rect)
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                compute_world_bounds(id, context.document.nodes())
+                    .map(|bounds| bounds.rect)
+                    .unwrap_or_default()
+            });
         tree.nodes.push(RenderNode {
             id,
             order: *order,

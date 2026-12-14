@@ -50,6 +50,24 @@ pub struct CanvasPanel {
     _blur_subscription: Subscription,
     /// Cached measured text extents for auto-sized nodes: (text, font px) -> (w, h).
     text_metrics: std::collections::BTreeMap<(String, i32), (f64, f64)>,
+    /// Cached derived layout, reused while the document and live previews are
+    /// unchanged. Avoids cloning the whole document and re-routing every wire
+    /// on frames where only the camera or selection changed.
+    derived: Option<DerivedLayout>,
+}
+
+struct DerivedLayout {
+    key: (u64, Vec<(pg_model::NodeId, pg_model::Transform2D)>),
+    layout: Arc<Document>,
+    wires: Arc<pg_interaction::wires::WireLayout>,
+}
+
+fn preview_fingerprint(state: &AppState) -> Vec<(pg_model::NodeId, pg_model::Transform2D)> {
+    state
+        .preview_transforms
+        .iter()
+        .map(|(&id, &t)| (id, t))
+        .collect()
 }
 
 impl CanvasPanel {
@@ -78,6 +96,7 @@ impl CanvasPanel {
             focus_handle,
             _blur_subscription,
             text_metrics: std::collections::BTreeMap::new(),
+            derived: None,
         }
     }
 
@@ -172,7 +191,7 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) camera: Camera,
     pub(crate) plugins: Arc<PluginRegistry>,
     pub(crate) document: Arc<Document>,
-    pub(crate) selected: Vec<NodeId>,
+    pub(crate) selected: std::collections::BTreeSet<NodeId>,
     pub(crate) wires: Arc<WireLayout>,
     pub(crate) wire_preview: Preview,
     pub(crate) edge: Option<pg_model::EdgeId>,
@@ -287,12 +306,29 @@ pub(crate) fn canvas_layout(
 impl Render for CanvasPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
-        let layout = Arc::new(canvas_layout(state, |text| {
-            *self
-                .text_metrics
-                .entry((text.to_owned(), DEFAULT_TEXT_SIZE))
-                .or_insert_with(|| measure_text(window, text))
-        }));
+        let key = (state.document.change_count(), preview_fingerprint(state));
+        let (layout, wires) = if self
+            .derived
+            .as_ref()
+            .is_some_and(|cached| cached.key == key)
+        {
+            let cached = self.derived.as_ref().expect("cached layout");
+            (Arc::clone(&cached.layout), Arc::clone(&cached.wires))
+        } else {
+            let layout = Arc::new(canvas_layout(state, |text| {
+                *self
+                    .text_metrics
+                    .entry((text.to_owned(), DEFAULT_TEXT_SIZE))
+                    .or_insert_with(|| measure_text(window, text))
+            }));
+            let wires = Arc::new(WireLayout::new(&layout, state.camera.scale));
+            self.derived = Some(DerivedLayout {
+                key,
+                layout: Arc::clone(&layout),
+                wires: Arc::clone(&wires),
+            });
+            (layout, wires)
+        };
         let handles = crate::resize::Handles::new(state, &layout);
         let mouse = window.mouse_position();
         let hovered =
@@ -303,7 +339,6 @@ impl Render for CanvasPanel {
             .map(|drag| drag.handle)
             .or(hovered)
             .map(crate::resize::cursor);
-        let wires = Arc::new(WireLayout::new(&layout, state.camera.scale));
         let slice_start = Arc::clone(&layout);
         let slice_move = Arc::clone(&layout);
         let slice_end = Arc::clone(&layout);
