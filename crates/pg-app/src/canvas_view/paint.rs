@@ -46,11 +46,10 @@ pub(super) fn paint_canvas(
         );
         let node_bounds = Bounds::new(origin, node_size);
         let is_selected = snapshot.selected.contains(&node.id);
-        if !crate::node_ui::paint(node.id, node_bounds, snapshot, is_selected, window, cx) {
+        if !crate::node_ui::paint(node.id, node_bounds, snapshot, window, cx) {
             crate::node_paint::paint_node(
                 &node.descriptor,
                 node_bounds,
-                is_selected,
                 &snapshot.document,
                 snapshot.camera.scale.to_f32(),
                 window,

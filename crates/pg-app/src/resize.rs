@@ -83,12 +83,6 @@ impl Handles {
                 .world_to_screen(self.position(handle), viewport);
             bounds.origin + point(px(pos.x.to_f32()), px(pos.y.to_f32()))
         };
-        let outline = Bounds::from_corners(screen(Handle::NW), screen(Handle::SE));
-        window.paint_quad(
-            fill(outline, gpui_kit::transparent_black())
-                .border_color(color)
-                .border_widths(px(1.)),
-        );
         for handle in Handle::ALL {
             let center = screen(handle);
             let square = Bounds::new(center - point(px(4.), px(4.)), size(px(8.), px(8.)));

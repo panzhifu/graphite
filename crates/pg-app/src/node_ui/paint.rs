@@ -234,7 +234,6 @@ pub(crate) fn paint(
     id: NodeId,
     bounds: Box2,
     s: &CanvasSnapshot,
-    selected: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -259,8 +258,8 @@ pub(crate) fn paint(
     window.paint_quad(
         fill(bounds, bg)
             .corner_radii(px(12. * scale))
-            .border_widths(px(if selected { 2. } else { 1. }))
-            .border_color(if selected { accent } else { border }),
+            .border_widths(px(1.))
+            .border_color(border),
     );
     let mut p = Painter {
         bounds,

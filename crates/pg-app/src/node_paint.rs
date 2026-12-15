@@ -14,11 +14,10 @@ fn color_to_hsla(color: &pg_model::Color) -> gpui_kit::Hsla {
     )
 }
 
-/// Draw one node according to its descriptor, then overlay the selection ring.
+/// Draw one node according to its descriptor.
 pub(super) fn paint_node(
     descriptor: &pg_model::RenderDescriptor,
     bounds: Bounds<Pixels>,
-    selected: bool,
     document: &Document,
     scale: f32,
     window: &mut Window,
@@ -198,15 +197,6 @@ pub(super) fn paint_node(
         }
         pg_model::RenderDescriptor::Group { .. } | pg_model::RenderDescriptor::Hidden => {}
     }
-
-    if selected {
-        let accent = cx.theme().colors.accent;
-        let ring = fill(bounds, accent.alpha(0.0))
-            .corner_radii(px(4.0))
-            .border_widths(px(2.0))
-            .border_color(accent);
-        window.paint_quad(ring);
-    }
 }
 
 fn paint_media_badge(bounds: Bounds<Pixels>, glyph: &str, window: &mut Window, cx: &mut App) {
@@ -294,5 +284,5 @@ pub(super) fn paint_preview(
             px(rect.size.height.to_f32() * scale),
         ),
     );
-    paint_node(shape, area, false, &snapshot.document, scale, window, cx);
+    paint_node(shape, area, &snapshot.document, scale, window, cx);
 }
