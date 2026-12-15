@@ -208,6 +208,20 @@ fn default_cache_dir() -> String {
     "cache".into()
 }
 
+/// Default update feed host. `latest-<target>.json` is published to every
+/// GitHub Release by `.github/workflows/release.yml`, so this URL always
+/// resolves to the newest release regardless of its tag.
+const DEFAULT_UPDATE_BASE: &str = "https://github.com/panzhifu/graphite/releases/latest/download";
+
+/// Default Ed25519 verifying key, matching the private key stored in the
+/// `UPDATER_PRIVATE_KEY` repository secret.
+const DEFAULT_UPDATE_PUBLIC_KEY: &str = "OHuPHnKrN+lvs79qCsKTmc5/oQN12PAEWZQKyJS6TJk=";
+
+/// Build the release manifest URL for a target key such as `windows-x86_64`.
+pub fn default_update_manifest_url(target: &str) -> String {
+    format!("{DEFAULT_UPDATE_BASE}/latest-{target}.json")
+}
+
 /// Update feed and verification settings. All fields are defaultable so
 /// existing config files keep working.
 ///
@@ -215,7 +229,7 @@ fn default_cache_dir() -> String {
 /// downloaded update must carry a valid signature over `version + sha256`.
 /// When empty, only the manifest's SHA-256 is enforced; set the key before
 /// pointing `manifest_url` at an untrusted feed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
     /// HTTPS URL of the release manifest (`latest.json`). Empty disables checks.
@@ -224,6 +238,17 @@ pub struct UpdateConfig {
     pub auto_check: bool,
     /// Base64 Ed25519 public key used to verify downloaded assets.
     pub public_key: String,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        Self {
+            manifest_url: default_update_manifest_url(&target),
+            auto_check: false,
+            public_key: DEFAULT_UPDATE_PUBLIC_KEY.to_string(),
+        }
+    }
 }
 
 impl Default for SyncConfig {
@@ -312,6 +337,24 @@ mod tests {
         assert_eq!(config.appearance.font_size, 14);
         assert!(config.editor.grid_visible);
         assert!(!config.sync.enabled);
+        assert!(
+            config.update.manifest_url.starts_with(
+                "https://github.com/panzhifu/graphite/releases/latest/download/latest-"
+            )
+        );
+        assert!(!config.update.public_key.is_empty());
+    }
+
+    #[test]
+    fn update_manifest_url_uses_target_key() {
+        assert_eq!(
+            default_update_manifest_url("windows-x86_64"),
+            "https://github.com/panzhifu/graphite/releases/latest/download/latest-windows-x86_64.json"
+        );
+        assert_eq!(
+            default_update_manifest_url("linux-x86_64"),
+            "https://github.com/panzhifu/graphite/releases/latest/download/latest-linux-x86_64.json"
+        );
     }
 
     #[test]
