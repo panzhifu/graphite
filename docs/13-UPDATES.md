@@ -105,3 +105,9 @@ cargo clippy -p pg-app --all-targets -- -D warnings
 ```
 
 `pg-updater` 单元测试覆盖版本比较、manifest 解析、SHA-256、Ed25519 验签（含版本绑定拒绝）、缓存重校验。
+
+验证一个已发布 manifest 的签名是否与内置公钥匹配：
+
+```bash
+cargo run -p pg-updater --example verify_manifest -- <manifest.json> OHuPHnKrN+lvs79qCsKTmc5/oQN12PAEWZQKyJS6TJk=
+```
