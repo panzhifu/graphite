@@ -4619,7 +4619,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pg-agent-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
@@ -4632,7 +4632,7 @@ dependencies = [
 
 [[package]]
 name = "pg-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bincode",
  "embed-resource",
@@ -4657,14 +4657,14 @@ dependencies = [
 
 [[package]]
 name = "pg-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pg-model",
 ]
 
 [[package]]
 name = "pg-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pg-error",
  "serde",
@@ -4673,18 +4673,18 @@ dependencies = [
 
 [[package]]
 name = "pg-error"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pg-geometry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "pg-history"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "pg-model",
@@ -4693,7 +4693,7 @@ dependencies = [
 
 [[package]]
 name = "pg-interaction"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "pg-log"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
@@ -4713,7 +4713,7 @@ dependencies = [
 
 [[package]]
 name = "pg-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bincode",
  "log",
@@ -4727,7 +4727,7 @@ dependencies = [
 
 [[package]]
 name = "pg-plugin-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
@@ -4740,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "pg-shortcuts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
@@ -4750,7 +4750,7 @@ dependencies = [
 
 [[package]]
 name = "pg-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bincode",
  "log",
@@ -4763,7 +4763,7 @@ dependencies = [
 
 [[package]]
 name = "pg-updater"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4780,7 +4780,7 @@ dependencies = [
 
 [[package]]
 name = "pg-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bincode",
  "log",
