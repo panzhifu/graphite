@@ -280,6 +280,25 @@ keys! {
     plugin_capability_not_enforced;
     language;
 
+    // --- About & updates ---
+    settings_about;
+    about_version;
+    about_platform;
+    update_check;
+    update_download;
+    update_install;
+    update_idle;
+    update_checking;
+    update_up_to_date;
+    update_available;
+    update_downloading;
+    update_ready;
+    update_installing;
+    update_error;
+    update_notes;
+    update_not_configured;
+    update_no_download;
+
     // --- Note panel literals ---
     note_panel_title;
     note_title;

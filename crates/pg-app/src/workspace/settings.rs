@@ -26,6 +26,7 @@ impl Workspace {
                 self.view_page(&weak),
                 self.editing_page(&weak),
                 self.plugin_page(&weak, cx),
+                self.about_page(&weak),
             ])
             .sidebar_width(px(170.));
         Some(

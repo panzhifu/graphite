@@ -17,6 +17,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub sync: SyncConfig,
     #[serde(default)]
+    pub update: UpdateConfig,
+    #[serde(default)]
     pub shortcuts: ShortcutsConfig,
     #[serde(default)]
     pub recent_projects: Vec<RecentProjectRef>,
@@ -61,6 +63,7 @@ impl Default for AppConfig {
             appearance: AppearanceConfig::default(),
             editor: EditorConfig::default(),
             sync: SyncConfig::default(),
+            update: UpdateConfig::default(),
             shortcuts: ShortcutsConfig::default(),
             recent_projects: Vec::new(),
             workspace: Default::default(),
@@ -203,6 +206,24 @@ pub struct SyncConfig {
 
 fn default_cache_dir() -> String {
     "cache".into()
+}
+
+/// Update feed and verification settings. All fields are defaultable so
+/// existing config files keep working.
+///
+/// `public_key` is a base64 Ed25519 verifying key. When non-empty, a
+/// downloaded update must carry a valid signature over `version + sha256`.
+/// When empty, only the manifest's SHA-256 is enforced; set the key before
+/// pointing `manifest_url` at an untrusted feed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// HTTPS URL of the release manifest (`latest.json`). Empty disables checks.
+    pub manifest_url: String,
+    /// Check once at startup.
+    pub auto_check: bool,
+    /// Base64 Ed25519 public key used to verify downloaded assets.
+    pub public_key: String,
 }
 
 impl Default for SyncConfig {

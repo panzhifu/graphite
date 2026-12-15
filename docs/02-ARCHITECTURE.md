@@ -27,6 +27,7 @@ graphite/
 │   ├── pg-storage/            # .graphite 二进制持久化与云同步引擎
 │   ├── pg-wasm/               # wasmi 插件运行时
 │   ├── pg-plugin-host/        # 插件 manifest/目录/生命周期
+│   ├── pg-updater/            # 更新清单解析、下载、SHA-256/Ed25519 校验
 │   ├── pg-interaction/        # 选择、工具状态机、动作到命令映射
 │   ├── pg-shortcuts/          # 快捷键 keymap 与解析
 │   ├── pg-error/              # 统一错误码与结构化错误
@@ -62,6 +63,7 @@ graph TD
     pg_interaction --> pg_app
     pg_config --> pg_app
     pg_log --> pg_app
+    pg_updater[pg-updater] --> pg_app
 ```
 
 依赖原则：
@@ -167,11 +169,22 @@ graph TD
 
 ### 4.10 pg-config [已实现]
 
-- `AppConfig`：`version` / `log` / `appearance` / `editor` / `sync` / `shortcuts`，全部字段可缺省
+- `AppConfig`：`version` / `log` / `appearance` / `editor` / `sync` / `update` / `shortcuts`，全部字段可缺省
 - `FileConfigStore`：`config.json` 读写，临时文件原子替换
 - 缺失字段使用默认值，未知字段忽略（向前兼容）
 
-### 4.11 pg-app [已实现]
+### 4.11 pg-updater [已实现]
+
+半自动软件更新的纯逻辑层，不依赖 GPUI：
+
+- `UpdateManifest` / `ReleaseAsset`：版本化更新清单与平台资产数据形状
+- `check_for_update`：语义化版本比较，选择当前 `OS-ARCH` 资产
+- `fetch_and_verify`：HTTPS 流式下载到 `.partial`，SHA-256 + Ed25519(`version|sha256`) 验签后原子落盘
+- `pg-updater-sign`（`sign` feature）：密钥生成与发布清单签名工具，CI 使用
+
+详见 [13-UPDATES.md](13-UPDATES.md)。
+
+### 4.12 pg-app [已实现]
 
 GPUI 桌面应用入口，当前模块：
 
@@ -181,7 +194,7 @@ GPUI 桌面应用入口，当前模块：
 
 当前 UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令，经 `DocumentHistory::record` 提交并进入全局撤销栈；撤销 / 重做只由 `pg-shortcuts` 的 keymap 驱动（可通过 `keymap.json` 配置）。外部 `CommandEngine` 写入会进入待接入队列，由宿主 drain 到历史栈。
 
-### 4.12 已删除的旧 crate [已废弃]
+### 4.13 已删除的旧 crate [已废弃]
 
 以下 crate 在 `ebd8e28` 重构中删除，文档中如再出现请以本表为准：
 
@@ -258,3 +271,4 @@ GPUI 渲染与真实交互需要手动在 Linux 桌面环境验证。
 | [01-PLATFORM_DESIGN.md](01-PLATFORM_DESIGN.md) | 平台化总体方案 |
 | [09-AGENT_CORE.md](09-AGENT_CORE.md) | Agent 核心运行时（待重建） |
 | [11-AI_WORKFLOW.md](11-AI_WORKFLOW.md) | AI Agent 开发流程 |
+| [13-UPDATES.md](13-UPDATES.md) | 软件更新机制 |

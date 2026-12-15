@@ -3,7 +3,9 @@ mod dialogs;
 pub(crate) mod operations;
 mod panes;
 mod settings;
+mod settings_about;
 mod settings_plugins;
+mod updates;
 use gpui_kit::component::{
     ActiveTheme,
     input::{InputEvent, InputState},
@@ -70,6 +72,7 @@ pub struct Workspace {
     pub(super) inspector: Entity<InspectorPanel>,
     pub(super) resources: Entity<ResourcesPanel>,
     pub(super) section: browser::Section,
+    pub(super) update: updates::UpdateState,
 
     pub(super) exit_allowed: bool,
     home_store: pg_storage::SqliteProjectStore,
@@ -252,7 +255,10 @@ impl Workspace {
         })
         .detach();
 
-        Self {
+        let update = updates::UpdateState::default();
+        let auto_check = config.update.auto_check && !config.update.manifest_url.is_empty();
+
+        let workspace = Self {
             home_store: state.read(cx).project_store.clone(),
             area,
             canvas: canvas.clone(),
@@ -279,11 +285,16 @@ impl Workspace {
             inspector,
             resources,
             section: browser::Section::Files,
+            update,
 
             exit_allowed: false,
             window_title: String::new(),
             language: crate::i18n::current(),
+        };
+        if auto_check {
+            cx.defer_in(window, |w, _, cx| w.check_updates(cx));
         }
+        workspace
     }
 
     fn dispatch_shortcut(

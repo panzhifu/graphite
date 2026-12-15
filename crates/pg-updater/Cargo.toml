@@ -1,0 +1,27 @@
+[package]
+name = "pg-updater"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+thiserror.workspace = true
+semver = "1"
+ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] }
+base64 = "0.22"
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+hex = { version = "0.4", optional = true }
+
+[features]
+sign = ["dep:rand_core", "dep:hex", "ed25519-dalek/std", "ed25519-dalek/rand_core"]
+
+[[bin]]
+name = "pg-updater-sign"
+path = "src/bin/sign.rs"
+required-features = ["sign"]
+
+[dev-dependencies]
+tempfile = "3"
