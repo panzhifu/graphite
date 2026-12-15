@@ -20,6 +20,7 @@ pub(super) struct LayoutCache {
 struct DerivedLayout {
     layout: Arc<Document>,
     wires: Arc<WireLayout>,
+    language: crate::i18n::Language,
     scale: Fixed,
     resizing: Option<NodeId>,
     preview: BTreeMap<NodeId, Transform2D>,
@@ -31,6 +32,7 @@ impl DerivedLayout {
             && self.layout.change_count() == state.document.change_count()
             // Undo truncates the log without decreasing the event clock.
             && self.layout.event_log().len() == state.document.event_log().len()
+            && self.language==crate::i18n::current()
             && self.scale == state.camera.scale
             && self.resizing == state.resize.as_ref().map(|drag| drag.id)
             && self.preview == state.preview_transforms
@@ -58,6 +60,7 @@ impl LayoutCache {
         self.derived = Some(DerivedLayout {
             layout: Arc::clone(&layout),
             wires: Arc::clone(&wires),
+            language: crate::i18n::current(),
             scale: state.camera.scale,
             resizing: state.resize.as_ref().map(|drag| drag.id),
             preview: state.preview_transforms.clone(),
@@ -99,7 +102,7 @@ pub(crate) fn auto_size(
     if text.is_empty() {
         if let Some(pg_model::AttrValue::Str(label)) = node.attributes.get("label") {
             text.clone_from(label);
-        } else if node.kind == pg_model::KindId::from_u128(3) {
+        } else if node.kind == pg_model::KindId::from_u128(crate::node_registry::TEXT) {
             text = crate::i18n::ui().text.into();
         }
     }
@@ -109,10 +112,14 @@ pub(crate) fn auto_size(
         .fold((0_f64, 0_f64), |(width, height), (w, h)| {
             (width.max(w), height + h)
         });
-    node.port_layout_size(pg_model::Size2D::from_f64(
+    node.port_layout_size(text_box_size(w, h))
+}
+
+pub(crate) fn text_box_size(w: f64, h: f64) -> pg_model::Size2D {
+    pg_model::Size2D::from_f64(
         (w + 2. * TEXT_PADDING).max(MIN_NODE_SIZE.0),
         (h * 1.2 + 2. * TEXT_PADDING).max(MIN_NODE_SIZE.1),
-    ))
+    )
 }
 
 pub(crate) fn canvas_layout(

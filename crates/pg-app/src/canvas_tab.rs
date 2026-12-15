@@ -15,7 +15,6 @@ pub struct CanvasTabSnapshot {
     pub tool: ToolKind,
     pub create_kind: CreateKind,
     pub camera: Camera,
-    pub viewport: (f32, f32),
     pub title: String,
     pub dirty: bool,
 }
@@ -29,7 +28,6 @@ impl CanvasTabSnapshot {
             tool: state.tool.tool(),
             create_kind: state.create_kind,
             camera: state.camera.clone(),
-            viewport: state.viewport,
             title: state.document_title.clone(),
             dirty: state.dirty,
         }
@@ -42,7 +40,7 @@ impl CanvasTabSnapshot {
         state.set_tool(self.tool);
         state.create_kind = self.create_kind;
         state.camera = self.camera;
-        state.viewport = self.viewport;
+
         state.document_title = self.title;
         state.dirty = self.dirty;
     }

@@ -22,6 +22,7 @@ mod node_ui;
 mod pan_keys;
 mod pan_loop;
 mod panels;
+mod project_tabs;
 mod resize;
 mod seed;
 mod shell;
@@ -38,6 +39,11 @@ fn load_keymap(
     store: &pg_config::FileConfigStore,
     config: &pg_config::AppConfig,
 ) -> pg_shortcuts::Keymap {
+    if let Some(json) = config.shortcuts.custom_bindings.as_deref()
+        && let Ok(map) = pg_shortcuts::Keymap::from_json_full(json)
+    {
+        return map;
+    }
     let config_path = store.path();
     let path = config_path
         .parent()
@@ -95,8 +101,7 @@ fn main() {
     );
 
     let keymap = load_keymap(&config_store, &config);
-    let language = i18n::Language::parse(&config.appearance.locale);
-    let editor = config.editor;
+    let editor = config.clone();
 
     gpui_kit::application()
         // AllAssets embeds the complete Lucide catalog: the toolbar uses
@@ -108,14 +113,13 @@ fn main() {
             // Follow the OS light/dark appearance from the first frame.
             theme::apply_system_appearance(cx.window_appearance(), cx);
 
-            i18n::activate(language, cx);
+            i18n::activate(cx);
             cx.bind_keys([
                 // Editing/save/zoom shortcuts are owned by pg-shortcuts and
                 // dispatched through AppState::run_action; only the actions
                 // with no keymap binding remain here.
                 KeyBinding::new("v", SetToolSelect, Some("canvas")),
                 KeyBinding::new("h", SetToolHand, Some("canvas")),
-                KeyBinding::new("n", CreateStoryboard, Some("canvas")),
                 KeyBinding::new("r", CreateRect, Some("canvas")),
                 KeyBinding::new("o", CreateEllipse, Some("canvas")),
                 KeyBinding::new("shift-v", CreateVideo, Some("canvas")),

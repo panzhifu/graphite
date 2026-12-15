@@ -7,7 +7,7 @@ use pg_interaction::{Selection, ToolKind, ToolState, dispatch_action};
 use pg_model::{
     ActorId, Camera, Command, Document, PluginRegistry, ProjectId, ProjectManifest, Transaction,
 };
-use pg_storage::{DocumentStore, FileSystemStore, SqliteProjectStore};
+use pg_storage::{FileSystemStore, SqliteProjectStore};
 
 use crate::canvas_tab::CanvasTabSnapshot;
 use crate::pan_keys::PanKeys;
@@ -59,6 +59,8 @@ pub struct AppState {
     /// converting to world space.
     pub canvas_origin: (f32, f32),
     pub grid_visible: bool,
+    pub preferences: pg_config::model::WorkspacePreferences,
+    pub autosave_seconds: u64,
     pub panning: bool,
     pub last_screen: Option<(f32, f32)>,
     pub pan_keys: PanKeys,
@@ -78,6 +80,7 @@ pub struct AppState {
     pub project: Option<ProjectManifest>,
     pub project_id: Option<ProjectId>,
     pub project_store: SqliteProjectStore,
+    pub catalog: crate::project_tabs::Catalog,
     /// Typed in-memory clipboard for graph copy/paste.
     pub internal_clipboard: Option<pg_model::ClipboardPayload>,
     /// Live drag preview transforms (not committed to history). Applied to the
@@ -89,11 +92,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> Self {
-        let store = SqliteProjectStore::open(
-            PathBuf::from(STORE_DIRECTORY).join("graphite.db"),
-            PathBuf::from(STORE_DIRECTORY).join("projects"),
-        )
-        .unwrap_or_else(|error| {
+        let home = pg_config::FileConfigStore::default_directory();
+        let store = SqliteProjectStore::open(":memory:", home).unwrap_or_else(|error| {
             log::error!(target: "graphite", "failed to open SQLite store: {error}");
             panic!("failed to open SQLite store")
         });
@@ -123,6 +123,8 @@ impl AppState {
             viewport: (800.0, 600.0),
             canvas_origin: (0.0, 0.0),
             grid_visible: true,
+            preferences: Default::default(),
+            autosave_seconds: 30,
             panning: false,
             last_screen: None,
             pan_keys: PanKeys::default(),
@@ -137,6 +139,7 @@ impl AppState {
             project: None,
             project_id: None,
             project_store,
+            catalog: Default::default(),
             internal_clipboard: None,
             preview_transforms: std::collections::BTreeMap::new(),
             show_welcome: true,
@@ -147,6 +150,11 @@ impl AppState {
 
     pub(crate) fn configure_editor(&mut self, editor: &pg_config::EditorConfig) {
         use pg_model::collision::{CollisionOptions, CollisionStrategy};
+        self.autosave_seconds = if editor.autosave_enabled {
+            editor.autosave_interval_secs.max(1)
+        } else {
+            0
+        };
         self.grid_visible = editor.grid_visible;
         self.snap_threshold_px = editor.smart_snap.then_some(editor.snap_threshold_px);
         self.collision_options = CollisionOptions::new(match editor.collision_strategy.as_str() {
@@ -177,7 +185,7 @@ impl AppState {
 
     /// Number of open canvas tabs (including the active one).
     pub fn tab_count(&self) -> usize {
-        self.tabs.len().max(1)
+        self.tabs.len()
     }
 
     pub fn active_tab_index(&self) -> usize {
@@ -186,15 +194,13 @@ impl AppState {
 
     pub fn tab_titles(&self) -> Vec<String> {
         let mut titles: Vec<String> = self.tabs.iter().map(|tab| tab.title.clone()).collect();
-        if titles.is_empty() {
-            titles.push(self.document_title.clone());
-        } else if let Some(title) = titles.get_mut(self.active_tab) {
+        if let Some(title) = titles.get_mut(self.active_tab) {
             *title = self.document_title.clone();
         }
         titles
     }
 
-    fn sync_active(&mut self) {
+    pub(crate) fn sync_active(&mut self) {
         let snapshot = CanvasTabSnapshot::from_state(self);
         if self.active_tab < self.tabs.len() {
             self.tabs[self.active_tab] = snapshot;
@@ -203,17 +209,29 @@ impl AppState {
 
     /// Persist the active tab and restore `index` as the active one.
     pub fn switch_tab(&mut self, index: usize) {
-        if index >= self.tab_count() || index == self.active_tab {
+        if index == self.active_tab {
+            self.catalog.reveal(self.document.id);
+            return;
+        }
+        if index >= self.tab_count() {
             return;
         }
         self.sync_active();
         let next = self.tabs[index].clone();
         next.restore_into(self);
         self.active_tab = index;
+        self.catalog.reveal(self.document.id);
     }
 
-    /// Open a new blank canvas tab and make it active.
+    /// Test convenience for both the project and scratch states.
+    #[cfg(test)]
     pub fn new_tab(&mut self) {
+        if self.project_id.is_some() {
+            let name = self.catalog.unique_name(std::path::Path::new(""), "Canvas");
+            self.add_file(&PathBuf::from(format!("{name}.graphite")), None)
+                .unwrap();
+            return;
+        }
         self.sync_active();
         let (mut document, _) = seed_document();
         document.set_local_actor(self.actor);
@@ -225,7 +243,6 @@ impl AppState {
             tool: ToolKind::Select,
             create_kind: CreateKind::None,
             camera: Camera::default(),
-            viewport: self.viewport,
             title,
             dirty: false,
         };
@@ -236,16 +253,18 @@ impl AppState {
         next.restore_into(self);
     }
 
-    /// Close a tab. The last remaining tab is reset to a blank canvas.
+    /// Close a clean view without deleting its canvas file.
     pub fn close_tab(&mut self, index: usize) {
+        if self.tab_dirty(index) {
+            return;
+        }
         if index >= self.tab_count() {
             return;
         }
-        if self.tabs.is_empty() {
-            self.reset_active_canvas();
-            return;
-        }
         if index == self.active_tab {
+            self.catalog
+                .cameras
+                .insert(self.document.id, self.camera.clone());
             self.tabs.remove(index);
             if self.tabs.is_empty() {
                 self.reset_active_canvas();
@@ -257,6 +276,10 @@ impl AppState {
             }
             return;
         }
+        self.catalog.cameras.insert(
+            self.tabs[index].document.id,
+            self.tabs[index].camera.clone(),
+        );
         self.tabs.remove(index);
         if index < self.active_tab {
             self.active_tab -= 1;
@@ -273,7 +296,9 @@ impl AppState {
             short_document_id(&self.document.id.to_string())
         );
         self.active_tab = 0;
-        self.tabs = vec![CanvasTabSnapshot::from_state(self)];
+        if self.project_id.is_none() {
+            self.tabs = vec![CanvasTabSnapshot::from_state(self)];
+        }
     }
 
     pub fn set_viewport(&mut self, width: f32, height: f32) {
@@ -483,118 +508,30 @@ impl AppState {
     }
 
     pub fn save(&mut self) {
-        let result = if let Some(project_id) = self.project_id {
-            self.project_store.save_canvas(project_id, &self.document)
-        } else {
-            self.store.save(&self.document)
-        };
-        match result {
-            Ok(()) => {
-                self.dirty = false;
-                if let Some(project_id) = self.project_id {
-                    let recovery = self.recovery_store();
-                    if let Err(error) = recovery.clear_recovery(project_id, self.document.id) {
-                        log::warn!(target: "graphite", "failed to clear recovery snapshot: {error}");
-                    }
-                }
-                // Refresh the cached manifest after a successful project save.
-                if let Some(project_id) = self.project_id
-                    && let Ok(manifest) = self.project_store.open_project(project_id)
-                {
-                    self.project = Some(manifest);
-                }
-                log::info!(target: "graphite", "saved {}", self.document_title);
-            }
-            Err(error) => log::error!(target: "graphite", "save failed: {error}"),
+        if let Err(error) = self.try_save_tab(self.active_tab) {
+            self.edit_error = Some(error);
         }
     }
 
-    /// Projects known to SQLite, most recently updated first.
-    pub fn recent_projects(&self) -> Vec<pg_model::ProjectManifest> {
-        self.project_store.list().unwrap_or_default()
+    #[cfg(test)]
+    pub fn create_project(&mut self, name: &str) -> Result<(), String> {
+        let doc = seed_document().0;
+        let (store, manifest) = SqliteProjectStore::create_folder_with_canvas(
+            self.project_store.projects_root(),
+            name,
+            &doc,
+            std::path::Path::new("主画布.graphite"),
+        )?;
+        self.attach_folder(store, manifest, true)
     }
 
-    /// Create a new 剧目 and open its first blank canvas.
-    pub fn create_project(&mut self, name: impl Into<String>) -> Result<(), String> {
-        let manifest = self.project_store.create(name)?;
-        let (mut document, _) = seed_document();
-        document.set_local_actor(self.actor);
-        let id = document.id;
-        let manifest = self.project_store.add_canvas(manifest.id, &document)?;
-        self.project_id = Some(manifest.id);
-        self.project = Some(manifest);
-        self.document = document;
-        self.reset_canvas_state();
-        self.document_title = format!("Untitled · {}", short_document_id(&id.to_string()));
-        self.tabs = vec![CanvasTabSnapshot::from_state(self)];
-        self.active_tab = 0;
-        Ok(())
-    }
-
-    /// Open a 剧目, replacing all tabs with its canvases. Wired to the project
-    /// switcher in the next batch; kept public as the project entry point.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn open_project(&mut self, id: ProjectId) -> Result<(), String> {
-        let manifest = self.project_store.open_project(id)?;
-        let mut snapshots = Vec::new();
-        for canvas_id in &manifest.canvas_ids {
-            let mut document = self.project_store.load_canvas(id, *canvas_id)?;
-            document.set_local_actor(self.actor);
-            snapshots.push(CanvasTabSnapshot {
-                document,
-                history: DocumentHistory::new(),
-                selection: Selection::new(),
-                tool: ToolKind::Select,
-                create_kind: CreateKind::None,
-                camera: Camera::default(),
-                viewport: (800.0, 600.0),
-                title: format!("Untitled · {}", short_document_id(&canvas_id.to_string())),
-                dirty: false,
-            });
-        }
-        self.project_id = Some(id);
-        self.project = Some(manifest.clone());
-        if let Some(first) = snapshots.first().cloned() {
-            first.restore_into(self);
-        }
-        self.tabs = snapshots;
-        self.active_tab = 0;
-        // Keep the active tab mirrored in the snapshot list.
-        if !self.tabs.is_empty() {
-            self.tabs[0] = CanvasTabSnapshot::from_state(self);
-        }
-        Ok(())
-    }
-
-    /// Add a new blank canvas to the current project. Wired to the project
-    /// panel in the next batch.
-    #[allow(dead_code)]
-    pub fn add_canvas_to_project(&mut self) -> Result<(), String> {
-        let project_id = self
-            .project_id
-            .ok_or_else(|| "no project open".to_string())?;
-        let (mut document, _) = seed_document();
-        document.set_local_actor(self.actor);
-        let manifest = self.project_store.add_canvas(project_id, &document)?;
-        self.project = Some(manifest);
-        self.sync_active();
-        let new_index = self.tabs.len();
-        let title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
-        self.tabs.push(CanvasTabSnapshot {
-            document,
-            history: DocumentHistory::new(),
-            selection: Selection::new(),
-            tool: ToolKind::Select,
-            create_kind: CreateKind::None,
-            camera: Camera::default(),
-            viewport: self.viewport,
-            title: title.clone(),
-            dirty: false,
-        });
-        self.active_tab = new_index;
-        let next = self.tabs[new_index].clone();
-        next.restore_into(self);
-        Ok(())
+        let (store, manifest) = SqliteProjectStore::open_folder(
+            self.project_store.folder_root().ok_or("Missing project")?,
+        )?;
+        assert_eq!(manifest.id, id);
+        self.attach_folder(store, manifest, true)
     }
 
     pub(crate) fn reset_canvas_state(&mut self) {
@@ -635,11 +572,6 @@ impl AppState {
         self.cancel_drag();
         self.wiring.selected = None;
         self.create_kind = kind;
-    }
-
-    /// Dismiss the start-up navigation overlay.
-    pub fn close_welcome(&mut self) {
-        self.show_welcome = false;
     }
 
     pub fn zoom(&mut self, factor: f64) {
@@ -693,7 +625,7 @@ impl AppState {
             Ok(O::Save) => self.save(),
             Ok(O::SaveAs) => log::warn!(
                 target: "graphite",
-                "save-as is not implemented yet; the document was not saved"
+                "save-as requires a workspace destination"
             ),
             Ok(O::None) => {}
             Err(error) => log::warn!(target: "graphite", "action {action} failed: {error}"),

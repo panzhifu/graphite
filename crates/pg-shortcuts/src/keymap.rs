@@ -30,6 +30,11 @@ impl fmt::Display for ActionId {
 pub mod actions {
     use super::ActionId;
 
+    pub const NEW_PROJECT: &str = "project.new";
+    pub const OPEN_PROJECT: &str = "project.open";
+    pub const NEW_CANVAS: &str = "canvas.new";
+    pub const CLOSE_TAB: &str = "canvas.close";
+    pub const SAVE_ALL: &str = "project.save_all";
     pub const SAVE: &str = "document.save";
     pub const SAVE_AS: &str = "document.save_as";
     pub const UNDO: &str = "document.undo";
@@ -197,6 +202,12 @@ impl Keymap {
         let text = ContextId::new(contexts::TEXT_EDIT);
         let mut map = Self::new();
         for (chord, action, context) in [
+            ("Ctrl+Shift+N", actions::NEW_PROJECT, &global),
+            ("Ctrl+O", actions::OPEN_PROJECT, &global),
+            ("Ctrl+N", actions::NEW_CANVAS, &global),
+            ("Ctrl+W", actions::CLOSE_TAB, &global),
+            ("Ctrl+Alt+S", actions::SAVE_ALL, &global),
+            ("Ctrl+Shift+S", actions::SAVE_AS, &global),
             ("Ctrl+S", actions::SAVE, &global),
             ("Super+S", actions::SAVE, &global),
             ("Ctrl+K, Ctrl+S", actions::SAVE_AS, &global),
@@ -349,6 +360,7 @@ impl Keymap {
                 config.version
             )));
         }
+        let mut inherited: std::collections::BTreeSet<_> = map.bindings.keys().cloned().collect();
         for entry in config.bindings {
             let chord = Chord(
                 entry
@@ -359,6 +371,11 @@ impl Keymap {
                     .map_err(ShortcutError::UnsupportedKey)?,
             );
             let context = ContextId::new(entry.context);
+            // User bindings override defaults, but conflicting user entries
+            // within the same overlay remain errors.
+            if inherited.remove(&(chord.clone(), context.clone())) {
+                map.unbind(&chord, &context);
+            }
             match entry.action {
                 Some(action) => map.raw_bind(chord, ActionId::new(action), context)?,
                 None => {
@@ -476,5 +493,25 @@ mod tests {
         );
         let restored = Keymap::from_json_full(&map.to_json().unwrap()).unwrap();
         assert_eq!(map, restored);
+    }
+
+    #[test]
+    fn project_shortcuts_are_distinct_and_duplicate_overrides_are_rejected() {
+        let map = Keymap::default_keymap();
+        let canvas = ContextId::new(contexts::CANVAS);
+        for (keys, action) in [
+            ("Ctrl+N", actions::NEW_CANVAS),
+            ("Ctrl+Shift+N", actions::NEW_PROJECT),
+            ("Ctrl+O", actions::OPEN_PROJECT),
+            ("Ctrl+W", actions::CLOSE_TAB),
+            ("Ctrl+Shift+S", actions::SAVE_AS),
+            ("Ctrl+Alt+S", actions::SAVE_ALL),
+        ] {
+            assert_eq!(
+                map.action_for(&chord(keys), &canvas).unwrap().as_str(),
+                action
+            );
+        }
+        assert!(Keymap::from_json(r#"{"version":1,"bindings":[{"chord":["Ctrl+N"],"action":"first","context":"global"},{"chord":["Ctrl+N"],"action":"second","context":"global"}]}"#).is_err());
     }
 }

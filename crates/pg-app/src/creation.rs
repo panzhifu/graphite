@@ -48,12 +48,43 @@ impl AppState {
         )
     }
 
+    #[cfg(test)]
     pub fn create_kind_at(&mut self, kind: KindId, center: Point2D) -> NodeId {
-        let mode = match kind.get().as_u128() {
-            crate::node_registry::TEXT | crate::node_registry::STORYBOARD => SizeAdjust::Auto,
-            _ => SizeAdjust::Manual,
-        };
-        self.add_node(kind, default_transform(kind, center), mode, [])
+        self.create_measured(kind, center, |text| (text.chars().count() as f64 * 9., 18.))
+    }
+
+    pub fn create_kind_at_window(
+        &mut self,
+        kind: KindId,
+        center: Point2D,
+        window: &gpui_kit::Window,
+    ) -> NodeId {
+        self.create_measured(kind, center, |text| {
+            crate::canvas_view::measure_text(window, text)
+        })
+    }
+
+    fn create_measured(
+        &mut self,
+        kind: KindId,
+        center: Point2D,
+        measure: impl FnOnce(&str) -> (f64, f64),
+    ) -> NodeId {
+        use crate::node_registry::{Body, NodeKindRegistry};
+        let entry = NodeKindRegistry::entry(kind);
+        let mode = entry.map_or(SizeAdjust::Manual, |entry| entry.mode);
+        let mut transform = default_transform(kind, center);
+        if entry.is_some_and(|entry| entry.body == Body::Text) {
+            let (w, h) = measure(crate::i18n::ui().text);
+            let size = crate::canvas_view::text_box_size(w, h);
+            transform.size = size;
+            transform.position = center
+                - Vector2D::new(
+                    size.width / Fixed::from_f64(2.),
+                    size.height / Fixed::from_f64(2.),
+                );
+        }
+        self.add_node(kind, transform, mode, [])
     }
 
     /// Store the asset reference in the same undo unit as the new node.
@@ -322,14 +353,38 @@ mod tests {
         let camera = s.camera.clone();
         s.cursor_world = (999., -333.);
         for _ in 0..2 {
-            crate::node_ui::storyboard_at_pointer(&mut s, 550., 285.);
-            let id = s.selection.anchor().unwrap();
+            let center = s.screen_to_world(550., 285.);
+            let id = s.create_kind_at(KindId::from_u128(crate::node_registry::NOTE), center);
             let layout = canvas_layout(&s, |_| (0., 18.));
             assert_eq!(
                 layout.spatial().bounds_of(id).unwrap().rect.center(),
                 expected
             );
             assert_eq!(s.camera, camera);
+        }
+    }
+
+    #[test]
+    fn every_quick_create_item_is_visible_and_pickable_at_the_click() {
+        let mut state = test_state();
+        let center = Point2D::from_f64(-22., -55.);
+        for entry in crate::node_registry::NodeKindRegistry::creatable() {
+            let id = state.create_measured(entry.kind(), center, |_| (36., 18.));
+            let layout = canvas_layout(&state, |_| (36., 18.));
+            let tree = pg_model::build_render_tree_for_camera(
+                &layout,
+                &state.plugins,
+                &state.camera,
+                Size2D::from_f64(800., 600.),
+            );
+            assert!(
+                tree.visible().any(|n| n.id == id),
+                "missing kind {}",
+                entry.id
+            );
+            assert_eq!(tree.get(id).unwrap().world_bounds.center(), center);
+            assert_eq!(pg_interaction::tool::hit_test(&layout, center), Some(id));
+            assert!(state.undo());
         }
     }
 }

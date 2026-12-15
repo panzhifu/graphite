@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 pg-model.workspace = true
+pg-dataflow = { path = "../pg-dataflow" }
 pg-interaction.workspace = true
 pg-log.workspace = true
 pg-config.workspace = true

@@ -10,11 +10,13 @@ use std::{
 
 use pg_model::{
     AssetRef, BINARY_VERSION, Document, DocumentId, DocumentSnapshot, ProjectId, ProjectManifest,
-    ProjectManifest as Manifest,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{project::CANVAS_DIR, sqlite_schema::open_and_migrate};
+
+#[path = "folder/mod.rs"]
+pub(crate) mod folder;
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -29,6 +31,7 @@ pub struct SqliteProjectStore {
     db_path: PathBuf,
     projects_root: PathBuf,
     connection: Rc<Connection>,
+    folder_project: Option<ProjectId>,
 }
 
 impl SqliteProjectStore {
@@ -47,6 +50,7 @@ impl SqliteProjectStore {
         Ok(Self {
             db_path,
             projects_root,
+            folder_project: None,
             connection: Rc::new(connection),
         })
     }
@@ -63,6 +67,7 @@ impl SqliteProjectStore {
         Ok(Self {
             db_path: db_path.into(),
             projects_root,
+            folder_project: None,
             connection,
         })
     }
@@ -76,6 +81,9 @@ impl SqliteProjectStore {
     }
 
     fn project_dir(&self, id: ProjectId) -> PathBuf {
+        if self.folder_project == Some(id) {
+            return self.projects_root.clone();
+        }
         self.projects_root.join(id.to_string())
     }
 
@@ -102,6 +110,9 @@ impl SqliteProjectStore {
 
     /// Create a project with no canvases.
     pub fn create(&self, name: impl Into<String>) -> Result<ProjectManifest, String> {
+        if self.folder_project.is_some() {
+            return Err("only one project per folder".into());
+        }
         let id = ProjectId::new();
         let now = now_secs();
         let root_path = id.to_string();
@@ -135,8 +146,6 @@ impl SqliteProjectStore {
     }
 
     pub(crate) fn connection(&self) -> &Connection {
-        // The Arc is never mutated after construction; rusqlite Connection is
-        // Sync for shared read + serialized write usage from one thread.
         &self.connection
     }
 
@@ -223,6 +232,9 @@ impl SqliteProjectStore {
 
     /// Persist a manifest's mutable fields (name, active canvas, order).
     pub fn save_manifest(&self, manifest: &ProjectManifest) -> Result<(), String> {
+        if self.folder_project.is_some() {
+            return self.save_folder_manifest(manifest);
+        }
         let connection = self.connection();
         let tx = connection
             .unchecked_transaction()
@@ -275,89 +287,66 @@ impl SqliteProjectStore {
         Ok(())
     }
 
-    /// Write a canvas file first, then insert its metadata transactionally.
+    /// Stage metadata and publish the new canvas without overwriting existing files.
     pub fn add_canvas(
         &self,
         project: ProjectId,
         document: &Document,
     ) -> Result<ProjectManifest, String> {
+        if self.folder_project.is_some() {
+            return self.add_named_canvas(
+                project,
+                document,
+                Path::new(&format!("{}.graphite", document.id)),
+            );
+        }
+        let manifest = self.read_manifest(project)?;
+        if manifest.canvas_ids.contains(&document.id) {
+            self.save_canvas(project, document)?;
+            return self.read_manifest(project);
+        }
         let bytes = document.to_binary()?;
         let path = self.canvas_path(project, document.id);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let tmp = path.with_extension("graphite.tmp");
-        fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-
-        let connection = self.connection();
-        let tx = connection
+        let now = now_secs() as i64;
+        let tx = self
+            .connection()
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        let position: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM canvases WHERE project_id = ?1 AND deleted_at IS NULL",
-                params![project.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        let manifest = Manifest::new(project, name_of(&tx, project)?, now_secs());
-        // Preserve timestamps of existing canvases.
-        let format_version = document.snapshot().format_version;
-        let result = tx.execute(
+        tx.execute(
             "INSERT INTO canvases(project_id, canvas_id, position, relative_path,
                 snapshot_format_version, binary_version, document_schema_version,
                 byte_size, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
-             ON CONFLICT(project_id, canvas_id) DO UPDATE SET
-                relative_path = excluded.relative_path,
-                snapshot_format_version = excluded.snapshot_format_version,
-                binary_version = excluded.binary_version,
-                document_schema_version = excluded.document_schema_version,
-                byte_size = excluded.byte_size,
-                updated_at = excluded.updated_at,
-                deleted_at = NULL",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             params![
                 project.to_string(),
                 document.id.to_string(),
-                position,
+                manifest.canvas_ids.len() as i64,
                 Self::relative_canvas_path(document.id),
-                format_version as i64,
-                BINARY_VERSION as i64,
-                document.schema_version as i64,
+                DocumentSnapshot::FORMAT_VERSION,
+                BINARY_VERSION,
+                document.schema_version,
                 bytes.len() as i64,
-                now_secs() as i64
+                now
             ],
-        );
-        if let Err(error) = result {
-            let _ = fs::remove_file(&path);
-            return Err(error.to_string());
-        }
-        let now = now_secs();
-        tx.execute(
-            "UPDATE projects SET active_canvas_id = ?2, updated_at = ?3 WHERE id = ?1",
-            params![project.to_string(), document.id.to_string(), now as i64],
         )
         .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        let _ = manifest;
+        tx.execute(
+            "UPDATE projects SET active_canvas_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![project.to_string(), document.id.to_string(), now],
+        )
+        .map_err(|e| e.to_string())?;
+        folder::paths::write_new(&path, &bytes)?;
+        if let Err(error) = tx.commit() {
+            fs::remove_file(path)
+                .map_err(|e| format!("{error}. Could not clean up new file: {e}"))?;
+            return Err(error.to_string());
+        }
         self.read_manifest(project)
     }
 
     /// Load canvas bytes from disk and deserialize with version checks.
     pub fn load_canvas(&self, project: ProjectId, canvas: DocumentId) -> Result<Document, String> {
-        let relative: String = self
-            .connection()
-            .query_row(
-                "SELECT relative_path FROM canvases
-                 WHERE project_id = ?1 AND canvas_id = ?2 AND deleted_at IS NULL",
-                params![project.to_string(), canvas.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("canvas {canvas} not found in project {project}"))?;
-        let path = self.project_dir(project).join(relative);
+        let path = self.registered_canvas_path(project, canvas)?;
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
         let document = Document::from_binary(&bytes)?;
         if document.id != canvas {
@@ -371,30 +360,38 @@ impl SqliteProjectStore {
 
     /// Save canvas bytes atomically and update metadata.
     pub fn save_canvas(&self, project: ProjectId, document: &Document) -> Result<(), String> {
+        let path = self.registered_canvas_path(project, document.id)?;
         let bytes = document.to_binary()?;
-        let path = self.canvas_path(project, document.id);
-        let tmp = path.with_extension("graphite.tmp");
-        fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-        self.connection()
-            .execute(
-                "UPDATE canvases SET relative_path = ?3, snapshot_format_version = ?4,
-                    binary_version = ?5, document_schema_version = ?6, byte_size = ?7,
-                    updated_at = ?8, deleted_at = NULL
-                 WHERE project_id = ?1 AND canvas_id = ?2",
-                params![
-                    project.to_string(),
-                    document.id.to_string(),
-                    Self::relative_canvas_path(document.id),
-                    document.snapshot().format_version as i64,
-                    BINARY_VERSION as i64,
-                    document.schema_version as i64,
-                    bytes.len() as i64,
-                    now_secs() as i64
-                ],
-            )
+        self.ensure_canvas_identity(&path, document.id)?;
+        let tx = self
+            .connection()
+            .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        Ok(())
+        let updated = tx.execute(
+            "UPDATE canvases SET snapshot_format_version=?3, binary_version=?4, document_schema_version=?5,
+             byte_size=?6, updated_at=?7 WHERE project_id=?1 AND canvas_id=?2 AND deleted_at IS NULL",
+            params![
+                project.to_string(),
+                document.id.to_string(),
+                DocumentSnapshot::FORMAT_VERSION,
+                BINARY_VERSION,
+                document.schema_version,
+                bytes.len() as i64,
+                now_secs() as i64
+            ]
+        ).map_err(|e|e.to_string())?;
+        if updated != 1 {
+            return Err(format!(
+                "canvas {} is not registered in project {project}",
+                document.id
+            ));
+        }
+        if self.folder_project.is_some() {
+            self.persist_assets(project, document)?;
+            self.index_asset_links(project, document)?;
+        }
+        folder::write_atomic(&path, &bytes)?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     /// Remove a canvas row, compact positions, then delete its file.
@@ -403,6 +400,11 @@ impl SqliteProjectStore {
         project: ProjectId,
         canvas: DocumentId,
     ) -> Result<ProjectManifest, String> {
+        if self.folder_project.is_some() {
+            let relative = self.canvas_relative(project, canvas)?;
+            self.trash_entry(&relative)?;
+            return self.read_manifest(project);
+        }
         let connection = self.connection();
         let tx = connection
             .unchecked_transaction()
@@ -469,6 +471,9 @@ impl SqliteProjectStore {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
+        if self.folder_project.is_some() {
+            return self.put_folder_asset(project, &hash, mime.as_ref(), bytes);
+        }
         let path = self.asset_path(&hash);
         if !path.exists() {
             if let Some(parent) = path.parent() {
@@ -526,6 +531,9 @@ impl SqliteProjectStore {
                 reference.hash
             ));
         }
+        if self.folder_project.is_some() {
+            return self.get_folder_asset(project, reference);
+        }
         fs::read(self.asset_path(&reference.hash)).map_err(|e| e.to_string())
     }
 
@@ -536,6 +544,9 @@ impl SqliteProjectStore {
         source: &crate::ProjectStore,
         project_id: ProjectId,
     ) -> Result<ProjectManifest, String> {
+        if self.folder_project.is_some() {
+            return Err("choose a new project folder for import".into());
+        }
         let manifest = source.open(project_id)?;
         let source_dir = source.project_dir(project_id);
         let target_dir = self.project_dir(project_id);
@@ -624,7 +635,7 @@ impl SqliteProjectStore {
         let target_dir = target.project_dir(project_id);
         fs::create_dir_all(target_dir.join(CANVAS_DIR)).map_err(|e| e.to_string())?;
         for canvas_id in &manifest.canvas_ids {
-            let source = self.canvas_path(project_id, *canvas_id);
+            let source = self.registered_canvas_path(project_id, *canvas_id)?;
             let dest = target_dir
                 .join(CANVAS_DIR)
                 .join(format!("{canvas_id}.graphite"));

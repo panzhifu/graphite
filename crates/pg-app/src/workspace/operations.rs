@@ -1,0 +1,600 @@
+use super::*;
+use pg_model::{DocumentId, ProjectManifest};
+use pg_storage::SqliteProjectStore;
+use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Home,
+    Recent,
+    Favorites,
+}
+#[derive(Clone)]
+pub(crate) enum Action {
+    Exit,
+    Home,
+    Open(PathBuf),
+    Create(PathBuf, String, Option<String>),
+    Close(Vec<usize>),
+    Trash(PathBuf),
+}
+#[derive(Clone)]
+pub(crate) enum Dialog {
+    Project,
+    Canvas,
+    Folder,
+    Rename(PathBuf),
+    Move(PathBuf),
+    Copy(DocumentId),
+    RenameProject,
+    Confirm(Action, Vec<usize>),
+    Trash(PathBuf),
+    Recovery,
+    Settings,
+    Shortcut(pg_shortcuts::Binding),
+    About,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Pick {
+    Open,
+    Parent,
+    Asset,
+    Import,
+    DefaultDirectory,
+}
+
+pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
+    match crate::i18n::current() {
+        crate::i18n::Language::Chinese => zh,
+        _ => en,
+    }
+}
+
+fn canvas_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim().strip_suffix(".graphite").unwrap_or(name.trim());
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return Err(tr("请输入有效的画布名称", "Enter a valid canvas name").into());
+    }
+    Ok(dir.join(format!("{name}.graphite")))
+}
+
+impl Workspace {
+    pub(crate) fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas_focus_handle(cx).focus(window, cx);
+    }
+    pub(crate) fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::{Theme, ThemeMode};
+        let mode = match self.config.appearance.theme.as_str() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::from(window.appearance()),
+        };
+        if Theme::global(cx).mode != mode {
+            Theme::change(mode, None, cx);
+            crate::theme::tune_contrast(cx);
+        }
+    }
+    pub(super) fn store_keys(&mut self, map: Keymap) -> Result<(), String> {
+        let json = map.to_json().map_err(|e| e.to_string())?;
+        let prefs = pg_config::update(&pg_config::FileConfigStore::with_default_directory(), |c| {
+            c.shortcuts.custom_bindings = Some(json)
+        })
+        .map_err(|e| e.to_string())?;
+        self.config.shortcuts = prefs.shortcuts;
+        self.keymap = map;
+        self.pending_chord = None;
+        Ok(())
+    }
+    fn persist_preferences(&mut self) -> Result<(), String> {
+        let updated =
+            pg_config::update(&pg_config::FileConfigStore::with_default_directory(), |c| {
+                c.recent_projects.clone_from(&self.config.recent_projects);
+                c.workspace.clone_from(&self.config.workspace);
+                c.editor.clone_from(&self.config.editor);
+                c.shortcuts.clone_from(&self.config.shortcuts);
+                c.appearance.theme.clone_from(&self.config.appearance.theme);
+            })
+            .map_err(|e| e.to_string())?;
+        self.config = updated;
+        Ok(())
+    }
+    pub(crate) fn favorite(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(p) = self
+            .config
+            .recent_projects
+            .iter_mut()
+            .find(|p| p.path == path)
+        {
+            p.favorite = !p.favorite;
+        }
+        self.error = self.persist_preferences().err();
+        cx.notify();
+    }
+    pub(crate) fn forget(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.config.recent_projects.retain(|p| p.path != path);
+        self.error = self.persist_preferences().err();
+        cx.notify();
+    }
+    pub(crate) fn remember(&mut self, cx: &Context<Self>) -> Result<(), String> {
+        let s = self.state.read(cx);
+        let Some(project) = &s.project else {
+            return Ok(());
+        };
+        let Some(path) = s.project_store.folder_root() else {
+            return Ok(());
+        };
+        self.config.remember(pg_config::RecentProjectRef {
+            id: project.id.to_string(),
+            name: project.name.clone(),
+            path: path.to_string_lossy().into_owned(),
+            last_opened: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            canvases: s.catalog.files.len(),
+            favorite: false,
+        });
+        self.persist_preferences()
+    }
+    pub(crate) fn choose(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let files = matches!(pick, Pick::Asset | Pick::Import);
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files,
+            directories: !files,
+            multiple: false,
+            prompt: None,
+        });
+        let project = self.state.read(cx).project_id;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = paths.await;
+            let _ = this.update_in(cx, move |w, window, cx| {
+                let selected = match result {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    Ok(Ok(None)) => None,
+                    Ok(Err(e)) => {
+                        w.error = Some(e.to_string());
+                        None
+                    }
+                    Err(e) => {
+                        w.error = Some(e.to_string());
+                        None
+                    }
+                };
+                if let Some(path) = selected {
+                    match pick {
+                        Pick::Open => w.request(Action::Open(path), window, cx),
+                        Pick::Parent | Pick::DefaultDirectory => {
+                            w.fields[1].update(cx, |v, ctx| {
+                                v.set_value(path.to_string_lossy().into_owned(), window, ctx)
+                            });
+                        }
+                        Pick::Asset | Pick::Import => {
+                            if w.state.read(cx).project_id != project {
+                                return;
+                            }
+                            let result = w.state.update(cx, |s, ctx| -> Result<(), String> {
+                                if files && matches!(pick, Pick::Import) {
+                                    let source = SqliteProjectStore::read_canvas_file(&path)?;
+                                    let dir = s.catalog.directory();
+                                    let base = path
+                                        .file_stem()
+                                        .and_then(|v| v.to_str())
+                                        .unwrap_or("Canvas");
+                                    let name = s.catalog.unique_name(&dir, base);
+                                    s.add_file(&canvas_path(&dir, &name)?, Some(&source))?;
+                                } else {
+                                    let asset = s
+                                        .project_store
+                                        .import_asset(s.project_id.ok_or("No project")?, &path)?;
+                                    s.catalog.assets = s
+                                        .project_store
+                                        .list_assets(s.project_id.ok_or("No project")?)?;
+                                    if !s.tabs.is_empty() {
+                                        s.place_asset(asset)?;
+                                    }
+                                }
+                                ctx.notify();
+                                Ok(())
+                            });
+                            w.error = result.err();
+                            if w.error.is_none() {
+                                w.error = w.remember(cx).err();
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn save_current(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).show_welcome || self.form.is_some() {
+            return;
+        }
+        self.error = self
+            .state
+            .update(cx, |s, ctx| {
+                ctx.notify();
+                s.try_save_tab(s.active_tab)
+            })
+            .err();
+        cx.notify();
+    }
+    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).show_welcome || self.form.is_some() {
+            return;
+        }
+        self.error = self
+            .state
+            .update(cx, |s, ctx| {
+                ctx.notify();
+                s.resolve_tabs(&s.dirty_tabs(), true)
+            })
+            .err();
+        cx.notify();
+    }
+    pub(crate) fn request(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.tab_menu = None;
+        self.error = None;
+        let s = self.state.read(cx);
+        let dirty = s
+            .dirty_tabs()
+            .into_iter()
+            .filter(|i| match &action {
+                Action::Close(indices) => indices.contains(i),
+                Action::Trash(path) => s
+                    .catalog
+                    .files
+                    .get(&s.tabs[*i].document.id)
+                    .is_some_and(|p| p.starts_with(path)),
+                _ => true,
+            })
+            .collect::<Vec<_>>();
+        if !dirty.is_empty() {
+            self.dialog(Dialog::Confirm(action, dirty), window, cx);
+            return;
+        }
+        self.perform(action, window, cx);
+    }
+    pub(crate) fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = matches!(action, Action::Open(_) | Action::Create(..));
+        let exiting = matches!(action, Action::Exit);
+        match self.execute(action, window, cx) {
+            Ok(()) => {
+                if exiting {
+                    return;
+                }
+                self.form = None;
+                self.search
+                    .update(cx, |v, ctx| v.set_value("", window, ctx));
+                self.focus_body(window, cx);
+                if opening
+                    && !self.state.read(cx).catalog.pending.is_empty()
+                    && !self.state.read(cx).show_welcome
+                {
+                    self.dialog(Dialog::Recovery, window, cx);
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+    fn execute(
+        &mut self,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !matches!(action, Action::Close(_) | Action::Trash(_))
+            && let Err(e) = self.state.read(cx).persist_workspace()
+        {
+            // A missing project folder must not prevent reopening its new location.
+            self.error = Some(e);
+        }
+        match action {
+            Action::Exit => {
+                self.exit_allowed = true;
+                window.remove_window();
+            }
+            Action::Home => {
+                self.state.update(cx, |s, ctx| {
+                    s.show_welcome = true;
+                    s.tabs.clear();
+                    s.project = None;
+                    s.project_id = None;
+                    s.project_store = self.home_store.clone();
+                    s.catalog = Default::default();
+                    s.active_tab = 0;
+                    s.document = crate::seed::seed_document().0;
+                    s.reset_canvas_state();
+                    ctx.notify();
+                });
+                self.screen = Screen::Home;
+            }
+            Action::Close(mut indices) => {
+                indices.sort_unstable();
+                indices.dedup();
+                self.state.update(cx, |s, ctx| {
+                    for i in indices.into_iter().rev() {
+                        s.close_tab(i);
+                    }
+                    if !s.tabs.is_empty() {
+                        s.catalog.reveal(s.document.id);
+                    }
+                    ctx.notify();
+                    s.persist_workspace()
+                })?;
+            }
+            Action::Trash(path) => {
+                self.state.update(cx, |s, ctx| -> Result<(), String> {
+                    let affected: Vec<_> = s
+                        .catalog
+                        .files
+                        .iter()
+                        .filter(|(_, p)| p.starts_with(&path))
+                        .map(|(&id, _)| id)
+                        .collect();
+                    if affected.iter().any(|id| s.catalog.pending.contains(id)) {
+                        return Err(
+                            tr("请先处理恢复快照", "Review recovery snapshots first").into()
+                        );
+                    }
+                    s.project_store.trash_entry(&path)?;
+                    for id in affected {
+                        if let Some(i) = s.tab_for(id) {
+                            s.close_tab(i);
+                        }
+                    }
+                    s.catalog.selected = PathBuf::new();
+                    ctx.notify();
+                    s.refresh_project()
+                })?;
+                self.remember(cx)?;
+            }
+            Action::Open(path) => self.attach(SqliteProjectStore::open_folder(&path)?, cx)?,
+            Action::Create(parent, name, first) => {
+                let pair = if let Some(first) = first {
+                    let doc = crate::seed::seed_document().0;
+                    SqliteProjectStore::create_folder_with_canvas(
+                        &parent,
+                        &name,
+                        &doc,
+                        &canvas_path(Path::new(""), &first)?,
+                    )?
+                } else {
+                    SqliteProjectStore::create_folder(&parent, &name)?
+                };
+                if self.remember_parent {
+                    self.config.workspace.default_directory = parent;
+                }
+                self.attach(pair, cx)?;
+            }
+        }
+        Ok(())
+    }
+    fn attach(
+        &mut self,
+        (store, project): (SqliteProjectStore, ProjectManifest),
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.state.update(cx, |s, ctx| {
+            ctx.notify();
+            s.attach_folder(store, project, self.config.workspace.restore_tabs)
+        })?;
+        self.section = browser::Section::Files;
+        self.info = None;
+        self.error = self.remember(cx).err();
+        Ok(())
+    }
+    pub(crate) fn answer(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Confirm(action, indices)) = self.form.clone() else {
+            return;
+        };
+        if !save && matches!(action, Action::Open(_) | Action::Create(..)) {
+            // Do not discard the source if the target cannot be opened.
+            let s = self.state.read(cx);
+            let previous = s.project_id.map(|project| {
+                (
+                    project,
+                    s.recovery_store(),
+                    indices
+                        .iter()
+                        .filter_map(|i| s.tabs.get(*i).map(|t| t.document.id))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            self.perform(action, window, cx);
+            if !matches!(self.form, Some(Dialog::Confirm(..)))
+                && let Some((project, store, ids)) = previous
+            {
+                for id in ids {
+                    if let Err(e) = store.clear_recovery(project, id) {
+                        self.error = Some(e);
+                        break;
+                    }
+                    if self.state.read(cx).project_id == Some(project) {
+                        self.state.update(cx, |s, _| {
+                            s.catalog.pending.remove(&id);
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        if let Err(e) = self.state.update(cx, |s, ctx| {
+            ctx.notify();
+            s.resolve_tabs(&indices, save)
+        }) {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        self.perform(action, window, cx);
+    }
+    pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.form.clone() else {
+            return;
+        };
+        self.error = None;
+        let value = |i: usize| self.fields[i].read(cx).value().trim().to_owned();
+        let (name, parent, first) = (value(0), value(1), value(2));
+        if matches!(form, Dialog::Folder | Dialog::Rename(_))
+            && (name.is_empty()
+                || name.contains([std::path::MAIN_SEPARATOR, '/'])
+                || name.contains(char::from(92)))
+        {
+            self.error = Some(
+                tr(
+                    "请输入单个文件或文件夹名称",
+                    "Enter a single file or folder name",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if matches!(form, Dialog::Project) {
+            if !std::path::Path::new(&parent).is_absolute() {
+                self.error = Some(tr("请选择项目文件夹", "Choose a parent folder").into());
+                cx.notify();
+                return;
+            }
+            self.request(
+                Action::Create(parent.into(), name, self.initial_canvas.then_some(first)),
+                window,
+                cx,
+            );
+            return;
+        }
+        if let Dialog::Trash(path) = form {
+            self.request(Action::Trash(path), window, cx);
+            return;
+        }
+        if matches!(form, Dialog::Confirm(..)) {
+            self.answer(true, window, cx);
+            return;
+        }
+        if let Dialog::Shortcut(binding) = form {
+            let mut map = self.keymap.clone();
+            let result = (|| -> Result<(), String> {
+                let chord = name
+                    .parse::<pg_shortcuts::Chord>()
+                    .map_err(|_| tr("快捷键格式错误", "Invalid shortcut"))?;
+                if chord.is_empty() || chord.0.len() > 2 {
+                    return Err(
+                        tr("请输入一组或两组按键", "Enter one or two key combinations").into(),
+                    );
+                }
+                map.unbind(&binding.chord, &binding.context);
+                map.bind(chord, binding.action, binding.context)
+                    .map_err(|e| e.to_string())?;
+                self.store_keys(map)
+            })();
+            match result {
+                Ok(()) => self.dialog(Dialog::Settings, window, cx),
+                Err(e) => {
+                    self.error = Some(e);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if matches!(form, Dialog::About) {
+            self.cancel_modal(window, cx);
+            return;
+        }
+        if matches!(form, Dialog::Settings) {
+            self.config.workspace.default_directory = parent.into();
+            self.error = self.persist_preferences().err();
+            if self.error.is_some() {
+                cx.notify();
+                return;
+            }
+            self.apply_theme(window, cx);
+            self.state.update(cx, |s, ctx| {
+                s.configure_editor(&self.config.editor);
+                s.preferences = self.config.workspace.clone();
+                ctx.notify();
+            });
+        } else {
+            let result = self.state.update(cx, |s, ctx| -> Result<(), String> {
+                ctx.notify();
+                let dir = s.catalog.directory();
+                match form {
+                    Dialog::Canvas => s.add_file(&canvas_path(&dir, &name)?, None)?,
+                    Dialog::Copy(id) => {
+                        let source = if s.document.id == id {
+                            s.document.clone()
+                        } else if let Some(i) = s.tab_for(id) {
+                            s.tabs[i].document.clone()
+                        } else {
+                            s.project_store
+                                .load_canvas(s.project_id.ok_or("No project")?, id)?
+                        };
+                        s.add_file(&canvas_path(&dir, &name)?, Some(&source))?;
+                    }
+                    Dialog::Folder => {
+                        let path = dir.join(&name);
+                        s.project_store.create_folder_in(&path)?;
+                        s.refresh_project()?;
+                        s.catalog.tree_open = true;
+                        s.catalog
+                            .expanded
+                            .extend(path.ancestors().map(Path::to_owned));
+                        s.catalog.selected = path;
+                    }
+                    Dialog::RenameProject => {
+                        s.project = Some(s.project_store.rename_project(&name)?)
+                    }
+                    Dialog::Rename(ref from) | Dialog::Move(ref from) => {
+                        let dest = if matches!(form, Dialog::Move(_)) {
+                            PathBuf::from(&name).join(from.file_name().ok_or("No file")?)
+                        } else if s.catalog.id_for(from).is_some() {
+                            canvas_path(from.parent().unwrap_or(Path::new("")), &name)?
+                        } else {
+                            from.with_file_name(&name)
+                        };
+                        s.project_store.move_entry(from, &dest)?;
+                        s.refresh_project()?;
+                        s.catalog.tree_open = true;
+                        s.catalog
+                            .expanded
+                            .extend(dest.ancestors().skip(1).map(Path::to_owned));
+                        s.catalog.selected = dest;
+                    }
+                    Dialog::Recovery => s.recover_selected(&self.recovery_selection)?,
+                    _ => {}
+                }
+                Ok(())
+            });
+            self.error = result.err();
+            if self.error.is_none() {
+                self.cancel_modal(window, cx);
+                self.error = self.remember(cx).err();
+                cx.notify();
+                return;
+            }
+        }
+        if self.error.is_none() {
+            self.cancel_modal(window, cx);
+        }
+        cx.notify();
+    }
+    pub(crate) fn cancel_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.form, Some(Dialog::Settings)) {
+            use pg_config::ConfigStore;
+            if let Ok(config) = pg_config::FileConfigStore::with_default_directory().load() {
+                self.config = config;
+            }
+        }
+        self.form = None;
+        self.menu = None;
+        self.tab_menu = None;
+        self.error = None;
+        self.info = None;
+        self.focus_body(window, cx);
+        cx.notify();
+    }
+}

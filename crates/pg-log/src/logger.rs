@@ -180,12 +180,18 @@ fn install_panic_hook() {
 
 /// Replace a home-directory prefix with `~` for privacy-friendly paths.
 pub fn safe_path(path: &str) -> String {
-    if let Ok(home) = std::env::var("HOME")
-        && let Some(rest) = path.strip_prefix(&home)
+    let home = std::env::home_dir();
+    redact_home(path, home.as_deref().and_then(std::path::Path::to_str))
+}
+
+fn redact_home(path: &str, home: Option<&str>) -> String {
+    if let Some(prefix) = home.filter(|v| !v.is_empty())
+        && let Some(rest) = path.strip_prefix(prefix)
+        && (rest.is_empty() || rest.starts_with(std::path::is_separator))
     {
         return format!("~{rest}");
     }
-    path.to_string()
+    path.to_owned()
 }
 
 /// Log an AppError with its full chain and structured fields.
@@ -215,10 +221,22 @@ mod tests {
 
     #[test]
     fn safe_path_hides_home() {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/test".into());
-        let path = format!("{home}/.config/graphite/config.json");
-        assert_eq!(safe_path(&path), "~/.config/graphite/config.json");
-        assert_eq!(safe_path("/tmp/other"), "/tmp/other");
+        assert_eq!(redact_home("/home/test/a", Some("/home/test")), "~/a");
+        assert_eq!(
+            redact_home("/home/test2/a", Some("/home/test")),
+            "/home/test2/a"
+        );
+        if let Some(home) = std::env::home_dir() {
+            let path = home.join(".config").join("graphite").join("config.json");
+            assert_eq!(
+                safe_path(&path.to_string_lossy()),
+                std::path::Path::new("~")
+                    .join(".config")
+                    .join("graphite")
+                    .join("config.json")
+                    .to_string_lossy()
+            );
+        }
     }
 
     #[test]

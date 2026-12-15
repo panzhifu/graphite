@@ -28,11 +28,21 @@ pub(super) fn parts(r: Rect) -> Parts {
     let x = r.min().x.to_f64();
     let end = r.max().x.to_f64();
     let y = r.min().y.to_f64();
+    let width = r.size.width.to_f64();
+    let compact = width < 208.;
+    let left = if compact { x } else { end - 148. };
+    let top = if compact { y + 20. } else { y + 2. };
+    let button = if compact { 24. } else { 30. };
     Parts {
-        minus: rect(end - 148., y + 2., 30., 30.),
-        input: rect(end - 114., y + 2., 80., 30.),
-        plus: rect(end - 30., y + 2., 30., 30.),
-        track: rect(x + 9., y + 36., r.size.width.to_f64() - 18., 20.),
+        minus: rect(left, top, button, 30.),
+        input: rect(
+            left + button + 4.,
+            top,
+            end - left - 2. * (button + 4.),
+            30.,
+        ),
+        plus: rect(end - button, top, button, 30.),
+        track: rect(x + 9., top + 34., width - 18., 20.),
     }
 }
 
@@ -50,7 +60,7 @@ impl Number {
 
     pub(super) fn parse(self, raw: &str) -> Result<i32, String> {
         let invalid = || {
-            let label = crate::i18n::ui().card(self.label);
+            let label = super::note::label(self.label);
             let (min, max, step) = (
                 self.format(self.min),
                 self.format(self.max),

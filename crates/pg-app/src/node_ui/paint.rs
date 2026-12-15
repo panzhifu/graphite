@@ -268,12 +268,12 @@ pub(crate) fn paint(
         window,
         cx,
     };
-    let ui = crate::i18n::ui();
+
     let w = node.transform.size.width.to_f64();
     p.block(rect(16., 15., 9., 9.), accent, 4.5);
     let title = string(node, "name")
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| ui.card(spec.title));
+        .unwrap_or_else(|| super::note::label(spec.title));
     p.text(
         rect(32., 0., w - 80., 39.),
         title,
@@ -291,153 +291,278 @@ pub(crate) fn paint(
     if folded {
         return true;
     }
-    for (row, r) in spec.fitted_rows(node.transform.size) {
-        let x = r.min().x.to_f64();
-        let y = r.min().y.to_f64();
-        let width = r.size.width.to_f64();
-        let inset = rect(x + 10., y, width - 20., 34.);
-        match row {
-            Row::Group { .. } => unreachable!("groups are flattened by fitted_rows"),
-            Row::Preview {
-                inputs, framing, ..
-            } => {
-                p.preview(id, node, &s.document, r, inputs, framing(node));
-                let button = super::paste_button(r);
-                p.block(button, gpui_kit::black().alpha(0.55), 5.);
-                p.text(
-                    button,
-                    crate::i18n::ui().paste_image,
-                    12.,
-                    gpui_kit::white(),
-                    TextAlign::Center,
-                );
-            }
-            Row::Text {
-                key,
-                placeholder,
-                lines,
-            } => {
-                let text = string(node, key).filter(|v| !v.is_empty());
-                p.block(r, well, 6.);
-                let color = if text.is_some() { ink } else { muted };
-                let value = text.unwrap_or_else(|| ui.card(placeholder));
-                if lines > 1 {
-                    p.paragraph(
-                        rect(x + 10., y + 9., width - 20., lines as f64 * 20.),
-                        value,
-                        lines,
-                        color,
-                    );
-                } else {
-                    p.text(inset, value, 13., color, TextAlign::Left);
-                }
-            }
-            Row::Number(n) => {
-                let parts = super::number::parts(r);
-                let sliding = s
-                    .slider
-                    .filter(|drag| drag.id == id && drag.number.key == n.key);
-                let value = sliding.map_or_else(|| n.read(node), |drag| drag.value);
-                p.text(
-                    rect(x + 8., y, width - 160., 34.),
-                    ui.card(n.label),
-                    13.,
-                    ink,
-                    TextAlign::Left,
-                );
-                for (button, label, enabled) in [
-                    (parts.minus, "−", value > n.min),
-                    (parts.plus, "+", value < n.max),
-                ] {
-                    p.block(button, well, 6.);
-                    p.text(
-                        button,
-                        label,
-                        17.,
-                        if enabled { ink } else { muted.alpha(0.45) },
-                        TextAlign::Center,
-                    );
-                }
-                p.block(
-                    parts.input,
-                    if sliding.is_some() {
-                        accent.alpha(0.18)
-                    } else {
-                        well
-                    },
-                    6.,
-                );
-                p.text(parts.input, &n.format(value), 14., ink, TextAlign::Center);
-                if n.slider {
-                    let start = parts.track.min().x.to_f64();
-                    let center = parts.track.center().y.to_f64();
-                    let length = parts.track.size.width.to_f64();
-                    let filled = length * n.ratio(value);
-                    p.block(rect(start, center - 2., length, 4.), muted.alpha(0.4), 2.);
-                    if filled > 0. {
-                        p.block(rect(start, center - 2., filled, 4.), accent, 2.);
+    for cell in spec.cells(id, node.transform.size, &s.card_view) {
+        let clip = p.screen(cell.clip);
+        p.window
+            .with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                let mut painter = Painter {
+                    bounds,
+                    scale,
+                    window,
+                    cx: p.cx,
+                };
+                let p = &mut painter;
+                let row = cell.row;
+                let r = cell.bounds;
+                let x = r.min().x.to_f64();
+                let y = r.min().y.to_f64();
+                let width = r.size.width.to_f64();
+                let inset = rect(x + 10., y, (width - 20.).max(0.), 34.);
+                match row {
+                    Row::Group { .. }
+                    | Row::Grid { .. }
+                    | Row::Stack(_)
+                    | Row::Column { .. }
+                    | Row::Container { .. }
+                    | Row::Spacer(_) => unreachable!("container emitted as a leaf"),
+                    Row::Divider => p.block(r, border, 0.),
+                    Row::Section { key, label, .. } => {
+                        p.block(r, well, 5.);
+                        let marker = if s.card_view.get(id, key) == 0 {
+                            "▾"
+                        } else {
+                            "▸"
+                        };
+                        p.text(
+                            inset,
+                            &format!("{marker}  {}", super::note::label(label)),
+                            13.,
+                            ink,
+                            TextAlign::Left,
+                        );
                     }
-                    let radius = if sliding.is_some() { 8. } else { 6. };
-                    p.block(
-                        rect(
-                            start + filled - radius,
-                            center - radius,
-                            radius * 2.,
-                            radius * 2.,
-                        ),
-                        accent,
-                        radius as f32,
-                    );
+                    Row::Tabs { key, pages } => {
+                        let active = s.card_view.get(id, key);
+                        let col = width / pages.len().max(1) as f64;
+                        p.block(r, well, 6.);
+                        for (index, (label, _)) in pages.iter().enumerate() {
+                            let tab = rect(x + index as f64 * col + 2., y + 2., col - 4., 28.);
+                            if index == active {
+                                p.block(tab, accent.alpha(0.2), 5.);
+                            }
+                            p.text(
+                                tab,
+                                super::note::label(label),
+                                13.,
+                                if index == active { ink } else { muted },
+                                TextAlign::Center,
+                            );
+                        }
+                    }
+                    Row::ScrollArea { key, .. } => {
+                        if cell.range > 0 {
+                            let height = r.size.height.to_f64();
+                            let total = cell.range as f64 + height;
+                            let thumb = (height * height / total).max(14.).min(height);
+                            let offset =
+                                s.card_view.get(id, key).min(cell.range) as f64 / cell.range as f64;
+                            p.block(rect(x + width - 5., y, 4., height), well, 2.);
+                            p.block(
+                                rect(x + width - 5., y + offset * (height - thumb), 4., thumb),
+                                muted.alpha(0.65),
+                                2.,
+                            );
+                        }
+                    }
+                    Row::Preview {
+                        inputs, framing, ..
+                    } => {
+                        p.preview(id, node, &s.document, r, inputs, framing(node));
+                        let button = super::paste_button(r);
+                        p.block(button, gpui_kit::black().alpha(0.55), 5.);
+                        p.text(
+                            button,
+                            crate::i18n::ui().paste_image,
+                            12.,
+                            gpui_kit::white(),
+                            TextAlign::Center,
+                        );
+                    }
+                    Row::Text {
+                        key,
+                        placeholder,
+                        lines,
+                    } => {
+                        let text = string(node, key).filter(|v| !v.is_empty());
+                        p.block(r, well, 6.);
+                        let color = if text.is_some() { ink } else { muted };
+                        let value = text.unwrap_or_else(|| super::note::label(placeholder));
+                        if lines > 1 {
+                            p.paragraph(
+                                rect(x + 10., y + 9., width - 20., lines as f64 * 20.),
+                                value,
+                                lines,
+                                color,
+                            );
+                        } else {
+                            p.text(inset, value, 13., color, TextAlign::Left);
+                        }
+                    }
+                    Row::Number(n) => {
+                        let parts = super::number::parts(r);
+                        let sliding = s
+                            .slider
+                            .filter(|drag| drag.id == id && drag.number.key == n.key);
+                        let value = sliding.map_or_else(|| n.read(node), |drag| drag.value);
+                        p.text(
+                            if width < 208. {
+                                rect(x, y, width, 19.)
+                            } else {
+                                rect(x + 8., y, width - 160., 34.)
+                            },
+                            super::note::label(n.label),
+                            13.,
+                            ink,
+                            TextAlign::Left,
+                        );
+                        for (button, label, enabled) in [
+                            (parts.minus, "−", value > n.min),
+                            (parts.plus, "+", value < n.max),
+                        ] {
+                            p.block(button, well, 6.);
+                            p.text(
+                                button,
+                                label,
+                                17.,
+                                if enabled { ink } else { muted.alpha(0.45) },
+                                TextAlign::Center,
+                            );
+                        }
+                        p.block(
+                            parts.input,
+                            if sliding.is_some() {
+                                accent.alpha(0.18)
+                            } else {
+                                well
+                            },
+                            6.,
+                        );
+                        p.text(parts.input, &n.format(value), 14., ink, TextAlign::Center);
+                        if n.slider {
+                            let start = parts.track.min().x.to_f64();
+                            let center = parts.track.center().y.to_f64();
+                            let length = parts.track.size.width.to_f64();
+                            let filled = length * n.ratio(value);
+                            p.block(rect(start, center - 2., length, 4.), muted.alpha(0.4), 2.);
+                            if filled > 0. {
+                                p.block(rect(start, center - 2., filled, 4.), accent, 2.);
+                            }
+                            let radius = if sliding.is_some() { 8. } else { 6. };
+                            p.block(
+                                rect(
+                                    start + filled - radius,
+                                    center - radius,
+                                    radius * 2.,
+                                    radius * 2.,
+                                ),
+                                accent,
+                                radius as f32,
+                            );
+                        }
+                    }
+                    Row::Choice { key, label, items } => {
+                        p.block(r, well, 6.);
+                        let label_width = if width >= 148. { width * 0.4 } else { 0. };
+                        if label_width > 0. {
+                            p.text(
+                                rect(x + 6., y, label_width - 6., 34.),
+                                super::note::label(label),
+                                12.,
+                                muted,
+                                TextAlign::Left,
+                            );
+                        }
+                        let text = string(node, key)
+                            .unwrap_or_else(|| items.first().copied().unwrap_or_default());
+                        p.text(
+                            rect(x + label_width, y, width - label_width - 7., 34.),
+                            &format!("{}   ▾", super::note::label(text)),
+                            13.,
+                            ink,
+                            TextAlign::Right,
+                        );
+                    }
+                    Row::Toggle { key, label } => {
+                        let on = node
+                            .attributes
+                            .get(key)
+                            .and_then(AttrValue::as_bool)
+                            .unwrap_or(false);
+                        p.text(
+                            rect(x + 4., y, (width - 51.).max(1.), 34.),
+                            super::note::label(label),
+                            12.,
+                            ink,
+                            TextAlign::Left,
+                        );
+                        p.block(
+                            rect(x + width - 45., y + 7., 36., 20.),
+                            if on { approved } else { muted.alpha(0.55) },
+                            10.,
+                        );
+                        p.block(
+                            rect(x + width - if on { 27. } else { 43. }, y + 9., 16., 16.),
+                            gpui_kit::white(),
+                            8.,
+                        );
+                    }
+                    Row::Button { label, .. } => {
+                        p.block(r, accent.alpha(0.14), 6.);
+                        p.text(r, super::note::label(label), 13., ink, TextAlign::Center);
+                    }
                 }
-            }
-            Row::Choice { key, label, items } => {
-                p.block(r, well, 6.);
-                p.text(inset, ui.card(label), 13., muted, TextAlign::Left);
-                let text =
-                    string(node, key).unwrap_or_else(|| items.first().copied().unwrap_or_default());
-                p.text(
-                    inset,
-                    &format!("{}   ▾", ui.card(text)),
-                    13.,
-                    ink,
-                    TextAlign::Right,
-                );
-            }
-            Row::Toggle { key, label } => {
-                let on = node
-                    .attributes
-                    .get(key)
-                    .and_then(AttrValue::as_bool)
-                    .unwrap_or(false);
-                p.text(inset, ui.card(label), 13., ink, TextAlign::Left);
-                p.block(
-                    rect(x + width - 45., y + 7., 36., 20.),
-                    if on { approved } else { muted.alpha(0.55) },
-                    10.,
-                );
-                p.block(
-                    rect(x + width - if on { 27. } else { 43. }, y + 9., 16., 16.),
-                    gpui_kit::white(),
-                    8.,
-                );
-            }
-            Row::Button { label, .. } => {
-                p.block(r, accent.alpha(0.14), 6.);
-                p.text(r, ui.card(label), 13., ink, TextAlign::Center);
-            }
-        }
-    }
-    if let Some((owner, key)) = s.card_menu
-        && owner == id
-    {
-        for (text, r) in spec.options(key, node.transform.size) {
-            let hovered = r
-                .translate(pg_model::Point2D::ORIGIN.vector_to(node.transform.position))
-                .contains(s.cursor);
-            p.block(r, bg, 0.);
-            p.block(r, if hovered { accent.alpha(0.22) } else { well }, 0.);
-            p.text(r, ui.card(text), 13., ink, TextAlign::Center);
-        }
+            });
     }
     true
+}
+
+/// Menus are painted over every node, including ports and handles. The same
+/// viewport-aware rectangles are used to consume presses before canvas tools.
+pub(crate) fn paint_menu(
+    bounds: Box2,
+    s: &CanvasSnapshot,
+    viewport: pg_model::Size2D,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some((id, key)) = s.card_menu else {
+        return;
+    };
+    let Some(node) = s.document.nodes().get(id) else {
+        return;
+    };
+    let Some(spec) = panel(node.kind) else {
+        return;
+    };
+    let Some(world) = s.document.spatial().bounds_of(id).map(|b| b.rect) else {
+        return;
+    };
+    let view = s
+        .camera
+        .visible_world_rect(viewport)
+        .translate(world.origin.vector_to(pg_model::Point2D::ORIGIN));
+    let pos = s.camera.world_to_screen(world.origin, viewport);
+    let mut p = Painter {
+        bounds: Bounds::new(
+            bounds.origin + point(px(pos.x.to_f32()), px(pos.y.to_f32())),
+            bounds.size,
+        ),
+        scale: s.camera.scale.to_f32(),
+        window,
+        cx,
+    };
+    let (bg, ink, muted, accent) = (
+        p.cx.theme().background,
+        p.cx.theme().foreground,
+        p.cx.theme().muted,
+        p.cx.theme().accent,
+    );
+    for (text, r) in spec.menu(id, key, node.transform.size, &s.card_view, Some(view)) {
+        let hovered = r
+            .translate(pg_model::Point2D::ORIGIN.vector_to(world.origin))
+            .contains(s.cursor);
+        p.block(r, bg, 0.);
+        p.block(r, if hovered { accent.alpha(0.22) } else { muted }, 0.);
+        p.text(r, super::note::label(text), 13., ink, TextAlign::Center);
+    }
 }

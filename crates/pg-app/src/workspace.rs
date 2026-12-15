@@ -1,4 +1,12 @@
-//! Application workspace: four-region dock layout plus window chrome.
+pub(crate) mod browser;
+mod dialogs;
+pub(crate) mod operations;
+use gpui_kit::component::{
+    ActiveTheme,
+    input::{InputEvent, InputState},
+};
+use operations::{Action, Dialog, Screen};
+use std::path::PathBuf;
 
 use crate::{
     actions,
@@ -27,26 +35,54 @@ const CHORD_TIMEOUT: Duration = Duration::from_secs(1);
 pub struct Workspace {
     area: Entity<DockArea>,
     canvas: Entity<CanvasPanel>,
-    state: Entity<AppState>,
-    keymap: Keymap,
+    pub(crate) state: Entity<AppState>,
+    pub(crate) keymap: Keymap,
     pending_chord: Option<(KeyCombo, Instant)>,
+    pub(super) form: Option<Dialog>,
+    pub(super) fields: [Entity<InputState>; 3],
+    pub(super) search: Entity<InputState>,
+    pub(super) screen: Screen,
+    pub(super) config: pg_config::AppConfig,
+    pub(super) error: Option<String>,
+    pub(super) info: Option<String>,
+    pub(super) initial_canvas: bool,
+    pub(super) remember_parent: bool,
+    pub(super) recovery_selection: std::collections::BTreeSet<pg_model::DocumentId>,
+    pub(super) resizing: bool,
+    pub(super) menu: Option<(PathBuf, f32, f32)>,
+    pub(super) tab_menu: Option<usize>,
+    pub(super) focus: gpui_kit::FocusHandle,
+    pub(super) nav_focus: gpui_kit::FocusHandle,
+    pub(super) outline: Entity<OutlinePanel>,
+    pub(super) resources: Entity<ResourcesPanel>,
+    pub(super) section: browser::Section,
+
+    pub(super) exit_allowed: bool,
+    home_store: pg_storage::SqliteProjectStore,
+    window_title: String,
+    language: crate::i18n::Language,
 }
 
 impl Workspace {
     /// The canvas focus handle, so the window can focus it on open.
     pub fn canvas_focus_handle(&self, cx: &gpui_kit::App) -> gpui_kit::FocusHandle {
-        self.canvas.read(cx).focus_handle(cx)
+        if self.state.read(cx).show_welcome || self.state.read(cx).tabs.is_empty() {
+            self.focus.clone()
+        } else {
+            self.canvas.read(cx).focus_handle(cx)
+        }
     }
 
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         keymap: Keymap,
-        editor: &pg_config::EditorConfig,
+        config: &pg_config::AppConfig,
     ) -> Self {
         let state = cx.new(|_| {
             let mut state = AppState::new();
-            state.configure_editor(editor);
+            state.configure_editor(&config.editor);
+            state.preferences = config.workspace.clone();
             state
         });
         let (area, _skin) = DockSkin::dock_area("graphite-workspace", Some(1), window, cx);
@@ -60,12 +96,6 @@ impl Workspace {
         area.update(cx, |area, cx| {
             area.set_center(DockLayout::tabs().panel(canvas.clone()), window, cx);
             area.set_dock(
-                DockPlacement::Left,
-                DockLayout::tabs().panel(outline),
-                window,
-                cx,
-            );
-            area.set_dock(
                 DockPlacement::Right,
                 DockLayout::tabs().panel(inspector),
                 window,
@@ -73,94 +103,100 @@ impl Workspace {
             );
             area.set_dock(
                 DockPlacement::Bottom,
-                DockLayout::tabs().panel(console).panel(resources),
+                DockLayout::tabs().panel(console),
                 window,
                 cx,
             );
-            area.set_dock_size(DockPlacement::Left, px(240.), window, cx);
+
             area.set_dock_size(DockPlacement::Right, px(280.), window, cx);
             area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
-            // Docks start open; hide all three so the canvas fills the window
-            // and the toggle buttons reveal them on demand.
-            area.toggle_dock(DockPlacement::Left, window, cx);
+
             area.toggle_dock(DockPlacement::Right, window, cx);
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
-        let recovery_store = state.read(cx).recovery_store();
-        Self::prompt_recovery(window, cx, state.clone(), recovery_store.clone());
-        crate::autosave::start_autosave(
-            window,
-            cx,
-            state.clone(),
-            recovery_store,
-            std::time::Duration::from_secs(editor.autosave_interval_secs),
-            editor.autosave_enabled,
-        );
-
+        crate::autosave::start_autosave(window, cx, state.clone());
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let fields = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(operations::tr("搜索…", "Search…")));
+        cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        for field in &fields {
+            cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.confirm(window, cx);
+                }
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        cx.defer_in(window, |w, window, cx| w.apply_theme(window, cx));
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| {
+                if this.exit_allowed {
+                    return true;
+                }
+                if this.state.read(cx).dirty_tabs().is_empty() {
+                    if let Err(err) = this.state.read(cx).persist_workspace() {
+                        log::warn!("{err}");
+                    }
+                    return true;
+                }
+                this.request(Action::Exit, window, cx);
+                false
+            })
+            .unwrap_or(true)
+        });
+        if let Some(last) = config.recent_projects.first()
+            && (!config.workspace.show_home || crate::app_state_recovery::has_snapshots(last))
+        {
+            let path = PathBuf::from(&last.path);
+            cx.defer_in(window, move |this, window, cx| {
+                this.request(Action::Open(path), window, cx)
+            });
+        }
         // Track OS light/dark changes for the whole session. Prefer the
         // window's cached appearance, which is reliable on Linux too.
-        cx.observe_window_appearance(window, |_, window, cx| {
-            crate::theme::apply_system_appearance(window.appearance(), cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.apply_theme(window, cx);
             cx.notify();
         })
         .detach();
 
         Self {
+            home_store: state.read(cx).project_store.clone(),
             area,
             canvas,
             state,
             keymap,
             pending_chord: None,
-        }
-    }
+            config: config.clone(),
+            form: None,
+            fields,
+            search,
+            screen: Screen::Home,
+            error: None,
+            info: None,
+            initial_canvas: true,
+            remember_parent: true,
+            recovery_selection: Default::default(),
+            resizing: false,
+            menu: None,
+            tab_menu: None,
+            focus: cx.focus_handle(),
+            nav_focus: cx.focus_handle(),
+            outline,
+            resources,
+            section: browser::Section::Files,
 
-    /// Ask whether to restore the newest crash-recovery snapshot, if any.
-    fn prompt_recovery(
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        state: Entity<AppState>,
-        store: pg_storage::AutosaveStore,
-    ) {
-        let candidates = match store.list_recovery() {
-            Ok(candidates) => candidates,
-            Err(error) => {
-                log::warn!(target: "graphite", "failed to scan recovery snapshots: {error}");
-                return;
-            }
-        };
-        let Some(newest) = candidates.into_iter().max_by_key(|entry| entry.saved_at) else {
-            return;
-        };
-        let ui = crate::i18n::ui();
-        let answer = window.prompt(
-            gpui_kit::PromptLevel::Info,
-            ui.recover_title,
-            Some(ui.recover_detail),
-            &[ui.recover_yes, ui.recover_no],
-            cx,
-        );
-        cx.spawn(async move |_this, cx| {
-            if answer.await.ok() != Some(0) {
-                return;
-            }
-            let recovered = store.load_recovery(newest.project, newest.canvas);
-            let Ok(document) = recovered else {
-                log::warn!(target: "graphite", "recovery snapshot could not be loaded");
-                return;
-            };
-            cx.update(|cx| {
-                state.update(cx, |s, cx| {
-                    match s.restore_recovery(newest.project, document) {
-                        Ok(()) => cx.notify(),
-                        Err(error) => {
-                            log::warn!(target: "graphite", "failed to restore canvas: {error}")
-                        }
-                    }
-                });
-            });
-        })
-        .detach();
+            exit_allowed: false,
+            window_title: String::new(),
+            language: crate::i18n::current(),
+        }
     }
 
     fn dispatch_shortcut(
@@ -194,7 +230,23 @@ impl Workspace {
         }
         if let Some(action) = action {
             self.pending_chord = None;
+            use pg_shortcuts::actions as keys;
             match action.as_str() {
+                keys::OPEN_PROJECT => self.choose(operations::Pick::Open, window, cx),
+                keys::NEW_PROJECT => self.dialog(Dialog::Project, window, cx),
+                _ if self.state.read(cx).show_welcome => return,
+                keys::NEW_CANVAS => self.dialog(Dialog::Canvas, window, cx),
+                _ if self.state.read(cx).tabs.is_empty() => return,
+                keys::CLOSE_TAB => self.request(
+                    Action::Close(vec![self.state.read(cx).active_tab]),
+                    window,
+                    cx,
+                ),
+                keys::SAVE_ALL => self.save_all(cx),
+                keys::SAVE_AS => {
+                    self.dialog(Dialog::Copy(self.state.read(cx).document.id), window, cx)
+                }
+                keys::SAVE => self.save_current(cx),
                 pg_shortcuts::actions::COPY => {
                     let json = self.state.update(cx, |state, _| {
                         state
@@ -243,6 +295,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if placement == DockPlacement::Left {
+            self.state
+                .update(cx, |s, _| s.catalog.sidebar = !s.catalog.sidebar);
+            cx.notify();
+            return;
+        }
         let area = self.area.clone();
         area.update(cx, |area, cx| area.toggle_dock(placement, window, cx));
         cx.notify();
@@ -263,21 +321,87 @@ impl Render for Workspace {
         let area = self.area.clone();
         let this = cx.entity();
         let show_welcome = state.read(cx).show_welcome;
+        let title = if show_welcome {
+            String::from("Graphite")
+        } else {
+            let s = state.read(cx);
+            let project = s.project.as_ref().map_or("", |p| p.name.as_str());
+            format!("{project} · Graphite")
+        };
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+        let language = crate::i18n::current();
+        if language != self.language {
+            self.language = language;
+            self.search.update(cx, |input, ctx| {
+                input.set_placeholder(operations::tr("搜索…", "Search…"), window, ctx)
+            });
+        }
+        let empty = state.read(cx).tabs.is_empty();
+        let right = if show_welcome {
+            div().into_any_element()
+        } else if empty {
+            self.empty_view(cx)
+        } else {
+            div()
+                .relative()
+                .size_full()
+                .child(div().absolute().inset_0().child(area))
+                .when(state.read(cx).preferences.minimap, |d| {
+                    d.child(crate::minimap::floating_minimap(&state, window, cx))
+                })
+                .into_any_element()
+        };
+        let body = if show_welcome {
+            self.home(cx)
+        } else {
+            self.editor_body(right, cx)
+        };
+        let modal = self.dialog_view(cx);
+        let popup = self.popup(window, cx);
+        let notice = self.notice(cx);
 
         div()
             .size_full()
             .relative()
+            .track_focus(&self.focus)
+            .bg(cx.theme().background)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let welcome = this.state.read(cx).show_welcome;
-                if welcome {
-                    if event.keystroke.key == "escape" {
-                        this.state.update(cx, |state, _| state.close_welcome());
-                        cx.notify();
-                    }
+                if event.keystroke.key == "escape"
+                    && this.form.is_none()
+                    && this.menu.is_none()
+                    && this.tab_menu.is_none()
+                {
                     return;
                 }
-                this.dispatch_shortcut(event, window, cx);
+                if event.keystroke.key == "escape" {
+                    this.cancel_modal(window, cx);
+                    return;
+                }
+                if this.form.is_none() {
+                    this.dispatch_shortcut(event, window, cx);
+                }
             }))
+            .on_mouse_move(cx.listener(|this, e: &gpui_kit::MouseMoveEvent, _, cx| {
+                if this.resizing && e.pressed_button == Some(gpui_kit::MouseButton::Left) {
+                    this.state.update(cx, |s, _| {
+                        s.catalog.width = (e.position.x.as_f32() - 46.).clamp(180., 500.)
+                    });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up_out(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|w, _, _, _| w.resizing = false),
+            )
+            .on_mouse_up(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.resizing = false;
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &actions::ToggleLeftDock, window, cx| {
                     this.toggle_dock(DockPlacement::Left, window, cx);
@@ -293,6 +417,11 @@ impl Render for Workspace {
                     this.toggle_dock(DockPlacement::Bottom, window, cx);
                 }),
             )
+            .on_action(cx.listener(|this, _: &actions::ShowInspector, window, cx| {
+                if !this.area.read(cx).is_dock_open(DockPlacement::Right) {
+                    this.toggle_dock(DockPlacement::Right, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &actions::ToggleGrid, _, cx| {
                 this.state.update(cx, |state, _| {
                     state.grid_visible = !state.grid_visible;
@@ -311,15 +440,6 @@ impl Render for Workspace {
                 });
                 cx.notify();
             }))
-            .on_action(
-                cx.listener(|this, _: &actions::CreateStoryboard, window, cx| {
-                    let p = window.mouse_position();
-                    this.state.update(cx, |s, ctx| {
-                        crate::node_ui::storyboard_at_pointer(s, p.x.as_f32(), p.y.as_f32());
-                        ctx.notify();
-                    });
-                }),
-            )
             .on_action(cx.listener(|this, _: &actions::CreateRect, _, cx| {
                 this.set_create_kind(CreateKind::Rect, cx);
             }))
@@ -328,6 +448,12 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, action: &actions::CreateNode, window, cx| {
+                    if this.state.read(cx).show_welcome
+                        || this.state.read(cx).tabs.is_empty()
+                        || this.form.is_some()
+                    {
+                        return;
+                    }
                     let kind = pg_model::KindId::from_u128(action.kind);
                     let p = window.mouse_position();
                     this.state.update(cx, |s, ctx| {
@@ -348,7 +474,7 @@ impl Render for Workspace {
                         } else {
                             s.camera.center
                         };
-                        let id = s.create_kind_at(kind, center);
+                        let id = s.create_kind_at_window(kind, center, window);
                         if s.document.nodes().contains(id) {
                             s.selection.select(id);
                         }
@@ -362,47 +488,38 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::CreateAudio, _, cx| {
                 this.set_create_kind(CreateKind::Audio, cx);
             }))
-            .on_action(cx.listener(|this, _: &actions::SaveDocument, _, cx| {
-                this.state.update(cx, |state, _| state.save());
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &actions::FitView, _, cx| {
-                this.state.update(cx, |state, _| state.fit_to_content());
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &actions::NewProject, _, cx| {
-                this.state.update(cx, |state, _| {
-                    if let Err(error) = state.create_project(crate::i18n::ui().new_project) {
-                        log::warn!(target: "graphite", "create project failed: {error}");
-                    }
-                });
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &actions::OpenProject, _, cx| {
-                let id = this.state.read(cx).recent_projects().first().map(|p| p.id);
-                if let Some(id) = id {
-                    this.state.update(cx, |state, _| {
-                        if let Err(error) = state.open_project(id) {
-                            log::warn!(target: "graphite", "open project failed: {error}");
-                        }
-                    });
-                    cx.notify();
+            .on_action(cx.listener(|this, _: &actions::NewCanvas, window, cx| {
+                if !this.state.read(cx).show_welcome {
+                    this.dialog(Dialog::Canvas, window, cx);
                 }
             }))
-            .child(div().absolute().inset_0().child(area))
-            .child(shell::floating_top_bar(&state, &this, window, cx))
-            .child(shell::floating_status_bar(&state, &this, cx))
-            .child(crate::minimap::floating_minimap(&state, window, cx))
-            .when(show_welcome, |this| {
-                this.child(
-                    div()
-                        .id("welcome-overlay")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .child(crate::welcome::WelcomePage::new(state.clone())),
-                )
+            .on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| this.save_all(cx)))
+            .on_action(cx.listener(|this, _: &actions::SaveCopy, window, cx| {
+                if !this.state.read(cx).show_welcome && !this.state.read(cx).tabs.is_empty() {
+                    this.dialog(Dialog::Copy(this.state.read(cx).document.id), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &actions::SaveDocument, _, cx| this.save_current(cx)))
+            .on_action(cx.listener(|this, _: &actions::FitView, _, cx| {
+                this.state.update(cx, |s, sc| {
+                    s.fit_to_content();
+                    sc.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &actions::NewProject, window, cx| {
+                this.dialog(Dialog::Project, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenProject, window, cx| {
+                this.choose(operations::Pick::Open, window, cx)
+            }))
+            .child(body)
+            .when(!show_welcome, |d| {
+                d.child(shell::floating_top_bar(&state, &this, window, cx))
+                    .child(shell::floating_status_bar(&state, &this, cx))
             })
+            .children(popup)
+            .children(modal)
+            .children(notice)
     }
 }
 

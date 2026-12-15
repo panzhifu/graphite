@@ -3,9 +3,11 @@
 //! owning document state itself.
 
 mod guides;
+mod image;
 mod layout;
 mod paint;
-pub(crate) use layout::{TEXT_PADDING, auto_size, canvas_layout, measure_text};
+mod palette;
+pub(crate) use layout::{TEXT_PADDING, auto_size, canvas_layout, measure_text, text_box_size};
 pub(crate) use paint::label;
 use paint::paint_canvas;
 use std::{sync::Arc, time::Instant};
@@ -36,6 +38,7 @@ use pg_model::{Camera, Document, NodeId, PluginRegistry};
 /// The canvas owns focus and transient editor widgets. Document edits go through AppState.
 pub struct CanvasPanel {
     empty_click: crate::creation::EmptyClick,
+    palette: Option<palette::Palette>,
     pub(crate) editor: crate::node_ui::Editor,
     /// Right-click menu state and the press that may become one.
     context_menu: Option<crate::context_menu::State>,
@@ -70,6 +73,7 @@ impl CanvasPanel {
         });
         Self {
             empty_click: Default::default(),
+            palette: None,
             context_menu: None,
             right_press: None,
             editor: crate::node_ui::Editor::new(state.clone(), focus_handle.clone(), window, cx),
@@ -110,9 +114,13 @@ impl CanvasPanel {
             Some(menu) => menu,
             None => return false,
         };
-        self.state.update(cx, |state, _| {
-            crate::context_menu::activate(state, menu, item)
+        self.state.update(cx, |state, scx| {
+            crate::context_menu::activate(state, menu, item, window);
+            scx.notify();
         });
+        if item.action == crate::context_menu::Action::Inspect {
+            window.dispatch_action(Box::new(actions::ShowInspector), cx);
+        }
         self.focus_handle.focus(window, cx);
         cx.notify();
         true
@@ -136,6 +144,7 @@ impl CanvasPanel {
 /// `render` and handed to the canvas paint closure.
 pub(crate) struct CanvasSnapshot {
     creation: Option<(pg_model::Rect, pg_model::RenderDescriptor)>,
+    pub(crate) card_view: crate::node_ui::View,
     pub(crate) context_menu: Option<crate::context_menu::State>,
     pub(crate) context_menu_hovered: Option<crate::context_menu::Item>,
     pub(crate) camera: Camera,
@@ -199,12 +208,14 @@ impl Render for CanvasPanel {
         let moving = Arc::clone(&wires);
         let releasing = Arc::clone(&wires);
         let menu_layout = Arc::clone(&layout);
+        let scroll_layout = Arc::clone(&layout);
         let editor = self.editor.overlay(&layout, cx);
         let origin = state.canvas_origin;
         let menu_hovered = self
             .context_menu
             .and_then(|menu| menu.hit(mouse.x.as_f32() - origin.0, mouse.y.as_f32() - origin.1));
         let snapshot = CanvasSnapshot {
+            card_view: self.editor.view.clone(),
             creation: crate::creation::preview(state),
             context_menu: self.context_menu,
             context_menu_hovered: menu_hovered,
@@ -270,6 +281,11 @@ impl Render for CanvasPanel {
                 },
             ))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
+                    this.open_palette(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     this.editor.menu = None;
                     this.context_menu = None;
@@ -339,7 +355,11 @@ impl Render for CanvasPanel {
                 this.state.update(cx, |state, _| state.zoom(0.8));
                 cx.notify();
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                if this.editor.scroll(&scroll_layout, event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let pos = (event.position.x.as_f32(), event.position.y.as_f32());
                 if this
                     .state
@@ -389,8 +409,10 @@ impl Render for CanvasPanel {
                             event.position.x.as_f32() - origin.0,
                             event.position.y.as_f32() - origin.1,
                         );
-                        this.context_menu =
-                            Some(crate::context_menu::State::new(at, press.world, press.node));
+                        this.context_menu = Some(
+                            crate::context_menu::State::new(at, press.world, press.node)
+                                .fit(this.state.read(cx).viewport),
+                        );
                     }
                     cx.notify();
                 }),
@@ -434,6 +456,11 @@ impl Render for CanvasPanel {
                     let shift = event.modifiers.shift;
                     this.state.update(cx, |state, _| state.edit_error = None);
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
+                    if this.editor.menu.is_some()
+                        && this.editor.press(&layout, position, window, cx)
+                    {
+                        return;
+                    }
                     if let Some(handles) = handles {
                         let at = this.state.read(cx).screen_to_world(position.0, position.1);
                         if let Some(handle) = handles.hit(at) {
@@ -451,6 +478,12 @@ impl Render for CanvasPanel {
                             false,
                         )
                         .is_some();
+                    if !over_port
+                        && event.click_count == 2
+                        && this.attach_image(&layout, position, cx)
+                    {
+                        return;
+                    }
                     if !event.modifiers.alt
                         && !over_port
                         && this.editor.press(&layout, position, window, cx)
@@ -671,5 +704,6 @@ impl Render for CanvasPanel {
             .overflow_hidden()
             .child(surface)
             .children(editor)
+            .children(self.palette_overlay(cx))
     }
 }

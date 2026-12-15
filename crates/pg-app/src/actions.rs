@@ -88,12 +88,24 @@ pub struct CreateNode {
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
-pub struct CreateStoryboard;
-
-#[derive(Clone, PartialEq, Default, Debug, Action)]
-#[action(namespace = graphite, no_json)]
 pub struct CreateVideo;
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
 pub struct CreateAudio;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct ShowInspector;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct SaveCopy;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct NewCanvas;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct SaveAll;

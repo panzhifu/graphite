@@ -10,27 +10,7 @@ pub fn kind_name(kind: pg_model::KindId) -> &'static str {
 /// Project-specific defaults for newly created nodes. None uses the model's
 /// four-sided layout. An empty list explicitly disables all ports.
 pub(crate) fn ports_for_kind(kind: pg_model::KindId) -> Option<Vec<pg_model::Port>> {
-    use pg_model::PortDirection;
-    let (input, output, label, color) = match kind.get().as_u128() {
-        crate::node_registry::STORYBOARD => ("image", "shot", "分镜", None),
-        crate::node_registry::TEXT => ("*", "text", "文本", Some([66, 149, 240])),
-        crate::node_registry::IMAGE => ("*", "image", "图像", Some([177, 119, 232])),
-        crate::node_registry::MEDIA_VIDEO => ("*", "video", "视频", Some([240, 160, 80])),
-        crate::node_registry::MEDIA_AUDIO => ("*", "audio", "音频", Some([120, 200, 140])),
-        crate::node_registry::GROUP => return Some(vec![]),
-        _ => return None,
-    };
-    let mut ports = pg_model::ports::four_sided_ports(input, output);
-    for port in &mut ports {
-        if port.direction == PortDirection::Output {
-            port.label = label.into();
-            port.color = color;
-        } else if input == "image" {
-            port.label = "参考图".into();
-            port.color = Some([177, 119, 232]);
-        }
-    }
-    Some(ports.into())
+    crate::node_registry::NodeKindRegistry::entry(kind)?.ports()
 }
 
 pub(crate) fn seed_document() -> (Document, PluginRegistry) {
@@ -84,7 +64,9 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
             }]
         }
         fn render(&self, view: &pg_model::NodeView) -> Option<RenderDescriptor> {
+            use crate::node_registry::{Body, NodeKindRegistry};
             let kind = view.kind;
+            let body = NodeKindRegistry::entry(kind)?.body;
             let style = pg_model::resolve_style_from_attributes(&view.attributes);
             let fallback = pg_model::default_style_for_kind(kind);
             let fill = style.fill.or(fallback.fill);
@@ -95,9 +77,9 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                     color,
                     width: style.stroke_width,
                 });
-            if kind == KindId::from_u128(crate::node_registry::ELLIPSE) {
+            if body == Body::Ellipse {
                 Some(RenderDescriptor::Ellipse { fill, stroke })
-            } else if kind == KindId::from_u128(crate::node_registry::TEXT) {
+            } else if body == Body::Text {
                 Some(RenderDescriptor::Text {
                     body: view
                         .attributes
@@ -113,7 +95,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                         .or(fallback.text_color)
                         .unwrap_or_else(|| pg_model::Color::rgba(230, 230, 235, 255)),
                 })
-            } else if kind == KindId::from_u128(crate::node_registry::IMAGE) {
+            } else if body == Body::Image {
                 let attr = |key: &str| {
                     view.attributes
                         .get(key)
@@ -124,25 +106,18 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                         .unwrap_or_default()
                 };
                 let asset_hash = attr("asset_hash");
-                if asset_hash.is_empty() {
-                    None
-                } else {
-                    Some(RenderDescriptor::Image {
-                        asset_hash,
-                        mime: {
-                            let mime = attr("mime");
-                            if mime.is_empty() {
-                                "image/png".into()
-                            } else {
-                                mime
-                            }
-                        },
-                    })
-                }
-            } else if matches!(
-                kind.get().as_u128(),
-                crate::node_registry::MEDIA_VIDEO | crate::node_registry::MEDIA_AUDIO
-            ) {
+                Some(RenderDescriptor::Image {
+                    asset_hash,
+                    mime: {
+                        let mime = attr("mime");
+                        if mime.is_empty() {
+                            "image/png".into()
+                        } else {
+                            mime
+                        }
+                    },
+                })
+            } else if matches!(body, Body::Video | Body::Audio) {
                 let attr = |key: &str| {
                     view.attributes
                         .get(key)
@@ -151,7 +126,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                 };
                 // Media created from the menu has a placeholder until an asset is attached.
                 let asset_hash = attr("asset_hash").unwrap_or_default().to_owned();
-                if kind == KindId::from_u128(crate::node_registry::MEDIA_VIDEO) {
+                if body == Body::Video {
                     Some(RenderDescriptor::Video {
                         asset_hash,
                         mime: attr("mime").unwrap_or("video/mp4").to_owned(),
@@ -240,9 +215,11 @@ mod tests {
     }
 
     #[test]
-    fn image_kind_without_hash_renders_nothing() {
+    fn image_kind_without_hash_is_a_visible_placeholder() {
         let (_, plugins) = seed_document();
-        assert!(plugins.render(&image_view(Attributes::new())).is_none());
+        assert!(
+            matches!(plugins.render(&image_view(Attributes::new())),Some(RenderDescriptor::Image{asset_hash,..}) if asset_hash.is_empty())
+        );
     }
 
     #[test]

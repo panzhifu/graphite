@@ -1,5 +1,7 @@
 # [DOC-022] SQLite 数据管理设计
 
+> 当前桌面应用使用独立文件夹项目。用户选中的文件夹包含项目清单、相对路径的具名画布文件和资源。项目索引位于 `.graphite/project.db`，可由文件重新扫描生成。恢复快照单独放在 `.graphite/recovery/`，工作区偏好放在 `.graphite/workspace.json`。以下集中式存储设计仍描述库中独立可用的另一种后端，桌面入口见 [项目工作区](05-CANVAS_API.md)。
+
 > 状态：[设计中]
 > 适用范围：`pg-storage` 的项目 / 画布 / 素材元数据管理。
 > 相关文档：[DOC-011 文档索引](00-DOCUMENT_INDEX.md)、[DOC-020 架构设计](02-ARCHITECTURE.md)、[DOC-021 数据结构](03-DATA_STRUCTURES.md)、[DOC-040 扩展设计](08-EXTENSIBILITY.md)。

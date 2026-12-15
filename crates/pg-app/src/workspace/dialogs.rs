@@ -1,0 +1,615 @@
+use super::operations::{Pick, tr};
+use super::*;
+use gpui_kit::{
+    AnyElement,
+    component::{
+        Selectable,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::Input,
+        v_flex,
+    },
+};
+impl Workspace {
+    pub(crate) fn dialog(&mut self, form: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.tab_menu = None;
+        self.error = None;
+        self.info = None;
+        let s = self.state.read(cx);
+        let dir = s.catalog.directory();
+        let mut fields = [
+            String::new(),
+            self.config
+                .workspace
+                .default_directory
+                .to_string_lossy()
+                .into_owned(),
+            tr("主画布", "Main").into(),
+        ];
+        match &form {
+            Dialog::Shortcut(binding) => fields[0] = binding.chord.to_string(),
+            Dialog::Project => fields[0] = crate::i18n::ui().new_project.into(),
+            Dialog::Canvas => fields[0] = s.catalog.unique_name(&dir, tr("新建画布", "Canvas")),
+            Dialog::Folder => fields[0] = tr("新建文件夹", "New folder").into(),
+            Dialog::Rename(path) => {
+                fields[0] = if s.catalog.id_for(path).is_some() {
+                    path.file_stem()
+                } else {
+                    path.file_name()
+                }
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into()
+            }
+            Dialog::Move(path) => {
+                fields[0] = path
+                    .parent()
+                    .unwrap_or(std::path::Path::new(""))
+                    .to_string_lossy()
+                    .into()
+            }
+            Dialog::RenameProject => {
+                fields[0] = s
+                    .project
+                    .as_ref()
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default()
+            }
+            Dialog::Copy(id) => {
+                let name = s
+                    .catalog
+                    .files
+                    .get(id)
+                    .and_then(|p| p.file_stem())
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                fields[0] = s
+                    .catalog
+                    .unique_name(&dir, &format!("{name} {}", tr("副本", "copy")));
+            }
+            Dialog::Recovery => self.recovery_selection = s.catalog.pending.clone(),
+            _ => {}
+        }
+        for (field, text) in self.fields.iter().zip(fields) {
+            field.update(cx, |v, ctx| v.set_value(text, window, ctx));
+        }
+        if matches!(
+            form,
+            Dialog::Trash(_)
+                | Dialog::Recovery
+                | Dialog::Confirm(..)
+                | Dialog::About
+                | Dialog::Settings
+        ) {
+            self.focus.focus(window, cx);
+        } else {
+            self.fields[0].focus_handle(cx).focus(window, cx);
+            self.fields[0].update(cx, |v, ctx| v.select_all(window, ctx));
+        }
+        self.form = Some(form);
+        cx.notify();
+    }
+
+    pub(crate) fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.error.as_ref().or(self.info.as_ref())?;
+        let color = if self.error.is_some() {
+            cx.theme().danger
+        } else {
+            cx.theme().foreground
+        };
+        Some(
+            h_flex()
+                .absolute()
+                .occlude()
+                .bottom(px(40.))
+                .right(px(16.))
+                .max_w(px(590.))
+                .p_3()
+                .gap_2()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(color)
+                .rounded_lg()
+                .shadow_lg()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .text_color(color)
+                        .child(text.clone()),
+                )
+                .child(
+                    Button::new("clear-notice")
+                        .ghost()
+                        .child("×")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.info = None;
+                            s.error = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn dialog_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.form.as_ref()?;
+        let ui = crate::i18n::ui();
+        let state = self.state.read(cx);
+        let title = match form {
+            Dialog::Project => ui.new_project,
+            Dialog::Canvas => ui.new_canvas,
+            Dialog::Folder => tr("新建文件夹", "New folder"),
+            Dialog::Rename(_) => tr("重命名", "Rename"),
+            Dialog::RenameProject => tr("重命名项目", "Rename project"),
+            Dialog::Move(_) => tr("移动到", "Move to"),
+            Dialog::Copy(_) => tr("另存为新画布", "Save a copy"),
+            Dialog::Trash(_) => tr("移至项目回收站？", "Move to project trash?"),
+            Dialog::Confirm(..) => tr("保存未提交的修改？", "Save unsaved changes?"),
+            Dialog::Recovery => ui.recover_title,
+            Dialog::Settings => ui.settings,
+            Dialog::Shortcut(_) => tr("修改快捷键", "Edit shortcut"),
+            Dialog::About => ui.about,
+        };
+        let mut body = v_flex()
+            .id("dialog-body")
+            .max_h(px(400.))
+            .overflow_y_scroll()
+            .gap_3()
+            .text_sm();
+        let mut buttons = h_flex().justify_end().gap_2();
+        let mut submit = tr("确定", "OK");
+        let muted = cx.theme().muted_foreground;
+        let field = |index: usize| {
+            div()
+                .on_key_down(|event, _, cx| {
+                    if event.keystroke.key != "escape" {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(Input::new(&self.fields[index]))
+        };
+        let browse = |pick| {
+            Button::new("browse")
+                .ghost()
+                .child(tr("浏览…", "Browse…"))
+                .on_click(cx.listener(move |s, _, window, cx| s.choose(pick, window, cx)))
+        };
+        match form {
+            Dialog::About => {
+                body = body
+                    .child(format!("Graphite  {}", env!("CARGO_PKG_VERSION")))
+                    .child(tr(
+                        "本地项目与节点画布编辑器",
+                        "Local project and node canvas editor",
+                    ))
+                    .child(format!(
+                        "{} · {}",
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    ))
+            }
+            Dialog::Settings => body = body.child(self.settings_body(cx)),
+            Dialog::Shortcut(binding) => {
+                body = body
+                    .child(binding.action.to_string())
+                    .child(field(0))
+                    .child(tr(
+                        "例如 Ctrl+Shift+N。快捷键会立即保存。",
+                        "Example: Ctrl+Shift+N. Shortcuts are saved immediately.",
+                    ));
+            }
+            Dialog::Project => {
+                submit = tr("创建项目", "Create project");
+                let path = PathBuf::from(self.fields[1].read(cx).value().to_string())
+                    .join(self.fields[0].read(cx).value().to_string());
+                body = body
+                    .child(tr("项目名称", "Project name"))
+                    .child(field(0))
+                    .child(tr("保存位置", "Parent folder"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(field(1)))
+                            .child(browse(Pick::Parent)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(path.display().to_string()),
+                    )
+                    .child(
+                        Button::new("initial")
+                            .ghost()
+                            .selected(self.initial_canvas)
+                            .child(if self.initial_canvas {
+                                tr("✓ 创建默认画布", "✓ Create initial canvas")
+                            } else {
+                                tr("创建默认画布", "Create initial canvas")
+                            })
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                w.initial_canvas = !w.initial_canvas;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.initial_canvas, |d| d.child(field(2)))
+                    .child(
+                        Button::new("remember")
+                            .ghost()
+                            .selected(self.remember_parent)
+                            .child(tr("记住保存位置", "Remember this folder"))
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                w.remember_parent = !w.remember_parent;
+                                cx.notify();
+                            })),
+                    );
+            }
+            Dialog::Confirm(_, indices) => {
+                submit = tr("保存并继续", "Save and continue");
+                let titles = state.tab_titles();
+                for &i in indices {
+                    if let Some(name) = titles.get(i) {
+                        body = body.child(name.clone());
+                    }
+                }
+                buttons = buttons.child(
+                    Button::new("discard")
+                        .ghost()
+                        .child(tr("放弃修改", "Discard"))
+                        .on_click(cx.listener(|w, _, window, cx| w.answer(false, window, cx))),
+                );
+            }
+            Dialog::Trash(path) => {
+                submit = tr("移至回收站", "Move to trash");
+                body = body.child(path.display().to_string()).child(tr(
+                    "包含子文件。可在 .graphite/trash 中找回。",
+                    "Includes children. Recover files from .graphite/trash.",
+                ));
+            }
+            Dialog::Recovery => {
+                submit = ui.recover_yes;
+                body = body.child(ui.recover_detail);
+                for (i, &id) in state.catalog.pending.iter().enumerate() {
+                    if let Some(path) = state.catalog.files.get(&id) {
+                        body = body.child(
+                            Button::new(("recover", i))
+                                .ghost()
+                                .selected(self.recovery_selection.contains(&id))
+                                .child(path.display().to_string())
+                                .on_click(cx.listener(move |w, _, _, cx| {
+                                    if !w.recovery_selection.remove(&id) {
+                                        w.recovery_selection.insert(id);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                }
+                buttons = buttons.child(
+                    Button::new("forget-snapshots")
+                        .ghost()
+                        .child(tr("放弃选中项", "Discard selected"))
+                        .on_click(cx.listener(|w, _, window, cx| {
+                            let result = w.state.update(cx, |s, ctx| -> Result<(), String> {
+                                for id in &w.recovery_selection {
+                                    s.recovery_store()
+                                        .clear_recovery(s.project_id.ok_or("No project")?, *id)?;
+                                    s.catalog.pending.remove(id);
+                                }
+                                ctx.notify();
+                                Ok(())
+                            });
+                            if let Err(e) = result {
+                                w.error = Some(e);
+                            } else {
+                                w.cancel_modal(window, cx);
+                            }
+                        })),
+                );
+            }
+            _ => {
+                if matches!(form, Dialog::Canvas | Dialog::Folder | Dialog::Copy(_)) {
+                    body = body.child(
+                        div()
+                            .text_color(muted)
+                            .child(format!("canvases/{}", state.catalog.directory().display())),
+                    );
+                }
+                if matches!(form, Dialog::Move(_)) {
+                    body = body.child(tr(
+                        "相对画布目录的路径，留空移至根目录",
+                        "Destination relative to canvases. Leave blank for root.",
+                    ));
+                }
+                if matches!(form, Dialog::Copy(_) | Dialog::Canvas | Dialog::Folder) {
+                    let dirs = std::iter::once(PathBuf::new()).chain(state.catalog.folders.clone());
+                    let mut locations = v_flex()
+                        .id("choose-directory")
+                        .max_h(px(110.))
+                        .overflow_y_scroll();
+                    for (i, dir) in dirs.enumerate() {
+                        let name = if i == 0 {
+                            tr("画布根目录", "Canvas root").into()
+                        } else {
+                            dir.display().to_string()
+                        };
+                        locations = locations.child(
+                            Button::new(("location", i))
+                                .ghost()
+                                .selected(dir == state.catalog.directory())
+                                .child(name)
+                                .on_click(cx.listener(move |w, _, _, cx| {
+                                    w.state.update(cx, |s, _| s.catalog.selected = dir.clone());
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    body = body.child(locations);
+                }
+                if matches!(form, Dialog::Move(_)) {
+                    let mut choices = v_flex()
+                        .id("move-destinations")
+                        .max_h(px(140.))
+                        .overflow_y_scroll();
+                    for (i, dir) in std::iter::once(PathBuf::new())
+                        .chain(state.catalog.folders.clone())
+                        .enumerate()
+                    {
+                        let path = dir.display().to_string();
+                        let label = if i == 0 {
+                            tr("画布根目录", "Canvas root").to_string()
+                        } else {
+                            path.clone()
+                        };
+                        choices = choices.child(
+                            Button::new(("move-to", i))
+                                .ghost()
+                                .child(label)
+                                .on_click(cx.listener(move |w, _, window, cx| {
+                                    w.fields[0].update(cx, |field, ctx| {
+                                        field.set_value(path.clone(), window, ctx)
+                                    });
+                                })),
+                        );
+                    }
+                    body = body.child(choices);
+                }
+                body = body.child(field(0));
+            }
+        }
+        if !matches!(form, Dialog::About) {
+            buttons = buttons.child(
+                Button::new("cancel")
+                    .ghost()
+                    .child(if matches!(form, Dialog::Recovery) {
+                        tr("稍后处理", "Later")
+                    } else {
+                        tr("取消", "Cancel")
+                    })
+                    .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
+            );
+        }
+        buttons = buttons.child(
+            Button::new("confirm")
+                .primary()
+                .child(submit)
+                .on_click(cx.listener(|w, _, window, cx| w.confirm(window, cx))),
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui_kit::black().alpha(0.4))
+                .child(
+                    v_flex()
+                        .w(px(500.))
+                        .max_w_full()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded_xl()
+                        .shadow_lg()
+                        .p_5()
+                        .gap_4()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(body)
+                        .child(buttons),
+                )
+                .into_any_element(),
+        )
+    }
+    fn settings_body(&self, cx: &Context<Self>) -> AnyElement {
+        let mut body = v_flex().gap_3();
+        let field = |index: usize| {
+            div()
+                .on_key_down(|event, _, cx| {
+                    if event.keystroke.key != "escape" {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(Input::new(&self.fields[index]))
+        };
+        let browse = |pick| {
+            Button::new("browse")
+                .ghost()
+                .child(tr("浏览…", "Browse…"))
+                .on_click(cx.listener(move |s, _, window, cx| s.choose(pick, window, cx)))
+        };
+        let prefs = &self.config.workspace;
+        let ed = &self.config.editor;
+        body = body
+            .child(tr("默认项目目录", "Default parent folder"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(field(1)))
+                    .child(browse(Pick::DefaultDirectory)),
+            );
+        for (i, (name, on)) in [
+            (
+                tr("启动时显示首页", "Show home on startup"),
+                prefs.show_home,
+            ),
+            (tr("恢复上次打开的画布", "Restore tabs"), prefs.restore_tabs),
+            (tr("显示网格", "Show grid"), ed.grid_visible),
+            (tr("智能吸附", "Smart snapping"), ed.smart_snap),
+            (tr("显示小地图", "Show minimap"), prefs.minimap),
+            (tr("反向缩放", "Reverse zoom"), prefs.reverse_zoom),
+            (
+                tr("自动恢复快照", "Autosave snapshots"),
+                ed.autosave_enabled,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(
+                h_flex().justify_between().child(name).child(
+                    Button::new(("preference", i))
+                        .ghost()
+                        .selected(on)
+                        .child(if on {
+                            tr("开", "On")
+                        } else {
+                            tr("关", "Off")
+                        })
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            let cfg = &mut w.config;
+                            let field = match i {
+                                0 => &mut cfg.workspace.show_home,
+                                1 => &mut cfg.workspace.restore_tabs,
+                                2 => &mut cfg.editor.grid_visible,
+                                3 => &mut cfg.editor.smart_snap,
+                                4 => &mut cfg.workspace.minimap,
+                                5 => &mut cfg.workspace.reverse_zoom,
+                                _ => &mut cfg.editor.autosave_enabled,
+                            };
+                            *field = !*field;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        for (i, (label, value)) in [
+            (
+                tr("缩放灵敏度", "Zoom sensitivity"),
+                format!("{}%", prefs.sensitivity),
+            ),
+            (
+                tr("快照间隔", "Snapshot interval"),
+                format!("{} s", ed.autosave_interval_secs),
+            ),
+            (
+                tr("碰撞策略", "Collision mode"),
+                ed.collision_strategy.clone(),
+            ),
+            (tr("主题", "Theme"), self.config.appearance.theme.clone()),
+            (
+                tr("最近项目数量", "Recent projects"),
+                prefs.recent_limit.to_string(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(
+                h_flex().justify_between().child(label).child(
+                    Button::new(("cycle", i))
+                        .ghost()
+                        .child(format!("{value}  ›"))
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            let cfg = &mut w.config;
+                            match i {
+                                0 => {
+                                    cfg.workspace.sensitivity = match cfg.workspace.sensitivity {
+                                        50 => 75,
+                                        75 => 100,
+                                        100 => 150,
+                                        150 => 200,
+                                        _ => 50,
+                                    }
+                                }
+                                1 => {
+                                    cfg.editor.autosave_interval_secs =
+                                        match cfg.editor.autosave_interval_secs {
+                                            10 => 30,
+                                            30 => 60,
+                                            60 => 120,
+                                            _ => 10,
+                                        }
+                                }
+                                2 => {
+                                    cfg.editor.collision_strategy =
+                                        match cfg.editor.collision_strategy.as_str() {
+                                            "push" => "block",
+                                            "block" => "none",
+                                            _ => "push",
+                                        }
+                                        .into()
+                                }
+                                3 => {
+                                    cfg.appearance.theme = match cfg.appearance.theme.as_str() {
+                                        "dark" => "light",
+                                        "light" => "system",
+                                        _ => "dark",
+                                    }
+                                    .into()
+                                }
+                                _ => {
+                                    cfg.workspace.recent_limit = match cfg.workspace.recent_limit {
+                                        10 => 20,
+                                        20 => 50,
+                                        _ => 10,
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        body = body.child(
+            h_flex()
+                .justify_between()
+                .child(tr("快捷键", "Shortcuts"))
+                .child(
+                    Button::new("reset-keys")
+                        .ghost()
+                        .child(tr("恢复默认", "Restore defaults"))
+                        .on_click(cx.listener(|w, _, _, cx| {
+                            w.error = w.store_keys(Keymap::default_keymap()).err();
+                            cx.notify();
+                        })),
+                ),
+        );
+        for (i, binding) in self.keymap.bindings().into_iter().enumerate() {
+            body = body.child(
+                h_flex()
+                    .justify_between()
+                    .text_xs()
+                    .child(format!("{} · {}", binding.context, binding.action))
+                    .child(
+                        Button::new(("edit-key", i))
+                            .ghost()
+                            .child(binding.chord.to_string())
+                            .on_click(cx.listener(move |w, _, window, cx| {
+                                w.dialog(Dialog::Shortcut(binding.clone()), window, cx)
+                            })),
+                    ),
+            );
+        }
+
+        body.into_any_element()
+    }
+}

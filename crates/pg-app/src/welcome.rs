@@ -1,250 +1,334 @@
-//! Start-up navigation page: a welcome overlay with project entry points and
-//! a list of recent projects.
-
-use crate::app_state::AppState;
+//! Standalone project launcher.
+use crate::{
+    shell,
+    workspace::{
+        Workspace,
+        operations::{Action, Dialog, Pick, Screen, tr},
+    },
+};
 use gpui_kit::{
-    App, ClickEvent, Entity, IntoElement, RenderOnce, Window,
+    AnyElement, Context, IntoElement, WindowControlArea,
     assets::IconName,
     component::{
         ActiveTheme, Icon,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        input::Input,
+        v_flex,
     },
     div,
     prelude::*,
     px,
 };
 
-/// Render the welcome overlay. Buttons act on the shared [`AppState`] and
-/// dismiss the overlay when an entry is chosen.
-#[derive(IntoElement)]
-pub(super) struct WelcomePage {
-    state: Entity<AppState>,
-}
-
-impl WelcomePage {
-    pub(super) fn new(state: Entity<AppState>) -> Self {
-        Self { state }
-    }
-}
-
-impl RenderOnce for WelcomePage {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
-        let surface = cx.theme().background;
-        let recent = self.state.read(cx).recent_projects();
-        let state = self.state;
-        let dismiss_state = state.clone();
-
-        div()
-            .id("welcome-scrim")
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .overflow_hidden()
-            // Translucent scrim: the canvas shows faintly behind the card.
-            .bg(gpui_kit::hsla(0.0, 0.0, 0.0, 0.45))
-            // Clicking the empty scrim dismisses the welcome overlay.
-            .on_click(move |_: &ClickEvent, _window, cx| {
-                dismiss_state.update(cx, |state, _| state.close_welcome());
-            })
+impl Workspace {
+    pub(crate) fn home(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ui = crate::i18n::ui();
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let accent = gpui_kit::rgb(0x3974de);
+        let hover = theme.muted.alpha(0.65);
+        let surface = theme.background;
+        let fg = theme.foreground;
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let mut sidebar = v_flex()
+            .w(px(234.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(hover)
+            .p_4()
+            .gap_2()
+            .border_r_1()
+            .border_color(border)
             .child(
-                div()
-                    .id("welcome-card")
-                    .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                h_flex()
+                    .gap_2()
+                    .mb_5()
                     .child(
-                        v_flex()
-                    .w(px(960.0))
-                    .rounded(px(14.0))
-                    .border_1()
-                    .border_color(border)
-                    .bg(surface)
-                    .p(px(48.0))
-                    .gap_4()
-                    // Brand + version.
-                    .child(
-                        h_flex()
-                            .items_end()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(px(40.0))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child("Graphite"),
-                            )
-                            .child(
-                                div()
-                                    .mb_1()
-                                    .px_2()
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(border)
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(VERSION),
-                            )
-                            .child(div().flex_1())
-                            .child(crate::i18n::switch_button("welcome-language")),
+                        div()
+                            .text_2xl()
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .child("Graphite"),
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_xs()
                             .text_color(muted)
-                            .child(crate::i18n::ui().drag_window),
-                    )
-                    // Notice card.
-                    .child(
-                        div()
-                            .mt_2()
-                            .w_full()
-                            .rounded(px(10.0))
-                            .border_1()
-                            .border_color(border)
-                            .p_4()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::Bell).text_color(cx.theme().accent),
-                                    )
-                                    .child(div().text_sm().child(crate::i18n::ui().welcome)),
-                            )
-                            .child(
-                                div()
-                                    .mt_2()
-                                    .pl_6()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(crate::i18n::ui().start_tip),
-                            ),
-                    )
-                    // Entry grid: three columns.
+                            .child(env!("CARGO_PKG_VERSION")),
+                    ),
+            );
+        for (i, (screen, label, icon)) in [
+            (Screen::Home, tr("首页", "Home"), IconName::LayoutDashboard),
+            (
+                Screen::Recent,
+                tr("最近项目", "Recent"),
+                IconName::FolderClock,
+            ),
+            (
+                Screen::Favorites,
+                tr("收藏项目", "Favorites"),
+                IconName::Star,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = self.screen == screen;
+            sidebar = sidebar.child(
+                h_flex()
+                    .id(("home-nav", i))
+                    .h(px(38.))
+                    .px_3()
+                    .gap_3()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(surface))
+                    .when(active, |d| d.bg(surface).text_color(accent))
+                    .child(Icon::new(icon))
+                    .child(label)
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.screen = screen;
+                        w.search.update(cx, |v, ctx| v.set_value("", window, ctx));
+                        cx.notify();
+                    })),
+            );
+        }
+        sidebar = sidebar
+            .child(div().h(px(1.)).bg(border).my_3())
+            .child(
+                Button::new("create-project")
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .child(ui.new_project)
+                    .on_click(
+                        cx.listener(|w, _, window, cx| w.dialog(Dialog::Project, window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("open-folder")
+                    .ghost()
+                    .icon(IconName::FolderOpen)
+                    .child(tr("打开项目文件夹", "Open folder"))
+                    .on_click(cx.listener(|w, _, window, cx| w.choose(Pick::Open, window, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("home-settings")
+                    .ghost()
+                    .icon(IconName::Settings)
+                    .child(ui.settings)
+                    .on_click(
+                        cx.listener(|w, _, window, cx| w.dialog(Dialog::Settings, window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("about")
+                    .ghost()
+                    .icon(IconName::Info)
+                    .child(ui.about)
+                    .on_click(cx.listener(|w, _, window, cx| w.dialog(Dialog::About, window, cx))),
+            );
+        let shortcut = |key: &str| {
+            self.keymap
+                .bindings_for(&pg_shortcuts::ActionId::new(key))
+                .first()
+                .map(|binding| binding.chord.to_string())
+                .unwrap_or_default()
+        };
+        let mut content = v_flex().flex_1().min_w_0().h_full().px_8().py_6().gap_4();
+        if self.screen == Screen::Home {
+            let mut actions = h_flex().gap_3().w_full();
+            for (index, (title, shortcut, icon)) in [
+                (
+                    ui.new_project,
+                    shortcut(pg_shortcuts::actions::NEW_PROJECT),
+                    IconName::Plus,
+                ),
+                (
+                    tr("打开项目文件夹", "Open project folder"),
+                    shortcut(pg_shortcuts::actions::OPEN_PROJECT),
+                    IconName::FolderOpen,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                actions = actions.child(
+                    v_flex()
+                        .id(("start", index))
+                        .flex_1()
+                        .p_4()
+                        .gap_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(border)
+                        .hover(move |d| d.bg(hover).border_color(accent))
+                        .cursor_pointer()
+                        .child(Icon::new(icon).text_color(accent))
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(title)
+                                .child(div().text_xs().text_color(muted).child(shortcut)),
+                        )
+                        .on_click(cx.listener(move |w, _, window, cx| {
+                            if index == 0 {
+                                w.dialog(Dialog::Project, window, cx)
+                            } else {
+                                w.choose(Pick::Open, window, cx)
+                            }
+                        })),
+                );
+            }
+            content = content
+                .child(
+                    div()
+                        .text_3xl()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(ui.welcome),
+                )
+                .child(div().text_sm().text_color(muted).child(tr(
+                    "选择本地项目，或为新的画布创建一个项目文件夹。",
+                    "Open a local project or create a folder for your canvases.",
+                )))
+                .child(actions);
+        }
+        content = content.child(
+            h_flex()
+                .mt_3()
+                .gap_3()
+                .justify_between()
+                .child(if self.screen == Screen::Favorites {
+                    tr("收藏项目", "Favorites")
+                } else {
+                    tr("最近打开", "Recent projects")
+                })
+                .child(div().w(px(242.)).child(Input::new(&self.search))),
+        );
+        let mut list = v_flex()
+            .id("recent-list")
+            .flex_1()
+            .overflow_y_scroll()
+            .gap_1();
+        let mut count = 0;
+        for (index, p) in self.config.recent_projects.iter().enumerate() {
+            if self.screen == Screen::Favorites && !p.favorite {
+                continue;
+            }
+            if !format!("{} {}", p.name, p.path)
+                .to_lowercase()
+                .contains(&query)
+            {
+                continue;
+            }
+            count += 1;
+            let path = p.path.clone();
+            let fav = path.clone();
+            let forget = path.clone();
+            let star = if p.favorite { "★" } else { "☆" };
+            let age = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                .saturating_sub(p.last_opened);
+            let when = match age {
+                0..=59 => tr("刚刚", "Just now").to_owned(),
+                60..=3599 => format!("{} {}", age / 60, tr("分钟前", "min ago")),
+                3600..=86399 => format!("{} {}", age / 3600, tr("小时前", "h ago")),
+                _ => format!("{} {}", age / 86400, tr("天前", "days ago")),
+            };
+            let subtitle = format!(
+                "{}  ·  {} {}  ·  {when}",
+                p.path,
+                p.canvases,
+                tr("个画布", "canvases")
+            );
+            list = list.child(
+                h_flex()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(border)
+                    .py_2()
                     .child(
                         h_flex()
-                            .mt_3()
-                            .w_full()
-                            .gap_8()
-                            .child(entry_column(
-                                vec![
-                                    (crate::i18n::ui().guide, IconName::BookOpen, None, EntryAction::None),
-                                    (
-                                        crate::i18n::ui().recent,
-                                        IconName::FolderClock,
-                                        Some("Shift + #"),
-                                        EntryAction::OpenRecent,
+                            .id(("recent", index))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .p_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(hover))
+                            .child(Icon::new(IconName::FolderOpen).text_color(accent))
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .gap_1()
+                                    .child(div().truncate().child(p.name.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .truncate()
+                                            .text_color(muted)
+                                            .child(subtitle),
                                     ),
-                                ],
-                                state.clone(),
-                                muted,
-                            ))
-                            .child(entry_column(
-                                vec![
-                                    (
-                                        crate::i18n::ui().draft,
-                                        IconName::FilePlus,
-                                        Some("Ctrl + N"),
-                                        EntryAction::New,
-                                    ),
-                                    (
-                                        crate::i18n::ui().open,
-                                        IconName::FolderOpen,
-                                        Some("Ctrl + O"),
-                                        EntryAction::Open,
-                                    ),
-                                ],
-                                state.clone(),
-                                muted,
-                            ))
-                            .child(entry_column(
-                                vec![
-                                    (crate::i18n::ui().settings, IconName::Settings, None, EntryAction::None),
-                                    (crate::i18n::ui().about, IconName::Info, None, EntryAction::None),
-                                    (crate::i18n::ui().website, IconName::Globe, None, EntryAction::None),
-                                ],
-                                state.clone(),
-                                muted,
-                            )),
-                    )
-                    // Recent projects.
-                    .child(
-                        v_flex()
-                            .mt_4()
-                            .w_full()
-                            .gap_1()
-                            .children(recent.into_iter().map(|project| {
-                                let id = project.id;
-                                let s = state.clone();
-                                Button::new(format!("recent-project-{}", id))
-                                    .ghost()
-                                    .icon(IconName::FileText)
-                                    .child(project.name)
-                                    .on_click(move |_, _, cx| {
-                                        s.update(cx, |app, _| {
-                                            if let Err(error) = app.open_project(id) {
-                                                log::warn!(target: "graphite", "open project failed: {error}");
-                                            }
-                                            app.close_welcome();
-                                        });
-                                    })
+                            )
+                            .on_click(cx.listener(move |w, _, window, cx| {
+                                w.request(Action::Open(path.clone().into()), window, cx)
                             })),
-                    ),
                     )
+                    .child(
+                        Button::new(("favorite", index))
+                            .ghost()
+                            .child(star)
+                            .tooltip(tr("切换收藏", "Toggle favorite"))
+                            .on_click(cx.listener(move |w, _, _, cx| w.favorite(&fav, cx))),
+                    )
+                    .child(
+                        Button::new(("forget", index))
+                            .ghost()
+                            .icon(IconName::X)
+                            .tooltip(tr("从列表移除，不删除文件", "Remove from list only"))
+                            .on_click(cx.listener(move |w, _, _, cx| w.forget(&forget, cx))),
+                    ),
+            );
+        }
+        if count == 0 {
+            list = list.child(
+                div()
+                    .py_6()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(tr("暂无匹配的项目", "No matching projects")),
+            );
+        }
+        v_flex()
+            .size_full()
+            .bg(surface)
+            .text_color(fg)
+            .child(
+                h_flex()
+                    .h(px(38.))
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    .child(shell::window_controls(cx)),
             )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(sidebar)
+                    .child(content.child(list)),
+            )
+            .into_any_element()
     }
-}
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Clone, Copy)]
-enum EntryAction {
-    None,
-    New,
-    OpenRecent,
-    Open,
-}
-
-fn entry_column(
-    entries: Vec<(&'static str, IconName, Option<&'static str>, EntryAction)>,
-    state: Entity<AppState>,
-    muted: gpui_kit::Hsla,
-) -> gpui_kit::AnyElement {
-    v_flex()
-        .flex_1()
-        .gap_1()
-        .children(entries.into_iter().map(|(label, icon, shortcut, action)| {
-            let s = state.clone();
-            Button::new(format!("welcome-entry-{}", label))
-                .ghost()
-                .icon(icon)
-                .child(label)
-                .when_some(shortcut, |this, text| {
-                    this.child(div().text_xs().text_color(muted).child(text))
-                })
-                .on_click(move |_, _, cx| {
-                    s.update(cx, |app, _| {
-                        match action {
-                            EntryAction::New => {
-                                if let Err(error) = app.create_project(crate::i18n::ui().new_project) {
-                                    log::warn!(target: "graphite", "create project failed: {error}");
-                                }
-                            }
-                            EntryAction::Open | EntryAction::OpenRecent => {
-                                if let Some(id) = app.recent_projects().first().map(|p| p.id)
-                                    && let Err(error) = app.open_project(id)
-                                {
-                                    log::warn!(target: "graphite", "open project failed: {error}");
-                                }
-                            }
-                            EntryAction::None => {}
-                        }
-                        app.close_welcome();
-                    });
-                })
-                .into_any_element()
-        }))
-        .into_any()
 }

@@ -25,7 +25,7 @@ pub struct ExecutionReport {
     pub order: Vec<NodeId>,
     /// Final port values of every executed node.
     pub values: BTreeMap<NodeId, PortValues>,
-    /// One `set_port_values` command per executed node, in execution order.
+    /// One `set_port_values` command per requested node, in execution order.
     pub commands: Vec<ResolvedCommand>,
 }
 
@@ -57,8 +57,45 @@ impl DataflowEngine {
         document: &Document,
         registry: &ExecutorRegistry,
     ) -> Result<ExecutionReport, ExecutionError> {
-        let order = topological_order(document)?;
+        self.execute_scope(document, registry, None)
+    }
+
+    /// Evaluate the selected nodes with their dependencies, producing writes
+    /// only for the requested nodes. Unrelated cycles do not block this run.
+    pub fn execute_selected(
+        &self,
+        document: &Document,
+        registry: &ExecutorRegistry,
+        selection: &BTreeSet<NodeId>,
+    ) -> Result<ExecutionReport, ExecutionError> {
+        self.execute_scope(document, registry, Some(selection))
+    }
+
+    fn execute_scope(
+        &self,
+        document: &Document,
+        registry: &ExecutorRegistry,
+        selection: Option<&BTreeSet<NodeId>>,
+    ) -> Result<ExecutionReport, ExecutionError> {
         let incoming = transfer::incoming_edges(document);
+        let scope = if let Some(selected) = selection {
+            let mut scope = selected.clone();
+            let mut stack: Vec<_> = selected.iter().copied().collect();
+            while let Some(id) = stack.pop() {
+                if !document.nodes().contains(id) {
+                    return Err(ExecutionError::UnknownNode(id));
+                }
+                for &(source, _) in incoming.get(&id).into_iter().flatten() {
+                    if scope.insert(source) {
+                        stack.push(source);
+                    }
+                }
+            }
+            Some(scope)
+        } else {
+            None
+        };
+        let order = topological_order(document, scope.as_ref())?;
         let mut values = BTreeMap::<NodeId, PortValues>::new();
         let passthrough = PassthroughExecutor;
         let mut commands = Vec::with_capacity(order.len());
@@ -100,7 +137,9 @@ impl DataflowEngine {
             for (port, value) in outputs.iter() {
                 final_values.insert(port, value.clone());
             }
-            commands.push(ResolvedCommand::set_port_values(*id, final_values.clone()));
+            if selection.is_none_or(|set| set.contains(id)) {
+                commands.push(ResolvedCommand::set_port_values(*id, final_values.clone()));
+            }
             values.insert(*id, final_values);
         }
 
@@ -114,17 +153,26 @@ impl DataflowEngine {
 
 /// Kahn topological sort. Ties are broken by `NodeId` so the order is stable
 /// across machines. Cycles are reported with the nodes that remain unvisited.
-fn topological_order(document: &Document) -> Result<Vec<NodeId>, ExecutionError> {
+fn topological_order(
+    document: &Document,
+    scope: Option<&BTreeSet<NodeId>>,
+) -> Result<Vec<NodeId>, ExecutionError> {
     let mut indegree: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut successors: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
 
     for (key, _) in document.nodes().iter() {
         let id = NodeId::from_u128(*key);
+        if scope.is_some_and(|set| !set.contains(&id)) {
+            continue;
+        }
         indegree.insert(id, 0);
         successors.entry(id).or_default();
     }
     let mut edges: Vec<(EdgeId, NodeId, NodeId)> = Vec::new();
     for (key, edge) in document.edges().iter() {
+        if scope.is_some_and(|set| !set.contains(&edge.target) || edge.port_pair().is_none()) {
+            continue;
+        }
         edges.push((EdgeId::from_u128(*key), edge.source, edge.target));
     }
     edges.sort_by_key(|edge| edge.0);
@@ -391,5 +439,29 @@ mod tests {
             report.values[&NodeId::from_u128(1)].get("out"),
             Some(&pg_model::DataValue::Int(42))
         );
+    }
+
+    #[test]
+    fn selected_execution_evaluates_only_upstream_and_writes_only_targets() {
+        let mut doc = test_document(&[(1, 1), (2, 1), (3, 1), (4, 1)]);
+        connect(&mut doc, 10, 1, 2);
+        connect(&mut doc, 11, 3, 4);
+        connect(&mut doc, 12, 4, 3);
+        let registry = ExecutorRegistry::new();
+        let ids = [1, 2].map(NodeId::from_u128);
+        let engine = DataflowEngine::new();
+        let report = engine
+            .execute_selected(&doc, &registry, &[ids[1]].into())
+            .unwrap();
+        assert_eq!(report.order, ids);
+        assert_eq!(report.commands.len(), 1);
+        assert_eq!(
+            report.commands[0],
+            ResolvedCommand::set_port_values(ids[1], report.values[&ids[1]].clone())
+        );
+        assert!(matches!(
+            engine.execute_selected(&doc, &registry, &[NodeId::from_u128(3)].into()),
+            Err(ExecutionError::Cycle(_))
+        ));
     }
 }

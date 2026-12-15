@@ -20,6 +20,13 @@ impl AppState {
         let Some(factor) = wheel_factor(delta) else {
             return false;
         };
+        let direction = if self.preferences.reverse_zoom {
+            -1.
+        } else {
+            1.
+        };
+        let factor =
+            factor.powf(direction * f64::from(self.preferences.sensitivity.clamp(10, 300)) / 100.);
         self.camera.zoom_at_screen(
             self.canvas_point(pointer.0, pointer.1),
             Fixed::from_f64(factor),

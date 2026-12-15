@@ -20,6 +20,8 @@ pub struct AppConfig {
     pub shortcuts: ShortcutsConfig,
     #[serde(default)]
     pub recent_projects: Vec<RecentProjectRef>,
+    #[serde(default)]
+    pub workspace: WorkspacePreferences,
 }
 
 /// A recently opened 剧目 (project), for the project switcher.
@@ -30,6 +32,10 @@ pub struct RecentProjectRef {
     /// Directory containing project.json.
     pub path: String,
     pub last_opened: u64,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub canvases: usize,
 }
 
 fn default_version() -> u32 {
@@ -46,6 +52,7 @@ impl Default for AppConfig {
             sync: SyncConfig::default(),
             shortcuts: ShortcutsConfig::default(),
             recent_projects: Vec::new(),
+            workspace: Default::default(),
         }
     }
 }
@@ -103,7 +110,7 @@ pub struct AppearanceConfig {
 }
 
 fn default_theme() -> String {
-    "dark".into()
+    "system".into()
 }
 fn default_font_size() -> u32 {
     14
@@ -200,6 +207,8 @@ impl Default for SyncConfig {
 pub struct ShortcutsConfig {
     #[serde(default = "default_keymap")]
     pub keymap_path: String,
+    #[serde(default)]
+    pub custom_bindings: Option<String>,
 }
 
 fn default_keymap() -> String {
@@ -210,7 +219,51 @@ impl Default for ShortcutsConfig {
     fn default() -> Self {
         Self {
             keymap_path: default_keymap(),
+            custom_bindings: None,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspacePreferences {
+    pub default_directory: std::path::PathBuf,
+    pub restore_tabs: bool,
+    pub show_home: bool,
+    pub minimap: bool,
+    pub recent_limit: usize,
+    pub reverse_zoom: bool,
+    pub sensitivity: u32,
+}
+impl Default for WorkspacePreferences {
+    fn default() -> Self {
+        Self {
+            default_directory: Default::default(),
+            restore_tabs: true,
+            show_home: true,
+            minimap: true,
+            recent_limit: 20,
+            reverse_zoom: false,
+            sensitivity: 100,
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn remember(&mut self, mut entry: RecentProjectRef) {
+        if let Some(old) = self.recent_projects.iter().find(|p| p.path == entry.path) {
+            entry.favorite = old.favorite;
+        }
+        self.recent_projects.retain(|p| p.path != entry.path);
+        self.recent_projects.insert(0, entry);
+        let mut ordinary = 0;
+        self.recent_projects.retain(|p| {
+            if p.favorite {
+                return true;
+            }
+            ordinary += 1;
+            ordinary <= self.workspace.recent_limit.max(1)
+        });
     }
 }
 
@@ -245,5 +298,29 @@ mod tests {
         let config = AppConfig::default();
         let json = serde_json::to_string(&config).unwrap();
         assert_eq!(serde_json::from_str::<AppConfig>(&json).unwrap(), config);
+    }
+
+    #[test]
+    fn recent_list_keeps_favorites_and_updates_count_without_duplicates() {
+        let mut config = AppConfig::default();
+        config.workspace.recent_limit = 1;
+        let entry = |name: &str, favorite: bool| RecentProjectRef {
+            id: name.into(),
+            name: name.into(),
+            path: name.into(),
+            last_opened: 1,
+            canvases: 1,
+            favorite,
+        };
+        config.remember(entry("star", true));
+        config.remember(entry("other", false));
+        config.remember(entry("new", false));
+        assert_eq!(config.recent_projects.len(), 2);
+        let mut updated = entry("star", false);
+        updated.canvases = 8;
+        config.remember(updated);
+        assert_eq!(config.recent_projects.len(), 2);
+        assert!(config.recent_projects[0].favorite);
+        assert_eq!(config.recent_projects[0].canvases, 8);
     }
 }

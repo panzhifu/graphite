@@ -33,7 +33,12 @@ pub fn assign_input(
     else {
         return false;
     };
-    if !value.matches_type(&port.data_type) {
+    let compatible = match port.data_type.as_str() {
+        "text" | "image" | "audio" | "video" => matches!(value, DataValue::Str(_)),
+        "shot" => matches!(value, DataValue::Map(_)),
+        _ => value.matches_type(&port.data_type),
+    };
+    if !compatible {
         return false;
     }
     values.insert(name, value.clone());

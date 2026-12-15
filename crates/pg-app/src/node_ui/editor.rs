@@ -1,4 +1,4 @@
-use super::{Hit, MIN_SCALE, Menu, Row, apply, hit, number, panel, property, string};
+use super::{Hit, MIN_SCALE, Menu, Row, View, apply, hit_in, number, panel, property, string};
 use crate::{
     app_state::{AppState, CreateKind},
     canvas_view::CanvasPanel,
@@ -38,9 +38,7 @@ pub(super) fn commit_value(
     if node.flags.contains(NodeFlags::LOCKED) {
         return Ok(());
     }
-    let Some((row, _)) =
-        panel(node.kind).and_then(|p| p.rows().find(|(r, _)| r.key() == Some(key)))
-    else {
+    let Some(row) = panel(node.kind).and_then(|p| p.field(key)) else {
         return Ok(());
     };
     let cmd = match row {
@@ -64,6 +62,7 @@ pub(crate) struct Editor {
     draft: Option<Draft>,
     pub(crate) error: Option<String>,
     pub(crate) menu: Menu,
+    pub(crate) view: View,
 }
 
 impl Editor {
@@ -99,6 +98,7 @@ impl Editor {
             error: None,
             draft: None,
             menu: None,
+            view: View::default(),
         }
     }
 
@@ -181,7 +181,10 @@ impl Editor {
             return false;
         }
         let at = s.screen_to_world(position.0, position.1);
-        let Some(action) = hit(layout, at, menu) else {
+        let viewport = s
+            .camera
+            .visible_world_rect(Size2D::from_f64(s.viewport.0 as f64, s.viewport.1 as f64));
+        let Some(action) = hit_in(layout, at, menu, &self.view, Some(viewport)) else {
             return false;
         };
         let (id, commands) = match action {
@@ -216,9 +219,7 @@ impl Editor {
                 let Some(node) = layout.nodes().get(id) else {
                     return false;
                 };
-                let Some((row, _)) = panel(node.kind)
-                    .and_then(|spec| spec.rows().find(|(r, _)| r.key() == Some(key)))
-                else {
+                let Some(row) = panel(node.kind).and_then(|spec| spec.field(key)) else {
                     return false;
                 };
                 let text = match row {
@@ -247,6 +248,10 @@ impl Editor {
                 }
                 (id, vec![])
             }
+            Hit::View(id, key, index) => {
+                self.view.set(id, key, index);
+                (id, vec![])
+            }
             Hit::Choose(id, key) => {
                 self.menu = Some((id, key));
                 (id, vec![])
@@ -265,6 +270,49 @@ impl Editor {
         true
     }
 
+    pub(crate) fn scroll(
+        &mut self,
+        layout: &Document,
+        event: &gpui_kit::ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<CanvasPanel>,
+    ) -> bool {
+        let state = self.state.read(cx);
+        let at = state.screen_to_world(event.position.x.as_f32(), event.position.y.as_f32());
+        let Some(id) = pg_interaction::tool::hit_test(layout, at) else {
+            return false;
+        };
+        let Some(node) = layout.nodes().get(id) else {
+            return false;
+        };
+        if node.flags.contains(NodeFlags::COLLAPSED) || state.camera.scale.to_f64() < MIN_SCALE {
+            return false;
+        }
+        let Some(spec) = panel(node.kind) else {
+            return false;
+        };
+        let Some(bounds) = layout.spatial().bounds_of(id) else {
+            return false;
+        };
+        let local = Point2D::ORIGIN + bounds.rect.origin.vector_to(at);
+        let delta = match event.delta {
+            gpui_kit::ScrollDelta::Lines(d) => f64::from(d.y) * 18.,
+            gpui_kit::ScrollDelta::Pixels(d) => {
+                f64::from(d.y.as_f32()) / state.camera.scale.to_f64()
+            }
+        };
+        if self
+            .view
+            .scroll(spec, id, node.transform.size, local, delta)
+        {
+            self.finish(false, cx);
+            self.menu = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn overlay(
         &self,
         layout: &Document,
@@ -278,9 +326,11 @@ impl Editor {
         let state = self.state.read(cx);
         let node = layout.nodes().get(id)?;
         let spec = panel(node.kind)?;
-        let (_, r) = spec
-            .fitted_rows(node.transform.size)
-            .find(|(row, _)| row.key() == Some(key))?;
+        let cell = spec
+            .cells(id, node.transform.size, &self.view)
+            .into_iter()
+            .find(|c| c.row.key() == Some(key))?;
+        let r = cell.bounds;
         let numeric = matches!(draft.row, Row::Number(_));
         let r = if numeric { number::parts(r).input } else { r };
         let origin = layout.spatial().bounds_of(id)?.rect.origin;
@@ -290,7 +340,7 @@ impl Editor {
         let scale = state.camera.scale.to_f32();
         let height =
             (r.size.height.to_f32() * scale).max(if draft.multiline() { 76. } else { 32. });
-        let width = (r.size.width.to_f32() * scale).max(if numeric { 76. } else { 144. });
+        let width = (r.size.width.to_f32() * scale).max(1.);
         Some(
             div()
                 .absolute()

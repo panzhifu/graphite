@@ -5,6 +5,9 @@ edition.workspace = true
 
 [dependencies]
 pg-model.workspace = true
+bincode.workspace = true
+serde_json.workspace = true
+tempfile = "3.27"
 sha2.workspace = true
 rusqlite.workspace = true
 

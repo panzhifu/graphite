@@ -139,8 +139,36 @@ pub(super) fn paint_node(
                 let _ = window.paint_image(bounds, fitted, corners, render_image, 0, false);
             } else {
                 // Missing or undecodable asset: keep a visible placeholder.
-                let placeholder = cx.theme().colors.muted;
-                window.paint_quad(fill(bounds, placeholder).corner_radii(px(4.0)));
+                paint_missing_placeholder(bounds, window, cx);
+                let title = if crate::i18n::current() == crate::i18n::Language::Chinese {
+                    "双击选择图片"
+                } else {
+                    "Double-click for image"
+                };
+                let run = TextRun {
+                    len: title.len(),
+                    font: window.text_style().font(),
+                    color: cx.theme().foreground,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    SharedString::from(title),
+                    px(12.),
+                    &[run],
+                    None,
+                );
+                if bounds.size.width > line.width() && bounds.size.height > px(18.) {
+                    let at = bounds.origin
+                        + point(
+                            (bounds.size.width - line.width()) / 2.,
+                            (bounds.size.height - px(16.)) / 2.,
+                        );
+                    let _ = line.paint(at, px(16.), TextAlign::Left, None, window, cx);
+                } else {
+                    paint_media_badge(bounds, "+", window, cx);
+                }
             }
         }
         pg_model::RenderDescriptor::Video {
@@ -158,19 +186,19 @@ pub(super) fn paint_node(
                 let fitted = contain_image(bounds, render_image.size(0));
                 let _ = window.paint_image(bounds, fitted, corners, render_image, 0, false);
             }
-            paint_media_badge(bounds, "▶", window, cx);
             if document.assets().get_by_hash(asset_hash).is_none() {
                 paint_missing_placeholder(bounds, window, cx);
             }
+            paint_media_badge(bounds, "▶", window, cx);
         }
         pg_model::RenderDescriptor::Audio {
             asset_hash,
             mime: _,
         } => {
-            paint_media_badge(bounds, "♫", window, cx);
             if document.assets().get_by_hash(asset_hash).is_none() {
                 paint_missing_placeholder(bounds, window, cx);
             }
+            paint_media_badge(bounds, "♫", window, cx);
         }
         pg_model::RenderDescriptor::Group { .. } | pg_model::RenderDescriptor::Hidden => {}
     }

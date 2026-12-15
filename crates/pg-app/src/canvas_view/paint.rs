@@ -57,6 +57,13 @@ pub(super) fn paint_canvas(
                 cx,
             );
         }
+        if is_selected
+            && snapshot.selected.len() == 1
+            && let Some(result) = crate::node_registry::last_output(&snapshot.document, node.id)
+        {
+            let at = point(origin.x, origin.y - px(38.));
+            label(&result, at, cx.theme().foreground, window, cx);
+        }
         if snapshot.wire_preview.cut_nodes.contains(&node.id) {
             let red = crate::edges::RED;
             window.paint_quad(
@@ -76,6 +83,7 @@ pub(super) fn paint_canvas(
     if let Some(handles) = snapshot.handles {
         handles.paint(bounds, snapshot, viewport, window, cx);
     }
+    crate::node_ui::paint_menu(bounds, snapshot, viewport, window, cx);
     if let Some(menu) = snapshot.context_menu.as_ref() {
         crate::context_menu::paint(menu, bounds, snapshot.context_menu_hovered, window, cx);
     }

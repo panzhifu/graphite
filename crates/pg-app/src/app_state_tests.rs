@@ -2,6 +2,7 @@ use super::*;
 use crate::pan_keys::PAN_SPEED;
 use crate::pan_keys::PanKeys;
 use pg_interaction::action_names;
+use pg_storage::DocumentStore;
 
 pub(crate) fn test_state() -> AppState {
     let root = std::env::temp_dir().join(format!(

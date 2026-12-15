@@ -14,63 +14,185 @@ pub(crate) const IMAGE: u128 = 4;
 pub(crate) const GROUP: u128 = pg_model::GROUP_KIND.get().as_u128();
 pub(crate) const MEDIA_AUDIO: u128 = 7;
 pub(crate) const MEDIA_VIDEO: u128 = 8;
-pub(crate) const STORYBOARD: u128 = crate::node_ui::STORYBOARD;
 
-/// One built-in node kind. All fields are static so the registry can be a
-/// constant table with no runtime allocation.
+mod execution;
+pub(crate) use execution::last_output;
+
+pub(crate) const NOTE: u128 = crate::node_ui::NOTE;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Body {
+    Rectangle,
+    Ellipse,
+    Text,
+    Image,
+    Video,
+    Audio,
+    Group,
+    Card,
+}
+
+type PortDefaults = (&'static str, &'static str, &'static str, Option<[u8; 3]>);
 #[derive(Clone, Copy)]
 pub(crate) struct NodeKindEntry {
     pub id: u128,
     pub name: fn() -> &'static str,
-    pub default_size: (f64, f64),
-    pub creatable: bool,
+    pub body: Body,
+    pub mode: pg_model::SizeAdjust,
+    pub category: Category,
+    pub aliases: &'static str,
+    panel: Option<fn() -> &'static crate::node_ui::Panel>,
+    ports: Option<PortDefaults>,
+    flow: execution::Behavior,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Category {
+    Basic,
+    Media,
+    Story,
+}
+impl Category {
+    pub fn label(self) -> &'static str {
+        let zh = crate::i18n::current() == crate::i18n::Language::Chinese;
+        match (self, zh) {
+            (Self::Basic, true) => "基础",
+            (Self::Media, true) => "媒体",
+            (Self::Story, true) => "创作",
+            (Self::Basic, false) => "Basic",
+            (Self::Media, false) => "Media",
+            (Self::Story, false) => "Story",
+        }
+    }
 }
 
 impl NodeKindEntry {
-    pub const fn new(
-        id: u128,
-        name: fn() -> &'static str,
-        size: (f64, f64),
-        creatable: bool,
-    ) -> Self {
-        Self {
-            id,
-            name,
-            default_size: size,
-            creatable,
-        }
-    }
     pub fn kind(self) -> KindId {
         KindId::from_u128(self.id)
+    }
+    pub fn panel(self) -> Option<&'static crate::node_ui::Panel> {
+        self.panel.map(|f| f())
+    }
+    pub fn ports(self) -> Option<Vec<pg_model::Port>> {
+        if self.body == Body::Group {
+            return Some(vec![]);
+        }
+        let (input, output, label, color) = self.ports?;
+        let mut ports = pg_model::ports::four_sided_ports(input, output);
+        for port in &mut ports {
+            if port.direction == pg_model::PortDirection::Output {
+                port.label = label.into();
+                port.color = color;
+            } else if input == "image" {
+                port.label = "参考图".into();
+                port.color = Some([177, 119, 232]);
+            }
+        }
+        Some(ports.into())
     }
 }
 
 const SHAPE_SIZE: (f64, f64) = crate::app_state::DEFAULT_SHAPE_SIZE;
 
-const ENTRIES: &[NodeKindEntry] = &[
-    NodeKindEntry::new(RECT, || crate::i18n::ui().rectangle, SHAPE_SIZE, true),
-    NodeKindEntry::new(ELLIPSE, || crate::i18n::ui().ellipse, SHAPE_SIZE, true),
-    NodeKindEntry::new(TEXT, || crate::i18n::ui().text, SHAPE_SIZE, true),
-    NodeKindEntry::new(IMAGE, || crate::i18n::ui().image, SHAPE_SIZE, true),
-    NodeKindEntry::new(
-        STORYBOARD,
-        || crate::i18n::ui().storyboard,
-        (288., 0.),
-        true,
-    ),
-    NodeKindEntry::new(GROUP, || crate::i18n::ui().group, SHAPE_SIZE, false),
-    NodeKindEntry::new(MEDIA_VIDEO, || crate::i18n::ui().video, SHAPE_SIZE, true),
-    NodeKindEntry::new(MEDIA_AUDIO, || crate::i18n::ui().audio, SHAPE_SIZE, true),
-];
+const ENTRIES: &[NodeKindEntry] = {
+    use Category::*;
+    use execution::Behavior;
+    use pg_model::SizeAdjust::*;
+    const BASIC: NodeKindEntry = NodeKindEntry {
+        id: RECT,
+        name: || crate::i18n::ui().rectangle,
+        body: Body::Rectangle,
+        mode: Manual,
+        category: Basic,
+        aliases: "rectangle rect 矩形",
+        panel: None,
+        ports: None,
+        flow: Behavior::Relay,
+    };
+    const TEXT_PORTS: Option<PortDefaults> = Some(("*", "text", "文本", Some([66, 149, 240])));
+    &[
+        BASIC,
+        NodeKindEntry {
+            id: ELLIPSE,
+            name: || crate::i18n::ui().ellipse,
+            body: Body::Ellipse,
+            aliases: "ellipse oval 椭圆",
+            ..BASIC
+        },
+        NodeKindEntry {
+            id: TEXT,
+            name: || crate::i18n::ui().text,
+            body: Body::Text,
+            mode: Auto,
+            aliases: "text 文本 文字",
+            ports: TEXT_PORTS,
+            flow: Behavior::Text,
+            ..BASIC
+        },
+        NodeKindEntry {
+            id: IMAGE,
+            name: || crate::i18n::ui().image,
+            body: Body::Image,
+            category: Media,
+            aliases: "image picture 图片 图像",
+            ports: Some(("*", "image", "图像", Some([177, 119, 232]))),
+            flow: Behavior::Asset,
+            ..BASIC
+        },
+        NodeKindEntry {
+            id: NOTE,
+            name: || {
+                if crate::i18n::current() == crate::i18n::Language::Chinese {
+                    "笔记"
+                } else {
+                    "Note"
+                }
+            },
+            body: Body::Card,
+            mode: Auto,
+            category: Story,
+            aliases: "note memo 笔记",
+            panel: Some(crate::node_ui::note_panel),
+            ports: TEXT_PORTS,
+            flow: Behavior::Note,
+        },
+        NodeKindEntry {
+            id: GROUP,
+            name: || crate::i18n::ui().group,
+            body: Body::Group,
+            aliases: "group 分组",
+            ..BASIC
+        },
+        NodeKindEntry {
+            id: MEDIA_VIDEO,
+            name: || crate::i18n::ui().video,
+            body: Body::Video,
+            category: Media,
+            aliases: "video 视频",
+            ports: Some(("*", "video", "视频", Some([240, 160, 80]))),
+            flow: Behavior::Asset,
+            ..BASIC
+        },
+        NodeKindEntry {
+            id: MEDIA_AUDIO,
+            name: || crate::i18n::ui().audio,
+            body: Body::Audio,
+            category: Media,
+            aliases: "audio 音频",
+            ports: Some(("*", "audio", "音频", Some([120, 200, 140]))),
+            flow: Behavior::Asset,
+            ..BASIC
+        },
+    ]
+};
 
 pub(crate) struct NodeKindRegistry;
-
 impl NodeKindRegistry {
     pub fn all() -> impl Iterator<Item = &'static NodeKindEntry> {
         ENTRIES.iter()
     }
     pub fn creatable() -> impl Iterator<Item = &'static NodeKindEntry> {
-        ENTRIES.iter().filter(|entry| entry.creatable)
+        Self::all().filter(|entry| entry.body != Body::Group)
     }
     pub fn entry(kind: KindId) -> Option<&'static NodeKindEntry> {
         ENTRIES
@@ -80,21 +202,13 @@ impl NodeKindRegistry {
     pub fn kind_name(kind: KindId) -> &'static str {
         Self::entry(kind).map_or(crate::i18n::ui().node, |entry| (entry.name)())
     }
-    /// Default footprint of a kind, in world units. A zero height means the
-    /// kind uses its panel's measured size instead.
     pub fn default_size(kind: KindId) -> Size2D {
-        let entry = Self::entry(kind);
-        let measured = crate::node_ui::panel(kind).map(|panel| panel.size(false));
-        match (entry, measured) {
-            (_, Some(size)) if size.height.to_f64() > 0. => size,
-            (Some(entry), _) if entry.default_size.1 > 0. => {
-                Size2D::from_f64(entry.default_size.0, entry.default_size.1)
-            }
-            _ => Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1),
-        }
+        Self::entry(kind)
+            .and_then(|e| e.panel())
+            .map(|p| p.size(false))
+            .unwrap_or_else(|| Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1))
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,7 +223,7 @@ mod tests {
                 ELLIPSE,
                 TEXT,
                 IMAGE,
-                STORYBOARD,
+                NOTE,
                 GROUP,
                 MEDIA_VIDEO,
                 MEDIA_AUDIO
@@ -124,38 +238,34 @@ mod tests {
     #[test]
     fn group_is_registered_but_created_only_from_selection() {
         assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len() - 1);
-        assert!(
-            !NodeKindRegistry::entry(pg_model::GROUP_KIND)
-                .unwrap()
-                .creatable
-        );
+        assert!(NodeKindRegistry::entry(pg_model::GROUP_KIND).unwrap().body == Body::Group);
         assert!(NodeKindRegistry::entry(KindId::from_u128(99)).is_none());
     }
 
     #[test]
-    fn legacy_kind_ids_are_preserved() {
+    fn legacy_kind_ids_skip_retired_storyboard() {
         assert_eq!(RECT, 1);
         assert_eq!(ELLIPSE, 2);
         assert_eq!(TEXT, 3);
         assert_eq!(IMAGE, 4);
-        assert_eq!(STORYBOARD, 5);
+        // 5 was the removed storyboard kind; it stays unassigned.
         assert_eq!(GROUP, 6);
         assert_eq!(MEDIA_AUDIO, 7);
         assert_eq!(MEDIA_VIDEO, 8);
     }
 
     #[test]
-    fn default_sizes_match_shape_and_storyboard() {
+    fn default_sizes_match_shape_and_panel_kinds() {
         assert_eq!(
             NodeKindRegistry::default_size(KindId::from_u128(RECT)),
             Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1),
         );
-        let storyboard_size = crate::node_ui::panel(KindId::from_u128(STORYBOARD))
+        let note_size = crate::node_ui::panel(KindId::from_u128(NOTE))
             .unwrap()
             .size(false);
         assert_eq!(
-            NodeKindRegistry::default_size(KindId::from_u128(STORYBOARD)),
-            storyboard_size,
+            NodeKindRegistry::default_size(KindId::from_u128(NOTE)),
+            note_size,
         );
     }
 }

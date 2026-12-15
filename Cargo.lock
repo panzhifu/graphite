@@ -4560,6 +4560,7 @@ dependencies = [
  "image",
  "log",
  "pg-config",
+ "pg-dataflow",
  "pg-error",
  "pg-history",
  "pg-interaction",
@@ -4665,10 +4666,13 @@ dependencies = [
 name = "pg-storage"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "log",
  "pg-model",
  "rusqlite",
+ "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

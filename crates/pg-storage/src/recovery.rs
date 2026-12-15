@@ -6,11 +6,11 @@
 
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::sqlite_store::folder::paths::{prepare_file, regular_entry};
 use pg_model::{Document, DocumentId, ProjectId};
 
 /// A recovery snapshot and its write time (seconds since Unix epoch).
@@ -35,6 +35,19 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+pub struct PendingSnapshot {
+    temp: tempfile::NamedTempFile,
+    target: PathBuf,
+    entry: RecoveryEntry,
+}
+impl PendingSnapshot {
+    pub fn publish(self) -> Result<RecoveryEntry, String> {
+        regular_entry(&self.target)?;
+        self.temp.persist(self.target).map_err(|e| e.to_string())?;
+        Ok(self.entry)
+    }
+}
+
 impl AutosaveStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -44,10 +57,13 @@ impl AutosaveStore {
         &self.root
     }
 
-    fn path_for(&self, project: ProjectId, canvas: DocumentId) -> PathBuf {
-        self.root
-            .join(project.to_string())
-            .join(format!("{canvas}.graphite"))
+    fn path_for(&self, project: ProjectId, canvas: DocumentId) -> Result<PathBuf, String> {
+        regular_entry(&self.root)?;
+        let directory = self.root.join(project.to_string());
+        regular_entry(&directory)?;
+        let target = directory.join(format!("{canvas}.graphite"));
+        regular_entry(&target)?;
+        Ok(target)
     }
 
     /// Write a durable recovery snapshot atomically.
@@ -57,20 +73,33 @@ impl AutosaveStore {
         canvas: DocumentId,
         document: &Document,
     ) -> Result<RecoveryEntry, String> {
+        if document.id != canvas {
+            return Err("Recovery canvas ID mismatch".into());
+        }
+        self.prepare(project, document)?.publish()
+    }
+
+    /// Write and sync off the UI thread. The caller decides whether this
+    /// snapshot is still needed before replacing an existing recovery file.
+    pub fn prepare(
+        &self,
+        project: ProjectId,
+        document: &Document,
+    ) -> Result<PendingSnapshot, String> {
+        let canvas = document.id;
+        let target = self.path_for(project, canvas)?;
         fs::create_dir_all(self.root.join(project.to_string())).map_err(|e| e.to_string())?;
-        let target = self.path_for(project, canvas);
-        let temporary = target.with_extension("graphite.tmp");
         let bytes = document.to_binary()?;
-        let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(&temporary, &target).map_err(|e| e.to_string())?;
-        Ok(RecoveryEntry {
-            project,
-            canvas,
-            saved_at: now_secs(),
-            bytes: bytes.len() as u64,
+        let temp = prepare_file(&target, &bytes)?;
+        Ok(PendingSnapshot {
+            temp,
+            target,
+            entry: RecoveryEntry {
+                project,
+                canvas,
+                saved_at: now_secs(),
+                bytes: bytes.len() as u64,
+            },
         })
     }
 
@@ -80,7 +109,7 @@ impl AutosaveStore {
         project: ProjectId,
         canvas: DocumentId,
     ) -> Result<Document, String> {
-        let bytes = fs::read(self.path_for(project, canvas)).map_err(|e| e.to_string())?;
+        let bytes = fs::read(self.path_for(project, canvas)?).map_err(|e| e.to_string())?;
         let document = Document::from_bytes(&bytes)?;
         if document.id != canvas {
             return Err("recovery snapshot canvas ID mismatch".into());
@@ -90,6 +119,7 @@ impl AutosaveStore {
 
     /// List all valid recovery snapshots with their timestamps.
     pub fn list_recovery(&self) -> Result<Vec<RecoveryEntry>, String> {
+        regular_entry(&self.root)?;
         let projects = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -106,6 +136,7 @@ impl AutosaveStore {
             ) else {
                 continue;
             };
+            regular_entry(&project_dir.path())?;
             let files = fs::read_dir(project_dir.path()).map_err(|e| e.to_string())?;
             for file in files {
                 let file = file.map_err(|e| e.to_string())?;
@@ -119,6 +150,7 @@ impl AutosaveStore {
                 let Ok(canvas) = DocumentId::parse(stem) else {
                     continue;
                 };
+                regular_entry(&path)?;
                 let metadata = file.metadata().map_err(|e| e.to_string())?;
                 result.push(RecoveryEntry {
                     project,
@@ -139,7 +171,7 @@ impl AutosaveStore {
 
     /// Remove a recovery snapshot after the user saved or discarded it.
     pub fn clear_recovery(&self, project: ProjectId, canvas: DocumentId) -> Result<(), String> {
-        match fs::remove_file(self.path_for(project, canvas)) {
+        match fs::remove_file(self.path_for(project, canvas)?) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.to_string()),
@@ -173,6 +205,7 @@ mod tests {
         assert_eq!(entry.project, project);
         assert_eq!(entry.canvas, doc.id);
 
+        assert!(store.save_recovery(project, doc.id, &document()).is_err());
         let loaded = store.load_recovery(project, doc.id).unwrap();
         assert_eq!(loaded.id, doc.id);
         assert_eq!(store.list_recovery().unwrap().len(), 1);

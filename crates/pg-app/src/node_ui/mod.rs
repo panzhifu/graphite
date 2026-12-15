@@ -1,20 +1,23 @@
 //! Built-in node panels. Row coordinates are in local world units.
 mod editor;
+mod layout;
+mod note;
+pub(crate) use layout::View;
+use layout::{Cell, Length};
+pub(crate) use note::{NOTE, note_panel};
 mod number;
 mod paint;
 pub(crate) use number::{Number, SliderDrag};
-mod storyboard;
 #[cfg(test)]
 mod tests;
 
 use crate::app_state::AppState;
 pub(crate) use editor::Editor;
-pub(crate) use paint::paint;
+pub(crate) use paint::{paint, paint_menu};
 use pg_model::{
     AttrValue, AttributeTarget, Document, KindId, Node, NodeFlags, NodeId, Point2D, Rect,
     ResolvedCommand as Cmd, Size2D,
 };
-pub(crate) use storyboard::{STORYBOARD, create_storyboard, storyboard_at_pointer};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Row {
@@ -24,6 +27,37 @@ pub(crate) enum Row {
         children: &'static [Row],
         gap: f64,
     },
+    Column {
+        children: &'static [Row],
+        gap: f64,
+    },
+    Grid {
+        children: &'static [Row],
+        columns: usize,
+        gap: f64,
+    },
+    Stack(&'static [Row]),
+    Container {
+        child: &'static Row,
+        padding: f64,
+        width: Length,
+    },
+    Section {
+        key: &'static str,
+        label: &'static str,
+        children: &'static [Row],
+    },
+    Tabs {
+        key: &'static str,
+        pages: &'static [(&'static str, &'static [Row])],
+    },
+    ScrollArea {
+        key: &'static str,
+        height: f64,
+        children: &'static [Row],
+    },
+    Divider,
+    Spacer(f64),
     Preview {
         inputs: &'static [&'static str],
         height: f64,
@@ -58,19 +92,6 @@ impl Row {
         assert!((n.default as i64 - n.min as i64) % n.step as i64 == 0);
         Self::Number(n)
     }
-    fn height(self) -> f64 {
-        match self {
-            Self::Group { children, .. } => children
-                .iter()
-                .copied()
-                .map(Self::height)
-                .fold(0., f64::max),
-            Self::Preview { height, .. } => height,
-            Self::Text { lines, .. } if lines > 1 => lines as f64 * 20. + 18.,
-            Self::Number(n) if n.slider => 58.,
-            _ => 34.,
-        }
-    }
     fn key(self) -> Option<&'static str> {
         match self {
             Self::Text { key, .. } | Self::Choice { key, .. } | Self::Toggle { key, .. } => {
@@ -89,19 +110,8 @@ pub(crate) struct Panel {
 }
 
 pub(crate) fn panel(kind: KindId) -> Option<&'static Panel> {
-    crate::node_registry::NodeKindRegistry::entry(kind).and_then(|entry| panel_for_id(entry.id))
+    crate::node_registry::NodeKindRegistry::entry(kind)?.panel()
 }
-
-/// Resolve a panel from a stable kind ID. This is the single dispatch point
-/// for rich panels; the registry only stores the ID so `pg-app` keeps GPUI
-/// panel definitions to itself.
-fn panel_for_id(id: u128) -> Option<&'static Panel> {
-    match id {
-        STORYBOARD => Some(&storyboard::PANEL),
-        _ => None,
-    }
-}
-
 const HEADER: f64 = 40.;
 const GAP: f64 = 8.;
 const PAD: f64 = 16.;
@@ -112,142 +122,8 @@ type Menu = Option<(NodeId, &'static str)>;
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect::new(Point2D::from_f64(x, y), Size2D::from_f64(w, h))
 }
-impl Panel {
-    fn rows(&self) -> impl Iterator<Item = (Row, Rect)> + '_ {
-        self.fitted_rows(self.size(false))
-    }
-    fn fitted_rows(&self, size: Size2D) -> impl Iterator<Item = (Row, Rect)> + '_ {
-        let extra = size.height.to_f64() - self.size(false).height.to_f64();
-        let previews = self.preview_counts();
-        let width = size.width.to_f64() - 2. * PAD;
-        let mut pending = Vec::new();
-        for (slot, row) in self.rows.iter().copied().enumerate() {
-            let height = Self::row_height(row, width, extra, previews);
-            let origin_y = HEADER
-                + (0..slot)
-                    .map(|i| Self::row_height(self.rows[i], width, extra, previews) + GAP)
-                    .sum::<f64>();
-            Self::flatten_row(row, rect(PAD, origin_y, width, height), &mut pending);
-        }
-        pending.into_iter()
-    }
-    /// Number of preview rows in the panel.
-    fn preview_counts(&self) -> f64 {
-        fn count(rows: &[Row]) -> f64 {
-            rows.iter()
-                .map(|row| match row {
-                    Row::Preview { .. } => 1.,
-                    Row::Group { children, .. } => count(children),
-                    _ => 0.,
-                })
-                .sum()
-        }
-        count(self.rows)
-    }
-    fn row_height(row: Row, width: f64, extra: f64, previews: f64) -> f64 {
-        match row {
-            Row::Preview { height, .. } => height + extra / previews.max(1.),
-            Row::Group { children, gap } => {
-                let n = children.len() as f64;
-                let child_width = ((width - gap * (n - 1.)) / n).max(0.);
-                children
-                    .iter()
-                    .copied()
-                    .map(|child| Self::row_height(child, child_width, extra, previews))
-                    .fold(0., f64::max)
-            }
-            _ => row.height(),
-        }
-    }
-    fn flatten_row(row: Row, r: Rect, out: &mut Vec<(Row, Rect)>) {
-        match row {
-            Row::Group { children, gap } => {
-                let width = r.size.width.to_f64();
-                let height = r.size.height.to_f64();
-                let n = children.len() as f64;
-                let child_width = ((width - gap * (n - 1.)) / n).max(0.);
-                let x0 = r.min().x.to_f64();
-                let y0 = r.min().y.to_f64();
-                for (i, child) in children.iter().copied().enumerate() {
-                    let child_r =
-                        rect(x0 + i as f64 * (child_width + gap), y0, child_width, height);
-                    Self::flatten_row(child, child_r, out);
-                }
-            }
-            other => out.push((other, r)),
-        }
-    }
-    fn fold(&self, width: f64) -> Rect {
-        rect(width - 44., 5., 28., 28.)
-    }
-    fn options(&self, key: &str, size: Size2D) -> std::vec::IntoIter<(&'static str, Rect)> {
-        let mut choices = vec![];
-        for (row, r) in self.fitted_rows(size) {
-            if let Row::Choice { key: k, items, .. } = row
-                && k == key
-            {
-                let top = (r.min().y.to_f64() - items.len() as f64 * OPTION - 3.).max(0.);
-                for (i, &text) in items.iter().enumerate() {
-                    choices.push((
-                        text,
-                        rect(
-                            PAD,
-                            top + i as f64 * OPTION,
-                            size.width.to_f64() - 2. * PAD,
-                            OPTION,
-                        ),
-                    ));
-                }
-            }
-        }
-        choices.into_iter()
-    }
-    pub(crate) fn size(&self, folded: bool) -> Size2D {
-        let h = if folded {
-            HEADER
-        } else {
-            HEADER + PAD - GAP + self.rows.iter().map(|row| row.height() + GAP).sum::<f64>()
-        };
-        Size2D::from_f64(self.width, h)
-    }
-    pub(crate) fn owns(&self, key: &str) -> bool {
-        fn owns(rows: &[Row], key: &str) -> bool {
-            rows.iter().any(|r| match r {
-                Row::Group { children, .. } => owns(children, key),
-                row => row.key() == Some(key),
-            })
-        }
-        owns(self.rows, key) || matches!(key, "asset_hash" | "mime")
-    }
-}
-
 pub(crate) fn minimum(node: &Node) -> Size2D {
-    let size = if let Some(spec) = panel(node.kind) {
-        let shrink = spec
-            .rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Preview { height, .. } => Some(*height - 72.),
-                _ => None,
-            })
-            .fold(f64::INFINITY, f64::min);
-        let count = spec
-            .rows
-            .iter()
-            .filter(|row| matches!(row, Row::Preview { .. }))
-            .count();
-        let delta = if count == 0 {
-            0.
-        } else {
-            shrink.max(0.) * count as f64
-        };
-        Size2D::from_f64(
-            spec.width.min(264.),
-            spec.size(false).height.to_f64() - delta,
-        )
-    } else {
-        Size2D::from_f64(32., 32.)
-    };
+    let size = panel(node.kind).map_or_else(|| Size2D::from_f64(32., 32.), Panel::minimum);
     node.port_layout_size(size)
 }
 
@@ -295,10 +171,46 @@ enum Hit {
     Edit(NodeId, &'static str),
     Choose(NodeId, &'static str),
     Submit(NodeId, Vec<Cmd>),
+    View(NodeId, &'static str, usize),
     Dismiss,
 }
 
+#[cfg(test)]
 fn hit(doc: &Document, at: Point2D, menu: Menu) -> Option<Hit> {
+    hit_in(doc, at, menu, &View::default(), None)
+}
+
+fn hit_in(
+    doc: &Document,
+    at: Point2D,
+    menu: Menu,
+    view: &View,
+    viewport: Option<Rect>,
+) -> Option<Hit> {
+    if let Some((owner, key)) = menu {
+        let node = doc.nodes().get(owner)?;
+        let origin = doc.spatial().bounds_of(owner)?.rect.origin;
+        let local = Point2D::ORIGIN + origin.vector_to(at);
+        if !node.flags.contains(NodeFlags::LOCKED)
+            && !node.flags.contains(NodeFlags::HIDDEN)
+            && let Some((text, _)) = panel(node.kind)?
+                .menu(
+                    owner,
+                    key,
+                    node.transform.size,
+                    view,
+                    viewport.map(|v| v.translate(origin.vector_to(Point2D::ORIGIN))),
+                )
+                .find(|(_, r)| r.contains(local))
+        {
+            let cmds = (string(node, key) != Some(text))
+                .then(|| property(owner, key, AttrValue::Str(text.into())))
+                .into_iter()
+                .collect();
+            return Some(Hit::Submit(owner, cmds));
+        }
+        return Some(Hit::Dismiss);
+    }
     let id = pg_interaction::tool::hit_test(doc, at)?;
     let node = doc.nodes().get(id)?;
     let spec = panel(node.kind)?;
@@ -306,25 +218,6 @@ fn hit(doc: &Document, at: Point2D, menu: Menu) -> Option<Hit> {
         return Some(Hit::Submit(id, vec![]));
     }
     let local = Point2D::ORIGIN + doc.spatial().bounds_of(id)?.rect.origin.vector_to(at);
-    if let Some((open, key)) = menu
-        && open == id
-    {
-        if let Some((text, _)) = spec
-            .options(key, node.transform.size)
-            .find(|(_, r)| r.contains(local))
-        {
-            let changed = string(node, key) != Some(text);
-            return Some(Hit::Submit(
-                id,
-                if changed {
-                    vec![property(id, key, AttrValue::Str(text.into()))]
-                } else {
-                    vec![]
-                },
-            ));
-        }
-        return Some(Hit::Dismiss);
-    }
     let folded = node.flags.contains(NodeFlags::COLLAPSED);
     if spec
         .fold(node.transform.size.width.to_f64())
@@ -361,11 +254,36 @@ fn hit(doc: &Document, at: Point2D, menu: Menu) -> Option<Hit> {
     if folded {
         return None;
     }
-    let (row, bounds) = spec
-        .fitted_rows(node.transform.size)
-        .find(|(_, r)| r.contains(local))?;
-    match row {
-        Row::Group { .. } => unreachable!("groups are flattened by fitted_rows"),
+    spec.cells(id, node.transform.size, view)
+        .into_iter()
+        .rev()
+        .filter(|c| c.clip.contains(local) && c.bounds.contains(local))
+        .find_map(|cell| hit_cell(doc, id, node, local, cell, view))
+}
+
+fn hit_cell(
+    doc: &Document,
+    id: NodeId,
+    node: &Node,
+    local: Point2D,
+    cell: Cell,
+    view: &View,
+) -> Option<Hit> {
+    let bounds = cell.bounds;
+    match cell.row {
+        Row::Section { key, .. } => Some(Hit::View(id, key, usize::from(view.get(id, key) == 0))),
+        Row::Tabs { key, pages } => {
+            let index = cell.tab_at(local, pages.len())?;
+            Some(Hit::View(id, key, index))
+        }
+        Row::Group { .. }
+        | Row::Column { .. }
+        | Row::Container { .. }
+        | Row::Grid { .. }
+        | Row::Stack(_)
+        | Row::ScrollArea { .. }
+        | Row::Divider
+        | Row::Spacer(_) => None,
         Row::Preview { .. } => paste_button(bounds)
             .contains(local)
             .then_some(Hit::Paste(id)),

@@ -57,6 +57,8 @@ pub(crate) struct State {
     /// Target node for node actions, if the right-click hit a node.
     pub node: Option<pg_model::NodeId>,
     pub items: &'static [Item],
+    width: f32,
+    row_height: f32,
 }
 
 impl State {
@@ -65,6 +67,8 @@ impl State {
             at,
             world,
             node,
+            width: MENU_W,
+            row_height: ROW_H,
             items: if node.is_some() {
                 NODE_ITEMS
             } else {
@@ -73,17 +77,39 @@ impl State {
         }
     }
 
+    pub fn fit(mut self, viewport: (f32, f32)) -> Self {
+        let (width, height) = viewport;
+        let top = if height >= 320. { 42. } else { 0. };
+        let bottom = if height >= 320. { 30. } else { 0. };
+        self.width = MENU_W.min(width.max(1.));
+        self.row_height =
+            ROW_H.min(((height - top - bottom - 2. * PAD) / self.items.len() as f32).max(1.));
+        self.at.0 = self.at.0.clamp(0., (width - self.width).max(0.));
+        self.at.1 = self
+            .at
+            .1
+            .clamp(top, (height - bottom - self.height()).max(top));
+        if self.at.0 + self.width > width - 192. && self.at.1 + self.height() > height - 166. {
+            if width >= self.width + 192. {
+                self.at.0 = width - self.width - 192.;
+            } else if height >= self.height() + 166. + top {
+                self.at.1 = height - self.height() - 166.;
+            }
+        }
+        self
+    }
+
     pub fn height(&self) -> f32 {
-        self.items.len() as f32 * ROW_H + PAD * 2.
+        self.items.len() as f32 * self.row_height + PAD * 2.
     }
 
     /// Item under a canvas-local point, if any.
     pub fn hit(&self, x: f32, y: f32) -> Option<Item> {
         let top = self.at.1 + PAD;
-        if x < self.at.0 || x > self.at.0 + MENU_W || y < top {
+        if x < self.at.0 || x > self.at.0 + self.width || y < top {
             return None;
         }
-        let index = ((y - top) / ROW_H) as usize;
+        let index = ((y - top) / self.row_height) as usize;
         self.items.get(index).copied()
     }
 }
@@ -122,11 +148,16 @@ pub(crate) fn label(item: Item) -> String {
 
 /// Apply a menu action to shared app state. All writes go through the same
 /// command path as other edits, so quick-create and node actions are undoable.
-pub(crate) fn activate(state: &mut crate::app_state::AppState, menu: State, item: Item) {
+pub(crate) fn activate(
+    state: &mut crate::app_state::AppState,
+    menu: State,
+    item: Item,
+    window: &Window,
+) {
     match item.action {
         Action::Create(id) => {
             let kind = KindId::from_u128(id);
-            let node = state.create_kind_at(kind, menu.world);
+            let node = state.create_kind_at_window(kind, menu.world, window);
             if state.document.nodes().contains(node) {
                 state.selection.select(node);
             }
@@ -178,7 +209,7 @@ pub(crate) fn paint(
     let border = theme.border;
     let ink = theme.foreground;
     let accent = theme.accent;
-    let w = px(MENU_W);
+    let w = px(menu.width);
     let h = px(menu.height());
     let origin = point(
         bounds.origin.x + px(menu.at.0),
@@ -193,8 +224,11 @@ pub(crate) fn paint(
     );
     for (i, item) in menu.items.iter().enumerate() {
         let row = Bounds::new(
-            point(origin.x + px(PAD), origin.y + px(PAD + i as f32 * ROW_H)),
-            size(w - px(PAD * 2.), px(ROW_H)),
+            point(
+                origin.x + px(PAD),
+                origin.y + px(PAD + i as f32 * menu.row_height),
+            ),
+            size(w - px(PAD * 2.), px(menu.row_height)),
         );
         if hovered == Some(*item) {
             window.paint_quad(fill(row, accent.alpha(0.22)).corner_radii(px(4.)));
@@ -232,7 +266,7 @@ mod tests {
                 crate::node_registry::ELLIPSE,
                 crate::node_registry::TEXT,
                 crate::node_registry::IMAGE,
-                crate::node_registry::STORYBOARD,
+                crate::node_registry::NOTE,
                 crate::node_registry::MEDIA_VIDEO,
                 crate::node_registry::MEDIA_AUDIO,
             ]
@@ -302,5 +336,19 @@ mod tests {
         let origin = (30., 40.);
         assert!(!crossed_slice_threshold(press, origin, (133., 243.)));
         assert!(crossed_slice_threshold(press, origin, (136., 244.)));
+    }
+
+    #[test]
+    fn menu_flips_at_the_border_without_moving_creation_point() {
+        for (w, h) in [(800., 600.), (220., 206.)] {
+            let world = pg_model::Point2D::from_f64(120., 42.);
+            let menu = State::new((w - 1., h - 1.), world, None).fit((w, h));
+            assert!(menu.at.0 + menu.width <= w && menu.at.1 + menu.height() <= h);
+            assert_eq!(menu.world, world);
+            assert_eq!(
+                menu.hit(menu.at.0 + 5., menu.at.1 + menu.height() - PAD - 1.),
+                menu.items.last().copied()
+            );
+        }
     }
 }

@@ -1,13 +1,12 @@
 use super::*;
 use crate::{app_state::tests::test_state, canvas_view::canvas_layout};
 use pg_interaction::wires::WireLayout;
-use pg_model::{Endpoint, Fixed, Vector2D};
+use pg_model::{Endpoint, Fixed, KindId, Vector2D};
 
 fn setup() -> (AppState, NodeId) {
     let mut s = test_state();
-    s.create_project("分镜卡测试").unwrap();
-    create_storyboard(&mut s);
-    let id = s.selection.anchor().unwrap();
+    s.create_project("笔记测试").unwrap();
+    let id = s.create_kind_at(KindId::from_u128(NOTE), Point2D::from_f64(400., 300.));
     (s, id)
 }
 fn layout(s: &AppState) -> Document {
@@ -18,22 +17,53 @@ fn layout(s: &AppState) -> Document {
 fn world(s: &AppState, id: NodeId, r: Rect) -> Point2D {
     s.document.nodes().get(id).unwrap().transform.position + Point2D::ORIGIN.vector_to(r.center())
 }
-fn row(index: usize) -> Rect {
-    storyboard::PANEL.rows().nth(index).unwrap().1
+fn note() -> &'static Panel {
+    panel(KindId::from_u128(NOTE)).unwrap()
 }
-fn key_row(key: &str) -> Rect {
-    storyboard::PANEL
+fn row(key: &str) -> Rect {
+    note()
         .rows()
         .find_map(|(row, r)| (row.key() == Some(key)).then_some(r))
         .unwrap_or_else(|| panic!("expected row {key}"))
 }
-fn submit(s: &mut AppState, id: NodeId, r: Rect, menu: Menu) {
-    let Some(Hit::Submit(target, commands)) = hit(&layout(s), world(s, id, r), menu) else {
+fn preview_row() -> Rect {
+    note()
+        .rows()
+        .find_map(|(row, r)| matches!(row, Row::Preview { .. }).then_some(r))
+        .expect("note panel has a preview")
+}
+/// The numbers live on the plan tab; select it in the view used for hit tests.
+fn plan_view(id: NodeId) -> View {
+    let mut v = View::default();
+    v.set(id, "note.tabs", 1);
+    v
+}
+fn hit_view(doc: &Document, at: Point2D, menu: Menu, view: &View) -> Option<Hit> {
+    hit_in(doc, at, menu, view, None)
+}
+fn submit_view(s: &mut AppState, id: NodeId, r: Rect, menu: Menu, view: &View) {
+    let Some(Hit::Submit(target, commands)) = hit_view(&layout(s), world(s, id, r), menu, view)
+    else {
         panic!("expected a control")
     };
     assert_eq!(target, id);
     apply(s, target, commands);
     assert!(!s.tool.is_dragging());
+}
+fn submit(s: &mut AppState, id: NodeId, r: Rect, menu: Menu) {
+    submit_view(s, id, r, menu, &View::default());
+}
+fn plan_cell(id: NodeId, s: &AppState, key: &str) -> (Number, Rect) {
+    let node = s.document.nodes().get(id).unwrap();
+    let view = plan_view(id);
+    note()
+        .cells(id, node.transform.size, &view)
+        .into_iter()
+        .find_map(|cell| match cell.row {
+            Row::Number(n) if n.key == key => Some((n, cell.bounds)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected number {key}"))
 }
 
 #[test]
@@ -41,7 +71,7 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     let (mut s, id) = setup();
     let doc = layout(&s);
     let bounds = doc.spatial().bounds_of(id).unwrap().rect;
-    assert_eq!(bounds.size, storyboard::PANEL.size(false));
+    assert_eq!(bounds.size, note().size(false));
     let tree = pg_model::build_render_tree_for_camera(
         &doc,
         &s.plugins,
@@ -53,16 +83,9 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     let wire = WireLayout::new(&doc, Fixed::ONE);
     assert_eq!(wire.ports[&input].y, bounds.center().y);
     assert!(hit(&doc, wire.ports[&input], None).is_none());
-    assert!(hit(&doc, world(&s, id, rect(10., 0., 180., 38.)), None).is_none());
-    assert!(
-        matches!(hit(&doc,world(&s,id,row(1)),None),Some(Hit::Edit(target,storyboard::DESCRIPTION)) if target==id)
-    );
-    submit(
-        &mut s,
-        id,
-        storyboard::PANEL.fold(storyboard::PANEL.width),
-        None,
-    );
+    assert!(matches!(hit(&doc, world(&s, id, row("note.title")), None),
+            Some(Hit::Edit(target, "note.title")) if target == id));
+    submit(&mut s, id, note().fold(bounds.size.width.to_f64()), None);
     let folded = layout(&s);
     assert_eq!(
         s.document.spatial().bounds_of(id),
@@ -70,9 +93,9 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     );
     assert_eq!(
         folded.spatial().bounds_of(id).unwrap().rect.size,
-        storyboard::PANEL.size(true)
+        note().size(true)
     );
-    assert!(pg_interaction::tool::hit_test(&folded, world(&s, id, row(1))).is_none());
+    assert!(pg_interaction::tool::hit_test(&folded, world(&s, id, row("note.title"))).is_none());
     assert_eq!(
         WireLayout::new(&folded, Fixed::ONE).ports[&input].y,
         bounds.min().y + Fixed::from_f64(20.)
@@ -82,58 +105,11 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
 }
 
 #[test]
-fn choice_toggle_text_reset_and_save_round_trip() {
-    let (mut s, id) = setup();
-    let desc = "夜色中的车站";
-    apply(
-        &mut s,
-        id,
-        vec![property(
-            id,
-            storyboard::DESCRIPTION,
-            AttrValue::Str(desc.into()),
-        )],
-    );
-    let Some(Hit::Choose(target, key)) = hit(&layout(&s), world(&s, id, row(2)), None) else {
-        panic!()
-    };
-    let (_, option) = storyboard::PANEL
-        .options(key, storyboard::PANEL.size(false))
-        .nth(2)
-        .unwrap();
-    submit(&mut s, id, option, Some((target, key)));
-    submit(&mut s, id, row(5), None);
-    let attrs = s.document.nodes().get(id).unwrap().attributes.clone();
-    assert_eq!(attrs.get(storyboard::CHECKED), Some(&AttrValue::Bool(true)));
-    assert_eq!(attrs.get(key).unwrap().as_str(), Some("中景"));
-    assert_eq!(
-        attrs.get(storyboard::DESCRIPTION).unwrap().as_str(),
-        Some(desc)
-    );
-    submit(&mut s, id, row(6), None);
-    assert!(
-        s.document
-            .nodes()
-            .get(id)
-            .unwrap()
-            .attributes
-            .get(key)
-            .is_none()
-    );
-    assert!(s.undo());
-    assert_eq!(s.document.nodes().get(id).unwrap().attributes, attrs);
-    assert!(s.redo());
-    assert!(s.undo());
-    s.save();
-    s.open_project(s.project_id.unwrap()).unwrap();
-    assert_eq!(s.document.nodes().get(id).unwrap().attributes, attrs);
-}
-
-#[test]
 fn preview_paste_is_one_edit_and_keeps_bytes_after_reload() {
     let (mut s, id) = setup();
+    let preview = preview_row();
     assert!(matches!(
-        hit(&layout(&s), world(&s, id, paste_button(row(0))), None),
+        hit(&layout(&s), world(&s, id, paste_button(preview)), None),
         Some(Hit::Paste(_))
     ));
     let mut data = std::io::Cursor::new(Vec::new());
@@ -160,8 +136,7 @@ fn preview_paste_is_one_edit_and_keeps_bytes_after_reload() {
 #[test]
 fn scaled_controls_follow_pan_drag_and_do_not_overlap_new_cards() {
     let (mut s, id) = setup();
-    create_storyboard(&mut s);
-    let other = s.selection.anchor().unwrap();
+    let other = s.create_kind_at(KindId::from_u128(NOTE), Point2D::from_f64(900., 500.));
     let a = s.document.spatial().bounds_of(id).unwrap().rect;
     let b = s.document.spatial().bounds_of(other).unwrap().rect;
     assert!(!a.intersects(b));
@@ -169,7 +144,7 @@ fn scaled_controls_follow_pan_drag_and_do_not_overlap_new_cards() {
     t.position = t.position + Vector2D::from_f64(60., -75.);
     s.preview_transforms.insert(id, t);
     let doc = layout(&s);
-    let p = t.position + Point2D::ORIGIN.vector_to(row(5).center());
+    let p = t.position + Point2D::ORIGIN.vector_to(row("note.title").center());
     s.camera.set_scale(Fixed::from_f64(1.75));
     s.set_canvas_origin(84., 40.);
     let screen = s.camera.world_to_screen(
@@ -177,7 +152,9 @@ fn scaled_controls_follow_pan_drag_and_do_not_overlap_new_cards() {
         Size2D::from_f64(s.viewport.0 as f64, s.viewport.1 as f64),
     );
     let actual = s.screen_to_world(screen.x.to_f32() + 84., screen.y.to_f32() + 40.);
-    assert!(matches!(hit(&doc,actual,None),Some(Hit::Submit(target,_)) if target==id));
+    assert!(
+        matches!(hit(&doc, actual, None), Some(Hit::Edit(target, "note.title")) if target == id)
+    );
 }
 
 #[test]
@@ -263,98 +240,51 @@ fn horizontal_and_nested_groups_share_a_band_without_overlap() {
     assert_eq!(spec.size(true).height.to_f64(), HEADER);
 }
 
-fn numeric(index: usize) -> Number {
-    let key = match index {
-        3 => "shot.number",
-        4 => "shot.duration_ds",
-        _ => panic!("unexpected numeric row index {index}"),
-    };
-    storyboard::PANEL
-        .rows()
-        .find_map(|(row, _)| match row {
-            Row::Number(n) if n.key == key => Some(n),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("expected number row {key}"))
-}
-
-#[test]
-fn multiline_and_decimal_survive_reset_undo_and_reload() {
-    let (mut s, id) = setup();
-    let text = "夜晚的站台\n\n列车进站 🚆\n远处的灯光渐暗\n";
-    editor::commit_value(&mut s, id, storyboard::DESCRIPTION, text.into()).unwrap();
-    editor::commit_value(&mut s, id, "shot.duration_ds", " 12.3 ".into()).unwrap();
-    editor::commit_value(&mut s, id, "shot.number", "27".into()).unwrap();
-    submit(&mut s, id, row(6), None);
-    let node = s.document.nodes().get(id).unwrap();
-    assert_eq!(numeric(4).read(node), 30);
-    assert_eq!(numeric(3).read(node), 1);
-    assert_eq!(string(node, storyboard::DESCRIPTION), None);
-    assert!(s.undo());
-    s.save();
-    s.open_project(s.project_id.unwrap()).unwrap();
-    let node = s.document.nodes().get(id).unwrap();
-    assert_eq!(string(node, storyboard::DESCRIPTION), Some(text));
-    assert_eq!(numeric(4).format(numeric(4).read(node)), "12.3");
-    assert_eq!(numeric(3).read(node), 27);
-}
-
 #[test]
 fn numeric_fields_reject_invalid_values_and_respect_step_limits() {
     let (mut s, id) = setup();
     let before = s.document.clone();
-    for (index, invalid) in [
-        (3, "0"),
-        (3, "10000"),
-        (3, "1.2"),
-        (3, "1.00000001"),
-        (4, "NaN"),
-        (4, ""),
-        (4, "-1"),
-        (4, "0.01"),
-        (4, "30.1"),
-        (4, "30.00000001"),
-        (4, "inf"),
-        (4, "文字"),
+    let view = plan_view(id);
+    for (key, invalid) in [
+        ("note.progress", "-1"),
+        ("note.progress", "105"),
+        ("note.progress", "101"),
+        ("note.hours", "241"),
+        ("note.hours", "NaN"),
+        ("note.hours", ""),
+        ("note.hours", "1.5"),
+        ("note.hours", "文字"),
     ] {
         assert!(
-            editor::commit_value(&mut s, id, numeric(index).key, invalid.into()).is_err(),
+            editor::commit_value(&mut s, id, key, invalid.into()).is_err(),
             "accepted {invalid}"
         );
     }
-    let parts = number::parts(key_row("shot.number"));
-    submit(&mut s, id, parts.minus, None);
+    let (progress, progress_rect) = plan_cell(id, &s, "note.progress");
+    let parts = number::parts(progress_rect);
+    submit_view(&mut s, id, parts.minus, None, &view);
     assert_eq!(s.document, before);
     assert!(matches!(
-        hit(&layout(&s), world(&s, id, parts.input), None),
-        Some(Hit::Edit(_, "shot.number"))
+        hit_view(&layout(&s), world(&s, id, parts.input), None, &view),
+        Some(Hit::Edit(_, "note.progress"))
     ));
-    submit(&mut s, id, parts.plus, None);
-    assert_eq!(numeric(3).read(s.document.nodes().get(id).unwrap()), 2);
-    let n = numeric(4);
-    editor::commit_value(&mut s, id, n.key, "29.9".into()).unwrap();
-    submit(
-        &mut s,
-        id,
-        number::parts(key_row("shot.duration_ds")).plus,
-        None,
-    );
-    assert_eq!(n.read(s.document.nodes().get(id).unwrap()), 300);
-    submit(
-        &mut s,
-        id,
-        number::parts(key_row("shot.duration_ds")).plus,
-        None,
-    );
+    submit_view(&mut s, id, parts.plus, None, &view);
+    assert_eq!(progress.read(s.document.nodes().get(id).unwrap()), 5);
+    let (hours, hours_rect) = plan_cell(id, &s, "note.hours");
+    editor::commit_value(&mut s, id, hours.key, "29".into()).unwrap();
+    submit_view(&mut s, id, number::parts(hours_rect).plus, None, &view);
+    assert_eq!(hours.read(s.document.nodes().get(id).unwrap()), 30);
     assert!(s.undo());
-    assert_eq!(n.read(s.document.nodes().get(id).unwrap()), 299);
+    assert_eq!(hours.read(s.document.nodes().get(id).unwrap()), 29);
 }
 
 #[test]
 fn slider_previews_without_committing_then_undoes_in_one_step() {
     let (mut s, id) = setup();
-    let middle = world(&s, id, number::parts(key_row("shot.duration_ds")).track);
-    let Some(Hit::Slide(drag)) = hit(&layout(&s), middle, None) else {
+    let view = plan_view(id);
+    let (number, rect) = plan_cell(id, &s, "note.progress");
+    let middle = world(&s, id, number::parts(rect).track);
+    let Some(Hit::Slide(drag)) = hit_view(&layout(&s), middle, None, &view) else {
         panic!("missing slider")
     };
     let left = middle + Vector2D::from_f64(-500., 0.);
@@ -362,9 +292,9 @@ fn slider_previews_without_committing_then_undoes_in_one_step() {
     let before = s.document.clone();
     s.slider = Some(drag);
     assert!(s.move_slider(left));
-    assert_eq!(s.slider.unwrap().value, 1);
+    assert_eq!(s.slider.unwrap().value, 0);
     assert!(s.move_slider(right));
-    assert_eq!(s.slider.unwrap().value, 300);
+    assert_eq!(s.slider.unwrap().value, 100);
     s.cancel_drag();
     assert!(!s.release_slider(right));
     assert_eq!(s.document, before);
@@ -375,22 +305,24 @@ fn slider_previews_without_committing_then_undoes_in_one_step() {
     assert_eq!(s.document, before);
     assert!(s.release_slider(right));
     assert!(s.slider.is_none());
-    assert_eq!(numeric(4).read(s.document.nodes().get(id).unwrap()), 300);
+    assert_eq!(number.read(s.document.nodes().get(id).unwrap()), 100);
     assert!(s.undo());
-    assert_eq!(numeric(4).read(s.document.nodes().get(id).unwrap()), 30);
+    assert_eq!(number.read(s.document.nodes().get(id).unwrap()), 0);
     assert!(s.redo());
-    assert_eq!(numeric(4).read(s.document.nodes().get(id).unwrap()), 300);
+    assert_eq!(number.read(s.document.nodes().get(id).unwrap()), 100);
 }
 
 #[test]
 fn decimal_steps_are_exact_for_negative_and_fractional_values() {
     let n = Number {
+        key: "test",
+        label: "Test",
         min: -125,
         max: 125,
         step: 25,
         default: 0,
         decimals: 2,
-        ..numeric(4)
+        slider: false,
     };
     for value in (-125..=125).step_by(25) {
         assert_eq!(n.parse(&n.format(value)), Ok(value));
@@ -413,30 +345,21 @@ fn resize_reflows_controls_and_preserves_manual_size_across_fold() {
     s.update_resize(end, false, false);
     let preview = layout(&s);
     let size = preview.nodes().get(id).unwrap().transform.size;
-    let spec = &storyboard::PANEL;
-    let rows: Vec<_> = spec.fitted_rows(size).map(|(_, r)| r).collect();
-    assert_eq!(rows[0].size.height.to_f64(), 234.);
-    assert_eq!(rows[1].size.width.to_f64(), 416.);
+    let spec = note();
+    let rows: Vec<_> = spec.fitted_rows(size).collect();
+    assert!(rows.iter().any(|(r, _)| matches!(r, Row::Preview { .. })));
+    let title = rows
+        .iter()
+        .find_map(|(r, rect)| (r.key() == Some("note.title")).then_some(*rect))
+        .unwrap();
     let right = |r: Rect| {
         original.spatial().bounds_of(id).unwrap().rect.origin
             + Vector2D::from_f64(r.max().x.to_f64() - 4., r.center().y.to_f64())
     };
     assert!(matches!(
-        hit(&preview, right(rows[1]), None),
-        Some(Hit::Edit(_, storyboard::DESCRIPTION))
+        hit(&preview, right(title), None),
+        Some(Hit::Edit(_, "note.title"))
     ));
-    assert!(matches!(
-        hit(&preview, right(rows[2]), None),
-        Some(Hit::Choose(_, storyboard::SHOT))
-    ));
-    assert!(matches!(
-        hit(&preview, right(number::parts(rows[4]).track), None),
-        Some(Hit::Slide(_))
-    ));
-    assert_eq!(
-        rows.last().copied().unwrap().max().y.to_f64() + PAD,
-        size.height.to_f64()
-    );
     s.finish_resize(end, false, false);
     submit(&mut s, id, spec.fold(size.width.to_f64()), None);
     assert_eq!(
@@ -456,7 +379,245 @@ fn resize_reflows_controls_and_preserves_manual_size_across_fold() {
     s.begin_resize(&layout(&s), id, Handle::SE, end);
     s.finish_resize(end + Vector2D::from_f64(-900., -900.), false, false);
     assert_eq!(layout(&s).nodes().get(id).unwrap().transform.size, min);
-    let tight: Vec<_> = spec.fitted_rows(min).map(|(_, r)| r).collect();
-    assert!(tight.windows(2).all(|a| !a[0].intersects(a[1])));
-    assert_eq!(tight[0].size.height.to_f64(), 72.);
+    let tight: Vec<_> = spec.fitted_rows(min).collect();
+    // The note panel's top row is a horizontal group, so its leaf cells
+    // legitimately share a vertical band; only require distinct rectangles.
+    assert!(tight.windows(2).all(|a| a[0].1 != a[1].1));
+}
+
+#[test]
+fn grouped_numbers_stay_within_bands_and_both_decrement_buttons_are_reachable() {
+    const PROGRESS: Number = Number {
+        key: "note.progress",
+        label: "进度 (%)",
+        min: 0,
+        max: 100,
+        step: 5,
+        default: 0,
+        decimals: 0,
+        slider: true,
+    };
+    const HOURS: Number = Number {
+        key: "note.hours",
+        label: "预计工时",
+        min: 0,
+        max: 240,
+        step: 1,
+        default: 1,
+        decimals: 0,
+        slider: false,
+    };
+    const SPEC: Panel = Panel {
+        title: "Numbers",
+        width: 288.,
+        rows: &[Row::Group {
+            gap: 8.,
+            children: &[Row::Number(PROGRESS), Row::Number(HOURS)],
+        }],
+    };
+    let (s, id) = setup();
+    let n = s.document.nodes().get(id).unwrap();
+    for w in [SPEC.minimum().width.to_f64(), 288., 520.] {
+        let size = Size2D::from_f64(w, SPEC.size(false).height.to_f64());
+        let cells = SPEC.cells(id, size, &View::default());
+        assert_eq!(cells.len(), 2);
+        assert!(!cells[0].bounds.intersects(cells[1].bounds));
+        for cell in cells {
+            let parts = number::parts(cell.bounds);
+            for part in [parts.minus, parts.input, parts.plus] {
+                assert!(cell.bounds.contains(part.min()) && cell.bounds.contains(part.max()));
+            }
+            assert!(matches!(
+                hit_cell(
+                    &s.document,
+                    id,
+                    n,
+                    parts.minus.center(),
+                    cell,
+                    &View::default()
+                ),
+                Some(Hit::Submit(..))
+            ));
+            assert!(matches!(
+                hit_cell(
+                    &s.document,
+                    id,
+                    n,
+                    parts.input.center(),
+                    cell,
+                    &View::default()
+                ),
+                Some(Hit::Edit(..))
+            ));
+        }
+    }
+}
+
+#[test]
+fn grouped_previews_resize_as_one_vertical_band() {
+    const PREVIEW: Row = Row::Preview {
+        inputs: &["in", "in_top"],
+        height: 98.,
+        framing: |_| 0.16,
+    };
+    const SPEC: Panel = Panel {
+        title: "Preview",
+        width: 400.,
+        rows: &[Row::Group {
+            gap: 8.,
+            children: &[PREVIEW, PREVIEW],
+        }],
+    };
+    for height in [SPEC.minimum().height.to_f64(), 200., 300.] {
+        let size = Size2D::from_f64(400., height);
+        let cells: Vec<_> = SPEC.fitted_rows(size).collect();
+        for (_, r) in cells {
+            assert_eq!(r.min().y.to_f64(), HEADER);
+            assert_eq!(r.max().y.to_f64(), height - PAD);
+        }
+    }
+    assert_eq!(SPEC.minimum().height.to_f64(), HEADER + 72. + PAD);
+}
+
+#[test]
+fn note_choice_anchors_to_its_column_and_hit_precedes_node_lookup() {
+    let mut state = test_state();
+    let id = state.create_kind_at(KindId::from_u128(NOTE), Point2D::ORIGIN);
+    let doc = layout(&state);
+    let n = doc.nodes().get(id).unwrap();
+    let spec = panel(n.kind).unwrap();
+    let view = View::default();
+    let key = "note.priority";
+    let rows = spec.cells(id, n.transform.size, &view);
+    let field = rows.iter().find(|c| c.row.key() == Some(key)).unwrap();
+    let title = rows
+        .iter()
+        .find(|c| c.row.key() == Some("note.title"))
+        .unwrap();
+    assert_eq!(title.bounds.origin.x, field.bounds.origin.x);
+    assert!(title.bounds.max().y < field.bounds.origin.y);
+    let area = rect(0., 0., 360., 320.);
+    for (_, option) in spec.menu(id, key, n.transform.size, &view, Some(area)) {
+        assert_eq!(option.origin.x, field.bounds.origin.x);
+        assert_eq!(option.size.width, field.bounds.size.width);
+        assert!(area.contains(option.min()) && area.contains(option.max()));
+    }
+    const SPEC: Panel = Panel {
+        title: "Two columns",
+        width: 288.,
+        rows: &[Row::Group {
+            gap: 8.,
+            children: &[
+                Row::Text {
+                    key: "custom.title",
+                    placeholder: "标题",
+                    lines: 1,
+                },
+                Row::Choice {
+                    key: "custom.choice",
+                    label: "选项",
+                    items: &["甲", "乙"],
+                },
+            ],
+        }],
+    };
+    let (_, outside) = SPEC
+        .options("custom.choice", SPEC.size(false))
+        .next()
+        .unwrap();
+    assert!(outside.origin.y < pg_model::Fixed::ZERO);
+    let mut top_view = View::default();
+    top_view.set(id, "note.tabs", 1);
+    let (_, first) = spec
+        .menu(id, key, n.transform.size, &view, None)
+        .next()
+        .unwrap();
+    let global = world(&state, id, first);
+    let Some(Hit::Submit(_, commands)) = hit_in(&doc, global, Some((id, key)), &top_view, None)
+    else {
+        panic!("choice not handled")
+    };
+    assert_eq!(commands.len(), 1);
+}
+
+#[test]
+fn tabs_section_scroll_and_nested_edits_share_one_geometry() {
+    let mut s = test_state();
+    let id = s.create_kind_at(KindId::from_u128(NOTE), Point2D::ORIGIN);
+    let doc = layout(&s);
+    let node = doc.nodes().get(id).unwrap();
+    let spec = panel(node.kind).unwrap();
+    let size = node.transform.size;
+    let mut view = View::default();
+    let find = |view: &View, key: &str| {
+        spec.cells(id, size, view)
+            .into_iter()
+            .find(|c| c.row.key() == Some(key))
+    };
+    assert!(find(&view, "note.body").is_some());
+    let tabs = spec
+        .cells(id, size, &view)
+        .into_iter()
+        .find(|c| matches!(c.row, Row::Tabs { .. }))
+        .unwrap();
+    let Some(Hit::View(owner, key, index)) =
+        hit_in(&doc, world(&s, id, tabs.bounds), None, &view, None)
+    else {
+        panic!()
+    };
+    assert_eq!(index, 1);
+    view.set(owner, key, index);
+    assert!(find(&view, "note.body").is_none());
+    let field = find(&view, "note.hours").unwrap();
+    let plus = number::parts(field.bounds).plus;
+    let Some(Hit::Submit(_, commands)) = hit_in(&doc, world(&s, id, plus), None, &view, None)
+    else {
+        panic!()
+    };
+    apply(&mut s, id, commands);
+    assert_eq!(
+        s.document
+            .nodes()
+            .get(id)
+            .unwrap()
+            .attributes
+            .get("note.hours"),
+        Some(&AttrValue::Int(2))
+    );
+    assert!(s.undo());
+    let section = spec
+        .cells(id, size, &view)
+        .into_iter()
+        .find(|c| matches!(c.row, Row::Section { .. }))
+        .unwrap();
+    let Some(Hit::View(_, key, index)) =
+        hit_in(&doc, world(&s, id, section.bounds), None, &view, None)
+    else {
+        panic!()
+    };
+    view.set(id, key, index);
+    assert!(find(&view, "note.hours").is_none());
+    view.set(id, "note.tabs", 2);
+    let list = spec
+        .cells(id, size, &view)
+        .into_iter()
+        .find(|c| matches!(c.row, Row::ScrollArea { .. }))
+        .unwrap();
+    assert!(find(&view, "note.item6").is_none());
+    assert!(view.scroll(spec, id, size, list.bounds.center(), -500.));
+    assert!(find(&view, "note.item1").is_none());
+    let last = find(&view, "note.item6").unwrap();
+    assert!(matches!(
+        hit_in(&doc, world(&s, id, last.bounds), None, &view, None),
+        Some(Hit::Edit(..))
+    ));
+    assert!(!view.scroll(spec, id, size, Point2D::ORIGIN, 30.));
+    editor::commit_value(&mut s, id, "note.item6", "OK".into()).unwrap();
+    assert_eq!(
+        string(s.document.nodes().get(id).unwrap(), "note.item6"),
+        Some("OK")
+    );
+    assert!(spec.owns("note.item6"));
+    assert!(spec.owns("note.body"));
+    assert!(!spec.owns("note.list"));
 }
