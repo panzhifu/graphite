@@ -35,13 +35,6 @@ impl Language {
             Self::Chinese => "zh-CN",
         }
     }
-    /// The next language a Settings "cycle" tap would switch to.
-    pub fn next(self) -> Self {
-        match self {
-            Self::English => Self::Chinese,
-            Self::Chinese => Self::English,
-        }
-    }
     /// Display name of the language in its own script, shown on the switch row.
     pub fn name(self) -> &'static str {
         match self {

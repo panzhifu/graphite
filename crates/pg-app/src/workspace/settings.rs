@@ -1,0 +1,382 @@
+//! Settings dialog built on gpui-kit's `Settings` component.
+//!
+//! The component owns page navigation, search and field rendering. Each field
+//! reads its value from the `Workspace` entity through a weak handle and writes
+//! it back on interaction; the dialog's OK button persists the config.
+
+use super::*;
+use crate::workspace::operations::Pick;
+use gpui_kit::{
+    AnyElement, App, Context, SharedString, WeakEntity,
+    component::{
+        button::{Button, ButtonVariants as _},
+        setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
+    },
+    div, px,
+};
+
+impl Workspace {
+    pub(crate) fn settings_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ui = crate::i18n::ui();
+        let weak = cx.weak_entity();
+        let settings = Settings::new("settings")
+            .pages([
+                self.language_page(&weak),
+                self.general_page(&weak),
+                self.view_page(&weak),
+                self.editing_page(&weak),
+            ])
+            .sidebar_width(px(170.));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui_kit::black().alpha(0.4))
+                .child(
+                    div()
+                        .w(px(780.))
+                        .max_w_full()
+                        .h(px(540.))
+                        .max_h_full()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded_xl()
+                        .shadow_lg()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(ui.settings),
+                        )
+                        .child(div().flex_1().min_h_0().child(settings))
+                        .child(
+                            div().justify_end().child(
+                                Button::new("settings-done")
+                                    .primary()
+                                    .child(ui.ok)
+                                    .on_click(
+                                        cx.listener(|w, _, window, cx| w.confirm(window, cx)),
+                                    ),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn language_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
+        let ui = crate::i18n::ui();
+        let weak = weak.clone();
+        let languages = vec![
+            (
+                crate::i18n::Language::English.code().into(),
+                crate::i18n::Language::English.name().into(),
+            ),
+            (
+                crate::i18n::Language::Chinese.code().into(),
+                crate::i18n::Language::Chinese.name().into(),
+            ),
+        ];
+        SettingPage::new(ui.settings_language).group(SettingGroup::new().item(SettingItem::new(
+            ui.language,
+            SettingField::dropdown(
+                languages,
+                |_: &App| crate::i18n::current().code().into(),
+                move |value: SharedString, cx: &mut App| {
+                    let next = crate::i18n::Language::parse(&value);
+                    let result = pg_config::update(
+                        &pg_config::FileConfigStore::with_default_directory(),
+                        |c| c.appearance.locale = value.to_string(),
+                    );
+                    let _ = weak.update(cx, |w, cx| match result {
+                        Ok(updated) => {
+                            w.config.appearance.locale = updated.appearance.locale;
+                            crate::i18n::activate(next, cx);
+                        }
+                        Err(e) => w.error = Some(e.to_string()),
+                    });
+                },
+            ),
+        )))
+    }
+
+    fn general_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
+        let ui = crate::i18n::ui();
+        let folder = {
+            let read_weak = weak.clone();
+            let write_weak = weak.clone();
+            SettingItem::new(
+                ui.default_parent_folder,
+                SettingField::input(
+                    move |cx: &App| {
+                        read_weak
+                            .read_with(cx, |w, _| {
+                                w.config
+                                    .workspace
+                                    .default_directory
+                                    .to_string_lossy()
+                                    .into_owned()
+                                    .into()
+                            })
+                            .unwrap_or_default()
+                    },
+                    move |value: SharedString, cx: &mut App| {
+                        let _ = write_weak.update(cx, |w, cx| {
+                            w.config.workspace.default_directory = value.to_string().into();
+                            cx.notify();
+                        });
+                    },
+                ),
+            )
+        };
+        let browse = {
+            let weak = weak.clone();
+            SettingItem::render(move |_, _, _| {
+                let picker = weak.clone();
+                div().child(
+                    Button::new("browse")
+                        .ghost()
+                        .child(crate::i18n::ui().browse)
+                        .on_click(move |_, window, cx| {
+                            let _ = picker
+                                .update(cx, |w, cx| w.choose(Pick::DefaultDirectory, window, cx));
+                        }),
+                )
+            })
+        };
+        let toggles = [
+            (ui.show_home, ToggleSetting::ShowHome),
+            (ui.restore_tabs, ToggleSetting::RestoreTabs),
+            (ui.autosave_snapshots, ToggleSetting::Autosave),
+        ]
+        .into_iter()
+        .map(|(label, key)| toggle_item(label, key, weak))
+        .collect::<Vec<_>>();
+        let values = [
+            dropdown_item(
+                ui.snapshot_interval,
+                weak,
+                |w| format!("{} s", w.config.editor.autosave_interval_secs).into(),
+                |w, value: SharedString| {
+                    w.config.editor.autosave_interval_secs =
+                        value.trim_end_matches(" s").parse().unwrap_or(30);
+                },
+                vec![
+                    ("10 s".into(), "10 s".into()),
+                    ("30 s".into(), "30 s".into()),
+                    ("60 s".into(), "60 s".into()),
+                    ("120 s".into(), "120 s".into()),
+                ],
+            ),
+            dropdown_item(
+                ui.zoom_sensitivity,
+                weak,
+                |w| format!("{}%", w.config.workspace.sensitivity).into(),
+                |w, value: SharedString| {
+                    w.config.workspace.sensitivity =
+                        value.trim_end_matches('%').parse().unwrap_or(100);
+                },
+                vec![
+                    ("50%".into(), "50%".into()),
+                    ("75%".into(), "75%".into()),
+                    ("100%".into(), "100%".into()),
+                    ("150%".into(), "150%".into()),
+                    ("200%".into(), "200%".into()),
+                ],
+            ),
+            dropdown_item(
+                ui.collision_mode,
+                weak,
+                |w| w.config.editor.collision_strategy.clone().into(),
+                |w, value: SharedString| w.config.editor.collision_strategy = value.to_string(),
+                vec![
+                    ("push".into(), "push".into()),
+                    ("block".into(), "block".into()),
+                    ("none".into(), "none".into()),
+                ],
+            ),
+            dropdown_item(
+                ui.theme,
+                weak,
+                |w| w.config.appearance.theme.clone().into(),
+                |w, value: SharedString| w.config.appearance.theme = value.to_string(),
+                vec![
+                    ("dark".into(), "dark".into()),
+                    ("light".into(), "light".into()),
+                    ("system".into(), "system".into()),
+                ],
+            ),
+            dropdown_item(
+                ui.recent_projects_count,
+                weak,
+                |w| w.config.workspace.recent_limit.to_string().into(),
+                |w, value: SharedString| {
+                    w.config.workspace.recent_limit = value.parse().unwrap_or(20);
+                },
+                vec![
+                    ("10".into(), "10".into()),
+                    ("20".into(), "20".into()),
+                    ("50".into(), "50".into()),
+                ],
+            ),
+        ];
+        SettingPage::new(ui.settings_general).groups([
+            SettingGroup::new()
+                .title(ui.default_parent_folder)
+                .items([folder, browse]),
+            SettingGroup::new().items(toggles),
+            SettingGroup::new().items(values),
+        ])
+    }
+
+    fn view_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
+        let ui = crate::i18n::ui();
+        let items = [
+            (ui.show_grid, ToggleSetting::Grid),
+            (ui.smart_snapping, ToggleSetting::Snap),
+            (ui.show_minimap, ToggleSetting::Minimap),
+            (ui.reverse_zoom, ToggleSetting::ReverseZoom),
+        ]
+        .into_iter()
+        .map(|(label, key)| toggle_item(label, key, weak))
+        .collect::<Vec<_>>();
+        SettingPage::new(ui.settings_view).group(SettingGroup::new().items(items))
+    }
+
+    fn editing_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
+        let ui = crate::i18n::ui();
+        let weak = weak.clone();
+        let reset = {
+            let weak = weak.clone();
+            SettingItem::render(move |_, _, _cx| {
+                let w = weak.clone();
+                div().child(
+                    Button::new("reset-keys")
+                        .ghost()
+                        .child(crate::i18n::ui().restore_defaults)
+                        .on_click(move |_, _, cx| {
+                            let _ = w.update(cx, |w, cx| {
+                                w.error =
+                                    w.store_keys(pg_shortcuts::Keymap::default_keymap()).err();
+                                cx.notify();
+                            });
+                        }),
+                )
+            })
+        };
+        let mut group = SettingGroup::new().item(reset);
+        for (i, binding) in self.keymap.bindings().into_iter().enumerate() {
+            let weak = weak.clone();
+            let label = format!("{} · {}", binding.context, binding.action);
+            let chord = binding.chord.to_string();
+            group = group.item(SettingItem::render(move |_, _, _cx| {
+                let w = weak.clone();
+                let b = binding.clone();
+                div().justify_between().child(label.clone()).child(
+                    Button::new(("edit-key", i))
+                        .ghost()
+                        .child(chord.clone())
+                        .on_click(move |_, window, cx| {
+                            let _ = w.update(cx, |w, cx| {
+                                w.dialog(Dialog::Shortcut(b.clone()), window, cx)
+                            });
+                        }),
+                )
+            }));
+        }
+        SettingPage::new(ui.settings_editing).group(group)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ToggleSetting {
+    ShowHome,
+    RestoreTabs,
+    Autosave,
+    Grid,
+    Snap,
+    Minimap,
+    ReverseZoom,
+}
+
+fn toggle_item(
+    label: &'static str,
+    key: ToggleSetting,
+    weak: &WeakEntity<Workspace>,
+) -> SettingItem {
+    let read_weak = weak.clone();
+    let write_weak = weak.clone();
+    SettingItem::new(
+        label,
+        SettingField::switch(
+            move |cx: &App| {
+                read_weak
+                    .read_with(cx, |w, _| read_toggle(w, key))
+                    .unwrap_or(false)
+            },
+            move |value: bool, cx: &mut App| {
+                let _ = write_weak.update(cx, |w, cx| {
+                    write_toggle(w, key, value);
+                    cx.notify();
+                });
+            },
+        ),
+    )
+}
+
+fn read_toggle(w: &Workspace, key: ToggleSetting) -> bool {
+    match key {
+        ToggleSetting::ShowHome => w.config.workspace.show_home,
+        ToggleSetting::RestoreTabs => w.config.workspace.restore_tabs,
+        ToggleSetting::Autosave => w.config.editor.autosave_enabled,
+        ToggleSetting::Grid => w.config.editor.grid_visible,
+        ToggleSetting::Snap => w.config.editor.smart_snap,
+        ToggleSetting::Minimap => w.config.workspace.minimap,
+        ToggleSetting::ReverseZoom => w.config.workspace.reverse_zoom,
+    }
+}
+
+fn write_toggle(w: &mut Workspace, key: ToggleSetting, value: bool) {
+    match key {
+        ToggleSetting::ShowHome => w.config.workspace.show_home = value,
+        ToggleSetting::RestoreTabs => w.config.workspace.restore_tabs = value,
+        ToggleSetting::Autosave => w.config.editor.autosave_enabled = value,
+        ToggleSetting::Grid => w.config.editor.grid_visible = value,
+        ToggleSetting::Snap => w.config.editor.smart_snap = value,
+        ToggleSetting::Minimap => w.config.workspace.minimap = value,
+        ToggleSetting::ReverseZoom => w.config.workspace.reverse_zoom = value,
+    }
+}
+
+fn dropdown_item(
+    label: &'static str,
+    weak: &WeakEntity<Workspace>,
+    read: impl Fn(&Workspace) -> SharedString + 'static,
+    write: impl Fn(&mut Workspace, SharedString) + 'static,
+    options: Vec<(SharedString, SharedString)>,
+) -> SettingItem {
+    let read_weak = weak.clone();
+    let write_weak = weak.clone();
+    SettingItem::new(
+        label,
+        SettingField::dropdown(
+            options,
+            move |cx: &App| read_weak.read_with(cx, |w, _| read(w)).unwrap_or_default(),
+            move |value: SharedString, cx: &mut App| {
+                let _ = write_weak.update(cx, |w, cx| {
+                    write(w, value);
+                    cx.notify();
+                });
+            },
+        ),
+    )
+}

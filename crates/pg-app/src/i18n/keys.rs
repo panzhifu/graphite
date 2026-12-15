@@ -276,7 +276,6 @@ keys! {
     collision_mode;
     theme;
     recent_projects_count;
-    shortcuts;
     restore_defaults;
     settings_general;
     settings_view;

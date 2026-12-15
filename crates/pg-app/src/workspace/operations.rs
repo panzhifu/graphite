@@ -10,27 +10,6 @@ pub(crate) enum Screen {
     Favorites,
 }
 
-/// Selected page in the Settings dialog's left-hand navigation.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SettingsSection {
-    Language,
-    General,
-    View,
-    Editing,
-}
-
-impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 4] =
-        [Self::Language, Self::General, Self::View, Self::Editing];
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Language => crate::i18n::ui().settings_language,
-            Self::General => crate::i18n::ui().settings_general,
-            Self::View => crate::i18n::ui().settings_view,
-            Self::Editing => crate::i18n::ui().settings_editing,
-        }
-    }
-}
 #[derive(Clone)]
 pub(crate) enum Action {
     Exit,
