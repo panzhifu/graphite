@@ -294,6 +294,7 @@ impl AppState {
         self.tabs.len()
     }
 
+    #[cfg(test)]
     pub fn active_tab_index(&self) -> usize {
         self.active_tab
     }
@@ -409,6 +410,7 @@ impl AppState {
 
     /// Open a fresh untitled canvas in a new tab. Used when a split pane has
     /// no other tab to show, so two panes never edit the same document.
+    #[cfg(test)]
     pub(crate) fn open_scratch_canvas(&mut self) {
         self.sync_active();
         let (mut document, _) = seed_document();

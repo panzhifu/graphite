@@ -70,11 +70,7 @@ keys! {
     about;
     new_canvas;
     new_canvas_short;
-    close_canvas;
-    split_pane;
-    close_pane;
     close_canvas_tab;
-    canvas;
     outline;
     inspector;
     no_logs;

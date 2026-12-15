@@ -12,6 +12,7 @@ mod canvas_view;
 mod clipboard_ui;
 mod context_menu;
 mod creation;
+mod dock_skin;
 mod edges;
 mod i18n;
 mod menu;
@@ -140,11 +141,6 @@ fn main() {
                 KeyBinding::new("ctrl-j", ToggleBottomDock, None),
                 KeyBinding::new("cmd-alt-g", ToggleGrid, None),
                 KeyBinding::new("ctrl-alt-g", ToggleGrid, None),
-                KeyBinding::new("cmd-\\", SplitPane, None),
-                KeyBinding::new("ctrl-\\", SplitPane, None),
-                KeyBinding::new("cmd-shift-\\", ClosePane, None),
-                KeyBinding::new("ctrl-shift-\\", ClosePane, None),
-                KeyBinding::new("ctrl-tab", FocusNextPane, None),
             ]);
             let window_size = size(px(1280.0), px(800.0));
             let bounds = Bounds::centered(None, window_size, cx);

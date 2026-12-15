@@ -518,11 +518,15 @@ impl Workspace {
                 ctx.notify();
             });
         } else {
+            let mut created_canvas: Option<(pg_model::Document, String)> = None;
             let result = self.state.update(cx, |s, ctx| -> Result<(), String> {
                 ctx.notify();
                 let dir = s.catalog.directory();
                 match form {
-                    Dialog::Canvas => s.add_file(&canvas_path(&dir, &name)?, None)?,
+                    Dialog::Canvas => {
+                        s.add_file(&canvas_path(&dir, &name)?, None)?;
+                        created_canvas = Some((s.document.clone(), s.document_title.clone()));
+                    }
                     Dialog::Copy(id) => {
                         let source = if s.document.id == id {
                             s.document.clone()
@@ -533,6 +537,7 @@ impl Workspace {
                                 .load_canvas(s.project_id.ok_or("No project")?, id)?
                         };
                         s.add_file(&canvas_path(&dir, &name)?, Some(&source))?;
+                        created_canvas = Some((s.document.clone(), s.document_title.clone()));
                     }
                     Dialog::Folder => {
                         let path = dir.join(&name);
@@ -570,6 +575,9 @@ impl Workspace {
             });
             self.error = result.err();
             if self.error.is_none() {
+                if let Some((doc, title)) = created_canvas {
+                    self.add_document_panel(doc, title, window, cx);
+                }
                 self.cancel_modal(window, cx);
                 self.error = self.remember(cx).err();
                 cx.notify();

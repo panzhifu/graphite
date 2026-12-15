@@ -170,11 +170,15 @@ impl BasePanel for CanvasPanel {
 }
 
 impl Panel for CanvasPanel {
-    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn tab_name(&self, cx: &gpui_kit::App) -> Option<gpui_kit::SharedString> {
+        Some(self.state.read(cx).document_title.clone().into())
+    }
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.state.read(cx).document_title.clone();
         h_flex()
             .gap_1()
             .child(Icon::new(IconName::Square).small())
-            .child(crate::i18n::ui().canvas)
+            .child(title)
     }
 }
 

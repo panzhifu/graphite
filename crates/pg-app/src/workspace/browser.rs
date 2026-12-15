@@ -58,7 +58,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.nav_focus.focus(window, cx);
-        let mut opened = false;
+        let mut opened_canvas: Option<(pg_model::Document, String)> = None;
+        let mut already_open = false;
         self.error = self
             .state
             .update(cx, |s, ctx| -> Result<(), String> {
@@ -66,8 +67,9 @@ impl Workspace {
                 s.catalog.selected = path.clone();
                 if let Some(id) = s.catalog.id_for(&path) {
                     if open {
+                        already_open = s.tab_for(id).is_some();
                         s.open_canvas(id)?;
-                        opened = true;
+                        opened_canvas = Some((s.document.clone(), s.document_title.clone()));
                     }
                 } else if !s.catalog.expanded.remove(&path) {
                     s.catalog.expanded.insert(path);
@@ -75,7 +77,13 @@ impl Workspace {
                 Ok(())
             })
             .err();
-        if opened {
+        let did_open = opened_canvas.is_some();
+        if let Some((doc, title)) = opened_canvas
+            && !already_open
+        {
+            self.add_document_panel(doc, title, window, cx);
+        }
+        if did_open {
             self.focus_body(window, cx);
         }
         cx.notify();

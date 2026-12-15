@@ -81,7 +81,7 @@ pub struct Workspace {
 impl Workspace {
     /// The canvas focus handle, so the window can focus it on open.
     pub fn canvas_focus_handle(&self, cx: &gpui_kit::App) -> gpui_kit::FocusHandle {
-        if self.state.read(cx).show_welcome || self.state.read(cx).tabs.is_empty() {
+        if self.state.read(cx).show_welcome || self.panes.is_empty() {
             self.focus.clone()
         } else {
             self.canvas.read(cx).focus_handle(cx)
@@ -101,17 +101,66 @@ impl Workspace {
             state.reload_plugins();
             state
         });
-        let (area, _skin) = DockSkin::dock_area("graphite-workspace", Some(1), window, cx);
+        let area = cx.new(|cx| {
+            let skin = DockSkin::new(cx);
+            let renderer = std::rc::Rc::new(crate::dock_skin::GraphiteDockArea::new(skin));
+            DockArea::new("graphite-workspace", Some(1), window, cx).with_renderer(renderer)
+        });
 
-        let canvas = cx.new(|cx| CanvasPanel::new(state.clone(), window, cx));
+        // One independent live state per canvas tab. The dock owns the tab bar
+        // and native drag-to-split; each tab is a native panel with its own doc.
+        let tabs = state.read(cx).tabs.clone();
+        let active = state.read(cx).active_tab;
+        let forks: Vec<_> = tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != active)
+            .map(|(i, tab)| {
+                let mut s = state
+                    .read(cx)
+                    .fork_for_pane(pg_model::ActorId::from_u128(i as u128 + 1));
+                s.document = tab.document.clone();
+                s.history = tab.history.clone();
+                s.selection = tab.selection.clone();
+                s.camera = tab.camera.clone();
+                s.document_title = tab.title.clone();
+                s.dirty = tab.dirty;
+                s
+            })
+            .collect();
+        let mut panes = Vec::new();
+        let mut forks = forks.into_iter();
+        for i in 0..tabs.len() {
+            let tab_state = if i == active {
+                state.clone()
+            } else {
+                cx.new(|_| forks.next().expect("fork per inactive tab"))
+            };
+            let canvas = cx.new(|cx| CanvasPanel::new(tab_state.clone(), window, cx));
+            panes.push(CanvasPane {
+                state: tab_state,
+                canvas,
+            });
+        }
+        let focused_pane = active.min(panes.len().saturating_sub(1));
+        let canvas = panes[focused_pane].canvas.clone();
+        let state = panes[focused_pane].state.clone();
+
         let outline = cx.new(|cx| OutlinePanel::new(state.clone(), cx));
         let inspector = cx.new(|cx| InspectorPanel::new(state.clone(), window, cx));
         #[cfg(debug_assertions)]
         let console = cx.new(|cx| ConsolePanel::new(state.clone(), cx));
         let resources = cx.new(|cx| ResourcesPanel::new(state.clone(), cx));
 
+        let mut center = DockLayout::tabs();
+        for pane in &panes {
+            center = center.panel_view(
+                gpui_kit::component::dock::panel_handle(pane.canvas.clone()),
+                cx,
+            );
+        }
         area.update(cx, |area, cx| {
-            area.set_center(DockLayout::tabs().panel(canvas.clone()), window, cx);
+            area.set_center(center, window, cx);
             area.set_dock(
                 DockPlacement::Right,
                 DockLayout::tabs().panel(inspector.clone()),
@@ -197,8 +246,8 @@ impl Workspace {
             area,
             canvas: canvas.clone(),
             state: state.clone(),
-            panes: vec![CanvasPane { state, canvas }],
-            focused_pane: 0,
+            panes,
+            focused_pane,
             keymap,
             pending_chord: None,
             config: config.clone(),
@@ -449,15 +498,6 @@ impl Render for Workspace {
                     this.toggle_dock(DockPlacement::Left, window, cx);
                 }),
             )
-            .on_action(cx.listener(|this, _: &actions::SplitPane, window, cx| {
-                this.split_pane(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &actions::ClosePane, window, cx| {
-                this.close_pane(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &actions::FocusNextPane, window, cx| {
-                this.focus_next_pane(window, cx);
-            }))
             .on_action(
                 cx.listener(|this, _: &actions::ToggleRightDock, window, cx| {
                     this.toggle_dock(DockPlacement::Right, window, cx);
@@ -575,14 +615,8 @@ impl Render for Workspace {
             }))
             .child(body)
             .when(!show_welcome, |d| {
-                d.child(shell::floating_top_bar(
-                    &state,
-                    &this,
-                    self.pane_count() > 1,
-                    window,
-                    cx,
-                ))
-                .child(shell::floating_status_bar(&state, cx))
+                d.child(shell::floating_top_bar(&state, &this, window, cx))
+                    .child(shell::floating_status_bar(&state, cx))
             })
             .children(popup)
             .children(modal)

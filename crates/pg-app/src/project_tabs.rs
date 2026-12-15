@@ -341,6 +341,7 @@ impl AppState {
         self.refresh_project()?;
         self.show_document(doc, false)
     }
+    #[cfg(test)]
     pub fn reorder(&mut self, from: usize, to: usize) {
         if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
             return;

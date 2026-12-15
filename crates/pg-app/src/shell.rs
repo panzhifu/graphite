@@ -22,96 +22,11 @@ use gpui_kit::{
 pub(super) fn floating_top_bar(
     state: &Entity<AppState>,
     workspace: &Entity<Workspace>,
-    split: bool,
     _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
-    use crate::workspace::{
-        browser::DragLabel,
-        operations::{Action, Dialog},
-    };
-    use gpui_kit::{MouseButton, MouseDownEvent};
+    use crate::workspace::operations::Dialog;
     let s = state.read(cx);
-    let active = s.active_tab_index();
-    let mut tabs = h_flex()
-        .id("project-tabs")
-        .overflow_x_scroll()
-        .min_w_0()
-        .gap_1();
-    for (index, title) in s.tab_titles().into_iter().enumerate() {
-        let dirty = s.tab_dirty(index);
-        let label = if dirty { format!("{title} •") } else { title };
-        let id = s.tabs[index].document.id;
-        tabs = tabs.child(
-            h_flex()
-                .id(("tab", index))
-                .flex_shrink_0()
-                .rounded_md()
-                .when(active == index, |el| el.bg(cx.theme().muted))
-                .on_drag(index, move |_, _, _, cx| {
-                    cx.new(|_| DragLabel(label.clone()))
-                })
-                .on_drop(cx.listener(move |w, from: &usize, _, cx| {
-                    w.state.update(cx, |s, ctx| {
-                        s.reorder(*from, index);
-                        ctx.notify();
-                    })
-                }))
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |w, _, window, cx| {
-                        w.request(Action::Close(vec![index]), window, cx)
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |w, _, _, cx| {
-                        w.tab_menu = Some(index);
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .id(("tab-name", index))
-                        .px_2()
-                        .py_1()
-                        .max_w(px(170.))
-                        .truncate()
-                        .cursor_pointer()
-                        .child(format!(
-                            "{}{}",
-                            s.tabs[index].title,
-                            if dirty { " •" } else { "" }
-                        ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |w, e: &MouseDownEvent, window, cx| {
-                                if e.click_count >= 2
-                                    && let Some(path) =
-                                        w.state.read(cx).catalog.files.get(&id).cloned()
-                                {
-                                    w.dialog(Dialog::Rename(path), window, cx);
-                                    return;
-                                }
-                                w.state.update(cx, |s, ctx| {
-                                    s.switch_tab(index);
-                                    ctx.notify();
-                                });
-                                w.focus_body(window, cx);
-                            }),
-                        ),
-                )
-                .child(
-                    Button::new(("close-tab", index))
-                        .ghost()
-                        .icon(IconName::X)
-                        .tooltip(crate::i18n::ui().close_canvas)
-                        .on_click(cx.listener(move |w, _, window, cx| {
-                            w.request(Action::Close(vec![index]), window, cx)
-                        })),
-                ),
-        );
-    }
     div()
         .absolute()
         .top_0()
@@ -140,7 +55,6 @@ pub(super) fn floating_top_bar(
                         .unwrap_or_default(),
                 ),
         )
-        .child(tabs)
         .child(
             Button::new("add-tab")
                 .ghost()
@@ -148,22 +62,6 @@ pub(super) fn floating_top_bar(
                 .tooltip(crate::i18n::ui().new_canvas)
                 .on_click(cx.listener(|w, _, window, cx| w.dialog(Dialog::Canvas, window, cx))),
         )
-        .child(
-            Button::new("split-pane")
-                .ghost()
-                .icon(IconName::PanelRight)
-                .tooltip(crate::i18n::ui().split_pane)
-                .on_click(cx.listener(|w, _, window, cx| w.split_pane(window, cx))),
-        )
-        .when(split, |el| {
-            el.child(
-                Button::new("close-pane")
-                    .ghost()
-                    .icon(IconName::X)
-                    .tooltip(crate::i18n::ui().close_pane)
-                    .on_click(cx.listener(|w, _, window, cx| w.close_pane(window, cx))),
-            )
-        })
         .child(
             div()
                 .flex_1()
