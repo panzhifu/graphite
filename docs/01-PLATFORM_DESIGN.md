@@ -494,13 +494,9 @@ mark dirty
 autosave tick (editor.autosave_interval_secs, 默认 30s)
   ↓
 write recovery/<project>/<canvas>.graphite (原子写 + sync_all)
-  ↓
-startup: list_recovery → 询问是否恢复 → 载入快照（不覆盖正式文件）
-  ↓
-explicit save → clear_recovery
 ```
 
-当前实现使用 GPUI UI 线程定时器（`SqliteProjectStore` 持有 `Rc<Connection>`，不适合任意后台线程），写的是独立恢复快照而不是正式画布文件；恢复后需显式保存才覆盖正式文件。
+当前实现使用 GPUI UI 线程定时器（`SqliteProjectStore` 持有 `Rc<Connection>`，不适合任意后台线程），把独立备份快照写到 `.graphite/recovery/`，不写正式画布文件。应用不提供恢复界面：快照仅作手动备份，日常保存与删除不读取也不依赖它。
 
 ## 12. 配置管理
 

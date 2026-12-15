@@ -72,7 +72,6 @@ impl Workspace {
                     .catalog
                     .unique_name(&dir, &format!("{name} {}", crate::i18n::ui().copy_suffix));
             }
-            Dialog::Recovery => self.recovery_selection = s.catalog.pending.clone(),
             _ => {}
         }
         for (field, text) in self.fields.iter().zip(fields) {
@@ -80,11 +79,7 @@ impl Workspace {
         }
         if matches!(
             form,
-            Dialog::Trash(_)
-                | Dialog::Recovery
-                | Dialog::Confirm(..)
-                | Dialog::About
-                | Dialog::Settings
+            Dialog::Trash(_) | Dialog::Confirm(..) | Dialog::About | Dialog::Settings
         ) {
             self.focus.focus(window, cx);
         } else {
@@ -151,7 +146,6 @@ impl Workspace {
             Dialog::Copy(_) => crate::i18n::ui().save_copy,
             Dialog::Trash(_) => crate::i18n::ui().move_to_project_trash,
             Dialog::Confirm(..) => crate::i18n::ui().save_unsaved_changes,
-            Dialog::Recovery => ui.recover_title,
             Dialog::Settings => ui.settings,
             Dialog::Shortcut(_) => crate::i18n::ui().edit_shortcut,
             Dialog::About => ui.about,
@@ -269,47 +263,6 @@ impl Workspace {
                     .child(path.display().to_string())
                     .child(crate::i18n::ui().trash_recover_hint);
             }
-            Dialog::Recovery => {
-                submit = ui.recover_yes;
-                body = body.child(ui.recover_detail);
-                for (i, &id) in state.catalog.pending.iter().enumerate() {
-                    if let Some(path) = state.catalog.files.get(&id) {
-                        body = body.child(
-                            Button::new(("recover", i))
-                                .ghost()
-                                .selected(self.recovery_selection.contains(&id))
-                                .child(path.display().to_string())
-                                .on_click(cx.listener(move |w, _, _, cx| {
-                                    if !w.recovery_selection.remove(&id) {
-                                        w.recovery_selection.insert(id);
-                                    }
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                }
-                buttons = buttons.child(
-                    Button::new("forget-snapshots")
-                        .ghost()
-                        .child(crate::i18n::ui().discard_selected)
-                        .on_click(cx.listener(|w, _, window, cx| {
-                            let result = w.state.update(cx, |s, ctx| -> Result<(), String> {
-                                for id in &w.recovery_selection {
-                                    s.recovery_store()
-                                        .clear_recovery(s.project_id.ok_or("No project")?, *id)?;
-                                    s.catalog.pending.remove(id);
-                                }
-                                ctx.notify();
-                                Ok(())
-                            });
-                            if let Err(e) = result {
-                                w.error = Some(e);
-                            } else {
-                                w.cancel_modal(window, cx);
-                            }
-                        })),
-                );
-            }
             _ => {
                 if matches!(form, Dialog::Canvas | Dialog::Folder | Dialog::Copy(_)) {
                     body = body.child(
@@ -381,11 +334,7 @@ impl Workspace {
             buttons = buttons.child(
                 Button::new("cancel")
                     .ghost()
-                    .child(if matches!(form, Dialog::Recovery) {
-                        crate::i18n::ui().later
-                    } else {
-                        crate::i18n::ui().cancel
-                    })
+                    .child(crate::i18n::ui().cancel)
                     .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
             );
         }

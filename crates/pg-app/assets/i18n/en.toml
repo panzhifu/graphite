@@ -127,13 +127,6 @@ occupied = "Port already in use."
 unavailable = "Port unavailable."
 conflict = "Connection conflict."
 
-# --- Recovery ---
-recover_title = "Recover unsaved work?"
-recover_detail = "A crash-recovery snapshot was found. Restoring it keeps the original project file untouched until you save."
-recover_yes = "Restore"
-review_recovery_first = "Review recovery snapshots first"
-later = "Later"
-
 # --- Status bar / counters ---
 node_count = "{nodes} nodes"
 node_count_singular = "1 node"
@@ -207,7 +200,6 @@ remember_parent = "Remember this folder"
 save_unsaved_changes = "Save unsaved changes?"
 save_and_continue = "Save and continue"
 discard = "Discard"
-discard_selected = "Discard selected"
 move_to_trash = "Move to trash"
 move_to_project_trash = "Move to project trash?"
 trash_recover_hint = "Includes children. Recover files from .graphite/trash."

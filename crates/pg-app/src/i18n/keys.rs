@@ -160,13 +160,6 @@ keys! {
     unavailable;
     conflict;
 
-    // --- Recovery ---
-    recover_title;
-    recover_detail;
-    recover_yes;
-    review_recovery_first;
-    later;
-
     // --- Status bar / counters ---
     node_count;
     node_count_singular;
@@ -240,7 +233,6 @@ keys! {
     save_unsaved_changes;
     save_and_continue;
     discard;
-    discard_selected;
     move_to_trash;
     move_to_project_trash;
     trash_recover_hint;

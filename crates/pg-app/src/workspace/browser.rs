@@ -370,15 +370,6 @@ impl Workspace {
                     .on_key_down(|_, _, cx| cx.stop_propagation())
                     .child(Input::new(&self.search)),
             )
-            .when(!s.catalog.pending.is_empty(), |el| {
-                el.child(
-                    Button::new("recovery")
-                        .child(crate::i18n::ui().recover_title)
-                        .on_click(
-                            cx.listener(|w, _, window, cx| w.dialog(Dialog::Recovery, window, cx)),
-                        ),
-                )
-            })
             .child(list)
             .into_any_element()
     }

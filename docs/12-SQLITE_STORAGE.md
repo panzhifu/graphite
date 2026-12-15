@@ -1,6 +1,6 @@
 # [DOC-022] SQLite 数据管理设计
 
-> 当前桌面应用使用独立文件夹项目。用户选中的文件夹包含项目清单、相对路径的具名画布文件和资源。项目索引位于 `.graphite/project.db`，可由文件重新扫描生成。恢复快照单独放在 `.graphite/recovery/`，工作区偏好放在 `.graphite/workspace.json`。以下集中式存储设计仍描述库中独立可用的另一种后端，桌面入口见 [项目工作区](05-CANVAS_API.md)。
+> 当前桌面应用使用独立文件夹项目。用户选中的文件夹包含项目清单、相对路径的具名画布文件和资源。项目索引位于 `.graphite/project.db`，可由文件重新扫描生成。备份快照单独放在 `.graphite/recovery/`（仅作手动备份，应用不提供恢复界面），工作区偏好放在 `.graphite/workspace.json`。以下集中式存储设计仍描述库中独立可用的另一种后端，桌面入口见 [项目工作区](05-CANVAS_API.md)。
 
 > 状态：[设计中]
 > 适用范围：`pg-storage` 的项目 / 画布 / 素材元数据管理。
@@ -329,7 +329,7 @@ impl SqliteProjectStore {
 
 - **磁盘先行，DB 后提交**：画布 / 素材字节先写磁盘成功，再提交 DB 元数据；DB 提交失败则清理刚写的文件。这样 DB 中出现的路径一定对应已存在的字节文件。
 - **删除相反**：DB 事务先移除引用 / 标记删除，提交后再删磁盘文件；残留文件由 GC 处理。
-- **崩溃恢复**：`AutosaveStore` 把脏画布定期写入 `graphite-documents/recovery/<project>/<canvas>.graphite`（原子写 + `sync_all`），启动时列出快照并询问用户是否恢复；恢复只载入内容，不覆盖正式文件，显式保存后清理快照。损坏快照在 `load_recovery` 时拒绝。扫描磁盘中未被 DB 引用的素材文件进入孤儿报告（不自动删除，先提示用户）。
+- **自动备份**：`AutosaveStore` 把脏画布定期写入 `graphite-documents/recovery/<project>/<canvas>.graphite`（原子写 + `sync_all`），仅作手动备份；应用不提供恢复界面，日常保存与删除不读取也不依赖这些快照。损坏快照在 `load_recovery` 时拒绝。扫描磁盘中未被 DB 引用的素材文件进入孤儿报告（不自动删除，先提示用户）。
 - **SyncEngine**：当前顺序是"先推云、后本地保存"，依赖事件 ID 去重保证幂等；DB 事务不假设网络恰好一次。
 - **WAL + busy_timeout**：单连接假设下主要防外部进程并发读取；`busy_timeout = 5000` 避免瞬时锁争用报错。
 

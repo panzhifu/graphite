@@ -37,10 +37,7 @@ impl AppState {
             .dirty_tabs()
             .into_iter()
             .map(|i| self.tab_document(i))
-            .filter(|doc| {
-                !self.catalog.pending.contains(&doc.id)
-                    && self.catalog.last_autosave.get(&doc.id) != Some(&stamp(doc))
-            })
+            .filter(|doc| self.catalog.last_autosave.get(&doc.id) != Some(&stamp(doc)))
             .cloned()
             .collect::<Vec<_>>();
         (!docs.is_empty()).then(|| Batch {
@@ -53,10 +50,7 @@ impl AppState {
         let mut failures = Vec::new();
         for (id, old, stage) in prepared {
             let Some(i) = self.tab_for(id) else { continue };
-            if !self.tab_dirty(i)
-                || stamp(self.tab_document(i)) != old
-                || self.catalog.pending.contains(&id)
-            {
+            if !self.tab_dirty(i) || stamp(self.tab_document(i)) != old {
                 continue;
             }
             match stage.and_then(|temp| temp.publish()) {
@@ -71,13 +65,6 @@ impl AppState {
         } else {
             Err(failures.join("\n"))
         }
-    }
-    #[cfg(test)]
-    pub(crate) fn autosave_all(&mut self) -> Result<(), String> {
-        if let Some(batch) = self.recovery_batch() {
-            self.publish_batch(batch.prepare())?;
-        }
-        Ok(())
     }
 }
 

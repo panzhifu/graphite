@@ -126,13 +126,6 @@ occupied = "端口已占用"
 unavailable = "端口不可用"
 conflict = "连接冲突"
 
-# --- 恢复 ---
-recover_title = "恢复未保存的工作？"
-recover_detail = "发现崩溃恢复快照。恢复后原工程文件保持不变，直到你手动保存。"
-recover_yes = "恢复"
-review_recovery_first = "请先处理恢复快照"
-later = "稍后处理"
-
 # --- 状态栏 / 计数 ---
 node_count = "{nodes} 个节点"
 node_count_singular = "1 个节点"
@@ -206,7 +199,6 @@ remember_parent = "记住保存位置"
 save_unsaved_changes = "保存未提交的修改？"
 save_and_continue = "保存并继续"
 discard = "放弃修改"
-discard_selected = "放弃选中项"
 move_to_trash = "移至回收站"
 move_to_project_trash = "移至项目回收站？"
 trash_recover_hint = "包含子文件。可在 .graphite/trash 中找回。"

@@ -61,7 +61,6 @@ pub struct Workspace {
     pub(super) info: Option<String>,
     pub(super) initial_canvas: bool,
     pub(super) remember_parent: bool,
-    pub(super) recovery_selection: std::collections::BTreeSet<pg_model::DocumentId>,
     pub(super) resizing: bool,
     pub(super) menu: Option<(PathBuf, f32, f32)>,
     pub(super) tab_menu: Option<usize>,
@@ -238,7 +237,7 @@ impl Workspace {
             .unwrap_or(true)
         });
         if let Some(last) = config.recent_projects.first()
-            && (!config.workspace.show_home || crate::app_state_recovery::has_snapshots(last))
+            && !config.workspace.show_home
         {
             let path = PathBuf::from(&last.path);
             cx.defer_in(window, move |this, window, cx| {
@@ -271,7 +270,6 @@ impl Workspace {
             info: None,
             initial_canvas: true,
             remember_parent: true,
-            recovery_selection: Default::default(),
             resizing: false,
             menu: None,
             tab_menu: None,

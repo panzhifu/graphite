@@ -30,7 +30,6 @@ pub(crate) enum Dialog {
     RenameProject,
     Confirm(Action, Vec<usize>),
     Trash(PathBuf),
-    Recovery,
     Settings,
     Shortcut(pg_shortcuts::Binding),
     About,
@@ -268,7 +267,6 @@ impl Workspace {
         self.perform(action, window, cx);
     }
     pub(crate) fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let opening = matches!(action, Action::Open(_) | Action::Create(..));
         let exiting = matches!(action, Action::Exit);
         match self.execute(action, window, cx) {
             Ok(()) => {
@@ -279,12 +277,6 @@ impl Workspace {
                 self.search
                     .update(cx, |v, ctx| v.set_value("", window, ctx));
                 self.focus_body(window, cx);
-                if opening
-                    && !self.state.read(cx).catalog.pending.is_empty()
-                    && !self.state.read(cx).show_welcome
-                {
-                    self.dialog(Dialog::Recovery, window, cx);
-                }
             }
             Err(error) => self.error = Some(error),
         }
@@ -345,9 +337,6 @@ impl Workspace {
                         .filter(|(_, p)| p.starts_with(&path))
                         .map(|(&id, _)| id)
                         .collect();
-                    if affected.iter().any(|id| s.catalog.pending.contains(id)) {
-                        return Err(crate::i18n::ui().review_recovery_first.into());
-                    }
                     s.project_store.trash_entry(&path)?;
                     for id in affected {
                         if let Some(i) = s.tab_for(id) {
@@ -420,11 +409,6 @@ impl Workspace {
                     if let Err(e) = store.clear_recovery(project, id) {
                         self.error = Some(e);
                         break;
-                    }
-                    if self.state.read(cx).project_id == Some(project) {
-                        self.state.update(cx, |s, _| {
-                            s.catalog.pending.remove(&id);
-                        });
                     }
                 }
             }
@@ -568,7 +552,6 @@ impl Workspace {
                             .extend(dest.ancestors().skip(1).map(Path::to_owned));
                         s.catalog.selected = dest;
                     }
-                    Dialog::Recovery => s.recover_selected(&self.recovery_selection)?,
                     _ => {}
                 }
                 Ok(())

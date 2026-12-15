@@ -19,7 +19,6 @@ pub(crate) struct Catalog {
     pub folders: Vec<PathBuf>,
     pub expanded: BTreeSet<PathBuf>,
     pub selected: PathBuf,
-    pub pending: BTreeSet<DocumentId>,
     pub last_autosave: BTreeMap<DocumentId, (u64, usize)>,
     pub width: f32,
     pub sidebar: bool,
@@ -98,14 +97,7 @@ impl AppState {
         };
         let id = doc.id;
         if let Some(project) = self.project_id {
-            if self.catalog.pending.contains(&id) {
-                return Err(
-                    "Resolve the pending recovery snapshot before saving this canvas.".into(),
-                );
-            }
             self.project_store.save_canvas(project, doc)?;
-            self.recovery_store().clear_recovery(project, id)?;
-            self.catalog.pending.remove(&id);
             self.catalog.last_autosave.remove(&id);
             if let Ok(assets) = self.project_store.list_assets(project) {
                 self.catalog.assets = assets;
@@ -123,12 +115,8 @@ impl AppState {
         for &i in indices {
             if save {
                 self.try_save_tab(i)?;
-            } else if let Some(project) = self.project_id
-                && let Some(tab) = self.tabs.get(i)
-            {
+            } else if let Some(tab) = self.tabs.get(i) {
                 let id = tab.document.id;
-                self.recovery_store().clear_recovery(project, id)?;
-                self.catalog.pending.remove(&id);
                 self.catalog.last_autosave.remove(&id);
                 self.tabs[i].dirty = false;
                 if self.active_tab == i {
@@ -202,14 +190,6 @@ impl AppState {
                 catalog.cameras.get(&id).cloned().unwrap_or_default(),
             ));
         }
-        let root = store.folder_root().ok_or("Missing project folder")?;
-        let recovery = pg_storage::AutosaveStore::new(root.join(".graphite/recovery"));
-        catalog.pending = recovery
-            .list_recovery()?
-            .into_iter()
-            .filter(|e| e.project == manifest.id && catalog.files.contains_key(&e.canvas))
-            .map(|e| e.canvas)
-            .collect();
         self.project_store = store;
         self.project_id = Some(manifest.id);
         self.project = Some(manifest);
@@ -310,24 +290,6 @@ impl AppState {
         self.catalog.reveal(id);
         Ok(())
     }
-    pub fn recover_selected(&mut self, ids: &BTreeSet<DocumentId>) -> Result<(), String> {
-        let project = self.project_id.ok_or("No project")?;
-        let store = self.recovery_store();
-        let mut docs = Vec::new();
-        for &id in ids {
-            if !self.catalog.pending.contains(&id)
-                || self.tab_for(id).is_some_and(|i| self.tab_dirty(i))
-            {
-                return Err("Canvas changed".into());
-            }
-            docs.push(store.load_recovery(project, id)?);
-        }
-        for doc in docs {
-            self.catalog.pending.remove(&doc.id);
-            self.show_document(doc, true)?;
-        }
-        Ok(())
-    }
     pub fn add_file(&mut self, path: &Path, copy: Option<&Document>) -> Result<(), String> {
         let project = self.project_id.ok_or("No project")?;
         let doc = if let Some(source) = copy {
@@ -416,8 +378,7 @@ mod tests {
         assert_eq!(s.dirty_tabs(), [0, 1]);
         s.close_tab(0);
         assert_eq!(s.tabs.len(), 2);
-        s.autosave_all().unwrap();
-        assert_eq!(s.recovery_store().list_recovery().unwrap().len(), 2);
+        s.resolve_tabs(&[0, 1], true).unwrap();
         s.persist_workspace().unwrap();
         let root = s.project_store.folder_root().unwrap().to_owned();
         drop(s);
@@ -426,13 +387,7 @@ mod tests {
         s.attach_folder(store, m, true).unwrap();
         assert_eq!(s.tabs.len(), 2);
         assert_eq!(s.document.id, second);
-        assert_eq!(s.catalog.pending.len(), 2);
-        assert!(s.document.nodes().is_empty());
-        let pending = s.catalog.pending.clone();
-        s.recover_selected(&pending).unwrap();
-        assert_eq!(s.dirty_tabs(), [0, 1]);
-        s.resolve_tabs(&[0, 1], true).unwrap();
-        assert!(s.recovery_store().list_recovery().unwrap().is_empty());
+        assert_eq!(s.document.nodes().len(), 1);
         s.open_canvas(first).unwrap();
         assert_eq!(s.camera.center, Point2D::from_f64(37., 91.));
         assert_eq!(s.tabs.len(), 2);
@@ -450,16 +405,14 @@ mod tests {
         assert_eq!(s.document.nodes().len(), 1);
     }
     #[test]
-    fn failed_save_preserves_dirty_and_snapshot() {
+    fn failed_save_preserves_dirty_state() {
         let mut s = test_state();
         s.create_project("保护测试").unwrap();
         s.create_default_shape_at(Point2D::ORIGIN);
-        s.autosave_all().unwrap();
         let path = s.catalog.files[&s.document.id].clone();
         s.project_store.trash_entry(&path).unwrap();
         assert!(s.try_save_tab(0).is_err());
         assert!(s.dirty);
-        assert_eq!(s.recovery_store().list_recovery().unwrap().len(), 1);
         s.close_tab(0);
         assert_eq!(s.tabs.len(), 1);
     }
