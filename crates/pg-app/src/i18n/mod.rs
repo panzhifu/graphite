@@ -1,0 +1,210 @@
+//! UI copy for Graphite, loaded from per-language TOML files
+//! (`assets/i18n/<locale>.toml`). The locale is chosen from
+//! `config.appearance.locale` at startup; see `Language::parse`, which maps
+//! `zh*` to Chinese and everything else to English. The document data model
+//! stays language-neutral (port labels, node names etc. are never translated).
+
+use crate::i18n::keys::Messages;
+use gpui_kit::App;
+use std::{collections::BTreeMap, sync::OnceLock};
+
+pub(crate) mod keys;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Language {
+    English,
+    Chinese,
+}
+
+impl Language {
+    pub fn parse(tag: &str) -> Self {
+        match tag.split(['-', '_']).next() {
+            Some(code) if code.eq_ignore_ascii_case("zh") => Self::Chinese,
+            _ => Self::English,
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Chinese => "zh-CN",
+        }
+    }
+    fn locale_file(self) -> &'static str {
+        match self {
+            Self::English => include_str!("../../assets/i18n/en.toml"),
+            Self::Chinese => include_str!("../../assets/i18n/zh-CN.toml"),
+        }
+    }
+    pub fn counts(self, nodes: usize, selected: usize) -> (String, String) {
+        let m = self.messages();
+        let selected = m
+            .selection_count
+            .replace("{selected}", &selected.to_string());
+        if nodes == 1 {
+            (m.node_count_singular.to_owned(), selected)
+        } else {
+            (
+                m.node_count.replace("{nodes}", &nodes.to_string()),
+                selected,
+            )
+        }
+    }
+    fn messages(self) -> &'static Messages {
+        static ZH: OnceLock<Messages> = OnceLock::new();
+        static EN: OnceLock<Messages> = OnceLock::new();
+        let table = |lang: Language| {
+            let parsed: BTreeMap<String, String> = toml::from_str(lang.locale_file())
+                .unwrap_or_else(|e| panic!("corrupt language file {}: {e}", lang.code()));
+            crate::i18n::keys::from_table(&parsed, lang.code())
+        };
+        match self {
+            Self::English => EN.get_or_init(|| table(Language::English)),
+            Self::Chinese => ZH.get_or_init(|| table(Language::Chinese)),
+        }
+    }
+}
+
+/// Language in effect for the current session. Set once at startup from the
+/// configuration file; never changes while the app runs (the language switcher
+/// was removed).
+static CURRENT: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+
+pub(crate) fn current() -> Language {
+    CURRENT.get().copied().unwrap_or(Language::Chinese)
+}
+pub(crate) fn ui() -> &'static Messages {
+    current().messages()
+}
+
+pub(crate) fn activate(language: Language, cx: &mut App) {
+    let _ = CURRENT.set(language);
+    gpui_kit::component::set_locale(language.code());
+    crate::menu::register(cx);
+    cx.refresh_windows();
+}
+
+impl Messages {
+    pub fn hint(&self, hint: pg_interaction::wires::WireHint) -> &'static str {
+        use pg_interaction::wires::WireHint::*;
+        match hint {
+            SplitFailed => self.split_failed,
+            SelfConnection => self.self_wire,
+            Direction => self.direction_error,
+            Incompatible => self.type_error,
+            Duplicate => self.duplicate,
+            Occupied => self.occupied,
+            Unavailable => self.unavailable,
+            Conflict => self.conflict,
+        }
+    }
+
+    pub fn side(&self, side: pg_model::PortSide) -> &'static str {
+        use pg_model::PortSide::*;
+        match side {
+            Left => self.left,
+            Right => self.right,
+            Top => self.top,
+            Bottom => self.bottom,
+        }
+    }
+    pub fn port_direction(&self, d: pg_model::PortDirection) -> &'static str {
+        match d {
+            pg_model::PortDirection::Input => self.input,
+            pg_model::PortDirection::Output => self.output,
+        }
+    }
+    pub fn port_label<'a>(&self, port: &'a pg_model::Port) -> &'a str {
+        match (port.id.as_str(), port.label.as_str()) {
+            ("in", "in") | ("in_top", "in_top") => self.input,
+            ("out", "out") | ("out_bottom", "out_bottom") => self.output,
+            ("in" | "in_top", "参考图") => self.reference,
+            ("out" | "out_bottom", "图像") => self.image,
+            ("out" | "out_bottom", "文本") => self.text,
+            _ => &port.label,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lang_name(lang: Language) -> &'static str {
+        match lang {
+            Language::Chinese => "zh-CN",
+            Language::English => "en",
+        }
+    }
+
+    #[test]
+    fn language_files_have_identical_complete_key_sets() {
+        for lang in [Language::Chinese, Language::English] {
+            let parsed: BTreeMap<String, String> =
+                toml::from_str(lang.locale_file()).expect("language file must parse");
+            let missing: Vec<_> = keys::KEYS
+                .iter()
+                .filter(|key| !parsed.contains_key(**key))
+                .collect();
+            let extra: Vec<_> = parsed
+                .keys()
+                .filter(|key| !keys::KEYS.contains(&key.as_str()))
+                .collect();
+            let empty: Vec<_> = parsed
+                .iter()
+                .filter(|(_, v)| v.is_empty())
+                .map(|(k, _)| k.clone())
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "i18n [{}] missing keys: {:?}",
+                lang_name(lang),
+                missing
+            );
+            assert!(
+                extra.is_empty(),
+                "i18n [{}] has keys not in code: {:?}",
+                lang_name(lang),
+                extra
+            );
+            assert!(
+                empty.is_empty(),
+                "i18n [{}] has empty values: {:?}",
+                lang_name(lang),
+                empty
+            );
+        }
+    }
+
+    #[test]
+    fn parse_maps_locale_tags() {
+        for tag in ["zh", "zh-CN", "ZH_hans", "zh-Hans-CN"] {
+            assert_eq!(Language::parse(tag), Language::Chinese);
+        }
+        for tag in ["en", "en-GB", "unknown", ""] {
+            assert_eq!(Language::parse(tag), Language::English);
+        }
+    }
+
+    #[test]
+    fn status_counts_follow_local_grammar() {
+        assert_eq!(
+            Language::English.counts(1, 1),
+            ("1 node".into(), "1 selected".into())
+        );
+        assert_eq!(
+            Language::Chinese.counts(3, 2),
+            ("3 个节点".into(), "已选中 2".into())
+        );
+    }
+
+    #[test]
+    fn port_labels_preserve_project_data() {
+        use pg_model::{Port, PortDirection};
+        let mut port = Port::new("out", PortDirection::Output, "text");
+        port.label = "文本".into();
+        assert_eq!(Language::English.messages().port_label(&port), "Text");
+        assert_eq!(Language::Chinese.messages().port_label(&port), "文本");
+        port.label = "自定义名称".into();
+        assert_eq!(Language::English.messages().port_label(&port), port.label);
+    }
+}

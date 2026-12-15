@@ -118,8 +118,8 @@ impl Workspace {
         crate::autosave::start_autosave(window, cx, state.clone());
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let fields = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
-        let search = cx
-            .new(|cx| InputState::new(window, cx).placeholder(operations::tr("搜索…", "Search…")));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::ui().search_hint));
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         for field in &fields {
@@ -336,7 +336,7 @@ impl Render for Workspace {
         if language != self.language {
             self.language = language;
             self.search.update(cx, |input, ctx| {
-                input.set_placeholder(operations::tr("搜索…", "Search…"), window, ctx)
+                input.set_placeholder(crate::i18n::ui().search_hint, window, ctx)
             });
         }
         let empty = state.read(cx).tabs.is_empty();

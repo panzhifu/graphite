@@ -43,17 +43,10 @@ pub(crate) enum Pick {
     DefaultDirectory,
 }
 
-pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
-    match crate::i18n::current() {
-        crate::i18n::Language::Chinese => zh,
-        _ => en,
-    }
-}
-
 fn canvas_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let name = name.trim().strip_suffix(".graphite").unwrap_or(name.trim());
     if name.is_empty() || name.contains(['/', '\\']) {
-        return Err(tr("请输入有效的画布名称", "Enter a valid canvas name").into());
+        return Err(crate::i18n::ui().enter_valid_canvas_name.into());
     }
     Ok(dir.join(format!("{name}.graphite")))
 }
@@ -337,9 +330,7 @@ impl Workspace {
                         .map(|(&id, _)| id)
                         .collect();
                     if affected.iter().any(|id| s.catalog.pending.contains(id)) {
-                        return Err(
-                            tr("请先处理恢复快照", "Review recovery snapshots first").into()
-                        );
+                        return Err(crate::i18n::ui().review_recovery_first.into());
                     }
                     s.project_store.trash_entry(&path)?;
                     for id in affected {
@@ -445,19 +436,13 @@ impl Workspace {
                 || name.contains([std::path::MAIN_SEPARATOR, '/'])
                 || name.contains(char::from(92)))
         {
-            self.error = Some(
-                tr(
-                    "请输入单个文件或文件夹名称",
-                    "Enter a single file or folder name",
-                )
-                .into(),
-            );
+            self.error = Some(crate::i18n::ui().enter_single_name.into());
             cx.notify();
             return;
         }
         if matches!(form, Dialog::Project) {
             if !std::path::Path::new(&parent).is_absolute() {
-                self.error = Some(tr("请选择项目文件夹", "Choose a parent folder").into());
+                self.error = Some(crate::i18n::ui().choose_parent_folder.into());
                 cx.notify();
                 return;
             }
@@ -481,11 +466,9 @@ impl Workspace {
             let result = (|| -> Result<(), String> {
                 let chord = name
                     .parse::<pg_shortcuts::Chord>()
-                    .map_err(|_| tr("快捷键格式错误", "Invalid shortcut"))?;
+                    .map_err(|_| crate::i18n::ui().invalid_shortcut)?;
                 if chord.is_empty() || chord.0.len() > 2 {
-                    return Err(
-                        tr("请输入一组或两组按键", "Enter one or two key combinations").into(),
-                    );
+                    return Err(crate::i18n::ui().enter_one_or_two_keys.into());
                 }
                 map.unbind(&binding.chord, &binding.context);
                 map.bind(chord, binding.action, binding.context)

@@ -25,14 +25,8 @@ pub fn register(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(ui.new_canvas, crate::actions::NewCanvas),
             MenuItem::action(ui.save, SaveDocument),
-            MenuItem::action(
-                crate::workspace::operations::tr("另存为画布副本", "Save a copy"),
-                crate::actions::SaveCopy,
-            ),
-            MenuItem::action(
-                crate::workspace::operations::tr("全部保存", "Save all"),
-                crate::actions::SaveAll,
-            ),
+            MenuItem::action(ui.save_copy, crate::actions::SaveCopy),
+            MenuItem::action(ui.save_all, crate::actions::SaveAll),
         ]),
         Menu::new(ui.edit).items([
             MenuItem::action(ui.copy, CopySelection),

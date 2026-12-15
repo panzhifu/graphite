@@ -1,7 +1,4 @@
-use super::{
-    operations::{Pick, tr},
-    *,
-};
+use super::{operations::Pick, *};
 use gpui_kit::{
     AnyElement, ClipboardItem, CursorStyle, MouseButton, MouseDownEvent,
     assets::IconName,
@@ -201,7 +198,7 @@ impl Workspace {
                 } else {
                     "▸"
                 })
-                .child(tr("画布", "Canvases"))
+                .child(crate::i18n::ui().canvases)
                 .child(s.catalog.files.len().to_string())
                 .on_click(cx.listener(|w, _, _, cx| {
                     w.state.update(cx, |s, _| {
@@ -220,7 +217,7 @@ impl Workspace {
                     .p_3()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr("暂无画布或匹配的文件", "No matching canvases")),
+                    .child(crate::i18n::ui().no_matching_canvases),
             );
         }
         for (i, path) in entries.into_iter().enumerate() {
@@ -323,7 +320,7 @@ impl Workspace {
                         Button::new("folder-add")
                             .ghost()
                             .child("▣ +")
-                            .tooltip(tr("新建文件夹", "New folder"))
+                            .tooltip(crate::i18n::ui().new_folder)
                             .on_click(
                                 cx.listener(|w, _, window, cx| {
                                     w.dialog(Dialog::Folder, window, cx)
@@ -334,7 +331,7 @@ impl Workspace {
                         Button::new("refresh")
                             .ghost()
                             .child("↻")
-                            .tooltip(tr("刷新", "Refresh"))
+                            .tooltip(crate::i18n::ui().refresh)
                             .on_click(cx.listener(|w, _, _, cx| {
                                 w.error = w
                                     .state
@@ -350,7 +347,7 @@ impl Workspace {
                         Button::new("collapse")
                             .ghost()
                             .child("⇈")
-                            .tooltip(tr("全部折叠", "Collapse all"))
+                            .tooltip(crate::i18n::ui().collapse_all)
                             .on_click(cx.listener(|w, _, _, cx| {
                                 w.state.update(cx, |s, _| {
                                     s.catalog.expanded.clear();
@@ -384,17 +381,14 @@ impl Workspace {
             .justify_center()
             .gap_3()
             .text_color(cx.theme().muted_foreground)
-            .child(tr("当前没有打开的画布", "No open canvases"))
+            .child(crate::i18n::ui().no_open_canvases)
             .child(
                 Button::new("empty-add")
                     .primary()
                     .child(crate::i18n::ui().new_canvas)
                     .on_click(cx.listener(|w, _, window, cx| w.dialog(Dialog::Canvas, window, cx))),
             )
-            .child(tr(
-                "或双击左侧的画布文件",
-                "Or double-click a canvas in the sidebar",
-            ))
+            .child(crate::i18n::ui().or_double_click_canvas)
             .into_any_element()
     }
 
@@ -414,26 +408,26 @@ impl Workspace {
                 Button::new("home")
                     .ghost()
                     .icon(IconName::House)
-                    .tooltip(tr("返回首页", "Home"))
+                    .tooltip(crate::i18n::ui().home)
                     .on_click(cx.listener(|w, _, window, cx| w.request(Action::Home, window, cx))),
             );
         let mut heading = "";
         for (i, (section, name, icon)) in [
             (
                 Section::Files,
-                tr("项目文件", "Project files"),
+                crate::i18n::ui().project_files,
                 IconName::FolderOpen,
             ),
             (
                 Section::Search,
-                tr("搜索文件", "Find files"),
+                crate::i18n::ui().find_files,
                 IconName::Search,
             ),
             (Section::Outline, ui.outline, IconName::ListTree),
             (Section::Resources, ui.resources, IconName::Image),
             (
                 Section::Exports,
-                tr("导出文件", "Exports"),
+                crate::i18n::ui().exports,
                 IconName::FileText,
             ),
         ]
@@ -531,7 +525,7 @@ impl Workspace {
             .gap_2();
         list = list.child(
             Button::new("open-exports")
-                .child(tr("打开导出目录", "Open exports"))
+                .child(crate::i18n::ui().open_exports)
                 .on_click(move |_, _, cx| cx.open_with_system(&root)),
         );
         for (i, path) in s.catalog.exports.iter().enumerate() {
@@ -550,7 +544,7 @@ impl Workspace {
         let s = self.state.read(cx);
         let mut list = v_flex().gap_1().size_full().child(
             Button::new("import-asset")
-                .child(tr("导入资源", "Import asset"))
+                .child(crate::i18n::ui().import_asset)
                 .on_click(cx.listener(|w, _, window, cx| w.choose(Pick::Asset, window, cx))),
         );
         let mut library = v_flex()
@@ -574,7 +568,7 @@ impl Workspace {
                             .update(cx, |s, ctx| {
                                 ctx.notify();
                                 if s.tabs.is_empty() {
-                                    return Err(tr("请先打开画布", "Open a canvas first").into());
+                                    return Err(crate::i18n::ui().open_canvas_first.into());
                                 }
                                 s.place_asset(pg_model::AssetRef {
                                     hash: hash.clone(),
@@ -602,10 +596,10 @@ impl Workspace {
         let (x, y) = if let Some(i) = self.tab_menu {
             state.tabs.get(i)?;
             entries.extend([
-                (tr("关闭画布", "Close tab"), "close"),
-                (tr("关闭其他画布", "Close others"), "others"),
-                (tr("关闭右侧画布", "Close to right"), "right"),
-                (tr("关闭所有画布", "Close all"), "all"),
+                (crate::i18n::ui().close_canvas_tab, "close"),
+                (crate::i18n::ui().close_other, "others"),
+                (crate::i18n::ui().close_right, "right"),
+                (crate::i18n::ui().close_all, "all"),
             ]);
             (60. + i as f32 * 105., 40.)
         } else {
@@ -613,27 +607,27 @@ impl Workspace {
             path = file;
             if state.catalog.id_for(&path).is_some() {
                 entries.extend([
-                    (tr("打开", "Open"), "open"),
-                    (tr("复制画布", "Duplicate"), "copy"),
+                    (crate::i18n::ui().open, "open"),
+                    (crate::i18n::ui().duplicate_canvas, "copy"),
                 ]);
             } else {
                 entries.extend([
                     (crate::i18n::ui().new_canvas, "add"),
-                    (tr("新建文件夹", "New folder"), "folder"),
-                    (tr("导入画布", "Import canvas"), "import"),
-                    (tr("导入资源", "Import asset"), "asset"),
+                    (crate::i18n::ui().new_folder, "folder"),
+                    (crate::i18n::ui().import_canvas, "import"),
+                    (crate::i18n::ui().import_asset, "asset"),
                 ]);
             }
             entries.extend([
-                (tr("重命名", "Rename"), "rename"),
-                (tr("复制路径", "Copy path"), "path"),
-                (tr("显示所在位置", "Reveal in folder"), "reveal"),
+                (crate::i18n::ui().rename, "rename"),
+                (crate::i18n::ui().copy_path, "path"),
+                (crate::i18n::ui().reveal_in_folder, "reveal"),
             ]);
             if path.as_os_str().is_empty() {
-                entries.push((tr("关闭项目", "Close project"), "home"));
+                entries.push((crate::i18n::ui().close_project, "home"));
             } else {
                 entries.extend([
-                    (tr("移动到…", "Move to…"), "move"),
+                    (crate::i18n::ui().move_to_ellipsis, "move"),
                     (crate::i18n::ui().delete, "trash"),
                 ]);
             }

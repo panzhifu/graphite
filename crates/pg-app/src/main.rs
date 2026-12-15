@@ -102,6 +102,10 @@ fn main() {
 
     let keymap = load_keymap(&config_store, &config);
     let editor = config.clone();
+    // Locale comes from the config file (`appearance.locale`); zh* selects
+    // Chinese, anything else English. The switcher was removed, so the choice
+    // only changes when the user edits the config.
+    let language = i18n::Language::parse(&config.appearance.locale);
 
     gpui_kit::application()
         // AllAssets embeds the complete Lucide catalog: the toolbar uses
@@ -113,7 +117,7 @@ fn main() {
             // Follow the OS light/dark appearance from the first frame.
             theme::apply_system_appearance(cx.window_appearance(), cx);
 
-            i18n::activate(cx);
+            i18n::activate(language, cx);
             cx.bind_keys([
                 // Editing/save/zoom shortcuts are owned by pg-shortcuts and
                 // dispatched through AppState::run_action; only the actions

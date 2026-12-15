@@ -1,0 +1,305 @@
+//! Message key registry. The `messages!` invocation below is the single
+//! source of truth for which UI texts exist: it generates the `Messages`
+//! struct (one `&'static str` field per key) and the `KEYS` list used to
+//! validate every language file in the test module of `mod.rs`.
+
+macro_rules! keys {
+    ($($key:ident;)*) => {
+        pub(crate) struct Messages {
+            $(pub $key: &'static str,)*
+        }
+
+        /// Every key each language file must contain, in declaration order.
+        /// Test-only: the test module of `mod.rs` validates the language
+        /// files against this list.
+        #[cfg(test)]
+        pub(crate) const KEYS: &[&str] = &[$(stringify!($key),)*];
+
+        /// Build a `Messages` from a parsed language file. Panics on startup
+        /// with the missing key name if the file is out of date: this is the
+        /// runtime last line of defense; the keystore test enforces it at
+        /// compile/test time so a broken file cannot ship unnoticed.
+        pub(crate) fn from_table(table: &std::collections::BTreeMap<String, String>, lang: &str) -> Messages {
+            let get = |key: &str| -> &'static str {
+                table
+                    .get(key)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| panic!("i18n [{lang}] missing or empty key `{key}`"))
+                    .to_owned()
+                    .leak()
+            };
+            Messages {
+                $($key: get(stringify!($key)),)*
+            }
+        }
+    };
+}
+
+keys! {
+    // --- Menu bar ---
+    file;
+    edit;
+    view;
+    create;
+    new_project;
+    open_recent_project;
+    save;
+    copy;
+    cut;
+    paste;
+    select_all;
+    delete;
+    duplicate_node;
+    inspect_node;
+    save_all;
+    save_copy;
+
+    // --- Panels & window chrome ---
+    toggle_left;
+    toggle_right;
+    toggle_bottom;
+    toggle_grid;
+    zoom_in;
+    zoom_out;
+    fit;
+    welcome;
+    settings;
+    about;
+    new_canvas;
+    new_canvas_short;
+    close_canvas;
+    close_canvas_tab;
+    canvas;
+    outline;
+    inspector;
+    console;
+    no_logs;
+    empty;
+    nothing;
+
+    // --- Node kinds ---
+    rectangle;
+    ellipse;
+    text;
+    image;
+    video;
+    audio;
+    node;
+    group;
+    ungroup;
+    resources;
+    no_resources;
+    create_video;
+    create_audio;
+    category_basic;
+    category_media;
+    category_story;
+
+    // --- Style editor ---
+    style;
+    fill_color;
+    stroke_color;
+    text_color;
+    stroke_width;
+    corner_radius;
+    font_size;
+    copy_style;
+    paste_style;
+    reset_style;
+    placeholder;
+    click_edit;
+    label;
+    edit_label;
+
+    // --- Wires ---
+    wire;
+    curve;
+    straight;
+    orthogonal;
+    wire_tip;
+    auto_size;
+    manual_size;
+
+    // --- Inspector: node properties & ports ---
+    name;
+    size;
+    hidden;
+    locked;
+    ports;
+    input;
+    output;
+    port_type;
+    left;
+    right;
+    top;
+    bottom;
+    many;
+    single;
+    remove;
+    add_input;
+    add_output;
+
+    // --- Media / preview ---
+    image_missing;
+    reference;
+    preview;
+    paste_image;
+    clipboard_empty;
+    double_click_image;
+    palette_prompt;
+    palette_no_matches;
+
+    // --- Wire errors (also surfaced as hints) ---
+    invalid;
+    split_failed;
+    self_wire;
+    direction_error;
+    type_error;
+    duplicate;
+    occupied;
+    unavailable;
+    conflict;
+
+    // --- Recovery ---
+    recover_title;
+    recover_detail;
+    recover_yes;
+    review_recovery_first;
+    later;
+
+    // --- Dataflow run feedback ---
+    run;
+    run_selection;
+    select_nodes_to_run;
+    cycle_dependency;
+    executed_nodes;
+    last_output;
+
+    // --- Status bar / counters ---
+    node_count;
+    node_count_singular;
+    selection_count;
+    unsaved;
+    saved;
+
+    // --- Number field validation ---
+    number_invalid;
+
+    // --- Welcome / home ---
+    home;
+    welcome_blurb;
+    recent;
+    recent_projects;
+    favorites;
+    open_parent_folder;
+    no_matching_projects;
+    minutes_ago;
+    hours_ago;
+    days_ago;
+    just_now;
+    toggle_favorite;
+    remove_from_list_only;
+
+    // --- Project / folder browser ---
+    project_files;
+    open;
+    open_canvas_first;
+    browse;
+    canvases;
+    canvas_count;
+    canvas_root;
+    main_canvas;
+    new_folder;
+    find_files;
+    search_hint;
+    import_canvas;
+    import_asset;
+    exports;
+    open_exports;
+    collapse_all;
+    refresh;
+    rename;
+    rename_project;
+    duplicate_canvas;
+    copy_path;
+    move_to;
+    move_to_ellipsis;
+    reveal_in_folder;
+    close_project;
+    close_other;
+    close_right;
+    close_all;
+    no_matching_canvases;
+    no_open_canvases;
+    or_double_click_canvas;
+    enter_single_name;
+
+    // --- Dialogs ---
+    ok;
+    cancel;
+    create_project;
+    project_name;
+    parent_folder;
+    default_parent_folder;
+    choose_parent_folder;
+    create_initial_canvas;
+    create_initial_checked;
+    remember_parent;
+    save_unsaved_changes;
+    save_and_continue;
+    discard;
+    discard_selected;
+    move_to_trash;
+    move_to_project_trash;
+    trash_recover_hint;
+    copy_suffix;
+    edit_shortcut;
+    shortcut_example;
+    enter_one_or_two_keys;
+    invalid_shortcut;
+    about_blurb;
+    move_rel_path_hint;
+    enter_valid_canvas_name;
+
+    // --- Settings ---
+    show_home;
+    restore_tabs;
+    show_grid;
+    smart_snapping;
+    show_minimap;
+    reverse_zoom;
+    autosave_snapshots;
+    on;
+    off;
+    zoom_sensitivity;
+    snapshot_interval;
+    collision_mode;
+    theme;
+    recent_projects_count;
+    shortcuts;
+    restore_defaults;
+
+    // --- Note panel literals ---
+    note_panel_title;
+    note_title;
+    note_priority;
+    note_priority_normal;
+    note_priority_high;
+    note_priority_urgent;
+    note_tab_body;
+    note_tab_plan;
+    note_tab_checklist;
+    note_body_placeholder;
+    note_done;
+    note_clear_body;
+    note_section_progress;
+    note_progress;
+    note_hours;
+    note_owner;
+    note_item1;
+    note_item2;
+    note_item3;
+    note_item4;
+    note_item5;
+    note_item6;
+}

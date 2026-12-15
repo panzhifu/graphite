@@ -125,26 +125,14 @@ pub(crate) fn last_output(document: &Document, id: NodeId) -> Option<String> {
                 .filter(|value| **value != DataValue::Null)
         });
     let value = output.map(describe).unwrap_or_else(|| "—".into());
-    Some(
-        if crate::i18n::current() == crate::i18n::Language::Chinese {
-            format!("上次输出 · {value}")
-        } else {
-            format!("Last output · {value}")
-        },
-    )
+    Some(crate::i18n::ui().last_output.replace("{value}", &value))
 }
 
 impl AppState {
     pub fn run_flow(&mut self, selected_only: bool) -> Result<String, String> {
-        let zh = crate::i18n::current() == crate::i18n::Language::Chinese;
         let selected: BTreeSet<_> = self.selection.ids().collect();
         if selected_only && selected.is_empty() {
-            return Err(if zh {
-                "请先选择要执行的节点"
-            } else {
-                "Select nodes to run"
-            }
-            .into());
+            return Err(crate::i18n::ui().select_nodes_to_run.into());
         }
         if self.document.nodes().is_empty() {
             return Err(crate::i18n::ui().empty.into());
@@ -157,9 +145,7 @@ impl AppState {
             engine.execute(&self.document, &registry)
         }
         .map_err(|e| match e {
-            pg_dataflow::ExecutionError::Cycle(_) if zh => {
-                "连线存在循环依赖，未写入结果".to_owned()
-            }
+            pg_dataflow::ExecutionError::Cycle(_) => crate::i18n::ui().cycle_dependency.to_owned(),
             _ => e.to_string(),
         })?;
         let count = report.commands.len();
@@ -203,11 +189,10 @@ impl AppState {
                 return Err(reason.clone());
             }
         }
-        Ok(if zh {
-            format!("已执行 {count} 个节点 · {preview}")
-        } else {
-            format!("Executed {count} nodes · {preview}")
-        })
+        Ok(crate::i18n::ui()
+            .executed_nodes
+            .replace("{count}", &count.to_string())
+            .replace("{preview}", &preview))
     }
 }
 

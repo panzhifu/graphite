@@ -27,7 +27,7 @@ pub(super) fn floating_top_bar(
 ) -> impl IntoElement {
     use crate::workspace::{
         browser::DragLabel,
-        operations::{Action, Dialog, tr},
+        operations::{Action, Dialog},
     };
     use gpui_kit::{MouseButton, MouseDownEvent};
     let s = state.read(cx);
@@ -156,13 +156,10 @@ pub(super) fn floating_top_bar(
         )
         .when(!s.tabs.is_empty(), |el| {
             el.children([false, true].map(|only| {
+                let ui = crate::i18n::ui();
                 Button::new(if only { "run-selected" } else { "run-all" })
                     .ghost()
-                    .child(if only {
-                        tr("运行选中", "Run selection")
-                    } else {
-                        tr("运行", "Run")
-                    })
+                    .child(if only { ui.run_selection } else { ui.run })
                     .on_click(cx.listener(move |w, _, _, cx| {
                         let result = w.state.update(cx, |s, ctx| {
                             ctx.notify();
@@ -187,10 +184,7 @@ fn panel_toggle_left(workspace: &Entity<Workspace>) -> impl IntoElement {
     Button::new("toggle-left")
         .ghost()
         .icon(IconName::PanelLeft)
-        .tooltip(crate::workspace::operations::tr(
-            "项目文件",
-            "Project files",
-        ))
+        .tooltip(crate::i18n::ui().project_files)
         .on_click(move |_, window, cx| {
             left.update(cx, |this, cx| {
                 this.toggle_dock(DockPlacement::Left, window, cx)
@@ -312,9 +306,9 @@ pub(super) fn floating_status_bar(
                 .text_xs()
                 .text_color(muted)
                 .child(if state.read(cx).dirty {
-                    crate::workspace::operations::tr("未保存", "Unsaved")
+                    crate::i18n::ui().unsaved
                 } else {
-                    crate::workspace::operations::tr("已保存", "Saved")
+                    crate::i18n::ui().saved
                 }),
         )
         .child(div().flex_1())

@@ -140,11 +140,7 @@ pub(super) fn paint_node(
             } else {
                 // Missing or undecodable asset: keep a visible placeholder.
                 paint_missing_placeholder(bounds, window, cx);
-                let title = if crate::i18n::current() == crate::i18n::Language::Chinese {
-                    "双击选择图片"
-                } else {
-                    "Double-click for image"
-                };
+                let title = crate::i18n::ui().double_click_image;
                 let run = TextRun {
                     len: title.len(),
                     font: window.text_style().font(),

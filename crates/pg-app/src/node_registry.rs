@@ -54,14 +54,10 @@ pub(crate) enum Category {
 }
 impl Category {
     pub fn label(self) -> &'static str {
-        let zh = crate::i18n::current() == crate::i18n::Language::Chinese;
-        match (self, zh) {
-            (Self::Basic, true) => "基础",
-            (Self::Media, true) => "媒体",
-            (Self::Story, true) => "创作",
-            (Self::Basic, false) => "Basic",
-            (Self::Media, false) => "Media",
-            (Self::Story, false) => "Story",
+        match self {
+            Self::Basic => crate::i18n::ui().category_basic,
+            Self::Media => crate::i18n::ui().category_media,
+            Self::Story => crate::i18n::ui().category_story,
         }
     }
 }
@@ -141,13 +137,7 @@ const ENTRIES: &[NodeKindEntry] = {
         },
         NodeKindEntry {
             id: NOTE,
-            name: || {
-                if crate::i18n::current() == crate::i18n::Language::Chinese {
-                    "笔记"
-                } else {
-                    "Note"
-                }
-            },
+            name: || crate::i18n::ui().note_panel_title,
             body: Body::Card,
             mode: Auto,
             category: Story,

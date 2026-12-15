@@ -4571,6 +4571,7 @@ dependencies = [
  "pg-wasm",
  "resvg",
  "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]

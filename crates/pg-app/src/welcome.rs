@@ -3,7 +3,7 @@ use crate::{
     shell,
     workspace::{
         Workspace,
-        operations::{Action, Dialog, Pick, Screen, tr},
+        operations::{Action, Dialog, Pick, Screen},
     },
 };
 use gpui_kit::{
@@ -59,15 +59,19 @@ impl Workspace {
                     ),
             );
         for (i, (screen, label, icon)) in [
-            (Screen::Home, tr("首页", "Home"), IconName::LayoutDashboard),
+            (
+                Screen::Home,
+                crate::i18n::ui().home,
+                IconName::LayoutDashboard,
+            ),
             (
                 Screen::Recent,
-                tr("最近项目", "Recent"),
+                crate::i18n::ui().recent,
                 IconName::FolderClock,
             ),
             (
                 Screen::Favorites,
-                tr("收藏项目", "Favorites"),
+                crate::i18n::ui().favorites,
                 IconName::Star,
             ),
         ]
@@ -109,7 +113,7 @@ impl Workspace {
                 Button::new("open-folder")
                     .ghost()
                     .icon(IconName::FolderOpen)
-                    .child(tr("打开项目文件夹", "Open folder"))
+                    .child(crate::i18n::ui().open_parent_folder)
                     .on_click(cx.listener(|w, _, window, cx| w.choose(Pick::Open, window, cx))),
             )
             .child(div().flex_1())
@@ -146,7 +150,7 @@ impl Workspace {
                     IconName::Plus,
                 ),
                 (
-                    tr("打开项目文件夹", "Open project folder"),
+                    crate::i18n::ui().open_parent_folder,
                     shortcut(pg_shortcuts::actions::OPEN_PROJECT),
                     IconName::FolderOpen,
                 ),
@@ -188,10 +192,12 @@ impl Workspace {
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child(ui.welcome),
                 )
-                .child(div().text_sm().text_color(muted).child(tr(
-                    "选择本地项目，或为新的画布创建一个项目文件夹。",
-                    "Open a local project or create a folder for your canvases.",
-                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(crate::i18n::ui().welcome_blurb),
+                )
                 .child(actions);
         }
         content = content.child(
@@ -200,9 +206,9 @@ impl Workspace {
                 .gap_3()
                 .justify_between()
                 .child(if self.screen == Screen::Favorites {
-                    tr("收藏项目", "Favorites")
+                    crate::i18n::ui().favorites
                 } else {
-                    tr("最近打开", "Recent projects")
+                    crate::i18n::ui().recent_projects
                 })
                 .child(div().w(px(242.)).child(Input::new(&self.search))),
         );
@@ -233,16 +239,16 @@ impl Workspace {
                 .as_secs()
                 .saturating_sub(p.last_opened);
             let when = match age {
-                0..=59 => tr("刚刚", "Just now").to_owned(),
-                60..=3599 => format!("{} {}", age / 60, tr("分钟前", "min ago")),
-                3600..=86399 => format!("{} {}", age / 3600, tr("小时前", "h ago")),
-                _ => format!("{} {}", age / 86400, tr("天前", "days ago")),
+                0..=59 => crate::i18n::ui().just_now.to_owned(),
+                60..=3599 => format!("{} {}", age / 60, crate::i18n::ui().minutes_ago),
+                3600..=86399 => format!("{} {}", age / 3600, crate::i18n::ui().hours_ago),
+                _ => format!("{} {}", age / 86400, crate::i18n::ui().days_ago),
             };
             let subtitle = format!(
                 "{}  ·  {} {}  ·  {when}",
                 p.path,
                 p.canvases,
-                tr("个画布", "canvases")
+                crate::i18n::ui().canvas_count
             );
             list = list.child(
                 h_flex()
@@ -283,14 +289,14 @@ impl Workspace {
                         Button::new(("favorite", index))
                             .ghost()
                             .child(star)
-                            .tooltip(tr("切换收藏", "Toggle favorite"))
+                            .tooltip(crate::i18n::ui().toggle_favorite)
                             .on_click(cx.listener(move |w, _, _, cx| w.favorite(&fav, cx))),
                     )
                     .child(
                         Button::new(("forget", index))
                             .ghost()
                             .icon(IconName::X)
-                            .tooltip(tr("从列表移除，不删除文件", "Remove from list only"))
+                            .tooltip(crate::i18n::ui().remove_from_list_only)
                             .on_click(cx.listener(move |w, _, _, cx| w.forget(&forget, cx))),
                     ),
             );
@@ -301,7 +307,7 @@ impl Workspace {
                     .py_6()
                     .text_sm()
                     .text_color(muted)
-                    .child(tr("暂无匹配的项目", "No matching projects")),
+                    .child(crate::i18n::ui().no_matching_projects),
             );
         }
         v_flex()

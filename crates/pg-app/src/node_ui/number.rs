@@ -66,14 +66,12 @@ impl Number {
                 self.format(self.max),
                 self.format(self.step),
             );
-            match crate::i18n::current() {
-                crate::i18n::Language::Chinese => {
-                    format!("{label}请输入 {min} 至 {max} 之间的数，步长 {step}")
-                }
-                crate::i18n::Language::English => {
-                    format!("{label} must be between {min} and {max} in steps of {step}.")
-                }
-            }
+            crate::i18n::ui()
+                .number_invalid
+                .replace("{label}", label)
+                .replace("{min}", &min)
+                .replace("{max}", &max)
+                .replace("{step}", &step)
         };
         let raw = raw.trim();
         let unsigned = raw.strip_prefix(['-', '+']).unwrap_or(raw);

@@ -1,4 +1,4 @@
-use super::operations::{Pick, tr};
+use super::operations::Pick;
 use super::*;
 use gpui_kit::{
     AnyElement,
@@ -25,13 +25,17 @@ impl Workspace {
                 .default_directory
                 .to_string_lossy()
                 .into_owned(),
-            tr("主画布", "Main").into(),
+            crate::i18n::ui().main_canvas.into(),
         ];
         match &form {
             Dialog::Shortcut(binding) => fields[0] = binding.chord.to_string(),
             Dialog::Project => fields[0] = crate::i18n::ui().new_project.into(),
-            Dialog::Canvas => fields[0] = s.catalog.unique_name(&dir, tr("新建画布", "Canvas")),
-            Dialog::Folder => fields[0] = tr("新建文件夹", "New folder").into(),
+            Dialog::Canvas => {
+                fields[0] = s
+                    .catalog
+                    .unique_name(&dir, crate::i18n::ui().new_canvas_short)
+            }
+            Dialog::Folder => fields[0] = crate::i18n::ui().new_folder.into(),
             Dialog::Rename(path) => {
                 fields[0] = if s.catalog.id_for(path).is_some() {
                     path.file_stem()
@@ -66,7 +70,7 @@ impl Workspace {
                     .to_string_lossy();
                 fields[0] = s
                     .catalog
-                    .unique_name(&dir, &format!("{name} {}", tr("副本", "copy")));
+                    .unique_name(&dir, &format!("{name} {}", crate::i18n::ui().copy_suffix));
             }
             Dialog::Recovery => self.recovery_selection = s.catalog.pending.clone(),
             _ => {}
@@ -140,16 +144,16 @@ impl Workspace {
         let title = match form {
             Dialog::Project => ui.new_project,
             Dialog::Canvas => ui.new_canvas,
-            Dialog::Folder => tr("新建文件夹", "New folder"),
-            Dialog::Rename(_) => tr("重命名", "Rename"),
-            Dialog::RenameProject => tr("重命名项目", "Rename project"),
-            Dialog::Move(_) => tr("移动到", "Move to"),
-            Dialog::Copy(_) => tr("另存为新画布", "Save a copy"),
-            Dialog::Trash(_) => tr("移至项目回收站？", "Move to project trash?"),
-            Dialog::Confirm(..) => tr("保存未提交的修改？", "Save unsaved changes?"),
+            Dialog::Folder => crate::i18n::ui().new_folder,
+            Dialog::Rename(_) => crate::i18n::ui().rename,
+            Dialog::RenameProject => crate::i18n::ui().rename_project,
+            Dialog::Move(_) => crate::i18n::ui().move_to,
+            Dialog::Copy(_) => crate::i18n::ui().save_copy,
+            Dialog::Trash(_) => crate::i18n::ui().move_to_project_trash,
+            Dialog::Confirm(..) => crate::i18n::ui().save_unsaved_changes,
             Dialog::Recovery => ui.recover_title,
             Dialog::Settings => ui.settings,
-            Dialog::Shortcut(_) => tr("修改快捷键", "Edit shortcut"),
+            Dialog::Shortcut(_) => crate::i18n::ui().edit_shortcut,
             Dialog::About => ui.about,
         };
         let mut body = v_flex()
@@ -159,7 +163,7 @@ impl Workspace {
             .gap_3()
             .text_sm();
         let mut buttons = h_flex().justify_end().gap_2();
-        let mut submit = tr("确定", "OK");
+        let mut submit = crate::i18n::ui().ok;
         let muted = cx.theme().muted_foreground;
         let field = |index: usize| {
             div()
@@ -173,17 +177,14 @@ impl Workspace {
         let browse = |pick| {
             Button::new("browse")
                 .ghost()
-                .child(tr("浏览…", "Browse…"))
+                .child(crate::i18n::ui().browse)
                 .on_click(cx.listener(move |s, _, window, cx| s.choose(pick, window, cx)))
         };
         match form {
             Dialog::About => {
                 body = body
                     .child(format!("Graphite  {}", env!("CARGO_PKG_VERSION")))
-                    .child(tr(
-                        "本地项目与节点画布编辑器",
-                        "Local project and node canvas editor",
-                    ))
+                    .child(crate::i18n::ui().about_blurb)
                     .child(format!(
                         "{} · {}",
                         std::env::consts::OS,
@@ -195,19 +196,16 @@ impl Workspace {
                 body = body
                     .child(binding.action.to_string())
                     .child(field(0))
-                    .child(tr(
-                        "例如 Ctrl+Shift+N。快捷键会立即保存。",
-                        "Example: Ctrl+Shift+N. Shortcuts are saved immediately.",
-                    ));
+                    .child(crate::i18n::ui().shortcut_example);
             }
             Dialog::Project => {
-                submit = tr("创建项目", "Create project");
+                submit = crate::i18n::ui().create_project;
                 let path = PathBuf::from(self.fields[1].read(cx).value().to_string())
                     .join(self.fields[0].read(cx).value().to_string());
                 body = body
-                    .child(tr("项目名称", "Project name"))
+                    .child(crate::i18n::ui().project_name)
                     .child(field(0))
-                    .child(tr("保存位置", "Parent folder"))
+                    .child(crate::i18n::ui().parent_folder)
                     .child(
                         h_flex()
                             .gap_2()
@@ -225,9 +223,9 @@ impl Workspace {
                             .ghost()
                             .selected(self.initial_canvas)
                             .child(if self.initial_canvas {
-                                tr("✓ 创建默认画布", "✓ Create initial canvas")
+                                crate::i18n::ui().create_initial_checked
                             } else {
-                                tr("创建默认画布", "Create initial canvas")
+                                crate::i18n::ui().create_initial_canvas
                             })
                             .on_click(cx.listener(|w, _, _, cx| {
                                 w.initial_canvas = !w.initial_canvas;
@@ -239,7 +237,7 @@ impl Workspace {
                         Button::new("remember")
                             .ghost()
                             .selected(self.remember_parent)
-                            .child(tr("记住保存位置", "Remember this folder"))
+                            .child(crate::i18n::ui().remember_parent)
                             .on_click(cx.listener(|w, _, _, cx| {
                                 w.remember_parent = !w.remember_parent;
                                 cx.notify();
@@ -247,7 +245,7 @@ impl Workspace {
                     );
             }
             Dialog::Confirm(_, indices) => {
-                submit = tr("保存并继续", "Save and continue");
+                submit = crate::i18n::ui().save_and_continue;
                 let titles = state.tab_titles();
                 for &i in indices {
                     if let Some(name) = titles.get(i) {
@@ -257,16 +255,15 @@ impl Workspace {
                 buttons = buttons.child(
                     Button::new("discard")
                         .ghost()
-                        .child(tr("放弃修改", "Discard"))
+                        .child(crate::i18n::ui().discard)
                         .on_click(cx.listener(|w, _, window, cx| w.answer(false, window, cx))),
                 );
             }
             Dialog::Trash(path) => {
-                submit = tr("移至回收站", "Move to trash");
-                body = body.child(path.display().to_string()).child(tr(
-                    "包含子文件。可在 .graphite/trash 中找回。",
-                    "Includes children. Recover files from .graphite/trash.",
-                ));
+                submit = crate::i18n::ui().move_to_trash;
+                body = body
+                    .child(path.display().to_string())
+                    .child(crate::i18n::ui().trash_recover_hint);
             }
             Dialog::Recovery => {
                 submit = ui.recover_yes;
@@ -290,7 +287,7 @@ impl Workspace {
                 buttons = buttons.child(
                     Button::new("forget-snapshots")
                         .ghost()
-                        .child(tr("放弃选中项", "Discard selected"))
+                        .child(crate::i18n::ui().discard_selected)
                         .on_click(cx.listener(|w, _, window, cx| {
                             let result = w.state.update(cx, |s, ctx| -> Result<(), String> {
                                 for id in &w.recovery_selection {
@@ -318,10 +315,7 @@ impl Workspace {
                     );
                 }
                 if matches!(form, Dialog::Move(_)) {
-                    body = body.child(tr(
-                        "相对画布目录的路径，留空移至根目录",
-                        "Destination relative to canvases. Leave blank for root.",
-                    ));
+                    body = body.child(crate::i18n::ui().move_rel_path_hint);
                 }
                 if matches!(form, Dialog::Copy(_) | Dialog::Canvas | Dialog::Folder) {
                     let dirs = std::iter::once(PathBuf::new()).chain(state.catalog.folders.clone());
@@ -331,7 +325,7 @@ impl Workspace {
                         .overflow_y_scroll();
                     for (i, dir) in dirs.enumerate() {
                         let name = if i == 0 {
-                            tr("画布根目录", "Canvas root").into()
+                            crate::i18n::ui().canvas_root.into()
                         } else {
                             dir.display().to_string()
                         };
@@ -359,7 +353,7 @@ impl Workspace {
                     {
                         let path = dir.display().to_string();
                         let label = if i == 0 {
-                            tr("画布根目录", "Canvas root").to_string()
+                            crate::i18n::ui().canvas_root.to_string()
                         } else {
                             path.clone()
                         };
@@ -384,9 +378,9 @@ impl Workspace {
                 Button::new("cancel")
                     .ghost()
                     .child(if matches!(form, Dialog::Recovery) {
-                        tr("稍后处理", "Later")
+                        crate::i18n::ui().later
                     } else {
-                        tr("取消", "Cancel")
+                        crate::i18n::ui().cancel
                     })
                     .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
             );
@@ -443,33 +437,25 @@ impl Workspace {
         let browse = |pick| {
             Button::new("browse")
                 .ghost()
-                .child(tr("浏览…", "Browse…"))
+                .child(crate::i18n::ui().browse)
                 .on_click(cx.listener(move |s, _, window, cx| s.choose(pick, window, cx)))
         };
         let prefs = &self.config.workspace;
         let ed = &self.config.editor;
-        body = body
-            .child(tr("默认项目目录", "Default parent folder"))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(field(1)))
-                    .child(browse(Pick::DefaultDirectory)),
-            );
+        body = body.child(crate::i18n::ui().default_parent_folder).child(
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().child(field(1)))
+                .child(browse(Pick::DefaultDirectory)),
+        );
         for (i, (name, on)) in [
-            (
-                tr("启动时显示首页", "Show home on startup"),
-                prefs.show_home,
-            ),
-            (tr("恢复上次打开的画布", "Restore tabs"), prefs.restore_tabs),
-            (tr("显示网格", "Show grid"), ed.grid_visible),
-            (tr("智能吸附", "Smart snapping"), ed.smart_snap),
-            (tr("显示小地图", "Show minimap"), prefs.minimap),
-            (tr("反向缩放", "Reverse zoom"), prefs.reverse_zoom),
-            (
-                tr("自动恢复快照", "Autosave snapshots"),
-                ed.autosave_enabled,
-            ),
+            (crate::i18n::ui().show_home, prefs.show_home),
+            (crate::i18n::ui().restore_tabs, prefs.restore_tabs),
+            (crate::i18n::ui().show_grid, ed.grid_visible),
+            (crate::i18n::ui().smart_snapping, ed.smart_snap),
+            (crate::i18n::ui().show_minimap, prefs.minimap),
+            (crate::i18n::ui().reverse_zoom, prefs.reverse_zoom),
+            (crate::i18n::ui().autosave_snapshots, ed.autosave_enabled),
         ]
         .into_iter()
         .enumerate()
@@ -480,9 +466,9 @@ impl Workspace {
                         .ghost()
                         .selected(on)
                         .child(if on {
-                            tr("开", "On")
+                            crate::i18n::ui().on
                         } else {
-                            tr("关", "Off")
+                            crate::i18n::ui().off
                         })
                         .on_click(cx.listener(move |w, _, _, cx| {
                             let cfg = &mut w.config;
@@ -503,20 +489,23 @@ impl Workspace {
         }
         for (i, (label, value)) in [
             (
-                tr("缩放灵敏度", "Zoom sensitivity"),
+                crate::i18n::ui().zoom_sensitivity,
                 format!("{}%", prefs.sensitivity),
             ),
             (
-                tr("快照间隔", "Snapshot interval"),
+                crate::i18n::ui().snapshot_interval,
                 format!("{} s", ed.autosave_interval_secs),
             ),
             (
-                tr("碰撞策略", "Collision mode"),
+                crate::i18n::ui().collision_mode,
                 ed.collision_strategy.clone(),
             ),
-            (tr("主题", "Theme"), self.config.appearance.theme.clone()),
             (
-                tr("最近项目数量", "Recent projects"),
+                crate::i18n::ui().theme,
+                self.config.appearance.theme.clone(),
+            ),
+            (
+                crate::i18n::ui().recent_projects_count,
                 prefs.recent_limit.to_string(),
             ),
         ]
@@ -582,11 +571,11 @@ impl Workspace {
         body = body.child(
             h_flex()
                 .justify_between()
-                .child(tr("快捷键", "Shortcuts"))
+                .child(crate::i18n::ui().shortcuts)
                 .child(
                     Button::new("reset-keys")
                         .ghost()
-                        .child(tr("恢复默认", "Restore defaults"))
+                        .child(crate::i18n::ui().restore_defaults)
                         .on_click(cx.listener(|w, _, _, cx| {
                             w.error = w.store_keys(Keymap::default_keymap()).err();
                             cx.notify();

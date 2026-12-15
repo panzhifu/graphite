@@ -53,11 +53,7 @@ impl CanvasPanel {
                 state.camera.center
             };
         let document = state.document.id;
-        let prompt = if crate::i18n::current() == crate::i18n::Language::Chinese {
-            "搜索节点或分类…"
-        } else {
-            "Search nodes or categories…"
-        };
+        let prompt = crate::i18n::ui().palette_prompt;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(prompt));
         cx.subscribe_in(
             &input,
@@ -118,13 +114,7 @@ impl CanvasPanel {
             .flex_1()
             .overflow_y_scroll();
         if results.is_empty() {
-            list = list.child(div().text_sm().child(
-                if crate::i18n::current() == crate::i18n::Language::Chinese {
-                    "未找到节点"
-                } else {
-                    "No matching nodes"
-                },
-            ));
+            list = list.child(div().text_sm().child(crate::i18n::ui().palette_no_matches));
         }
         for (index, entry) in results.into_iter().enumerate() {
             let kind = entry.kind();

@@ -116,7 +116,7 @@ fn default_font_size() -> u32 {
     14
 }
 fn default_locale() -> String {
-    "en".into()
+    "zh-CN".into()
 }
 
 impl Default for AppearanceConfig {
