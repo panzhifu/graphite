@@ -69,12 +69,14 @@ sha256:<sha256>
 ```json
 {
   "update": {
-    "manifest_url": "https://github.com/<owner>/<repo>/releases/download/v0.2.0/latest-windows-x86_64.json",
+    "manifest_url": "https://github.com/panzhifu/graphite/releases/latest/download/latest-windows-x86_64.json",
     "auto_check": false,
-    "public_key": "<base64 Ed25519 verifying key>"
+    "public_key": "OHuPHnKrN+lvs79qCsKTmc5/oQN12PAEWZQKyJS6TJk="
   }
 }
 ```
+
+默认值已内置，开箱即用：`manifest_url` 指向 GitHub Releases 最新版本的 `latest-<target>.json`（`target` 由 `std::env::consts::OS-ARCH` 生成），`public_key` 为内置验签公钥。用户无需手动填写。
 
 - `manifest_url` 为空时，“检查更新”显示“尚未配置更新源”。
 - `public_key` 为空时只做 SHA-256 校验（防损坏，不防恶意替换清单）；非空时强制验签。
@@ -88,9 +90,9 @@ sha256:<sha256>
 cargo run -p pg-updater --features sign --bin pg-updater-sign -- keygen
 ```
 
-把输出的 `public_key_b64` 写入客户端配置的 `update.public_key`，把 `private_key_b64` 存为 GitHub 仓库 Secret `UPDATER_PRIVATE_KEY`。
+当前密钥对已生成：公钥内置于客户端 `UpdateConfig::default`（见第 4 节），私钥存于 GitHub 仓库 Secret `UPDATER_PRIVATE_KEY`。如需轮换，用上面的 `keygen` 生成新对，同时更新客户端内置公钥和仓库 Secret。
 
-发布工作流模板在 `docs/release-workflow.yml.example`。由于当前推送凭据没有 GitHub `workflow` scope，它没有被放到 `.github/workflows/`：有权限的维护者需把它复制为 `.github/workflows/release.yml` 后，推送 `v*` 标签才会触发：构建 Linux/Windows release 二进制 → 打包 → 生成 `latest-<target>.json` → 签名 → 上传到 GitHub Release。清单文件名按平台区分，客户端按 `target_key`（`std::env::consts::OS-ARCH`）配置对应的 `manifest_url`。
+发布工作流已启用，位于 `.github/workflows/release.yml`。推送 `v*` 标签即触发：构建 Linux/Windows release 二进制 → 打包 → 生成 `latest-<target>.json` → 签名 → 上传到 GitHub Release。清单文件名按平台区分，客户端按 `target_key`（`std::env::consts::OS-ARCH`）配置对应的 `manifest_url`。
 
 ## 6. 验证
 
