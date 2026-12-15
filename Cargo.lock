@@ -4566,6 +4566,7 @@ dependencies = [
  "pg-interaction",
  "pg-log",
  "pg-model",
+ "pg-plugin-host",
  "pg-shortcuts",
  "pg-storage",
  "pg-wasm",
@@ -4651,6 +4652,19 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "uuid",
+]
+
+[[package]]
+name = "pg-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "pg-error",
+ "pg-model",
+ "pg-wasm",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]

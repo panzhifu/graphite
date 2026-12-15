@@ -65,7 +65,8 @@ ResolvedCommand::SetAttribute { target, key, value }
 | WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas ABI） |
 | `CommandEngine` 统一写入 | 已实现；`pg-app` 完整接入进行中 |
 | Agent 画布工具 | 未实现（见 [09-AGENT_CORE.md](09-AGENT_CORE.md)） |
-| 插件 manifest / host / 面板 | 未实现 |
+| 插件 manifest / host | 已实现（`pg-plugin-host`：discover / install / enable / registry） |
+| 插件管理设置页 / 面板 | 设置页已实现；插件面板未实现 |
 
 ## 3. 开放节点类型模型 [已实现 + 设计中]
 
@@ -221,9 +222,9 @@ importers / exporters
 - 插件错误不能导致主程序崩溃。
 - 插件状态按 plugin id 隔离存储。
 
-## 9. WASM 插件 [未来]
+## 9. WASM 插件 [已实现 + 未来增强]
 
-暂不实现 WASM 插件。重新评估条件：
+WASM 插件运行时已实现（`pg-wasm`，bincode ABI）。当前为第一阶段边界：
 
 - 命令与事件 API 已稳定
 - 插件权限模型已测试
@@ -237,6 +238,15 @@ Host ←→ JSON messages ←→ WASM plugin
 ```
 
 不直接使用 Rust `cdylib` + 裸 `extern "C"` ABI。
+
+### 9.1 插件管理设置页 [第一阶段]
+
+设置 → 插件页面管理已安装插件：
+
+- `pg-plugin-host` 扫描插件目录、校验 `plugin.toml` manifest、复制 `.wasm` 安装、移除插件、持久化启用状态。
+- 启用/禁用、安装、移除均立即重建 `PluginRegistry`，画布通过 `AppState` 观察自动刷新。
+- manifest 的 `capabilities` 仅作声明与展示，尚未强制执行；UI 明确标注。
+- manifest 字段均可缺省（未知字段忽略），模块路径禁止绝对路径与 `..` 逃逸。
 
 ## 10. 能力模型 [设计中]
 

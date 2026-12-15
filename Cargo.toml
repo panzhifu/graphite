@@ -6,6 +6,7 @@ members = [
     "crates/pg-storage",
     "crates/pg-history",
     "crates/pg-wasm",
+    "crates/pg-plugin-host",
     "crates/pg-shortcuts",
     "crates/pg-interaction",
     "crates/pg-error",
@@ -28,6 +29,7 @@ pg-model = { path = "crates/pg-model" }
 pg-storage = { path = "crates/pg-storage" }
 pg-history = { path = "crates/pg-history" }
 pg-wasm = { path = "crates/pg-wasm" }
+pg-plugin-host = { path = "crates/pg-plugin-host" }
 pg-shortcuts = { path = "crates/pg-shortcuts" }
 pg-interaction = { path = "crates/pg-interaction" }
 pg-error = { path = "crates/pg-error" }

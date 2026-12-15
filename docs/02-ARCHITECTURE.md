@@ -27,6 +27,7 @@ graphite/
 │   ├── pg-history/            # 基于 undo crate 的全局撤销历史
 │   ├── pg-storage/            # .graphite 二进制持久化与云同步引擎
 │   ├── pg-wasm/               # wasmi 插件运行时
+│   ├── pg-plugin-host/        # 插件 manifest/目录/生命周期
 │   ├── pg-interaction/        # 选择、工具状态机、动作到命令映射
 │   ├── pg-shortcuts/          # 快捷键 keymap 与解析
 │   ├── pg-error/              # 统一错误码与结构化错误
@@ -55,6 +56,8 @@ graph TD
     pg_model --> pg_storage[pg-storage]
     pg_model --> pg_history[pg-history]
     pg_model --> pg_wasm[pg-wasm]
+    pg_model --> pg_plugin_host[pg-plugin-host]
+    pg_wasm --> pg_plugin_host
     pg_error --> pg_shortcuts[pg-shortcuts]
     pg_error --> pg_config[pg-config]
     pg_error --> pg_log[pg-log]
@@ -69,7 +72,7 @@ graph TD
 - `pg-geometry` 与 `pg-error` 不依赖任何上层 crate，也不依赖 GPUI
 - `pg-model` 只依赖 `pg-geometry` 与 `pg-error`
 - `pg-app` 是唯一组合所有 crates 的地方，也是唯一依赖 GPUI 的 crate
-- `pg-storage`、`pg-history`、`pg-shortcuts` 是 `pg-app` 的正式依赖；`pg-wasm` 仅用于自检示例
+- `pg-storage`、`pg-history`、`pg-shortcuts`、`pg-wasm`、`pg-plugin-host` 是 `pg-app` 的正式依赖；插件管理走 `pg-plugin-host`
 
 ## 4. 各 Crate 职责
 

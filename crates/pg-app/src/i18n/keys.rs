@@ -71,6 +71,8 @@ keys! {
     new_canvas;
     new_canvas_short;
     close_canvas;
+    split_pane;
+    close_pane;
     close_canvas_tab;
     canvas;
     outline;
@@ -281,6 +283,21 @@ keys! {
     settings_view;
     settings_editing;
     settings_language;
+    settings_plugins;
+    plugin_installed;
+    plugin_add;
+    plugin_remove;
+    plugin_enabled;
+    plugin_disabled;
+    plugin_version;
+    plugin_source;
+    plugin_capabilities;
+    plugin_capability_none;
+    plugin_no_kinds;
+    plugin_install_hint;
+    plugin_status_failed;
+    plugin_none_installed;
+    plugin_capability_not_enforced;
     language;
 
     // --- Note panel literals ---

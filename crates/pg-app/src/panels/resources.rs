@@ -27,6 +27,14 @@ pub struct ResourcesPanel {
 }
 
 impl ResourcesPanel {
+    pub(crate) fn set_state(&mut self, state: gpui_kit::Entity<AppState>, cx: &mut Context<Self>) {
+        if self.state.entity_id() == state.entity_id() {
+            return;
+        }
+        self.state = state;
+        cx.notify();
+    }
+
     pub fn new(state: gpui_kit::Entity<AppState>, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),

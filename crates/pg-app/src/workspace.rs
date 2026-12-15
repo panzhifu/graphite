@@ -1,7 +1,9 @@
 pub(crate) mod browser;
 mod dialogs;
 pub(crate) mod operations;
+mod panes;
 mod settings;
+mod settings_plugins;
 use gpui_kit::component::{
     ActiveTheme,
     input::{InputEvent, InputState},
@@ -34,10 +36,20 @@ use pg_shortcuts::{Chord, ContextId, KeyCode, KeyCombo, Keymap, contexts};
 
 const CHORD_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// One split pane: its own live document state and canvas view. `Workspace.state`
+/// and `Workspace.canvas` always mirror the focused pane, so existing panels and
+/// commands keep operating on the pane the user is working in.
+struct CanvasPane {
+    state: Entity<AppState>,
+    canvas: Entity<CanvasPanel>,
+}
+
 pub struct Workspace {
     area: Entity<DockArea>,
     canvas: Entity<CanvasPanel>,
     pub(crate) state: Entity<AppState>,
+    panes: Vec<CanvasPane>,
+    focused_pane: usize,
     pub(crate) keymap: Keymap,
     pending_chord: Option<(KeyCombo, Instant)>,
     pub(super) form: Option<Dialog>,
@@ -56,6 +68,7 @@ pub struct Workspace {
     pub(super) focus: gpui_kit::FocusHandle,
     pub(super) nav_focus: gpui_kit::FocusHandle,
     pub(super) outline: Entity<OutlinePanel>,
+    pub(super) inspector: Entity<InspectorPanel>,
     pub(super) resources: Entity<ResourcesPanel>,
     pub(super) section: browser::Section,
 
@@ -85,6 +98,7 @@ impl Workspace {
             let mut state = AppState::new();
             state.configure_editor(&config.editor);
             state.preferences = config.workspace.clone();
+            state.reload_plugins();
             state
         });
         let (area, _skin) = DockSkin::dock_area("graphite-workspace", Some(1), window, cx);
@@ -100,7 +114,7 @@ impl Workspace {
             area.set_center(DockLayout::tabs().panel(canvas.clone()), window, cx);
             area.set_dock(
                 DockPlacement::Right,
-                DockLayout::tabs().panel(inspector),
+                DockLayout::tabs().panel(inspector.clone()),
                 window,
                 cx,
             );
@@ -146,7 +160,12 @@ impl Workspace {
                 if this.exit_allowed {
                     return true;
                 }
-                if this.state.read(cx).dirty_tabs().is_empty() {
+                if this
+                    .panes
+                    .iter()
+                    .all(|pane| pane.state.read(cx).dirty_tabs().is_empty())
+                {
+                    this.sync_all_panes(cx);
                     if let Err(err) = this.state.read(cx).persist_workspace() {
                         log::warn!("{err}");
                     }
@@ -176,8 +195,10 @@ impl Workspace {
         Self {
             home_store: state.read(cx).project_store.clone(),
             area,
-            canvas,
-            state,
+            canvas: canvas.clone(),
+            state: state.clone(),
+            panes: vec![CanvasPane { state, canvas }],
+            focused_pane: 0,
             keymap,
             pending_chord: None,
             config: config.clone(),
@@ -196,6 +217,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             nav_focus: cx.focus_handle(),
             outline,
+            inspector,
             resources,
             section: browser::Section::Files,
 
@@ -323,6 +345,20 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Track which pane the user is working in so cached state/canvas and
+        // the dock panels always follow the focused canvas.
+        if self.panes.len() > 1
+            && let Some(index) = self.panes.iter().enumerate().find_map(|(i, pane)| {
+                pane.canvas
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+                    .then_some(i)
+            })
+            && index != self.focused_pane
+        {
+            self.focus_pane(index, cx);
+        }
         let state = self.state.clone();
         let area = self.area.clone();
         let this = cx.entity();
@@ -413,6 +449,15 @@ impl Render for Workspace {
                     this.toggle_dock(DockPlacement::Left, window, cx);
                 }),
             )
+            .on_action(cx.listener(|this, _: &actions::SplitPane, window, cx| {
+                this.split_pane(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::ClosePane, window, cx| {
+                this.close_pane(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::FocusNextPane, window, cx| {
+                this.focus_next_pane(window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &actions::ToggleRightDock, window, cx| {
                     this.toggle_dock(DockPlacement::Right, window, cx);
@@ -530,8 +575,14 @@ impl Render for Workspace {
             }))
             .child(body)
             .when(!show_welcome, |d| {
-                d.child(shell::floating_top_bar(&state, &this, window, cx))
-                    .child(shell::floating_status_bar(&state, cx))
+                d.child(shell::floating_top_bar(
+                    &state,
+                    &this,
+                    self.pane_count() > 1,
+                    window,
+                    cx,
+                ))
+                .child(shell::floating_status_bar(&state, cx))
             })
             .children(popup)
             .children(modal)

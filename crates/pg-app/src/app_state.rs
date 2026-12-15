@@ -7,6 +7,7 @@ use pg_interaction::{Selection, ToolKind, ToolState, dispatch_action};
 use pg_model::{
     ActorId, Camera, Command, Document, PluginRegistry, ProjectId, ProjectManifest, Transaction,
 };
+use pg_plugin_host::{InstalledPlugin, PluginCatalog};
 use pg_storage::{FileSystemStore, SqliteProjectStore};
 
 use crate::canvas_tab::CanvasTabSnapshot;
@@ -43,6 +44,10 @@ pub struct AppState {
     pub history: DocumentHistory,
     pub store: FileSystemStore,
     pub plugins: Arc<PluginRegistry>,
+    /// On-disk plugin catalog and display snapshot for the settings page.
+    pub plugin_catalog: Arc<PluginCatalog>,
+    pub installed_plugins: Vec<InstalledPlugin>,
+    pub plugin_error: Option<String>,
     pub selection: Selection,
     pub tool: ToolState,
     pub(crate) resize: Option<pg_interaction::resize::ResizeDrag>,
@@ -100,9 +105,61 @@ impl AppState {
         Self::new_with_store(store)
     }
 
+    /// Fork this state for a second split pane. Durable state (project, tabs,
+    /// preferences) is shared; transient gestures and view geometry are reset
+    /// so the two panes can be edited independently. The copy gets a distinct
+    /// actor id so edits from both panes can be attributed unambiguously.
+    pub fn fork_for_pane(&self, actor: ActorId) -> Self {
+        let mut forked = Self {
+            document: self.document.clone(),
+            history: self.history.clone(),
+            store: self.store.clone(),
+            plugins: self.plugins.clone(),
+            plugin_catalog: self.plugin_catalog.clone(),
+            installed_plugins: self.installed_plugins.clone(),
+            plugin_error: self.plugin_error.clone(),
+            selection: Selection::new(),
+            tool: ToolState::with_collision_options(self.collision_options),
+            resize: None,
+            slider: None,
+            edit_error: None,
+            wiring: Default::default(),
+            create_kind: CreateKind::None,
+            create_start: None,
+            camera: self.camera.clone(),
+            actor,
+            viewport: self.viewport,
+            canvas_origin: self.canvas_origin,
+            grid_visible: self.grid_visible,
+            preferences: self.preferences.clone(),
+            autosave_seconds: self.autosave_seconds,
+            panning: false,
+            last_screen: None,
+            pan_keys: PanKeys::default(),
+            snap_threshold_px: self.snap_threshold_px,
+            pan_loop_active: false,
+            cursor_world: self.cursor_world,
+            document_title: self.document_title.clone(),
+            dirty: self.dirty,
+            collision_options: self.collision_options,
+            tabs: self.tabs.clone(),
+            active_tab: self.active_tab,
+            project: self.project.clone(),
+            project_id: self.project_id,
+            project_store: self.project_store.clone(),
+            catalog: crate::project_tabs::Catalog::default(),
+            internal_clipboard: self.internal_clipboard.clone(),
+            preview_transforms: Default::default(),
+            show_welcome: self.show_welcome,
+        };
+        forked.document.set_local_actor(actor);
+        forked
+    }
+
     /// Construct state with an explicit project store (used by tests).
     pub fn new_with_store(project_store: SqliteProjectStore) -> Self {
         let (document, plugins) = seed_document();
+        let plugin_catalog = Arc::new(PluginCatalog::new(PluginCatalog::default_directory()));
         let actor = ActorId::from_u128(1);
         let document_title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
         let mut state = Self {
@@ -110,6 +167,9 @@ impl AppState {
             history: DocumentHistory::new(),
             store: FileSystemStore::new(PathBuf::from(STORE_DIRECTORY)),
             plugins: Arc::new(plugins),
+            plugin_catalog,
+            installed_plugins: Vec::new(),
+            plugin_error: None,
             selection: Selection::new(),
             tool: ToolState::new(),
             resize: None,
@@ -163,6 +223,52 @@ impl AppState {
             _ => CollisionStrategy::Push,
         });
         self.tool = ToolState::with_collision_options(self.collision_options);
+    }
+
+    /// Rebuild the plugin registry from disk so enabled/disabled and installed
+    /// plugins take effect immediately. The canvas observes `AppState` and
+    /// redraws with the new registry on the next frame.
+    pub(crate) fn reload_plugins(&mut self) {
+        match self.plugin_catalog.list() {
+            Ok(plugins) => self.installed_plugins = plugins,
+            Err(error) => {
+                self.plugin_error = Some(error.to_string());
+                return;
+            }
+        }
+        let base = seed_document().1;
+        match self.plugin_catalog.build_registry(base) {
+            Ok(registry) => {
+                self.plugins = Arc::new(registry);
+                self.plugin_error = None;
+            }
+            Err(error) => self.plugin_error = Some(error.to_string()),
+        }
+    }
+
+    pub(crate) fn install_plugin(&mut self, path: &std::path::Path, name: &str) {
+        let result = self.plugin_catalog.install(path, name);
+        if let Err(error) = result {
+            self.plugin_error = Some(error.to_string());
+            return;
+        }
+        self.reload_plugins();
+    }
+
+    pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) {
+        if let Err(error) = self.plugin_catalog.set_enabled(id, enabled) {
+            self.plugin_error = Some(error.to_string());
+            return;
+        }
+        self.reload_plugins();
+    }
+
+    pub(crate) fn remove_plugin(&mut self, id: &str) {
+        if let Err(error) = self.plugin_catalog.remove(id) {
+            self.plugin_error = Some(error.to_string());
+            return;
+        }
+        self.reload_plugins();
     }
 
     pub(crate) fn tool_pointer_down(
@@ -299,6 +405,28 @@ impl AppState {
         if self.project_id.is_none() {
             self.tabs = vec![CanvasTabSnapshot::from_state(self)];
         }
+    }
+
+    /// Open a fresh untitled canvas in a new tab. Used when a split pane has
+    /// no other tab to show, so two panes never edit the same document.
+    pub(crate) fn open_scratch_canvas(&mut self) {
+        self.sync_active();
+        let (mut document, _) = seed_document();
+        document.set_local_actor(self.actor);
+        let title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
+        let snapshot = CanvasTabSnapshot {
+            document,
+            history: DocumentHistory::new(),
+            selection: Selection::new(),
+            tool: ToolKind::Select,
+            create_kind: CreateKind::None,
+            camera: Camera::default(),
+            title,
+            dirty: false,
+        };
+        self.active_tab = self.tabs.len();
+        self.tabs.push(snapshot.clone());
+        snapshot.restore_into(self);
     }
 
     pub fn set_viewport(&mut self, width: f32, height: f32) {

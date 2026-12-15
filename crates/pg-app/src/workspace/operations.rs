@@ -42,6 +42,8 @@ pub(crate) enum Pick {
     Asset,
     Import,
     DefaultDirectory,
+    /// Pick a `.wasm` file to install as a plugin.
+    Plugin,
 }
 
 fn canvas_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
@@ -87,6 +89,7 @@ impl Workspace {
                 c.editor.clone_from(&self.config.editor);
                 c.shortcuts.clone_from(&self.config.shortcuts);
                 c.appearance.theme.clone_from(&self.config.appearance.theme);
+                c.plugins.clone_from(&self.config.plugins);
             })
             .map_err(|e| e.to_string())?;
         self.config = updated;
@@ -131,7 +134,7 @@ impl Workspace {
         self.persist_preferences()
     }
     pub(crate) fn choose(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        let files = matches!(pick, Pick::Asset | Pick::Import);
+        let files = matches!(pick, Pick::Asset | Pick::Import | Pick::Plugin);
         let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files,
             directories: !files,
@@ -195,6 +198,16 @@ impl Workspace {
                                 w.error = w.remember(cx).err();
                             }
                         }
+                        Pick::Plugin => {
+                            let name = path
+                                .file_stem()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or("plugin")
+                                .to_string();
+                            w.state
+                                .update(cx, |state, _| state.install_plugin(&path, &name));
+                            w.error = w.state.read(cx).plugin_error.clone();
+                        }
                     }
                 }
                 cx.notify();
@@ -206,6 +219,7 @@ impl Workspace {
         if self.state.read(cx).show_welcome || self.form.is_some() {
             return;
         }
+        self.sync_all_panes(cx);
         self.error = self
             .state
             .update(cx, |s, ctx| {
@@ -219,6 +233,7 @@ impl Workspace {
         if self.state.read(cx).show_welcome || self.form.is_some() {
             return;
         }
+        self.sync_all_panes(cx);
         self.error = self
             .state
             .update(cx, |s, ctx| {

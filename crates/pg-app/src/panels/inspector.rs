@@ -42,6 +42,15 @@ pub struct InspectorPanel {
 }
 
 impl InspectorPanel {
+    pub(crate) fn set_state(&mut self, state: Entity<AppState>, cx: &mut Context<Self>) {
+        if self.state.entity_id() == state.entity_id() {
+            return;
+        }
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        self.state = state;
+        cx.notify();
+    }
+
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let input =

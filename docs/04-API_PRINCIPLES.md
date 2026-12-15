@@ -472,11 +472,19 @@ major 版本删除
 
 ## 9. 未来补充原则
 
-第二阶段插件 API 稳定后补充：
+### 9.1 WASM 插件 ABI [已实现]
 
-- WASM 插件 ABI 原则
-- 插件权限模型
-- 插件消息协议
+`pg-wasm` 当前使用 bincode 编码的稳定 ABI（不是早期设计中的 JSON 协议）：
+
+- guest 导出 `memory`、`alloc(size)->ptr`、`render`、`validate`、`schemas`。
+- `(ptr, len) -> out_len` 调用约定，`0` 表示无输出 / 校验通过。
+- 每次调用使用全新 `wasmi` store，插件陷入或状态污染不影响宿主。
+- 插件 manifest 由 `pg-plugin-host` 在文件边界校验：`plugin.toml` 字段可缺省、未知字段忽略、模块路径禁止逃逸。
+- 能力声明目前只做展示，尚未形成执行点。
+
+未来补充：
+
+- 插件权限模型（capability 强制执行）
 - 插件版本兼容策略
 - 事件 schema 版本
 

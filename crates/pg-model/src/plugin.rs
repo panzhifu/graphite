@@ -175,6 +175,11 @@ impl PluginRegistry {
         self.plugins.len()
     }
 
+    /// Stable IDs of the registered plugins, in registration order.
+    pub fn plugin_ids(&self) -> Vec<&str> {
+        self.plugins.iter().map(|plugin| plugin.id()).collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.plugins.is_empty()
     }

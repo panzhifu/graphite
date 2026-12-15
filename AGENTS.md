@@ -42,6 +42,7 @@ pg-model
   ← pg-storage
   ← pg-history
   ← pg-wasm
+  ← pg-plugin-host
   ← pg-interaction
   ← pg-app
 
@@ -51,7 +52,7 @@ pg-interaction ← pg-app
 
 pg-storage / pg-history / pg-shortcuts
   ← pg-app（正式依赖）
-pg-wasm ← pg-app（dev-dependency，仅用于自检示例）
+pg-wasm / pg-plugin-host ← pg-app（正式依赖：插件管理）
 ```
 
 示例：

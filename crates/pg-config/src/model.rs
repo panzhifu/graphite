@@ -22,6 +22,17 @@ pub struct AppConfig {
     pub recent_projects: Vec<RecentProjectRef>,
     #[serde(default)]
     pub workspace: WorkspacePreferences,
+    #[serde(default)]
+    pub plugins: PluginConfig,
+}
+
+/// Plugin enable flags mirrored from the plugin catalog's `plugins.json`.
+/// The catalog on disk is the source of truth; this copy is only persisted
+/// through the settings dialog so existing config files stay compatible.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginConfig {
+    pub enabled: std::collections::BTreeMap<String, bool>,
 }
 
 /// A recently opened 剧目 (project), for the project switcher.
@@ -53,6 +64,7 @@ impl Default for AppConfig {
             shortcuts: ShortcutsConfig::default(),
             recent_projects: Vec::new(),
             workspace: Default::default(),
+            plugins: Default::default(),
         }
     }
 }

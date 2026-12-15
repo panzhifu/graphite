@@ -22,6 +22,7 @@ use gpui_kit::{
 pub(super) fn floating_top_bar(
     state: &Entity<AppState>,
     workspace: &Entity<Workspace>,
+    split: bool,
     _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -147,6 +148,22 @@ pub(super) fn floating_top_bar(
                 .tooltip(crate::i18n::ui().new_canvas)
                 .on_click(cx.listener(|w, _, window, cx| w.dialog(Dialog::Canvas, window, cx))),
         )
+        .child(
+            Button::new("split-pane")
+                .ghost()
+                .icon(IconName::PanelRight)
+                .tooltip(crate::i18n::ui().split_pane)
+                .on_click(cx.listener(|w, _, window, cx| w.split_pane(window, cx))),
+        )
+        .when(split, |el| {
+            el.child(
+                Button::new("close-pane")
+                    .ghost()
+                    .icon(IconName::X)
+                    .tooltip(crate::i18n::ui().close_pane)
+                    .on_click(cx.listener(|w, _, window, cx| w.close_pane(window, cx))),
+            )
+        })
         .child(
             div()
                 .flex_1()

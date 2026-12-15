@@ -15,6 +15,39 @@ pub(crate) fn test_state() -> AppState {
 }
 
 #[test]
+fn fork_for_split_pane_is_independent_and_uses_distinct_actor() {
+    let mut original = test_state();
+    original.new_tab();
+    let original_id = original.document.id;
+    let original_actor = original.actor;
+
+    let fork = original.fork_for_pane(pg_model::ActorId::from_u128(2));
+    assert_eq!(
+        fork.document.id, original_id,
+        "fork starts on the same canvas"
+    );
+    assert_ne!(fork.actor, original_actor, "panes use distinct actor ids");
+    assert_eq!(fork.tab_count(), original.tab_count(), "tabs are shared");
+    assert!(
+        fork.selection.is_empty(),
+        "transient selection is not shared"
+    );
+
+    // Editing one pane's live document does not mutate the other's.
+    let before = original.document.clone();
+    let mut fork_mut = fork;
+    fork_mut.create_default_shape_at(pg_model::Point2D::from_f64(10.0, 10.0));
+    assert_eq!(original.document, before, "forks own independent documents");
+
+    // With only one tab, a new scratch canvas gives the second pane its own
+    // document instead of editing a clone of the same one.
+    let mut single = test_state();
+    single.open_scratch_canvas();
+    assert_eq!(single.tab_count(), 2);
+    assert_ne!(single.document.id, original_id);
+}
+
+#[test]
 fn tab_lifecycle_switches_and_closes() {
     let mut state = test_state();
     assert_eq!(state.tab_count(), 1);
