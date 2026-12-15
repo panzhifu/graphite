@@ -8,6 +8,32 @@
 use super::*;
 
 impl Workspace {
+    /// Reconcile the pane registry with the dock after a native tab close/drag.
+    pub(crate) fn reconcile_panes(&mut self, cx: &mut Context<Self>) {
+        let open = self.area.read(cx).layout(DockPlacement::Center);
+        if let Some(tree) = open {
+            let ids: Vec<_> = tree.panels().collect();
+            self.panes.retain(|pane| {
+                let pid = gpui_kit::component::dock::PanelId::from(pane.canvas.entity_id());
+                ids.contains(&pid)
+            });
+        }
+        if self.focused_pane >= self.panes.len() {
+            self.focused_pane = self.panes.len().saturating_sub(1);
+        }
+        if let Some(pane) = self.panes.get(self.focused_pane) {
+            let focused = pane.state.clone();
+            self.state = focused.clone();
+            self.canvas = pane.canvas.clone();
+            self.outline
+                .update(cx, |p, cx| p.set_state(focused.clone(), cx));
+            self.resources
+                .update(cx, |p, cx| p.set_state(focused.clone(), cx));
+            self.inspector.update(cx, |p, cx| p.set_state(focused, cx));
+        }
+        cx.notify();
+    }
+
     /// Mirror every pane's live document into its tab snapshot before a save
     /// or workspace persist, so snapshot readers see the latest edits.
     pub(crate) fn sync_all_panes(&self, cx: &mut gpui_kit::App) {

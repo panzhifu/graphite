@@ -7,11 +7,13 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, Context, Div, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window,
+    assets::IconName,
     component::{
-        ActiveTheme,
+        ActiveTheme, Sizable as _,
+        button::{Button, ButtonVariants as _},
         dock::{
             DockAreaRenderer, DockContext, DockPlacement, DockSkin, DropIndicator, NodeId,
-            PanelHandle, PanelState, TabGroupContext, TabGroupRenderer,
+            PanelHandle, PanelId, PanelState, TabGroupContext, TabGroupRenderer,
         },
     },
     div,
@@ -164,10 +166,28 @@ impl TabGroupRenderer for GraphiteTabs {
                     let _ = window;
                     drag.set_drag_offset(offset);
                     drag.set_preview_size(gpui_kit::size(px(96.), px(30.)));
-                    // Native preview needs a panel handle; fall back to a simple element.
-                    let _ = cx;
                     cx.new(|_| TabDragPreview)
                 });
+            }
+            let panel_id: PanelId = panel.panel_id(cx);
+            // Match TabGroup::close_panel's own guard: it refuses to close
+            // the last panel in a group, so only show a button that works.
+            if group.is_panel_closable(panel_id, cx) {
+                let g = group.clone();
+                tab = tab.child(
+                    Button::new(("close-tab", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tab_stop(false)
+                        .on_click({
+                            let g = g.clone();
+                            move |_, window, cx| {
+                                cx.stop_propagation();
+                                g.close(panel_id, window, cx);
+                            }
+                        }),
+                );
             }
             bar = bar.child(tab);
         }

@@ -184,6 +184,18 @@ impl Workspace {
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
+        let area_weak = area.downgrade();
+        cx.subscribe(
+            &area,
+            move |this, _, event: &gpui_kit::component::dock::DockEvent, cx| {
+                if matches!(event, gpui_kit::component::dock::DockEvent::LayoutChanged) {
+                    let _ = &area_weak;
+                    this.reconcile_panes(cx);
+                }
+            },
+        )
+        .detach();
+
         crate::autosave::start_autosave(window, cx, state.clone());
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let fields = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
