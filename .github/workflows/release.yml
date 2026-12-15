@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # Build the release binary, compute its SHA-256, sign the version-bound
+  # statement, and publish a `latest.json` update manifest to a GitHub Release.
+  # The client verifies SHA-256 and (when configured) the Ed25519 signature
+  # before installing; see docs/13-UPDATES.md.
+  release:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: graphite-x86_64
+            target_key: linux-x86_64
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: graphite-x86_64
+            target_key: windows-x86_64
+            ext: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux dependencies for GPUI
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p pg-app --target ${{ matrix.target }}
+
+      - name: Package asset
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/pg-app${{ matrix.ext }}" "dist/${{ matrix.asset }}${{ matrix.ext }}"
+
+      - name: Build signing tool
+        run: cargo build -p pg-updater --features sign --bin pg-updater-sign
+
+      - name: Generate signed manifest
+        shell: bash
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          PUBLISH_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
+        run: |
+          printf '%s' "${{ github.ref_name }}" > dist/notes.md
+          mkdir -p "dist/${{ matrix.target_key }}"
+          cargo run -p pg-updater --features sign --bin pg-updater-sign -- manifest \
+            "${{ github.ref_name }}" dist/notes.md "dist/${{ matrix.target_key }}" \
+            "$PUBLISH_BASE_URL" "$UPDATER_PRIVATE_KEY" \
+            "dist/${{ matrix.asset }}${{ matrix.ext }}@${{ matrix.target_key }}"
+          mv "dist/${{ matrix.target_key }}/latest.json" "dist/latest-${{ matrix.target_key }}.json"
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/${{ matrix.asset }}${{ matrix.ext }}
+            dist/latest-${{ matrix.target_key }}.json
