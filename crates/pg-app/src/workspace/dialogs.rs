@@ -191,7 +191,11 @@ impl Workspace {
                         std::env::consts::ARCH
                     ))
             }
-            Dialog::Settings => body = body.child(self.settings_body(cx)),
+            Dialog::Settings => {
+                // Settings uses its own wide, two-pane layout (left navigation
+                // + right content) instead of the standard dialog body.
+                return self.settings_view(cx);
+            }
             Dialog::Shortcut(binding) => {
                 body = body
                     .child(binding.action.to_string())
@@ -423,214 +427,214 @@ impl Workspace {
                 .into_any_element(),
         )
     }
-    fn settings_body(&self, cx: &Context<Self>) -> AnyElement {
-        let mut body = v_flex().gap_3();
-        let muted = cx.theme().muted_foreground;
-        let field = |index: usize| {
-            div()
-                .on_key_down(|event, _, cx| {
-                    if event.keystroke.key != "escape" {
-                        cx.stop_propagation();
-                    }
-                })
-                .child(Input::new(&self.fields[index]))
-        };
-        let browse = |pick| {
-            Button::new("browse")
-                .ghost()
-                .child(crate::i18n::ui().browse)
-                .on_click(cx.listener(move |s, _, window, cx| s.choose(pick, window, cx)))
-        };
-        let prefs = &self.config.workspace;
-        let ed = &self.config.editor;
-        let section = |label: &'static str| {
-            div()
-                .mt_2()
-                .text_xs()
-                .text_color(muted)
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(label)
-        };
-        let toggle_rows = |rows: &[(&'static str, bool)]| {
-            let mut group = v_flex().gap_0();
-            for (i, (name, on)) in rows.iter().enumerate() {
-                group = group.child(
-                    h_flex().justify_between().child(*name).child(
-                        Button::new(("preference", i))
-                            .ghost()
-                            .selected(*on)
-                            .child(if *on {
-                                crate::i18n::ui().on
-                            } else {
-                                crate::i18n::ui().off
-                            })
-                            .on_click(cx.listener(move |w, _, _, cx| {
-                                let cfg = &mut w.config;
-                                let field = match i {
-                                    0 => &mut cfg.workspace.show_home,
-                                    1 => &mut cfg.workspace.restore_tabs,
-                                    2 => &mut cfg.editor.grid_visible,
-                                    3 => &mut cfg.editor.smart_snap,
-                                    4 => &mut cfg.workspace.minimap,
-                                    5 => &mut cfg.workspace.reverse_zoom,
-                                    _ => &mut cfg.editor.autosave_enabled,
-                                };
-                                *field = !*field;
-                                cx.notify();
-                            })),
-                    ),
-                );
-            }
-            group.into_any_element()
-        };
-
-        // --- 语言 ---
-        body = body
-            .child(section(crate::i18n::ui().settings_language))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(crate::i18n::ui().language)
-                    .child(
-                        Button::new("language")
-                            .ghost()
-                            .child(format!("{}  ›", crate::i18n::current().name()))
-                            .on_click(cx.listener(|w, _, _, cx| {
-                                let next = crate::i18n::current().next();
-                                // Persist immediately so the choice survives a
-                                // restart (mirrors store_keys); then switch live.
-                                let result = pg_config::update(
-                                    &pg_config::FileConfigStore::with_default_directory(),
-                                    |c| c.appearance.locale = next.code().into(),
-                                );
-                                match result {
-                                    Ok(updated) => {
-                                        w.config.appearance.locale = updated.appearance.locale;
-                                        crate::i18n::activate(next, cx);
-                                    }
-                                    Err(e) => w.error = Some(e.to_string()),
-                                }
-                                cx.notify();
-                            })),
-                    ),
+    /// Settings dialog with a left sidebar of sections and a right content
+    /// pane. Only the selected section's controls are rendered.
+    fn settings_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ui = crate::i18n::ui();
+        let active = self.settings_section;
+        let mut nav = v_flex()
+            .id("settings-nav")
+            .w(px(150.))
+            .flex_shrink_0()
+            .h_full()
+            .gap_1()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .pr_2();
+        for section in SettingsSection::ALL {
+            let selected = section == active;
+            nav = nav.child(
+                Button::new(("settings-section", section as usize))
+                    .ghost()
+                    .selected(selected)
+                    .child(section.label())
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.settings_section = section;
+                        cx.notify();
+                    })),
             );
-        // --- 通用 ---
-        body = body.child(section(crate::i18n::ui().settings_general));
-        body = body.child(crate::i18n::ui().default_parent_folder).child(
+        }
+        let content = match active {
+            SettingsSection::Language => self.settings_language(cx),
+            SettingsSection::General => self.settings_general(cx),
+            SettingsSection::View => self.settings_view_section(cx),
+            SettingsSection::Editing => self.settings_editing(cx),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui_kit::black().alpha(0.4))
+                .child(
+                    v_flex()
+                        .w(px(680.))
+                        .max_w_full()
+                        .h(px(460.))
+                        .max_h_full()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded_xl()
+                        .shadow_lg()
+                        .p_5()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(ui.settings),
+                        )
+                        .child(
+                            h_flex().flex_1().min_h_0().gap_4().child(nav).child(
+                                v_flex()
+                                    .id("settings-content")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_y_scroll()
+                                    .gap_3()
+                                    .text_sm()
+                                    .child(content),
+                            ),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("settings-done")
+                                    .primary()
+                                    .child(ui.ok)
+                                    .on_click(
+                                        cx.listener(|w, _, window, cx| w.confirm(window, cx)),
+                                    ),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn settings_language(&self, cx: &Context<Self>) -> AnyElement {
+        let mut body = v_flex().gap_3();
+        body = body.child(
             h_flex()
-                .gap_2()
-                .child(div().flex_1().child(field(1)))
-                .child(browse(Pick::DefaultDirectory)),
-        );
-        body = body.child(toggle_rows(&[
-            (crate::i18n::ui().show_home, prefs.show_home),
-            (crate::i18n::ui().restore_tabs, prefs.restore_tabs),
-            (crate::i18n::ui().autosave_snapshots, ed.autosave_enabled),
-        ]));
-        for (i, (label, value)) in [
-            (
-                crate::i18n::ui().snapshot_interval,
-                format!("{} s", ed.autosave_interval_secs),
-            ),
-            (
-                crate::i18n::ui().zoom_sensitivity,
-                format!("{}%", prefs.sensitivity),
-            ),
-            (
-                crate::i18n::ui().collision_mode,
-                ed.collision_strategy.clone(),
-            ),
-            (
-                crate::i18n::ui().theme,
-                self.config.appearance.theme.clone(),
-            ),
-            (
-                crate::i18n::ui().recent_projects_count,
-                prefs.recent_limit.to_string(),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            body = body.child(
-                h_flex().justify_between().child(label).child(
-                    Button::new(("cycle", i))
+                .justify_between()
+                .child(crate::i18n::ui().language)
+                .child(
+                    Button::new("language")
                         .ghost()
-                        .child(format!("{value}  ›"))
-                        .on_click(cx.listener(move |w, _, _, cx| {
-                            let cfg = &mut w.config;
-                            match i {
-                                0 => {
-                                    cfg.editor.autosave_interval_secs =
-                                        match cfg.editor.autosave_interval_secs {
-                                            10 => 30,
-                                            30 => 60,
-                                            60 => 120,
-                                            _ => 10,
-                                        }
+                        .child(format!("{}  ›", crate::i18n::current().name()))
+                        .on_click(cx.listener(|w, _, _, cx| {
+                            let next = crate::i18n::current().next();
+                            // Persist immediately so the choice survives a
+                            // restart (mirrors store_keys); then switch live.
+                            let result = pg_config::update(
+                                &pg_config::FileConfigStore::with_default_directory(),
+                                |c| c.appearance.locale = next.code().into(),
+                            );
+                            match result {
+                                Ok(updated) => {
+                                    w.config.appearance.locale = updated.appearance.locale;
+                                    crate::i18n::activate(next, cx);
                                 }
-                                1 => {
-                                    cfg.workspace.sensitivity = match cfg.workspace.sensitivity {
-                                        50 => 75,
-                                        75 => 100,
-                                        100 => 150,
-                                        150 => 200,
-                                        _ => 50,
-                                    }
-                                }
-                                2 => {
-                                    cfg.editor.collision_strategy =
-                                        match cfg.editor.collision_strategy.as_str() {
-                                            "push" => "block",
-                                            "block" => "none",
-                                            _ => "push",
-                                        }
-                                        .into()
-                                }
-                                3 => {
-                                    cfg.appearance.theme = match cfg.appearance.theme.as_str() {
-                                        "dark" => "light",
-                                        "light" => "system",
-                                        _ => "dark",
-                                    }
-                                    .into()
-                                }
-                                _ => {
-                                    cfg.workspace.recent_limit = match cfg.workspace.recent_limit {
-                                        10 => 20,
-                                        20 => 50,
-                                        _ => 10,
-                                    }
-                                }
+                                Err(e) => w.error = Some(e.to_string()),
                             }
                             cx.notify();
                         })),
                 ),
-            );
-        }
-        // --- 视图 ---
-        body = body.child(section(crate::i18n::ui().settings_view));
-        body = body.child(toggle_rows(&[
-            (crate::i18n::ui().show_grid, ed.grid_visible),
-            (crate::i18n::ui().smart_snapping, ed.smart_snap),
-            (crate::i18n::ui().show_minimap, prefs.minimap),
-            (crate::i18n::ui().reverse_zoom, prefs.reverse_zoom),
-        ]));
-        // --- 编辑 ---
-        body = body.child(section(crate::i18n::ui().settings_editing));
-        body = body.child(
+        );
+        body.into_any_element()
+    }
+
+    fn settings_general(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = crate::i18n::ui();
+        let prefs = &self.config.workspace;
+        let ed = &self.config.editor;
+        let mut body = v_flex().gap_3();
+        body = body.child(ui.default_parent_folder).child(
             h_flex()
-                .justify_between()
-                .child(crate::i18n::ui().shortcuts)
+                .gap_2()
                 .child(
-                    Button::new("reset-keys")
+                    div().flex_1().child(
+                        div()
+                            .on_key_down(|event, _, cx| {
+                                if event.keystroke.key != "escape" {
+                                    cx.stop_propagation();
+                                }
+                            })
+                            .child(Input::new(&self.fields[1])),
+                    ),
+                )
+                .child(
+                    Button::new("browse")
                         .ghost()
-                        .child(crate::i18n::ui().restore_defaults)
-                        .on_click(cx.listener(|w, _, _, cx| {
-                            w.error = w.store_keys(Keymap::default_keymap()).err();
-                            cx.notify();
+                        .child(ui.browse)
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            s.choose(Pick::DefaultDirectory, window, cx)
                         })),
                 ),
+        );
+        for (i, (name, on)) in [
+            (ui.show_home, prefs.show_home),
+            (ui.restore_tabs, prefs.restore_tabs),
+            (ui.autosave_snapshots, ed.autosave_enabled),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(self.toggle_row(i, name, on, cx));
+        }
+        for (i, (label, value)) in [
+            (
+                ui.snapshot_interval,
+                format!("{} s", ed.autosave_interval_secs),
+            ),
+            (ui.zoom_sensitivity, format!("{}%", prefs.sensitivity)),
+            (ui.collision_mode, ed.collision_strategy.clone()),
+            (ui.theme, self.config.appearance.theme.clone()),
+            (ui.recent_projects_count, prefs.recent_limit.to_string()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(self.cycle_row(i, label, &value, cx));
+        }
+        body.into_any_element()
+    }
+
+    fn settings_view_section(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = crate::i18n::ui();
+        let prefs = &self.config.workspace;
+        let ed = &self.config.editor;
+        let mut body = v_flex().gap_3();
+        for (i, (name, on)) in [
+            (ui.show_grid, ed.grid_visible),
+            (ui.smart_snapping, ed.smart_snap),
+            (ui.show_minimap, prefs.minimap),
+            (ui.reverse_zoom, prefs.reverse_zoom),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(self.toggle_row(i, name, on, cx));
+        }
+        body.into_any_element()
+    }
+
+    fn settings_editing(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = crate::i18n::ui();
+        let mut body = v_flex().gap_3();
+        body = body.child(
+            h_flex().justify_between().child(ui.shortcuts).child(
+                Button::new("reset-keys")
+                    .ghost()
+                    .child(ui.restore_defaults)
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        w.error = w.store_keys(Keymap::default_keymap()).err();
+                        cx.notify();
+                    })),
+            ),
         );
         for (i, binding) in self.keymap.bindings().into_iter().enumerate() {
             body = body.child(
@@ -648,7 +652,103 @@ impl Workspace {
                     ),
             );
         }
-
         body.into_any_element()
+    }
+
+    fn toggle_row(&self, i: usize, name: &'static str, on: bool, cx: &Context<Self>) -> AnyElement {
+        h_flex()
+            .justify_between()
+            .child(name)
+            .child(
+                Button::new(("preference", i))
+                    .ghost()
+                    .selected(on)
+                    .child(if on {
+                        crate::i18n::ui().on
+                    } else {
+                        crate::i18n::ui().off
+                    })
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        let cfg = &mut w.config;
+                        let field = match i {
+                            0 => &mut cfg.workspace.show_home,
+                            1 => &mut cfg.workspace.restore_tabs,
+                            2 => &mut cfg.editor.grid_visible,
+                            3 => &mut cfg.editor.smart_snap,
+                            4 => &mut cfg.workspace.minimap,
+                            5 => &mut cfg.workspace.reverse_zoom,
+                            _ => &mut cfg.editor.autosave_enabled,
+                        };
+                        *field = !*field;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn cycle_row(
+        &self,
+        i: usize,
+        label: &'static str,
+        value: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .justify_between()
+            .child(label)
+            .child(
+                Button::new(("cycle", i))
+                    .ghost()
+                    .child(format!("{value}  ›"))
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        let cfg = &mut w.config;
+                        match i {
+                            0 => {
+                                cfg.editor.autosave_interval_secs =
+                                    match cfg.editor.autosave_interval_secs {
+                                        10 => 30,
+                                        30 => 60,
+                                        60 => 120,
+                                        _ => 10,
+                                    }
+                            }
+                            1 => {
+                                cfg.workspace.sensitivity = match cfg.workspace.sensitivity {
+                                    50 => 75,
+                                    75 => 100,
+                                    100 => 150,
+                                    150 => 200,
+                                    _ => 50,
+                                }
+                            }
+                            2 => {
+                                cfg.editor.collision_strategy =
+                                    match cfg.editor.collision_strategy.as_str() {
+                                        "push" => "block",
+                                        "block" => "none",
+                                        _ => "push",
+                                    }
+                                    .into()
+                            }
+                            3 => {
+                                cfg.appearance.theme = match cfg.appearance.theme.as_str() {
+                                    "dark" => "light",
+                                    "light" => "system",
+                                    _ => "dark",
+                                }
+                                .into()
+                            }
+                            _ => {
+                                cfg.workspace.recent_limit = match cfg.workspace.recent_limit {
+                                    10 => 20,
+                                    20 => 50,
+                                    _ => 10,
+                                }
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
     }
 }

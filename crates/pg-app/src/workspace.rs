@@ -5,7 +5,7 @@ use gpui_kit::component::{
     ActiveTheme,
     input::{InputEvent, InputState},
 };
-use operations::{Action, Dialog, Screen};
+use operations::{Action, Dialog, Screen, SettingsSection};
 use std::path::PathBuf;
 
 use crate::{
@@ -39,6 +39,7 @@ pub struct Workspace {
     pub(crate) keymap: Keymap,
     pending_chord: Option<(KeyCombo, Instant)>,
     pub(super) form: Option<Dialog>,
+    pub(super) settings_section: SettingsSection,
     pub(super) fields: [Entity<InputState>; 3],
     pub(super) search: Entity<InputState>,
     pub(super) screen: Screen,
@@ -179,6 +180,7 @@ impl Workspace {
             fields,
             search,
             screen: Screen::Home,
+            settings_section: SettingsSection::Language,
             error: None,
             info: None,
             initial_canvas: true,
