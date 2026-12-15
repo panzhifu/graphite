@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_state::tests::test_state;
+use gpui_kit::size;
 use pg_interaction::wires::WireLayout;
 use pg_model::{Connection, EdgeId, Endpoint, KindId, ResolvedCommand as Cmd, Vector2D};
 
@@ -24,26 +25,20 @@ fn setup() -> (AppState, [NodeId; 3]) {
 }
 
 #[test]
-fn all_handles_clear_ports_and_keep_constant_hit_radius_at_zoom() {
+fn edge_drag_hits_near_edges_and_center_stays_movable_at_zoom() {
     let (mut s, [a, _, _]) = setup();
     let doc = layout(&s);
     for scale in [0.1, 1., 4.] {
         s.camera.set_scale(pg_model::Fixed::from_f64(scale));
         let handles = Handles::new(&s, &doc).unwrap();
-        let wires = WireLayout::new(&doc, s.camera.scale);
         for handle in Handle::ALL {
+            // Grabbing the edge/corner anchor resolves to that handle.
             let p = handles.position(handle);
-            assert_eq!(
-                handles.hit(p + Vector2D::from_f64(3. / scale, 0.)),
-                Some(handle)
-            );
             assert_eq!(handles.hit(p), Some(handle));
         }
-        for (pin, p) in &wires.ports {
-            if pin.node == a {
-                assert!(handles.hit(*p).is_none());
-            }
-        }
+        // The interior is reserved for the normal move drag.
+        let center = handles.rect.center();
+        assert_eq!(handles.hit(center), None);
     }
     s.submit_payload(Cmd::SetNodeFlag {
         id: a,

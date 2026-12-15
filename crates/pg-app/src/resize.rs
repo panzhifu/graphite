@@ -4,9 +4,7 @@ use crate::{
     canvas_view::{CanvasSnapshot, auto_size, canvas_layout, measure_text},
     node_ui,
 };
-use gpui_kit::{
-    App, Bounds, CursorStyle, Pixels, Window, component::ActiveTheme, fill, point, px, size,
-};
+use gpui_kit::{App, Bounds, CursorStyle, Pixels, Window, component::ActiveTheme, point, px};
 use pg_interaction::{
     ToolKind,
     resize::{Handle, ResizeDrag, commands},
@@ -16,8 +14,7 @@ use pg_model::{
     collision::CollisionDrag,
 };
 
-const GAP: f64 = 14.;
-const HIT: f64 = 6.;
+const BAND: f64 = 10.;
 
 fn eligible(node: &pg_model::Node) -> bool {
     !node.flags.contains(NodeFlags::HIDDEN)
@@ -59,15 +56,51 @@ impl Handles {
             active: s.resize.as_ref().map(|drag| drag.handle),
         })
     }
-    fn position(self, handle: Handle) -> Point2D {
-        handle.position(self.rect, GAP / self.scale)
+    /// Anchor point of an edge/corner on the node itself, used by gesture
+    /// tests to start a drag from the grabbed edge.
+    #[cfg(test)]
+    pub fn position(self, handle: Handle) -> Point2D {
+        handle.position(self.rect, 0.)
     }
+    /// Resolve a point inside the selected node's bounds to a resize handle by
+    /// proximity to an edge. The center stays free for the normal move drag.
+    /// The band is measured in screen pixels so it feels the same at any zoom.
     pub fn hit(self, at: Point2D) -> Option<Handle> {
-        Handle::ALL.into_iter().find(|&handle| {
-            let delta = self.position(handle).vector_to(at);
-            delta.x.abs().max(delta.y.abs()).to_f64() * self.scale <= HIT
-        })
+        if !self.rect.contains(at) {
+            return None;
+        }
+        let min = self.rect.min();
+        let max = self.rect.max();
+        let scale = self.scale;
+        let left = (at.x - min.x).to_f64() * scale;
+        let right = (max.x - at.x).to_f64() * scale;
+        let top = (at.y - min.y).to_f64() * scale;
+        let bottom = (max.y - at.y).to_f64() * scale;
+        // Keep at least the middle half of each axis for the move drag, even
+        // when the node is tiny on screen.
+        let band_x = BAND.min((left + right) * 0.25);
+        let band_y = BAND.min((top + bottom) * 0.25);
+        let near_left = left <= band_x;
+        let near_right = right <= band_x;
+        let near_top = top <= band_y;
+        let near_bottom = bottom <= band_y;
+        let west = left <= right;
+        let north = top <= bottom;
+        match (near_left || near_right, near_top || near_bottom) {
+            (true, true) => Some(match (west, north) {
+                (true, true) => Handle::NW,
+                (false, true) => Handle::NE,
+                (true, false) => Handle::SW,
+                (false, false) => Handle::SE,
+            }),
+            (true, false) => Some(if west { Handle::W } else { Handle::E }),
+            (false, true) => Some(if north { Handle::N } else { Handle::S }),
+            (false, false) => None,
+        }
     }
+
+    /// Paint the live size readout during a resize. The static handles are
+    /// intentionally not drawn: resizing starts from the node's edges.
     pub fn paint(
         self,
         bounds: Bounds<Pixels>,
@@ -76,45 +109,24 @@ impl Handles {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let color = gpui_kit::rgb(0x4384da);
-        let screen = |handle| {
-            let pos = snapshot
-                .camera
-                .world_to_screen(self.position(handle), viewport);
-            bounds.origin + point(px(pos.x.to_f32()), px(pos.y.to_f32()))
+        let Some(handle) = self.active else {
+            return;
         };
-        for handle in Handle::ALL {
-            let center = screen(handle);
-            let square = Bounds::new(center - point(px(4.), px(4.)), size(px(8.), px(8.)));
-            window.paint_quad(
-                fill(
-                    square,
-                    if self.active == Some(handle) {
-                        color.into()
-                    } else {
-                        cx.theme().background
-                    },
-                )
-                .corner_radii(px(1.5))
-                .border_color(color)
-                .border_widths(px(1.5)),
-            );
-        }
-        if let Some(handle) = self.active {
-            let at = screen(handle);
-            let x = (at.x + px(12.))
-                .min(bounds.origin.x + bounds.size.width - px(114.))
-                .max(bounds.origin.x + px(6.));
-            let y = (at.y + px(12.))
-                .min(bounds.origin.y + bounds.size.height - px(22.))
-                .max(bounds.origin.y + px(6.));
-            let text = format!(
-                "{:.1} × {:.1}",
-                self.rect.size.width.to_f64(),
-                self.rect.size.height.to_f64()
-            );
-            crate::canvas_view::label(&text, point(x, y), cx.theme().foreground, window, cx);
-        }
+        let center = handle.position(self.rect, 0.);
+        let pos = snapshot.camera.world_to_screen(center, viewport);
+        let at = bounds.origin + point(px(pos.x.to_f32()), px(pos.y.to_f32()));
+        let x = (at.x + px(12.))
+            .min(bounds.origin.x + bounds.size.width - px(114.))
+            .max(bounds.origin.x + px(6.));
+        let y = (at.y + px(12.))
+            .min(bounds.origin.y + bounds.size.height - px(22.))
+            .max(bounds.origin.y + px(6.));
+        let text = format!(
+            "{:.1} × {:.1}",
+            self.rect.size.width.to_f64(),
+            self.rect.size.height.to_f64()
+        );
+        crate::canvas_view::label(&text, point(x, y), cx.theme().foreground, window, cx);
     }
 }
 

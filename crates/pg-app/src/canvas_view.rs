@@ -461,17 +461,6 @@ impl Render for CanvasPanel {
                     {
                         return;
                     }
-                    if let Some(handles) = handles {
-                        let at = this.state.read(cx).screen_to_world(position.0, position.1);
-                        if let Some(handle) = handles.hit(at) {
-                            this.editor.menu = None;
-                            this.empty_click.clear();
-                            this.state
-                                .update(cx, |s, _| s.begin_resize(&layout, handles.id, handle, at));
-                            cx.notify();
-                            return;
-                        }
-                    }
                     let over_port = wires
                         .port_at(
                             this.state.read(cx).screen_to_world(position.0, position.1),
@@ -490,6 +479,22 @@ impl Render for CanvasPanel {
                     {
                         this.empty_click.clear();
                         return;
+                    }
+                    // Edge drag resizes the selected node; the center stays
+                    // free for the normal move drag. Ports and in-node controls
+                    // above already claimed their clicks.
+                    if !over_port && !event.modifiers.alt {
+                        let at = this.state.read(cx).screen_to_world(position.0, position.1);
+                        if let Some(h) = handles
+                            && let Some(handle) = h.hit(at)
+                        {
+                            this.editor.menu = None;
+                            this.empty_click.clear();
+                            this.state
+                                .update(cx, |s, _| s.begin_resize(&layout, h.id, handle, at));
+                            cx.notify();
+                            return;
+                        }
                     }
                     this.state.update(cx, |state, _| {
                         let world = state.screen_to_world(position.0, position.1);
