@@ -18,6 +18,9 @@ struct Draft {
     id: NodeId,
     key: &'static str,
     row: Row,
+    /// True when editing a raw node attribute (e.g. a rectangle's `label`)
+    /// that has no panel field. Such drafts commit directly via `property`.
+    direct: bool,
 }
 
 impl Draft {
@@ -66,6 +69,11 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
+    /// Whether a text draft is currently active in this editor.
+    pub(crate) fn is_editing(&self) -> bool {
+        self.draft.is_some()
+    }
+
     pub(crate) fn new(
         state: Entity<AppState>,
         canvas: FocusHandle,
@@ -150,15 +158,92 @@ impl Editor {
             if s.document.id != d.doc {
                 return None;
             }
-            let error = commit_value(s, d.id, d.key, value.to_string()).err();
-            ctx.notify();
-            error
+            if d.direct {
+                let cmd = property(d.id, d.key, AttrValue::Str(value.to_string()));
+                s.submit_payload(cmd);
+                ctx.notify();
+                None
+            } else {
+                let error = commit_value(s, d.id, d.key, value.to_string()).err();
+                ctx.notify();
+                error
+            }
         });
         if keep_invalid && self.error.is_some() {
             self.draft = Some(d);
         }
         cx.notify();
         self.draft.is_none()
+    }
+
+    /// Begin editing a node's `label` attribute directly, without requiring a
+    /// panel field. Used by the Enter shortcut for mind-map nodes (rectangles).
+    /// Returns true if editing started.
+    pub(crate) fn begin_edit_label(
+        &mut self,
+        layout: &Document,
+        window: &mut Window,
+        cx: &mut Context<CanvasPanel>,
+    ) -> bool {
+        let Some(id) = self.state.read(cx).selection.anchor() else {
+            return false;
+        };
+        let Some(node) = layout.nodes().get(id) else {
+            return false;
+        };
+        if node.flags.contains(NodeFlags::LOCKED) {
+            return false;
+        }
+        // Nodes with a panel use their first text field so the editor overlay
+        // can position itself against that cell. Panel-less shapes use `label`.
+        if let Some(spec) = panel(node.kind) {
+            let key = spec
+                .keys()
+                .into_iter()
+                .find(|key| matches!(spec.field(key), Some(Row::Text { .. })));
+            if let Some(key) = key {
+                let row = spec.field(key).expect("checked text field above");
+                let text = string(node, key).unwrap_or_default().to_owned();
+                let d = Draft {
+                    doc: layout.id,
+                    id,
+                    key,
+                    row,
+                    direct: false,
+                };
+                self.draft = Some(d);
+                if d.multiline() {
+                    self.textarea
+                        .update(cx, |input, ctx| input.set_value(text, window, ctx));
+                    self.textarea.focus_handle(cx).focus(window, cx);
+                } else {
+                    self.input.update(cx, |input, ctx| {
+                        input.set_value(text, window, ctx);
+                    });
+                    self.input.focus_handle(cx).focus(window, cx);
+                }
+                cx.notify();
+                return true;
+            }
+        }
+        let text = string(node, "label").unwrap_or_default().to_owned();
+        self.draft = Some(Draft {
+            doc: layout.id,
+            id,
+            key: "label",
+            row: Row::Text {
+                key: "label",
+                placeholder: "",
+                lines: 1,
+            },
+            direct: true,
+        });
+        self.input.update(cx, |input, ctx| {
+            input.set_value(text, window, ctx);
+        });
+        self.input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn press(
@@ -231,6 +316,7 @@ impl Editor {
                     id,
                     key,
                     row,
+                    direct: false,
                 };
                 self.draft = Some(d);
                 if d.multiline() {
@@ -325,6 +411,9 @@ impl Editor {
         }
         let state = self.state.read(cx);
         let node = layout.nodes().get(id)?;
+        if draft.direct {
+            return self.direct_overlay(layout, id, state, cx);
+        }
         let spec = panel(node.kind)?;
         let cell = spec
             .cells(id, node.transform.size, &self.view)
@@ -368,6 +457,44 @@ impl Editor {
                 } else {
                     Input::new(&self.input).into_any_element()
                 })
+                .into_any_element(),
+        )
+    }
+
+    /// Overlay for a direct attribute draft (e.g. a rectangle's `label`).
+    /// Positions the input over the node's body rectangle.
+    fn direct_overlay(
+        &self,
+        layout: &Document,
+        id: NodeId,
+        state: &AppState,
+        cx: &Context<CanvasPanel>,
+    ) -> Option<AnyElement> {
+        let bounds = layout.spatial().bounds_of(id)?.rect;
+        let view = Size2D::from_f64(state.viewport.0 as f64, state.viewport.1 as f64);
+        let p = state.camera.world_to_screen(bounds.origin, view);
+        let scale = state.camera.scale.to_f32();
+        let width = (bounds.size.width.to_f64() * scale as f64).max(72.) as f32;
+        let height = (bounds.size.height.to_f64() * scale as f64).max(32.) as f32;
+        Some(
+            div()
+                .absolute()
+                .left(px(p.x.to_f32()))
+                .top(px(p.y.to_f32()))
+                .w(px(width))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .occlude()
+                .capture_action(cx.listener(|panel, _: &Escape, window, cx| {
+                    panel.editor.draft = None;
+                    panel.editor.error = None;
+                    panel.editor.canvas.focus(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .on_key_down(|_, _, cx| cx.stop_propagation())
+                .child(Input::new(&self.input).into_any_element())
                 .into_any_element(),
         )
     }

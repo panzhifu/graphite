@@ -199,6 +199,54 @@ pub(super) fn paint_node(
     }
 }
 
+/// Paint a node's `label` attribute centred inside its bounds. Used for
+/// panel-less mind-map shapes, whose descriptor only draws the background.
+pub(super) fn paint_label(
+    label: &str,
+    bounds: Bounds<Pixels>,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    const FONT_SIZE: f32 = 14.0;
+    let text_style = window.text_style();
+    let font_size = px(FONT_SIZE * scale);
+    let run = TextRun {
+        len: label.len(),
+        font: text_style.font(),
+        color: text_style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let pad = px(TEXT_PADDING as f32 * scale);
+    let width = (bounds.size.width - pad * 2.).max(px(1.));
+    if let Ok(lines) = window.text_system().shape_text(
+        SharedString::from(label.to_owned()),
+        font_size,
+        &[run],
+        Some(width),
+        None,
+    ) {
+        window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
+            let line_height = font_size * 1.2;
+            let total_height = lines
+                .iter()
+                .map(|line| line.size(line_height).height)
+                .sum::<Pixels>();
+            let mut at =
+                bounds.origin + point(pad, (bounds.size.height - total_height).max(px(0.)) / 2.0);
+            for line in lines {
+                if at.y >= bounds.origin.y + bounds.size.height {
+                    break;
+                }
+                let _ = line.paint(at, line_height, TextAlign::Center, None, window, cx);
+                at.y += line.size(line_height).height;
+            }
+        });
+    }
+}
+
 fn paint_media_badge(bounds: Bounds<Pixels>, glyph: &str, window: &mut Window, cx: &mut App) {
     let center = point(
         bounds.origin.x + bounds.size.width / 2.0,

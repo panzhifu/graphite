@@ -691,3 +691,47 @@ fn moving_a_group_and_refitting_one_member_preserves_other_members() {
     assert!(!state.document.nodes().contains(group));
     assert_eq!([a, b].map(|id| world(&state.document, id)), expected);
 }
+
+#[test]
+fn create_child_node_links_parent_to_child_in_one_undo_step() {
+    let mut state = test_state();
+    let parent = state.create_node(
+        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::Transform2D::at(100.0, 100.0, 160.0, 100.0),
+        None,
+    );
+    state.selection.select(parent);
+    let nodes_before = state.document.nodes().len();
+    let edges_before = state.document.edges().len();
+
+    let child = state
+        .create_child_node(
+            parent,
+            pg_model::KindId::from_u128(crate::node_registry::RECT),
+        )
+        .expect("child should be created");
+
+    assert_eq!(state.document.nodes().len(), nodes_before + 1);
+    assert_eq!(state.document.edges().len(), edges_before + 1);
+    assert_eq!(state.selection.anchor(), Some(child));
+
+    let child_node = state.document.nodes().get(child).unwrap();
+    let parent_node = state.document.nodes().get(parent).unwrap();
+    assert!(
+        child_node.transform.position.x > parent_node.transform.position.x,
+        "child must be placed to the right of its parent"
+    );
+
+    let edge = state
+        .document
+        .edges()
+        .iter()
+        .map(|(_, edge)| edge)
+        .find(|edge| edge.source == parent && edge.target == child)
+        .expect("an edge must connect parent to child");
+    assert!(!edge.flags.contains(pg_model::EdgeFlags::HIDDEN));
+
+    assert!(state.undo(), "creation and edge must undo in one step");
+    assert!(!state.document.nodes().contains(child));
+    assert_eq!(state.document.edges().len(), edges_before);
+}

@@ -54,6 +54,24 @@ pub(super) fn paint_canvas(
                 window,
                 cx,
             );
+            // Panel-less shapes store their mind-map text in `label`; paint it
+            // on top of the descriptor so edited nodes remain readable.
+            if let Some(label) = snapshot
+                .document
+                .nodes()
+                .get(node.id)
+                .and_then(|n| n.attributes.get("label"))
+                .and_then(|v| v.as_str())
+                .filter(|text| !text.is_empty())
+            {
+                crate::node_paint::paint_label(
+                    label,
+                    node_bounds,
+                    snapshot.camera.scale.to_f32(),
+                    window,
+                    cx,
+                );
+            }
         }
         if snapshot.wire_preview.cut_nodes.contains(&node.id) {
             let red = crate::edges::RED;

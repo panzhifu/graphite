@@ -88,6 +88,57 @@ impl CanvasPanel {
         (event.position.x.as_f32(), event.position.y.as_f32())
     }
 
+    /// Dispatch the mind-map shortcuts. Returns true when a shortcut was
+    /// handled so the key event does not bubble to the global keymap.
+    fn handle_mindmap_shortcut(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
+            "tab" | "\\" => self.create_child_from_shortcut(cx),
+            "enter" => self.edit_selected_from_shortcut(window, cx),
+            _ => false,
+        }
+    }
+
+    /// Tab / backslash: create a rectangle child of the selected node and
+    /// connect the two. Returns true when a child was created.
+    pub(crate) fn create_child_from_shortcut(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.context_menu.is_some() || self.palette.is_some() || self.editor.is_editing() {
+            return false;
+        }
+        let parent = self.state.read(cx).selection.anchor();
+        let Some(parent) = parent else {
+            return false;
+        };
+        let kind = pg_model::KindId::from_u128(crate::node_registry::RECT);
+        self.state.update(cx, |state, scx| {
+            let created = state.create_child_node(parent, kind).is_some();
+            if created {
+                scx.notify();
+            }
+            created
+        })
+    }
+
+    /// Enter: begin editing the selected node's label.
+    pub(crate) fn edit_selected_from_shortcut(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.context_menu.is_some() || self.palette.is_some() || self.editor.is_editing() {
+            return false;
+        }
+        let layout = {
+            let state = self.state.read(cx);
+            self.layout.get(state, |text| measure_text(window, text)).0
+        };
+        self.editor.begin_edit_label(&layout, window, cx)
+    }
+
     fn apply_outcome(outcome: ToolOutcome, state: &mut AppState) {
         match outcome {
             ToolOutcome::Commands(commands) => {
@@ -283,12 +334,21 @@ impl Render for CanvasPanel {
                 },
             ))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
+                let key = event.keystroke.key.as_str();
+                let modified = event.keystroke.modifiers.modified();
+                if key == "space" && !modified {
                     this.open_palette(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                if event.keystroke.key == "escape" {
+                // Mind-map shortcuts: Tab / \ create a child node connected to
+                // the current selection; Enter edits the selected node's label.
+                if !modified && this.handle_mindmap_shortcut(key, window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "escape" {
                     this.editor.menu = None;
                     this.context_menu = None;
                     this.right_press = None;

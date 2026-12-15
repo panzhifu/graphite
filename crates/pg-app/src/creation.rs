@@ -1,10 +1,13 @@
 //! Geometry shared by the creation preview and the committed shape.
 use crate::app_state::{AppState, CreateKind, DEFAULT_SHAPE_SIZE, MIN_CREATE_DRAG_PX};
 use pg_model::{
-    AttrValue, AttributeTarget, Fixed, KindId, NodeId, Point2D, Rect, ResolvedCommand as Cmd,
-    Size2D, SizeAdjust, Transform2D, Vector2D,
+    AttrValue, AttributeTarget, EdgeId, Fixed, KindId, NodeId, Point2D, Rect,
+    ResolvedCommand as Cmd, Size2D, SizeAdjust, Transform2D, Vector2D,
 };
 use std::time::{Duration, Instant};
+
+/// Horizontal gap between a mind-map parent and its newly created child.
+const HORIZONTAL_GAP: f64 = 60.0;
 
 fn centered(center: Point2D) -> Rect {
     let (w, h) = DEFAULT_SHAPE_SIZE;
@@ -143,6 +146,52 @@ impl AppState {
         );
         self.submit_payloads(commands);
         id
+    }
+
+    /// Create a child node to the right of `parent_id` and connect them with a
+    /// single edge, all in one undo unit. Used by the Tab/backslash mind-map
+    /// shortcuts. Returns the new node id on success.
+    pub(crate) fn create_child_node(&mut self, parent_id: NodeId, kind: KindId) -> Option<NodeId> {
+        let parent = self.document.nodes().get(parent_id)?;
+        if parent.flags.contains(pg_model::NodeFlags::LOCKED) {
+            return None;
+        }
+        let bounds = self.document.spatial().bounds_of(parent_id)?;
+        let parent_rect = bounds.rect;
+        let size = crate::node_registry::NodeKindRegistry::default_size(kind);
+        let gap = Fixed::from_f64(HORIZONTAL_GAP);
+        let position = Point2D::new(
+            parent_rect.max().x + gap,
+            parent_rect.center().y - size.height / Fixed::from_f64(2.),
+        );
+        let transform = Transform2D {
+            position,
+            size,
+            ..Transform2D::identity()
+        };
+
+        let id = NodeId::new();
+        let mut commands = vec![
+            Cmd::AddNode {
+                id,
+                kind,
+                parent: None,
+                position: self.document.roots().len() as u8,
+                transform,
+            },
+            Cmd::AddEdge {
+                id: EdgeId::new(),
+                kind,
+                source: parent_id,
+                target: id,
+            },
+        ];
+        if let Some(ports) = crate::seed::ports_for_kind(kind) {
+            commands.push(Cmd::set_ports(id, ports));
+        }
+        self.submit_payloads(commands);
+        self.selection.select(id);
+        Some(id)
     }
 
     fn place_shape(&mut self, kind: CreateKind, r: Rect) {
