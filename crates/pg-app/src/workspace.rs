@@ -419,14 +419,21 @@ impl Render for Workspace {
                     this.toggle_dock(DockPlacement::Right, window, cx);
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &actions::ToggleBottomDock, window, cx| {
+            .on_action(cx.listener(
+                |this: &mut Self,
+                 _: &actions::ToggleBottomDock,
+                 window: &mut Window,
+                 cx: &mut Context<Self>| {
                     // The console dock only exists in debug builds; in release
                     // this action is inert.
                     #[cfg(debug_assertions)]
                     this.toggle_dock(DockPlacement::Bottom, window, cx);
-                }),
-            )
+                    #[cfg(not(debug_assertions))]
+                    {
+                        let _ = (this, window, cx);
+                    }
+                },
+            ))
             .on_action(cx.listener(|this, _: &actions::ShowInspector, window, cx| {
                 if !this.area.read(cx).is_dock_open(DockPlacement::Right) {
                     this.toggle_dock(DockPlacement::Right, window, cx);

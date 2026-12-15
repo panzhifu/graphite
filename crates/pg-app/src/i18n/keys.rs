@@ -5,6 +5,9 @@
 
 macro_rules! keys {
     ($($key:ident;)*) => {
+        // In release builds the console panel and its menu item are compiled
+        // out, leaving a couple of labels unused. That is intentional.
+        #[cfg_attr(not(debug_assertions), allow(dead_code))]
         pub(crate) struct Messages {
             $(pub $key: &'static str,)*
         }

@@ -1,5 +1,7 @@
 //! Dockable panels other than the canvas.
 
+// The log console is a development-only aid; release builds omit it.
+#[cfg(debug_assertions)]
 pub mod console;
 pub mod inspector;
 pub mod outline;
