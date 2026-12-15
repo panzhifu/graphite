@@ -1,9 +1,11 @@
 //! Native application menu registration.
 
+#[cfg(debug_assertions)]
+use crate::actions::ToggleBottomDock;
 use crate::actions::{
     CopySelection, CreateNode, CutSelection, DeleteSelection, FitView, NewProject, OpenProject,
-    PasteClipboard, SaveDocument, SelectAll, ToggleBottomDock, ToggleGrid, ToggleLeftDock,
-    ToggleRightDock, ZoomIn, ZoomOut,
+    PasteClipboard, SaveDocument, SelectAll, ToggleGrid, ToggleLeftDock, ToggleRightDock, ZoomIn,
+    ZoomOut,
 };
 use gpui_kit::{App, Menu, MenuItem};
 
@@ -39,6 +41,7 @@ pub fn register(cx: &mut App) {
         Menu::new(ui.view).items([
             MenuItem::action(ui.toggle_left, ToggleLeftDock),
             MenuItem::action(ui.toggle_right, ToggleRightDock),
+            #[cfg(debug_assertions)]
             MenuItem::action(ui.toggle_bottom, ToggleBottomDock),
             MenuItem::separator(),
             MenuItem::action(ui.toggle_grid, ToggleGrid),

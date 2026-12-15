@@ -134,7 +134,9 @@ fn main() {
                 KeyBinding::new("ctrl-b", ToggleLeftDock, None),
                 KeyBinding::new("cmd-shift-b", ToggleRightDock, None),
                 KeyBinding::new("ctrl-shift-b", ToggleRightDock, None),
+                #[cfg(debug_assertions)]
                 KeyBinding::new("cmd-j", ToggleBottomDock, None),
+                #[cfg(debug_assertions)]
                 KeyBinding::new("ctrl-j", ToggleBottomDock, None),
                 KeyBinding::new("cmd-alt-g", ToggleGrid, None),
                 KeyBinding::new("ctrl-alt-g", ToggleGrid, None),

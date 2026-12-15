@@ -7,6 +7,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
+        switch::Switch,
         v_flex,
     },
 };
@@ -432,6 +433,7 @@ impl Workspace {
     fn settings_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ui = crate::i18n::ui();
         let active = self.settings_section;
+        let weak = cx.weak_entity();
         let mut nav = v_flex()
             .id("settings-nav")
             .w(px(150.))
@@ -456,8 +458,8 @@ impl Workspace {
         }
         let content = match active {
             SettingsSection::Language => self.settings_language(cx),
-            SettingsSection::General => self.settings_general(cx),
-            SettingsSection::View => self.settings_view_section(cx),
+            SettingsSection::General => self.settings_general(cx, weak.clone()),
+            SettingsSection::View => self.settings_view_section(weak),
             SettingsSection::Editing => self.settings_editing(cx),
         };
         Some(
@@ -547,7 +549,7 @@ impl Workspace {
         body.into_any_element()
     }
 
-    fn settings_general(&self, cx: &Context<Self>) -> AnyElement {
+    fn settings_general(&self, cx: &Context<Self>, weak: gpui_kit::WeakEntity<Self>) -> AnyElement {
         let ui = crate::i18n::ui();
         let prefs = &self.config.workspace;
         let ed = &self.config.editor;
@@ -583,7 +585,7 @@ impl Workspace {
         .into_iter()
         .enumerate()
         {
-            body = body.child(self.toggle_row(i, name, on, cx));
+            body = body.child(self.toggle_row(i, name, on, weak.clone()));
         }
         for (i, (label, value)) in [
             (
@@ -603,7 +605,7 @@ impl Workspace {
         body.into_any_element()
     }
 
-    fn settings_view_section(&self, cx: &Context<Self>) -> AnyElement {
+    fn settings_view_section(&self, weak: gpui_kit::WeakEntity<Self>) -> AnyElement {
         let ui = crate::i18n::ui();
         let prefs = &self.config.workspace;
         let ed = &self.config.editor;
@@ -617,7 +619,7 @@ impl Workspace {
         .into_iter()
         .enumerate()
         {
-            body = body.child(self.toggle_row(i, name, on, cx));
+            body = body.child(self.toggle_row(i, name, on, weak.clone()));
         }
         body.into_any_element()
     }
@@ -655,33 +657,38 @@ impl Workspace {
         body.into_any_element()
     }
 
-    fn toggle_row(&self, i: usize, name: &'static str, on: bool, cx: &Context<Self>) -> AnyElement {
+    fn toggle_row(
+        &self,
+        i: usize,
+        name: &'static str,
+        on: bool,
+        weak: gpui_kit::WeakEntity<Self>,
+    ) -> AnyElement {
         h_flex()
             .justify_between()
             .child(name)
             .child(
-                Button::new(("preference", i))
-                    .ghost()
-                    .selected(on)
-                    .child(if on {
-                        crate::i18n::ui().on
-                    } else {
-                        crate::i18n::ui().off
-                    })
-                    .on_click(cx.listener(move |w, _, _, cx| {
-                        let cfg = &mut w.config;
-                        let field = match i {
-                            0 => &mut cfg.workspace.show_home,
-                            1 => &mut cfg.workspace.restore_tabs,
-                            2 => &mut cfg.editor.grid_visible,
-                            3 => &mut cfg.editor.smart_snap,
-                            4 => &mut cfg.workspace.minimap,
-                            5 => &mut cfg.workspace.reverse_zoom,
-                            _ => &mut cfg.editor.autosave_enabled,
-                        };
-                        *field = !*field;
-                        cx.notify();
-                    })),
+                Switch::new(("preference", i))
+                    .accessibility_label(name)
+                    .checked(on)
+                    .on_click(move |checked, _, cx| {
+                        // The weak handle only fails if the workspace was
+                        // dropped between render and click (window closed).
+                        let _ = weak.update(cx, |w, cx| {
+                            let cfg = &mut w.config;
+                            let field = match i {
+                                0 => &mut cfg.workspace.show_home,
+                                1 => &mut cfg.workspace.restore_tabs,
+                                2 => &mut cfg.editor.grid_visible,
+                                3 => &mut cfg.editor.smart_snap,
+                                4 => &mut cfg.workspace.minimap,
+                                5 => &mut cfg.workspace.reverse_zoom,
+                                _ => &mut cfg.editor.autosave_enabled,
+                            };
+                            *field = *checked;
+                            cx.notify();
+                        });
+                    }),
             )
             .into_any_element()
     }

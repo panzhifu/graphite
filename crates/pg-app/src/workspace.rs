@@ -13,12 +13,13 @@ use crate::{
     app_state::{AppState, CreateKind},
     canvas_view::CanvasPanel,
     clipboard_ui::SystemClipboard,
-    panels::{
-        console::ConsolePanel, inspector::InspectorPanel, outline::OutlinePanel,
-        resources::ResourcesPanel,
-    },
+    panels::{inspector::InspectorPanel, outline::OutlinePanel, resources::ResourcesPanel},
     shell,
 };
+// The log console is a development aid: in release builds neither the panel
+// nor its dock is created.
+#[cfg(debug_assertions)]
+use crate::panels::console::ConsolePanel;
 use gpui_kit::{
     Context, Entity, Focusable, IntoElement, KeyDownEvent, Render, Window,
     component::dock::{DockArea, DockLayout, DockPlacement, DockSkin},
@@ -91,6 +92,7 @@ impl Workspace {
         let canvas = cx.new(|cx| CanvasPanel::new(state.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(state.clone(), cx));
         let inspector = cx.new(|cx| InspectorPanel::new(state.clone(), window, cx));
+        #[cfg(debug_assertions)]
         let console = cx.new(|cx| ConsolePanel::new(state.clone(), cx));
         let resources = cx.new(|cx| ResourcesPanel::new(state.clone(), cx));
 
@@ -102,6 +104,7 @@ impl Workspace {
                 window,
                 cx,
             );
+            #[cfg(debug_assertions)]
             area.set_dock(
                 DockPlacement::Bottom,
                 DockLayout::tabs().panel(console),
@@ -110,9 +113,11 @@ impl Workspace {
             );
 
             area.set_dock_size(DockPlacement::Right, px(280.), window, cx);
+            #[cfg(debug_assertions)]
             area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
 
             area.toggle_dock(DockPlacement::Right, window, cx);
+            #[cfg(debug_assertions)]
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
@@ -416,6 +421,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &actions::ToggleBottomDock, window, cx| {
+                    // The console dock only exists in debug builds; in release
+                    // this action is inert.
+                    #[cfg(debug_assertions)]
                     this.toggle_dock(DockPlacement::Bottom, window, cx);
                 }),
             )
@@ -517,7 +525,7 @@ impl Render for Workspace {
             .child(body)
             .when(!show_welcome, |d| {
                 d.child(shell::floating_top_bar(&state, &this, window, cx))
-                    .child(shell::floating_status_bar(&state, &this, cx))
+                    .child(shell::floating_status_bar(&state, cx))
             })
             .children(popup)
             .children(modal)

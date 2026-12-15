@@ -72,7 +72,6 @@ keys! {
     canvas;
     outline;
     inspector;
-    console;
     no_logs;
     empty;
     nothing;
@@ -269,8 +268,6 @@ keys! {
     show_minimap;
     reverse_zoom;
     autosave_snapshots;
-    on;
-    off;
     zoom_sensitivity;
     snapshot_interval;
     collision_mode;

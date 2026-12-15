@@ -252,7 +252,6 @@ pub(crate) fn window_controls(cx: &mut Context<Workspace>) -> impl IntoElement {
 /// into the canvas instead of drawing a separating line.
 pub(super) fn floating_status_bar(
     state: &Entity<AppState>,
-    workspace: &Entity<Workspace>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let (nodes, selected, zoom_percent, cursor) = {
@@ -268,7 +267,6 @@ pub(super) fn floating_status_bar(
         )
     };
     let muted = cx.theme().muted_foreground;
-    let bottom = workspace.clone();
     let (node_count, selected_count) = crate::i18n::current().counts(nodes, selected);
 
     div()
@@ -282,17 +280,6 @@ pub(super) fn floating_status_bar(
         .items_center()
         .gap_3()
         .bg(cx.theme().background.alpha(0.9))
-        .child(
-            Button::new("toggle-console")
-                .ghost()
-                .icon(IconName::PanelBottom)
-                .tooltip(crate::i18n::ui().console)
-                .on_click(move |_, window, cx| {
-                    bottom.update(cx, |this, cx| {
-                        this.toggle_dock(DockPlacement::Bottom, window, cx)
-                    });
-                }),
-        )
         .child(
             h_flex()
                 .gap_3()
