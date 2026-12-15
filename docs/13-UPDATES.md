@@ -90,7 +90,7 @@ cargo run -p pg-updater --features sign --bin pg-updater-sign -- keygen
 
 把输出的 `public_key_b64` 写入客户端配置的 `update.public_key`，把 `private_key_b64` 存为 GitHub 仓库 Secret `UPDATER_PRIVATE_KEY`。
 
-推送 `v*` 标签触发 `.github/workflows/release.yml`：构建 Linux/Windows release 二进制 → 打包 → 生成 `latest-<target>.json` → 签名 → 上传到 GitHub Release。清单文件名按平台区分，客户端按 `target_key`（`std::env::consts::OS-ARCH`）配置对应的 `manifest_url`。
+发布工作流模板在 `docs/release-workflow.yml.example`。由于当前推送凭据没有 GitHub `workflow` scope，它没有被放到 `.github/workflows/`：有权限的维护者需把它复制为 `.github/workflows/release.yml` 后，推送 `v*` 标签才会触发：构建 Linux/Windows release 二进制 → 打包 → 生成 `latest-<target>.json` → 签名 → 上传到 GitHub Release。清单文件名按平台区分，客户端按 `target_key`（`std::env::consts::OS-ARCH`）配置对应的 `manifest_url`。
 
 ## 6. 验证
 
