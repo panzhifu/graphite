@@ -16,7 +16,6 @@
 - Ctrl+Shift+N 新建项目，Ctrl+O 选择项目目录，Ctrl+S 保存当前画布，Ctrl+Alt+S 保存全部，Ctrl+Shift+S 另存副本，Ctrl+W 关闭标签，Ctrl+B 切换侧边栏。保存通过快捷键或 File 菜单触发；设置中可修改快捷键、主题、碰撞策略和自动恢复间隔。
 - 恢复快照覆盖已修改的活动和后台标签页。在恢复提示中选择需要的画布，恢复后仍需保存。选择稍后处理可从文件面板重新打开恢复列表。待处理的快照不会被自动保存覆盖。
 - 按 Space 按名称、别名或分类搜索节点，右键空白画布可快捷创建。双击空图片占位区域选择本地图片。「笔记」演示嵌套容器、折叠区域、选项卡和滚动区。布局定义见 [layout.rs](../crates/pg-app/src/node_ui/layout.rs)。
-- 顶部「运行」执行整张画布，「运行选中」解析上游依赖并只写回选中节点。选中节点可查看上次输出。内置执行器提供本地数据传递，未连接第三方生成服务。
 
 ## 0. 当前实现 [已实现]
 
@@ -53,7 +52,6 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 | 事件订阅 | `EventLog` 已实现，UI 尚未消费事件流 |
 | 插件 / Agent 统一 API | `CommandEngine` + `Plugin` 已提供基础，Agent 工具已接入命令引擎 |
 | 节点类型注册 | `PluginRegistry` / 组件 schema / 节点操作注册表已提供 |
-| 端口值写回 | 已实现：`ResolvedCommand::set_port_values(node, values)` 走 `SetAttribute`，详见 [13-DATAFLOW.md](13-DATAFLOW.md) |
 | 剪贴板（复制 / 剪切 / 粘贴） | 已实现：`pg_model::clipboard` 生成 payload 与单事务命令；内部剪贴板 + 系统剪贴板 JSON；居中粘贴；外来纯文本回退为文本节点 |
 
 本文件第 3 节以下为 `[设计中]` 目标 API，其中大部分建立在已删除的 `pg-runtime` 类型上，重建时需按 `pg-model` 现有类型重新映射。

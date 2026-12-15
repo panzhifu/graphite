@@ -45,7 +45,6 @@ pub(super) fn paint_canvas(
             px(screen_bounds.size.height.to_f32().max(1.0)),
         );
         let node_bounds = Bounds::new(origin, node_size);
-        let is_selected = snapshot.selected.contains(&node.id);
         if !crate::node_ui::paint(node.id, node_bounds, snapshot, window, cx) {
             crate::node_paint::paint_node(
                 &node.descriptor,
@@ -55,13 +54,6 @@ pub(super) fn paint_canvas(
                 window,
                 cx,
             );
-        }
-        if is_selected
-            && snapshot.selected.len() == 1
-            && let Some(result) = crate::node_registry::last_output(&snapshot.document, node.id)
-        {
-            let at = point(origin.x, origin.y - px(38.));
-            label(&result, at, cx.theme().foreground, window, cx);
         }
         if snapshot.wire_preview.cut_nodes.contains(&node.id) {
             let red = crate::edges::RED;

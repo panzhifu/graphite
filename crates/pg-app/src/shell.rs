@@ -69,27 +69,6 @@ pub(super) fn floating_top_bar(
                 .h_full()
                 .window_control_area(gpui_kit::WindowControlArea::Drag),
         )
-        .when(!s.tabs.is_empty(), |el| {
-            el.children([false, true].map(|only| {
-                let ui = crate::i18n::ui();
-                Button::new(if only { "run-selected" } else { "run-all" })
-                    .ghost()
-                    .child(if only { ui.run_selection } else { ui.run })
-                    .on_click(cx.listener(move |w, _, _, cx| {
-                        let result = w.state.update(cx, |s, ctx| {
-                            ctx.notify();
-                            s.run_flow(only)
-                        });
-                        w.error = None;
-                        w.info = None;
-                        match result {
-                            Ok(text) => w.info = Some(text),
-                            Err(e) => w.error = Some(e),
-                        }
-                        cx.notify();
-                    }))
-            }))
-        })
         .child(panel_toggle_right(workspace))
         .child(window_controls(cx))
 }

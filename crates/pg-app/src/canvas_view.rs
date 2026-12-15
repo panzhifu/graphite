@@ -150,7 +150,6 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) camera: Camera,
     pub(crate) plugins: Arc<PluginRegistry>,
     pub(crate) document: Arc<Document>,
-    pub(crate) selected: std::collections::BTreeSet<NodeId>,
     pub(crate) wires: Arc<WireLayout>,
     pub(crate) wire_preview: Preview,
     pub(crate) edge: Option<pg_model::EdgeId>,
@@ -249,7 +248,6 @@ impl Render for CanvasPanel {
             camera: state.camera.clone(),
             plugins: Arc::clone(&state.plugins),
             document: Arc::clone(&layout),
-            selected: state.selection.ids().collect(),
             grid_visible: state.grid_visible,
             snap_guides: state.tool.snap_guides().to_vec(),
         };

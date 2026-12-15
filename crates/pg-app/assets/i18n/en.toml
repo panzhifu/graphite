@@ -134,14 +134,6 @@ recover_yes = "Restore"
 review_recovery_first = "Review recovery snapshots first"
 later = "Later"
 
-# --- Dataflow run feedback ---
-run = "Run"
-run_selection = "Run selection"
-select_nodes_to_run = "Select nodes to run"
-cycle_dependency = "Graph has a circular dependency; nothing was written"
-executed_nodes = "Executed {count} nodes · {preview}"
-last_output = "Last output · {value}"
-
 # --- Status bar / counters ---
 node_count = "{nodes} nodes"
 node_count_singular = "1 node"

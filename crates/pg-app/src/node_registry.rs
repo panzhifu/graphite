@@ -15,9 +15,6 @@ pub(crate) const GROUP: u128 = pg_model::GROUP_KIND.get().as_u128();
 pub(crate) const MEDIA_AUDIO: u128 = 7;
 pub(crate) const MEDIA_VIDEO: u128 = 8;
 
-mod execution;
-pub(crate) use execution::last_output;
-
 pub(crate) const NOTE: u128 = crate::node_ui::NOTE;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,7 +40,6 @@ pub(crate) struct NodeKindEntry {
     pub aliases: &'static str,
     panel: Option<fn() -> &'static crate::node_ui::Panel>,
     ports: Option<PortDefaults>,
-    flow: execution::Behavior,
 }
 
 #[derive(Clone, Copy)]
@@ -92,7 +88,6 @@ const SHAPE_SIZE: (f64, f64) = crate::app_state::DEFAULT_SHAPE_SIZE;
 
 const ENTRIES: &[NodeKindEntry] = {
     use Category::*;
-    use execution::Behavior;
     use pg_model::SizeAdjust::*;
     const BASIC: NodeKindEntry = NodeKindEntry {
         id: RECT,
@@ -103,7 +98,6 @@ const ENTRIES: &[NodeKindEntry] = {
         aliases: "rectangle rect 矩形",
         panel: None,
         ports: None,
-        flow: Behavior::Relay,
     };
     const TEXT_PORTS: Option<PortDefaults> = Some(("*", "text", "文本", Some([66, 149, 240])));
     &[
@@ -122,7 +116,6 @@ const ENTRIES: &[NodeKindEntry] = {
             mode: Auto,
             aliases: "text 文本 文字",
             ports: TEXT_PORTS,
-            flow: Behavior::Text,
             ..BASIC
         },
         NodeKindEntry {
@@ -132,7 +125,6 @@ const ENTRIES: &[NodeKindEntry] = {
             category: Media,
             aliases: "image picture 图片 图像",
             ports: Some(("*", "image", "图像", Some([177, 119, 232]))),
-            flow: Behavior::Asset,
             ..BASIC
         },
         NodeKindEntry {
@@ -144,7 +136,6 @@ const ENTRIES: &[NodeKindEntry] = {
             aliases: "note memo 笔记",
             panel: Some(crate::node_ui::note_panel),
             ports: TEXT_PORTS,
-            flow: Behavior::Note,
         },
         NodeKindEntry {
             id: GROUP,
@@ -160,7 +151,6 @@ const ENTRIES: &[NodeKindEntry] = {
             category: Media,
             aliases: "video 视频",
             ports: Some(("*", "video", "视频", Some([240, 160, 80]))),
-            flow: Behavior::Asset,
             ..BASIC
         },
         NodeKindEntry {
@@ -170,7 +160,6 @@ const ENTRIES: &[NodeKindEntry] = {
             category: Media,
             aliases: "audio 音频",
             ports: Some(("*", "audio", "音频", Some([120, 200, 140]))),
-            flow: Behavior::Asset,
             ..BASIC
         },
     ]

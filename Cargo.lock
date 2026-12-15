@@ -4560,7 +4560,6 @@ dependencies = [
  "image",
  "log",
  "pg-config",
- "pg-dataflow",
  "pg-error",
  "pg-history",
  "pg-interaction",
@@ -4589,15 +4588,6 @@ dependencies = [
  "pg-error",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "pg-dataflow"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "pg-geometry",
- "pg-model",
 ]
 
 [[package]]

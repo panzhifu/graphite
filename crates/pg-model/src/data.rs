@@ -2,8 +2,7 @@
 //!
 //! `DataValue` and `PortValues` live in the document core because they are
 //! part of command payloads: writing a port value must go through the same
-//! command, ABAC, event and undo path as every other document edit. Scheduling
-//! and evaluation belong to the `pg-dataflow` crate, not here.
+//! command, ABAC, event and undo path as every other document edit.
 
 use std::collections::BTreeMap;
 

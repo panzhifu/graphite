@@ -133,14 +133,6 @@ recover_yes = "恢复"
 review_recovery_first = "请先处理恢复快照"
 later = "稍后处理"
 
-# --- 数据流运行反馈 ---
-run = "运行"
-run_selection = "运行选中"
-select_nodes_to_run = "请先选择要执行的节点"
-cycle_dependency = "连线存在循环依赖，未写入结果"
-executed_nodes = "已执行 {count} 个节点 · {preview}"
-last_output = "上次输出 · {value}"
-
 # --- 状态栏 / 计数 ---
 node_count = "{nodes} 个节点"
 node_count_singular = "1 个节点"

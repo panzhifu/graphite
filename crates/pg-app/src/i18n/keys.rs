@@ -167,14 +167,6 @@ keys! {
     review_recovery_first;
     later;
 
-    // --- Dataflow run feedback ---
-    run;
-    run_selection;
-    select_nodes_to_run;
-    cycle_dependency;
-    executed_nodes;
-    last_output;
-
     // --- Status bar / counters ---
     node_count;
     node_count_singular;
