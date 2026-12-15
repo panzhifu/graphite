@@ -247,6 +247,11 @@ theme = "主题"
 recent_projects_count = "最近项目数量"
 shortcuts = "快捷键"
 restore_defaults = "恢复默认"
+settings_general = "通用"
+settings_view = "视图"
+settings_editing = "编辑"
+settings_language = "语言"
+language = "语言"
 
 # --- 笔记面板字面量（存储键为中文，界面按语言显示） ---
 note_panel_title = "笔记"

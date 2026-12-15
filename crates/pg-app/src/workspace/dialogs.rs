@@ -425,6 +425,7 @@ impl Workspace {
     }
     fn settings_body(&self, cx: &Context<Self>) -> AnyElement {
         let mut body = v_flex().gap_3();
+        let muted = cx.theme().muted_foreground;
         let field = |index: usize| {
             div()
                 .on_key_down(|event, _, cx| {
@@ -442,59 +443,98 @@ impl Workspace {
         };
         let prefs = &self.config.workspace;
         let ed = &self.config.editor;
+        let section = |label: &'static str| {
+            div()
+                .mt_2()
+                .text_xs()
+                .text_color(muted)
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(label)
+        };
+        let toggle_rows = |rows: &[(&'static str, bool)]| {
+            let mut group = v_flex().gap_0();
+            for (i, (name, on)) in rows.iter().enumerate() {
+                group = group.child(
+                    h_flex().justify_between().child(*name).child(
+                        Button::new(("preference", i))
+                            .ghost()
+                            .selected(*on)
+                            .child(if *on {
+                                crate::i18n::ui().on
+                            } else {
+                                crate::i18n::ui().off
+                            })
+                            .on_click(cx.listener(move |w, _, _, cx| {
+                                let cfg = &mut w.config;
+                                let field = match i {
+                                    0 => &mut cfg.workspace.show_home,
+                                    1 => &mut cfg.workspace.restore_tabs,
+                                    2 => &mut cfg.editor.grid_visible,
+                                    3 => &mut cfg.editor.smart_snap,
+                                    4 => &mut cfg.workspace.minimap,
+                                    5 => &mut cfg.workspace.reverse_zoom,
+                                    _ => &mut cfg.editor.autosave_enabled,
+                                };
+                                *field = !*field;
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
+            group.into_any_element()
+        };
+
+        // --- 语言 ---
+        body = body
+            .child(section(crate::i18n::ui().settings_language))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(crate::i18n::ui().language)
+                    .child(
+                        Button::new("language")
+                            .ghost()
+                            .child(format!("{}  ›", crate::i18n::current().name()))
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                let next = crate::i18n::current().next();
+                                // Persist immediately so the choice survives a
+                                // restart (mirrors store_keys); then switch live.
+                                let result = pg_config::update(
+                                    &pg_config::FileConfigStore::with_default_directory(),
+                                    |c| c.appearance.locale = next.code().into(),
+                                );
+                                match result {
+                                    Ok(updated) => {
+                                        w.config.appearance.locale = updated.appearance.locale;
+                                        crate::i18n::activate(next, cx);
+                                    }
+                                    Err(e) => w.error = Some(e.to_string()),
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        // --- 通用 ---
+        body = body.child(section(crate::i18n::ui().settings_general));
         body = body.child(crate::i18n::ui().default_parent_folder).child(
             h_flex()
                 .gap_2()
                 .child(div().flex_1().child(field(1)))
                 .child(browse(Pick::DefaultDirectory)),
         );
-        for (i, (name, on)) in [
+        body = body.child(toggle_rows(&[
             (crate::i18n::ui().show_home, prefs.show_home),
             (crate::i18n::ui().restore_tabs, prefs.restore_tabs),
-            (crate::i18n::ui().show_grid, ed.grid_visible),
-            (crate::i18n::ui().smart_snapping, ed.smart_snap),
-            (crate::i18n::ui().show_minimap, prefs.minimap),
-            (crate::i18n::ui().reverse_zoom, prefs.reverse_zoom),
             (crate::i18n::ui().autosave_snapshots, ed.autosave_enabled),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            body = body.child(
-                h_flex().justify_between().child(name).child(
-                    Button::new(("preference", i))
-                        .ghost()
-                        .selected(on)
-                        .child(if on {
-                            crate::i18n::ui().on
-                        } else {
-                            crate::i18n::ui().off
-                        })
-                        .on_click(cx.listener(move |w, _, _, cx| {
-                            let cfg = &mut w.config;
-                            let field = match i {
-                                0 => &mut cfg.workspace.show_home,
-                                1 => &mut cfg.workspace.restore_tabs,
-                                2 => &mut cfg.editor.grid_visible,
-                                3 => &mut cfg.editor.smart_snap,
-                                4 => &mut cfg.workspace.minimap,
-                                5 => &mut cfg.workspace.reverse_zoom,
-                                _ => &mut cfg.editor.autosave_enabled,
-                            };
-                            *field = !*field;
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
+        ]));
         for (i, (label, value)) in [
-            (
-                crate::i18n::ui().zoom_sensitivity,
-                format!("{}%", prefs.sensitivity),
-            ),
             (
                 crate::i18n::ui().snapshot_interval,
                 format!("{} s", ed.autosave_interval_secs),
+            ),
+            (
+                crate::i18n::ui().zoom_sensitivity,
+                format!("{}%", prefs.sensitivity),
             ),
             (
                 crate::i18n::ui().collision_mode,
@@ -521,15 +561,6 @@ impl Workspace {
                             let cfg = &mut w.config;
                             match i {
                                 0 => {
-                                    cfg.workspace.sensitivity = match cfg.workspace.sensitivity {
-                                        50 => 75,
-                                        75 => 100,
-                                        100 => 150,
-                                        150 => 200,
-                                        _ => 50,
-                                    }
-                                }
-                                1 => {
                                     cfg.editor.autosave_interval_secs =
                                         match cfg.editor.autosave_interval_secs {
                                             10 => 30,
@@ -537,6 +568,15 @@ impl Workspace {
                                             60 => 120,
                                             _ => 10,
                                         }
+                                }
+                                1 => {
+                                    cfg.workspace.sensitivity = match cfg.workspace.sensitivity {
+                                        50 => 75,
+                                        75 => 100,
+                                        100 => 150,
+                                        150 => 200,
+                                        _ => 50,
+                                    }
                                 }
                                 2 => {
                                     cfg.editor.collision_strategy =
@@ -568,6 +608,16 @@ impl Workspace {
                 ),
             );
         }
+        // --- 视图 ---
+        body = body.child(section(crate::i18n::ui().settings_view));
+        body = body.child(toggle_rows(&[
+            (crate::i18n::ui().show_grid, ed.grid_visible),
+            (crate::i18n::ui().smart_snapping, ed.smart_snap),
+            (crate::i18n::ui().show_minimap, prefs.minimap),
+            (crate::i18n::ui().reverse_zoom, prefs.reverse_zoom),
+        ]));
+        // --- 编辑 ---
+        body = body.child(section(crate::i18n::ui().settings_editing));
         body = body.child(
             h_flex()
                 .justify_between()

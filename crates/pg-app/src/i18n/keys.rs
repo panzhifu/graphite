@@ -278,6 +278,11 @@ keys! {
     recent_projects_count;
     shortcuts;
     restore_defaults;
+    settings_general;
+    settings_view;
+    settings_editing;
+    settings_language;
+    language;
 
     // --- Note panel literals ---
     note_panel_title;

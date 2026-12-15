@@ -6,7 +6,13 @@
 
 use crate::i18n::keys::Messages;
 use gpui_kit::App;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
 pub(crate) mod keys;
 
@@ -23,10 +29,36 @@ impl Language {
             _ => Self::English,
         }
     }
-    fn code(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
             Self::English => "en",
             Self::Chinese => "zh-CN",
+        }
+    }
+    /// The next language a Settings "cycle" tap would switch to.
+    pub fn next(self) -> Self {
+        match self {
+            Self::English => Self::Chinese,
+            Self::Chinese => Self::English,
+        }
+    }
+    /// Display name of the language in its own script, shown on the switch row.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Chinese => "简体中文",
+        }
+    }
+    fn index(self) -> u8 {
+        match self {
+            Self::English => 1,
+            Self::Chinese => 0,
+        }
+    }
+    fn from_index(index: u8) -> Self {
+        match index {
+            1 => Self::English,
+            _ => Self::Chinese,
         }
     }
     fn locale_file(self) -> &'static str {
@@ -64,20 +96,21 @@ impl Language {
     }
 }
 
-/// Language in effect for the current session. Set once at startup from the
-/// configuration file; never changes while the app runs (the language switcher
-/// was removed).
-static CURRENT: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+/// Language in effect for the current session. Set at startup from the
+/// configuration file and changed live from Settings ("语言" row).
+static CURRENT: AtomicU8 = AtomicU8::new(0); // Language::Chinese
 
 pub(crate) fn current() -> Language {
-    CURRENT.get().copied().unwrap_or(Language::Chinese)
+    Language::from_index(CURRENT.load(Ordering::Relaxed))
 }
 pub(crate) fn ui() -> &'static Messages {
     current().messages()
 }
 
+/// Switch the session language and refresh the UI. The caller persists the
+/// choice to `config.appearance.locale` first so the next launch matches.
 pub(crate) fn activate(language: Language, cx: &mut App) {
-    let _ = CURRENT.set(language);
+    CURRENT.store(language.index(), Ordering::Relaxed);
     gpui_kit::component::set_locale(language.code());
     crate::menu::register(cx);
     cx.refresh_windows();

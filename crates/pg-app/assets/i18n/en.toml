@@ -248,6 +248,11 @@ theme = "Theme"
 recent_projects_count = "Recent projects"
 shortcuts = "Shortcuts"
 restore_defaults = "Restore defaults"
+settings_general = "General"
+settings_view = "View"
+settings_editing = "Editing"
+settings_language = "Language"
+language = "Language"
 
 # --- Note panel literals (stored Chinese keys mapped for display) ---
 note_panel_title = "Note"
