@@ -270,6 +270,10 @@ keys! {
     recover_snapshot;
     snapshot_copy_hint;
     snapshot_missing;
+    snapshot_invalid;
+    snapshot_read_failed;
+    snapshot_save_failed;
+    snapshot_copy_refresh_failed;
     autosave_snapshots;
     zoom_sensitivity;
     snapshot_interval;

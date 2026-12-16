@@ -1,6 +1,6 @@
 use super::{AppState, Context, Dialog, Window, Workspace, operations::canvas_path};
 use pg_model::{Document, DocumentId, ProjectId};
-use pg_storage::{AutosaveStore, RecoveryEntry};
+use pg_storage::{AutosaveStore, RecoveryEntry, RecoveryReadError};
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -13,6 +13,11 @@ pub(crate) struct Snapshot {
     document: Document,
 }
 
+struct SavedCopy {
+    path: PathBuf,
+    revealed: bool,
+}
+
 impl Snapshot {
     fn load(
         store: AutosaveStore,
@@ -21,7 +26,17 @@ impl Snapshot {
         source: PathBuf,
     ) -> Result<Self, String> {
         let (entry, document) = store
-            .preview_recovery(project, canvas)?
+            .preview_recovery(project, canvas)
+            .map_err(|error| {
+                log::warn!("Recovery preview for canvas {canvas} failed: {error}");
+                let ui = crate::i18n::ui();
+                match error {
+                    RecoveryReadError::Read(_) => ui.snapshot_read_failed,
+                    RecoveryReadError::InvalidSnapshot(_) | RecoveryReadError::CanvasIdMismatch => {
+                        ui.snapshot_invalid
+                    }
+                }
+            })?
             .ok_or(crate::i18n::ui().snapshot_missing)?;
         Ok(Self {
             entry,
@@ -67,7 +82,7 @@ impl Snapshot {
         )
     }
 
-    fn save_copy(&self, state: &mut AppState, name: &str) -> Result<PathBuf, String> {
+    fn save_copy(&self, state: &mut AppState, name: &str) -> Result<SavedCopy, String> {
         if state.show_welcome
             || state.project_id != Some(self.entry.project)
             || state.document.id != self.entry.canvas
@@ -78,10 +93,28 @@ impl Snapshot {
         let path = canvas_path(self.directory(), name)?;
         let copy = state
             .project_store
-            .copy_canvas_as(self.entry.project, &self.document, &path)?;
-        state.refresh_project()?;
-        state.catalog.reveal(copy.id);
-        Ok(path)
+            .copy_canvas_as(self.entry.project, &self.document, &path)
+            .map_err(|error| {
+                log::warn!(
+                    "Could not save recovery copy at {}: {error}",
+                    path.display()
+                );
+                crate::i18n::ui().snapshot_save_failed
+            })?;
+        let revealed = match state.refresh_project() {
+            Ok(()) => {
+                state.catalog.reveal(copy.id);
+                true
+            }
+            Err(error) => {
+                log::warn!(
+                    "Saved recovery copy at {} but could not refresh: {error}",
+                    path.display()
+                );
+                false
+            }
+        };
+        Ok(SavedCopy { path, revealed })
     }
 }
 
@@ -140,9 +173,16 @@ impl Workspace {
             result
         });
         match result {
-            Ok(path) => {
+            Ok(copy) => {
                 self.cancel_modal(window, cx);
-                self.info = Some(format!("✓ canvases/{}", path.display()));
+                let path = format!("canvases/{}", copy.path.display());
+                self.info = Some(if copy.revealed {
+                    format!("✓ {path}")
+                } else {
+                    crate::i18n::ui()
+                        .snapshot_copy_refresh_failed
+                        .replace("{path}", &path)
+                });
             }
             Err(error) => self.error = Some(error),
         }
@@ -155,6 +195,7 @@ mod tests {
     use super::*;
     use crate::app_state::tests::test_state;
     use pg_model::Point2D;
+    use std::fs;
 
     fn preview(s: &AppState) -> Result<Snapshot, String> {
         Snapshot::load(
@@ -166,21 +207,50 @@ mod tests {
     }
 
     #[test]
+    fn preview_reports_localized_missing_invalid_and_unreadable_snapshots() {
+        let mut state = test_state();
+        state.create_project("preview-errors").unwrap();
+        let project = state.project_id.unwrap();
+        let id = state.document.id;
+        let store = state.recovery_store();
+        let path = store
+            .root()
+            .join(project.to_string())
+            .join(format!("{id}.graphite"));
+        let ui = crate::i18n::ui();
+        assert_eq!(preview(&state).err().unwrap(), ui.snapshot_missing);
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"broken").unwrap();
+        assert_eq!(preview(&state).err().unwrap(), ui.snapshot_invalid);
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+
+        let other = Document::new(DocumentId::new()).to_binary().unwrap();
+        fs::write(&path, &other).unwrap();
+        assert_eq!(preview(&state).err().unwrap(), ui.snapshot_invalid);
+        assert_eq!(fs::read(&path).unwrap(), other);
+
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(preview(&state).err().unwrap(), ui.snapshot_read_failed);
+    }
+
+    #[test]
     fn restore_preserves_original_unsaved_edits_and_preview() {
         let mut state = test_state();
         state.create_project("restore").unwrap();
         let project = state.project_id.unwrap();
         let id = state.document.id;
         let count = state.document.nodes().len();
-        assert!(preview(&state).is_err());
         state.create_default_shape_at(Point2D::ORIGIN);
         let store = state.recovery_store();
         store.save_recovery(project, id, &state.document).unwrap();
         let snapshot = preview(&state).unwrap();
         state.create_default_shape_at(Point2D::ORIGIN);
         store.save_recovery(project, id, &state.document).unwrap();
-        let path = snapshot.save_copy(&mut state, "Recovered").unwrap();
-        let copy = state.catalog.id_for(&path).unwrap();
+        let saved = snapshot.save_copy(&mut state, "Recovered").unwrap();
+        assert!(saved.revealed);
+        let copy = state.catalog.id_for(&saved.path).unwrap();
         assert_ne!(id, copy);
         assert_eq!(state.document.id, id);
         assert!(state.dirty);
@@ -207,10 +277,82 @@ mod tests {
             store.load_recovery(project, id).unwrap().nodes().len(),
             count + 2
         );
-        assert!(snapshot.save_copy(&mut state, "Recovered").is_err());
         assert!(snapshot.save_copy(&mut state, "../other").is_err());
         state.open_canvas(copy).unwrap();
         assert!(snapshot.save_copy(&mut state, "wrong-target").is_err());
         assert_eq!(state.catalog.files.len(), 2);
+    }
+
+    #[test]
+    fn save_failure_preserves_original_and_unsaved_edits_and_allows_retry() {
+        let mut state = test_state();
+        state.create_project("save-failure").unwrap();
+        let project = state.project_id.unwrap();
+        let id = state.document.id;
+        let original_path = state
+            .project_store
+            .folder_root()
+            .unwrap()
+            .join(pg_storage::CANVAS_DIR)
+            .join(&state.catalog.files[&id]);
+        let original = fs::read(&original_path).unwrap();
+        state.create_default_shape_at(Point2D::ORIGIN);
+        let unsaved = state.document.to_binary().unwrap();
+        let store = state.recovery_store();
+        store.save_recovery(project, id, &state.document).unwrap();
+        let snapshot = preview(&state).unwrap();
+        let original_name = original_path.file_stem().unwrap().to_str().unwrap();
+
+        assert_eq!(
+            snapshot.save_copy(&mut state, original_name).err().unwrap(),
+            crate::i18n::ui().snapshot_save_failed
+        );
+        assert_eq!(fs::read(&original_path).unwrap(), original);
+        assert!(state.dirty);
+        assert_eq!(state.document.to_binary().unwrap(), unsaved);
+        assert_eq!(
+            store
+                .load_recovery(project, id)
+                .unwrap()
+                .to_binary()
+                .unwrap(),
+            unsaved
+        );
+        assert_eq!(state.catalog.files.len(), 1);
+
+        assert!(
+            snapshot
+                .save_copy(&mut state, "Recovered")
+                .unwrap()
+                .revealed
+        );
+        assert_eq!(fs::read(&original_path).unwrap(), original);
+    }
+
+    #[test]
+    fn saved_copy_survives_file_tree_refresh_failure() {
+        let mut state = test_state();
+        state.create_project("refresh-failure").unwrap();
+        let project = state.project_id.unwrap();
+        let id = state.document.id;
+        state.create_default_shape_at(Point2D::ORIGIN);
+        state
+            .recovery_store()
+            .save_recovery(project, id, &state.document)
+            .unwrap();
+        let snapshot = preview(&state).unwrap();
+        let root = state.project_store.folder_root().unwrap().to_owned();
+        fs::remove_dir(root.join("exports")).unwrap();
+
+        let saved = snapshot.save_copy(&mut state, "Recovered").unwrap();
+        assert!(!saved.revealed);
+        let copy = pg_storage::SqliteProjectStore::read_canvas_file(
+            &root.join(pg_storage::CANVAS_DIR).join(&saved.path),
+        )
+        .unwrap();
+        assert_ne!(copy.id, id);
+        assert_eq!(copy.nodes().len(), state.document.nodes().len());
+        assert_eq!(state.document.id, id);
+        assert!(state.dirty);
     }
 }
