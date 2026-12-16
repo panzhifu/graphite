@@ -18,46 +18,116 @@ pub(crate) mod keys;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Language {
-    English,
     Chinese,
+    TraditionalChinese,
+    English,
+    Spanish,
+    German,
+    Japanese,
+    Korean,
+    French,
+    Russian,
+    Turkish,
+    Portuguese,
 }
 
 impl Language {
+    /// All supported languages, in the same order as `index()` / `from_index()`.
+    pub(crate) const ALL: [Language; 11] = [
+        Self::Chinese,
+        Self::TraditionalChinese,
+        Self::English,
+        Self::Spanish,
+        Self::German,
+        Self::Japanese,
+        Self::Korean,
+        Self::French,
+        Self::Russian,
+        Self::Turkish,
+        Self::Portuguese,
+    ];
+
     pub fn parse(tag: &str) -> Self {
-        match tag.split(['-', '_']).next() {
-            Some(code) if code.eq_ignore_ascii_case("zh") => Self::Chinese,
+        let normalized = tag.trim().to_ascii_lowercase().replace(['-', '_'], "-");
+        match normalized.as_str() {
+            "zh-tw" | "zh-hant" | "zh-hk" | "zh-mo" => Self::TraditionalChinese,
+            tag if tag.starts_with("zh") => Self::Chinese,
+            tag if tag.starts_with("es") => Self::Spanish,
+            tag if tag.starts_with("de") => Self::German,
+            tag if tag.starts_with("ja") => Self::Japanese,
+            tag if tag.starts_with("ko") => Self::Korean,
+            tag if tag.starts_with("fr") => Self::French,
+            tag if tag.starts_with("ru") => Self::Russian,
+            tag if tag.starts_with("tr") => Self::Turkish,
+            tag if tag.starts_with("pt") => Self::Portuguese,
             _ => Self::English,
         }
     }
     pub fn code(self) -> &'static str {
         match self {
-            Self::English => "en",
             Self::Chinese => "zh-CN",
+            Self::TraditionalChinese => "zh-TW",
+            Self::English => "en",
+            Self::Spanish => "es-ES",
+            Self::German => "de-DE",
+            Self::Japanese => "ja-JP",
+            Self::Korean => "ko-KR",
+            Self::French => "fr-FR",
+            Self::Russian => "ru-RU",
+            Self::Turkish => "tr-TR",
+            Self::Portuguese => "pt-BR",
         }
     }
     /// Display name of the language in its own script, shown on the switch row.
     pub fn name(self) -> &'static str {
         match self {
-            Self::English => "English",
             Self::Chinese => "简体中文",
+            Self::TraditionalChinese => "繁體中文",
+            Self::English => "English",
+            Self::Spanish => "Español",
+            Self::German => "Deutsch",
+            Self::Japanese => "日本語",
+            Self::Korean => "한국어",
+            Self::French => "Français",
+            Self::Russian => "Русский",
+            Self::Turkish => "Türkçe",
+            Self::Portuguese => "Português",
         }
     }
     fn index(self) -> u8 {
         match self {
-            Self::English => 1,
             Self::Chinese => 0,
+            Self::TraditionalChinese => 1,
+            Self::English => 2,
+            Self::Spanish => 3,
+            Self::German => 4,
+            Self::Japanese => 5,
+            Self::Korean => 6,
+            Self::French => 7,
+            Self::Russian => 8,
+            Self::Turkish => 9,
+            Self::Portuguese => 10,
         }
     }
     fn from_index(index: u8) -> Self {
-        match index {
-            1 => Self::English,
-            _ => Self::Chinese,
-        }
+        Self::ALL
+            .get(index as usize)
+            .copied()
+            .unwrap_or(Self::Chinese)
     }
     fn locale_file(self) -> &'static str {
         match self {
-            Self::English => include_str!("../../assets/i18n/en.toml"),
             Self::Chinese => include_str!("../../assets/i18n/zh-CN.toml"),
+            Self::TraditionalChinese => include_str!("../../assets/i18n/zh-TW.toml"),
+            Self::English => include_str!("../../assets/i18n/en.toml"),
+            Self::Spanish => include_str!("../../assets/i18n/es-ES.toml"),
+            Self::German => include_str!("../../assets/i18n/de-DE.toml"),
+            Self::Japanese => include_str!("../../assets/i18n/ja-JP.toml"),
+            Self::Korean => include_str!("../../assets/i18n/ko-KR.toml"),
+            Self::French => include_str!("../../assets/i18n/fr-FR.toml"),
+            Self::Russian => include_str!("../../assets/i18n/ru-RU.toml"),
+            Self::Turkish => include_str!("../../assets/i18n/tr-TR.toml"),
+            Self::Portuguese => include_str!("../../assets/i18n/pt-BR.toml"),
         }
     }
     pub fn counts(self, nodes: usize, selected: usize) -> (String, String) {
@@ -75,17 +145,13 @@ impl Language {
         }
     }
     fn messages(self) -> &'static Messages {
-        static ZH: OnceLock<Messages> = OnceLock::new();
-        static EN: OnceLock<Messages> = OnceLock::new();
+        static MESSAGES: [OnceLock<Messages>; 11] = [const { OnceLock::new() }; 11];
         let table = |lang: Language| {
             let parsed: BTreeMap<String, String> = toml::from_str(lang.locale_file())
                 .unwrap_or_else(|e| panic!("corrupt language file {}: {e}", lang.code()));
             crate::i18n::keys::from_table(&parsed, lang.code())
         };
-        match self {
-            Self::English => EN.get_or_init(|| table(Language::English)),
-            Self::Chinese => ZH.get_or_init(|| table(Language::Chinese)),
-        }
+        MESSAGES[self.index() as usize].get_or_init(|| table(self))
     }
 }
 
@@ -189,15 +255,12 @@ mod tests {
     use super::*;
 
     fn lang_name(lang: Language) -> &'static str {
-        match lang {
-            Language::Chinese => "zh-CN",
-            Language::English => "en",
-        }
+        lang.code()
     }
 
     #[test]
     fn language_files_have_identical_complete_key_sets() {
-        for lang in [Language::Chinese, Language::English] {
+        for lang in Language::ALL {
             let parsed: BTreeMap<String, String> =
                 toml::from_str(lang.locale_file()).expect("language file must parse");
             let missing: Vec<_> = keys::KEYS
@@ -238,6 +301,21 @@ mod tests {
     fn parse_maps_locale_tags() {
         for tag in ["zh", "zh-CN", "ZH_hans", "zh-Hans-CN"] {
             assert_eq!(Language::parse(tag), Language::Chinese);
+        }
+        for tag in ["zh-TW", "zh-Hant", "zh_hk"] {
+            assert_eq!(Language::parse(tag), Language::TraditionalChinese);
+        }
+        for (tag, expected) in [
+            ("es-ES", Language::Spanish),
+            ("de-DE", Language::German),
+            ("ja-JP", Language::Japanese),
+            ("ko-KR", Language::Korean),
+            ("fr-FR", Language::French),
+            ("ru-RU", Language::Russian),
+            ("tr-TR", Language::Turkish),
+            ("pt-BR", Language::Portuguese),
+        ] {
+            assert_eq!(Language::parse(tag), expected);
         }
         for tag in ["en", "en-GB", "unknown", ""] {
             assert_eq!(Language::parse(tag), Language::English);

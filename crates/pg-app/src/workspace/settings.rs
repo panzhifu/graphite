@@ -87,16 +87,10 @@ impl Workspace {
     fn language_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
         let ui = crate::i18n::ui();
         let weak = weak.clone();
-        let languages = vec![
-            (
-                crate::i18n::Language::English.code().into(),
-                crate::i18n::Language::English.name().into(),
-            ),
-            (
-                crate::i18n::Language::Chinese.code().into(),
-                crate::i18n::Language::Chinese.name().into(),
-            ),
-        ];
+        let languages: Vec<(SharedString, SharedString)> = crate::i18n::Language::ALL
+            .iter()
+            .map(|lang| (lang.code().into(), lang.name().into()))
+            .collect();
         SettingPage::new(ui.settings_language).group(SettingGroup::new().item(SettingItem::new(
             ui.language,
             SettingField::dropdown(
