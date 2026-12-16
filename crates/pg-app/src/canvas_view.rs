@@ -297,7 +297,7 @@ impl Render for CanvasPanel {
                     cx.stop_propagation();
                     return;
                 }
-                if !modified && this.handle_mindmap_shortcut(event, window, cx) {
+                if this.handle_mindmap_shortcut(event, window, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
                     return;

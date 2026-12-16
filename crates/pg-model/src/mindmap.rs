@@ -4,7 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Conflict, Document, Fixed, KindId, NodeFlags, NodeId, Point2D, Size2D};
 
+mod layout;
+pub use layout::layout_right;
+
 pub const BRANCH: KindId = KindId::from_u128(0x6772617068697465_6d696e646d617001);
+const HORIZONTAL_GAP: Fixed = Fixed::from_raw(60 * Fixed::ONE.raw());
+const VERTICAL_GAP: Fixed = Fixed::from_raw(24 * Fixed::ONE.raw());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -135,8 +140,8 @@ pub fn child_position(doc: &Document, parent: NodeId, size: Size2D) -> Option<Po
     let tree = Branches::read(doc);
     tree.root(doc, parent)?;
     let bounds = doc.spatial().bounds_of(parent)?.rect;
-    let gap = Fixed::from_f64(24.);
-    let x = bounds.max().x + Fixed::from_f64(60.);
+    let gap = VERTICAL_GAP;
+    let x = bounds.max().x + HORIZONTAL_GAP;
     let mut y = bounds.center().y - size.height / Fixed::from_f64(2.);
     let mut stack = vec![parent];
     let mut seen = BTreeSet::new();
@@ -212,6 +217,10 @@ mod tests {
     }
 
     fn topic(doc: &mut Document, x: f64, y: f64) -> NodeId {
+        add_topic(doc, Transform2D::at(x, y, 100., 40.))
+    }
+
+    fn add_topic(doc: &mut Document, transform: Transform2D) -> NodeId {
         let id = NodeId::new();
         submit(
             doc,
@@ -220,7 +229,7 @@ mod tests {
                 kind: TOPIC,
                 parent: None,
                 position: 0,
-                transform: Transform2D::at(x, y, 100., 40.),
+                transform,
             },
         )
         .unwrap();
@@ -306,6 +315,181 @@ mod tests {
             child_position(&doc, first, size),
             Some(Point2D::from_f64(160., 196.))
         );
+    }
+
+    #[test]
+    fn layout_from_a_leaf_packs_whole_subtrees_in_visual_order() {
+        let mut doc = document();
+        let root = topic(&mut doc, -200., 30.);
+        // The lower topic starts higher but its centre is below the upper one.
+        let lower = add_topic(&mut doc, Transform2D::at(-400., -20., 70., 220.));
+        let upper = add_topic(&mut doc, Transform2D::at(900., 20., 250., 20.));
+        let last = add_topic(&mut doc, Transform2D::at(0., 200., 85., 80.));
+        let first = add_topic(&mut doc, Transform2D::at(0., -50., 60., 120.));
+        let cousin = topic(&mut doc, 20., -300.);
+        let other = topic(&mut doc, 800., 700.);
+        let outside = topic(&mut doc, 0., 0.);
+        for (from, to) in [
+            (root, lower),
+            (root, upper),
+            (upper, last),
+            (upper, first),
+            (lower, cousin),
+            (other, outside),
+        ] {
+            branch(&mut doc, from, to).unwrap();
+        }
+        submit(
+            &mut doc,
+            ResolvedCommand::AddEdge {
+                id: EdgeId::new(),
+                kind: TOPIC,
+                source: outside,
+                target: last,
+            },
+        )
+        .unwrap();
+        let edges = doc.edges().clone();
+        let plan = layout_right(&doc, last, doc.spatial()).unwrap();
+        assert_eq!(layout_right(&doc, root, doc.spatial()).unwrap(), plan);
+        assert_eq!(plan.len(), 5);
+        for cmd in plan {
+            let ResolvedCommand::SetTransform { id, transform } = cmd else {
+                panic!()
+            };
+            assert!([upper, lower, first, last, cousin].contains(&id));
+            assert_eq!(transform.size, doc.nodes().get(id).unwrap().transform.size);
+            doc.preview_transform(id, transform);
+        }
+        let rect = |id| doc.spatial().bounds_of(id).unwrap().rect;
+        assert_eq!(rect(root).origin, Point2D::from_f64(-200., 30.));
+        assert_eq!(rect(upper).origin.x, Fixed::from_f64(-40.));
+        assert_eq!(rect(lower).origin.x, rect(upper).origin.x);
+        assert_eq!(rect(first).origin.x, Fixed::from_f64(270.));
+        assert_eq!(rect(last).origin.x, rect(first).origin.x);
+        assert_eq!(rect(cousin).origin.x, Fixed::from_f64(90.));
+        assert_eq!(rect(first).max().y + VERTICAL_GAP, rect(last).min().y);
+        let top = rect(upper).union(rect(first)).union(rect(last));
+        let bottom = rect(lower).union(rect(cousin));
+        assert_eq!(top.max().y + VERTICAL_GAP, bottom.min().y);
+        assert_eq!(top.center().y, rect(upper).center().y);
+        assert_eq!(bottom.center().y, rect(cousin).center().y);
+        assert_eq!(top.union(bottom).center().y, rect(root).center().y);
+        assert_eq!(rect(other).origin, Point2D::from_f64(800., 700.));
+        assert_eq!(rect(outside).origin, Point2D::ORIGIN);
+        assert_eq!(doc.edges(), &edges);
+        assert!(layout_right(&doc, upper, doc.spatial()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn layout_breaks_vertical_ties_by_id_and_respects_rotated_bounds() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let rotated = Transform2D {
+            rotation: Fixed::from_f64(std::f64::consts::FRAC_PI_2),
+            ..Transform2D::at(10., 25., 120., 60.)
+        };
+        let a = add_topic(&mut doc, rotated);
+        let b = add_topic(&mut doc, rotated);
+        branch(&mut doc, root, a.max(b)).unwrap();
+        branch(&mut doc, root, a.min(b)).unwrap();
+        for cmd in layout_right(&doc, root, doc.spatial()).unwrap() {
+            let ResolvedCommand::SetTransform { id, transform } = cmd else {
+                panic!()
+            };
+            assert_eq!(transform.rotation, rotated.rotation);
+            doc.preview_transform(id, transform);
+        }
+        let top = doc.spatial().bounds_of(a.min(b)).unwrap().rect;
+        let bottom = doc.spatial().bounds_of(a.max(b)).unwrap().rect;
+        assert_eq!(top.min().x, Fixed::from_f64(160.));
+        assert_eq!(top.max().y + VERTICAL_GAP, bottom.min().y);
+        assert!(layout_right(&doc, b, doc.spatial()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn layout_refuses_unsafe_nodes_anywhere_in_the_selected_tree() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        assert!(layout_right(&doc, root, doc.spatial()).is_none());
+        let current = topic(&mut doc, 0., 0.);
+        let sibling = topic(&mut doc, 0., 50.);
+        branch(&mut doc, root, current).unwrap();
+        branch(&mut doc, root, sibling).unwrap();
+        for (id, flag) in [
+            (root, NodeFlags::LOCKED),
+            (sibling, NodeFlags::LOCKED),
+            (sibling, NodeFlags::HIDDEN),
+        ] {
+            let mut unsafe_doc = doc.clone();
+            unsafe_doc.nodes.get_mut(id).unwrap().flags.set(flag);
+            assert!(layout_right(&unsafe_doc, current, unsafe_doc.spatial()).is_none());
+        }
+        let mut grouped = doc.clone();
+        submit(
+            &mut grouped,
+            ResolvedCommand::SetParent {
+                id: sibling,
+                parent: Some(current),
+                position: 0,
+            },
+        )
+        .unwrap();
+        assert!(layout_right(&grouped, root, grouped.spatial()).is_none());
+        let mut empty = doc.clone();
+        let mut invalid = doc.nodes().get(sibling).unwrap().transform;
+        invalid.size = Size2D::ZERO;
+        empty.preview_transform(sibling, invalid);
+        assert!(layout_right(&empty, current, empty.spatial()).is_none());
+        assert!(layout_right(&empty, current, doc.spatial()).is_none());
+    }
+
+    #[test]
+    fn layout_refuses_clipped_bounds_and_out_of_range_positions() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let current = topic(&mut doc, 0., 0.);
+        branch(&mut doc, root, current).unwrap();
+        let mut clipped = doc.clone();
+        let mut rotated = Transform2D::at(0., 0., 120., 200.);
+        rotated.rotation = Fixed::from_f64(std::f64::consts::FRAC_PI_2);
+        rotated.position.x = Fixed::MIN;
+        clipped.preview_transform(current, rotated);
+        assert!(layout_right(&clipped, current, clipped.spatial()).is_none());
+        let mut near_limit = doc.nodes().get(root).unwrap().transform;
+        near_limit.position.x = Fixed::MAX - near_limit.size.width;
+        doc.preview_transform(root, near_limit);
+        assert!(layout_right(&doc, current, doc.spatial()).is_none());
+    }
+
+    #[test]
+    fn layout_rejects_corrupt_imports_even_off_the_selected_path() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let current = topic(&mut doc, 0., 0.);
+        let sibling = topic(&mut doc, 0., 50.);
+        branch(&mut doc, root, current).unwrap();
+        branch(&mut doc, root, sibling).unwrap();
+        let edge = doc.edges().iter().next().unwrap().1.clone();
+        for (source, target) in [
+            (current, root),
+            (sibling, sibling),
+            (root, sibling),
+            (current, sibling),
+            (sibling, NodeId::new()),
+            (NodeId::new(), root),
+        ] {
+            let mut imported = doc.clone();
+            imported.edges.insert(
+                EdgeId::new(),
+                crate::Edge {
+                    source,
+                    target,
+                    ..edge.clone()
+                },
+            );
+            assert!(layout_right(&imported, current, imported.spatial()).is_none());
+        }
     }
 
     #[test]
