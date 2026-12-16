@@ -30,6 +30,7 @@ pub(crate) enum Dialog {
     Rename(PathBuf),
     Move(PathBuf),
     Copy(DocumentId),
+    Recovery(std::sync::Arc<super::recovery::Snapshot>),
     RenameProject,
     HomeRename(pg_config::RecentProjectRef),
     HomeDelete(pg_config::RecentProjectRef),
@@ -491,6 +492,7 @@ impl Workspace {
             return;
         }
         match form {
+            Dialog::Recovery(snapshot) => return self.recover_copy(&snapshot, &name, window, cx),
             Dialog::HomeRename(project) => return self.rename_recent(project, &name, window, cx),
             Dialog::HomeDelete(project) => return self.delete_recent(project, window, cx),
             Dialog::HomeCanvas(target, edit) => {

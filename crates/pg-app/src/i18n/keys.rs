@@ -259,6 +259,9 @@ keys! {
     smart_snapping;
     show_minimap;
     reverse_zoom;
+    recover_snapshot;
+    snapshot_copy_hint;
+    snapshot_missing;
     autosave_snapshots;
     zoom_sensitivity;
     snapshot_interval;
