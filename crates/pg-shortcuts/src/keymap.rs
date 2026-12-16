@@ -41,6 +41,7 @@ pub mod actions {
     pub const REDO: &str = "document.redo";
     pub const DELETE: &str = "canvas.delete";
     pub const SELECT_ALL: &str = "canvas.select_all";
+    pub const FIND: &str = "canvas.find";
     pub const ZOOM_IN: &str = "canvas.zoom_in";
     pub const ZOOM_OUT: &str = "canvas.zoom_out";
     pub const COPY: &str = "canvas.copy";
@@ -222,6 +223,8 @@ impl Keymap {
             ("Super+Backspace", actions::DELETE, &canvas),
             ("Ctrl+A", actions::SELECT_ALL, &canvas),
             ("Super+A", actions::SELECT_ALL, &canvas),
+            ("Ctrl+F", actions::FIND, &canvas),
+            ("Super+F", actions::FIND, &canvas),
             ("Ctrl+0", actions::ZOOM_IN, &canvas),
             ("Ctrl+9", actions::ZOOM_OUT, &canvas),
             ("Super+0", actions::ZOOM_IN, &canvas),
@@ -415,6 +418,22 @@ mod tests {
             map.action_for(&chord("Delete"), &ContextId::new(contexts::GLOBAL))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn find_shortcuts_only_apply_to_canvas() {
+        let map = Keymap::default_keymap();
+        let canvas = ContextId::new(contexts::CANVAS);
+        for keys in ["Ctrl+F", "Super+F"] {
+            let chord = chord(keys);
+            assert_eq!(
+                map.action_for(&chord, &canvas).map(ActionId::as_str),
+                Some(actions::FIND)
+            );
+            for context in [contexts::TEXT_EDIT, contexts::GLOBAL] {
+                assert!(map.action_for(&chord, &ContextId::new(context)).is_none());
+            }
+        }
     }
 
     #[test]

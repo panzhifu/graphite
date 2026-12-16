@@ -147,6 +147,10 @@ keys! {
     double_click_image;
     palette_prompt;
     palette_no_matches;
+    find_prompt;
+    find_previous;
+    find_next;
+    find_close;
 
     // --- Wire errors (also surfaced as hints) ---
     invalid;
@@ -295,6 +299,7 @@ keys! {
     shortcut_action_redo;
     shortcut_action_delete;
     shortcut_action_select_all;
+    shortcut_action_find;
     shortcut_action_zoom_in;
     shortcut_action_zoom_out;
     shortcut_action_copy;

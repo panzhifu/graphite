@@ -476,6 +476,18 @@ impl Panel {
         layout.place_column(self.rows, GAP, body, body);
         layout.cells
     }
+    pub(crate) fn visit_text(&self, node: &pg_model::Node, mut visit: impl FnMut(&str)) {
+        for row in self.rows {
+            row.visit(&mut |row| {
+                if let Row::Text { key, .. } = row
+                    && let Some(text) = super::string(node, key)
+                {
+                    visit(text);
+                }
+            });
+        }
+    }
+
     pub(super) fn field(&self, key: &str) -> Option<Row> {
         let mut field = None;
         for row in self.rows {

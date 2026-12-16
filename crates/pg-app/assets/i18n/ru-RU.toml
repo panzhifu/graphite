@@ -114,6 +114,10 @@ clipboard_empty = "В буфере обмена нет изображения. �
 double_click_image = "Двойной щелчок для выбора"
 palette_prompt = "Поиск узлов или категорий…"
 palette_no_matches = "Узлы не найдены"
+find_prompt = "Поиск по тексту, имени или типу…"
+find_previous = "Предыдущее совпадение"
+find_next = "Следующее совпадение"
+find_close = "Закрыть поиск"
 
 # --- Ошибки соединений (также показываются как уведомления) ---
 invalid = "Операция отклонена"
@@ -275,6 +279,7 @@ shortcut_action_undo = "Отменить"
 shortcut_action_redo = "Повторить"
 shortcut_action_delete = "Удалить выделение"
 shortcut_action_select_all = "Выделить всё"
+shortcut_action_find = "Найти на холсте"
 shortcut_action_zoom_in = "Увеличить"
 shortcut_action_zoom_out = "Уменьшить"
 shortcut_action_copy = "Копировать"

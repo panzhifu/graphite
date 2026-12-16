@@ -2,6 +2,7 @@
 //! interaction. The canvas reads and mutates shared [`AppState`] rather than
 //! owning document state itself.
 
+mod find;
 mod guides;
 mod image;
 mod layout;
@@ -38,6 +39,7 @@ use pg_model::{Camera, Document, NodeId, PluginRegistry};
 /// The canvas owns focus and transient editor widgets. Document edits go through AppState.
 pub struct CanvasPanel {
     empty_click: crate::creation::EmptyClick,
+    find: Option<find::Find>,
     palette: Option<palette::Palette>,
     pub(crate) editor: crate::node_ui::Editor,
     /// Right-click menu state and the press that may become one.
@@ -73,6 +75,7 @@ impl CanvasPanel {
         });
         Self {
             empty_click: Default::default(),
+            find: None,
             palette: None,
             context_menu: None,
             right_press: None,
@@ -196,6 +199,7 @@ impl Render for CanvasPanel {
         let (layout, wires) = self
             .layout
             .get(state, |text, size| measure_text(window, text, size));
+        let find = self.find_overlay(&layout, cx);
         let handles = crate::resize::Handles::new(state, &layout);
         let mouse = window.mouse_position();
         let hovered =
@@ -308,6 +312,9 @@ impl Render for CanvasPanel {
             }))
             // Global shortcuts are handled once by the workspace root; this
             // view only owns canvas-context actions.
+            .on_action(cx.listener(|this, _: &actions::FindNodes, window, cx| {
+                this.open_find(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &actions::CopySelection, window, cx| {
                 let json = this.state.update(cx, |state, _| {
                     state
@@ -716,5 +723,6 @@ impl Render for CanvasPanel {
             .child(surface)
             .children(editor)
             .children(self.palette_overlay(cx))
+            .children(find)
     }
 }

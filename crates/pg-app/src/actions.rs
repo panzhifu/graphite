@@ -24,6 +24,10 @@ pub struct SelectAll;
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
+pub struct FindNodes;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
 pub struct ZoomIn;
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]

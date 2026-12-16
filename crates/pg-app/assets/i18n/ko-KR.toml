@@ -113,6 +113,10 @@ clipboard_empty = "클립보드에 이미지가 없습니다. 먼저 복사하�
 double_click_image = "두 번 클릭하여 선택"
 palette_prompt = "노드 또는 카테고리 검색…"
 palette_no_matches = "노드를 찾을 수 없습니다"
+find_prompt = "텍스트, 이름 또는 유형으로 검색…"
+find_previous = "이전 검색 결과"
+find_next = "다음 검색 결과"
+find_close = "검색 닫기"
 
 # --- 연결 오류 (알림으로도 표시) ---
 invalid = "작업이 거부되었습니다"
@@ -274,6 +278,7 @@ shortcut_action_undo = "실행 취소"
 shortcut_action_redo = "다시 실행"
 shortcut_action_delete = "선택 삭제"
 shortcut_action_select_all = "모두 선택"
+shortcut_action_find = "캔버스에서 찾기"
 shortcut_action_zoom_in = "확대"
 shortcut_action_zoom_out = "축소"
 shortcut_action_copy = "복사"
