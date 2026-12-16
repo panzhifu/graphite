@@ -20,8 +20,8 @@
 | 编号 | 文件 | 标题 | 状态 |
 | --- | --- | --- | --- |
 | DOC-020 | `docs/02-ARCHITECTURE.md` | 当前架构与 crate 边界 | 已实现 + 设计中 |
-| DOC-021 | `docs/03-DATA_STRUCTURES.md` | 数据结构（旧架构） | 已废弃 |
-| DOC-022 | `docs/12-SQLITE_STORAGE.md` | SQLite 数据管理设计 | 设计中 |
+| DOC-021 | `docs/03-DATA_STRUCTURES.md` | 数据结构设计 | 已实现 + 设计中 |
+| DOC-022 | `docs/12-SQLITE_STORAGE.md` | SQLite 数据管理设计 | 已实现 + 设计中 |
 | DOC-023 | `docs/13-UPDATES.md` | 软件更新机制 | 已实现 |
 
 ## API
@@ -38,7 +38,7 @@
 | 编号 | 文件 | 标题 | 状态 |
 | --- | --- | --- | --- |
 | DOC-040 | `docs/08-EXTENSIBILITY.md` | 扩展与插件 | 已实现 + 设计中 |
-| DOC-041 | `docs/09-AGENT_CORE.md` | Agent 核心 | 已实现 + 设计中 |
+| DOC-041 | `docs/09-AGENT_CORE.md` | Agent 核心 | 已实现 |
 
 ## 规范
 

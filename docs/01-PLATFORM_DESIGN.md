@@ -3,7 +3,7 @@
 > 状态：目标设计 [设计中]
 > 目标：把 Graphite 从单功能画布应用升级为可二次开发的基础画布平台。
 >
-> **架构变更（`ebd8e28`）**：画布内核已整体重构（`pg-model::CommandEngine`、ABAC、CRDT、`pg-wasm` 等），旧 `pg-runtime` / `pg-render` / `pg-camera` / `pg-agent-core` / `pg-i18n` 已删除，Dock / 多标签页 / Agent 面板等旧 UI 已移除。本文件中的"当前能力 / 当前起点"等小节写于重构前，仅作历史记录；当前实现状态见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md) 和 [10-STATUS_CONVENTIONS.md](10-STATUS_CONVENTIONS.md)。
+> **架构变更（`ebd8e28`）**：画布内核已整体重构（`pg-model::CommandEngine`、ABAC、CRDT、`pg-wasm` 等），旧 `pg-runtime` / `pg-render` / `pg-camera` / `pg-agent-core` / `pg-i18n` 已删除，Dock / 多标签页 / Agent 面板等旧 UI 已移除（此后 `pg-agent-core` 已重建完成，多语言能力由 `pg-app::i18n` 以 TOML 文件重新实现）。本文件中的"当前能力 / 当前起点"等小节写于重构前，仅作历史记录；当前实现状态见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md) 和 [10-STATUS_CONVENTIONS.md](10-STATUS_CONVENTIONS.md)。
 > 下文第 5–19 节使用的设计词汇对应新架构如下：
 
 | 本文件旧设计词汇 | 当前实现 |
@@ -30,11 +30,11 @@
 - 多标签页（已移除）
 - 撤销重做
 - 工程保存与打开
-- 多语言（已移除）
+- 多语言（`pg-app::i18n`，已重建）
 - 主题管理
 - 配置管理
 - 日志系统
-- Agent 核心（已删除，重建中）
+- Agent 核心（`pg-agent-core`，已重建）
 - Dock 布局（已移除）
 - 文件树展示（已移除）
 
@@ -1041,13 +1041,13 @@ Agent 可以通过标准工具安全操作画布
 - `pg-history` 全局撤销历史
 - `pg-wasm` WASM 插件运行时
 - 基础节点交互（`pg-interaction`）
-- `pg-agent-core` 已删除，待重建
+- `pg-agent-core` 已重建（画布工具、DeepSeek 适配、流式输出、逐次审批、会话存储、单层子 Agent）
 
 因此不需要重写，重点是：
 
 ```text
-1. `pg-app` 历史/存储宿主集成（撤销重做、保存、外部编辑 drain 已接入；打开待完成）
-2. 重建 pg-agent-core 并接入画布工具（crate 已建立，画布工具已注册，UI 面板待完成）
+1. `pg-app` 历史/存储宿主集成（撤销重做、保存、打开、外部编辑 drain 已接入）
+2. 重建 pg-agent-core 并接入画布工具（已重建：画布工具、流式输出、逐次审批、Agent 面板均已接入）
 3. 节点类型 / 组件 schema 内置化
 4. 插件 API 与面板
 5. UI 完整性（多标签、打开保存）
@@ -1055,10 +1055,10 @@ Agent 可以通过标准工具安全操作画布
 
 ## 22. 下一步建议
 
-优先实现 Agent 与宿主集成：
+Agent 与宿主集成已完成（打开工程、保存、Agent 面板与流式输出均已接入）。当前优先级：
 
 ```text
-1. 打开工程接入 pg-storage（保存已接入）
-2. Agent 面板与流式输出接入 pg-app
+1. `pg-app` 写入完整切换到 `pg-model::CommandEngine`，UI 消费 EventLog 事件流
+2. 插件面板与 capabilities 强制执行
 3. 快捷键配置 UI（当前可编辑 `keymap.json`）
 ```

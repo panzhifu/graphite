@@ -77,8 +77,8 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 ### 画布缩放与界面语言 [已实现]
 
 - 滚轮向上放大、向下缩小。触控板的纵向滚动按位移量缩放，纯横向滚动保持当前比例。缩放中心跟随指针，坐标换算会扣除停靠面板的偏移。
-- 界面文案集中在 [assets/i18n](../crates/pg-app/assets/i18n) 下，每种语言一个 TOML 文件（`en.toml`、`zh-CN.toml`），键名与代码里的 `Messages` 字段一一对应。启动时按 `config.appearance.locale` 选择语言：`zh*` 走简体中文，其它回退英文；修改配置文件后重启生效。不再提供运行时语言切换按钮。
-- 语言文件由测试 `language_files_have_identical_complete_key_sets` 强制校验：两个文件的键集合必须与代码键清单 `i18n::keys::KEYS` 完全一致、且所有值非空，缺键 / 多键 / 空值都会让 `cargo test` 与 CI 失败；文件本身损坏时启动即报错。工程名、节点名、输入内容、连线标签、端口 ID 和数据类型始终按原始数据存储，不受界面文案影响。节点选项的显示文字与保存值分开处理。
+- 界面文案集中在 [assets/i18n](../crates/pg-app/assets/i18n) 下，每种语言一个 TOML 文件（共 11 种语言：`zh-CN.toml`、`zh-TW.toml`、`en.toml`、`ja-JP.toml`、`ko-KR.toml`、`es-ES.toml`、`de-DE.toml`、`fr-FR.toml`、`ru-RU.toml`、`tr-TR.toml`、`pt-BR.toml`），键名与代码里的 `Messages` 字段一一对应。启动时按 `config.appearance.locale` 选择语言，可在设置面板的语言下拉框中实时切换，选择立即生效并写回配置文件。
+- 语言文件由测试 `language_files_have_identical_complete_key_sets` 强制校验：所有语言文件的键集合必须与代码键清单 `i18n::keys::KEYS` 完全一致、且所有值非空，缺键 / 多键 / 空值都会让 `cargo test` 与 CI 失败；文件本身损坏时启动即报错。工程名、节点名、输入内容、连线标签、端口 ID 和数据类型始终按原始数据存储，不受界面文案影响。节点选项的显示文字与保存值分开处理。
 
 ### 分组容器、智能吸附与节点样式 [已实现]
 

@@ -60,10 +60,12 @@
 
 - 修改画布 API：`docs/05-CANVAS_API.md`
 - 修改数据结构或工程格式：`docs/03-DATA_STRUCTURES.md`
+- 修改 SQLite 存储或元数据索引：`docs/12-SQLITE_STORAGE.md`
 - 修改错误处理：`docs/06-ERROR_HANDLING.md`
 - 修改日志：`docs/07-LOGGING.md`
 - 新增节点类型、插件、Agent 工具：`docs/08-EXTENSIBILITY.md`
 - 判断文档中的实现状态：`docs/10-STATUS_CONVENTIONS.md`
+- 分支同步或管理参考项目：`docs/14-BRANCH_STRATEGY.md`
 
 ## 2. 已安装 Skills
 
@@ -208,6 +210,8 @@ cargo test --workspace
 | Agent 能力变化 | `docs/09-AGENT_CORE.md` |
 | 平台架构变化 | `docs/01-PLATFORM_DESIGN.md` |
 | 开发流程变化 | `docs/11-AI_WORKFLOW.md` |
+| SQLite 元数据或存储变化 | `docs/12-SQLITE_STORAGE.md` |
+| 分支策略或参考项目清单变化 | `docs/14-BRANCH_STRATEGY.md` |
 
 ## 8. 用户协作偏好
 
