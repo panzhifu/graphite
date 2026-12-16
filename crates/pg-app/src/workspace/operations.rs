@@ -93,6 +93,34 @@ impl Workspace {
         self.config = updated;
         Ok(())
     }
+    /// Persist the in-memory config and apply its live effects immediately.
+    /// Called by every settings field on change so settings take effect and
+    /// survive a restart without an explicit confirm button.
+    pub(crate) fn apply_preferences(&mut self, cx: &mut gpui_kit::App) {
+        use gpui_kit::component::{Theme, ThemeMode};
+        self.error = self.persist_preferences().err();
+        if self.error.is_some() {
+            cx.refresh_windows();
+            return;
+        }
+        let mode = match self.config.appearance.theme.as_str() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::from(cx.window_appearance()),
+        };
+        if Theme::global(cx).mode != mode {
+            Theme::change(mode, None, cx);
+            crate::theme::tune_contrast(cx);
+        }
+        let editor = self.config.editor.clone();
+        let workspace_prefs = self.config.workspace.clone();
+        self.state.update(cx, |s, ctx| {
+            s.configure_editor(&editor);
+            s.preferences = workspace_prefs;
+            ctx.notify();
+        });
+        cx.refresh_windows();
+    }
     pub(crate) fn favorite(&mut self, path: &str, cx: &mut Context<Self>) {
         if let Some(p) = self
             .config
@@ -158,10 +186,14 @@ impl Workspace {
                 if let Some(path) = selected {
                     match pick {
                         Pick::Open => w.request(Action::Open(path), window, cx),
-                        Pick::Parent | Pick::DefaultDirectory => {
+                        Pick::Parent => {
                             w.fields[1].update(cx, |v, ctx| {
                                 v.set_value(path.to_string_lossy().into_owned(), window, ctx)
                             });
+                        }
+                        Pick::DefaultDirectory => {
+                            w.config.workspace.default_directory = path.clone();
+                            w.apply_preferences(cx);
                         }
                         Pick::Asset | Pick::Import => {
                             if w.state.read(cx).project_id != project {
@@ -484,18 +516,7 @@ impl Workspace {
             return;
         }
         if matches!(form, Dialog::Settings) {
-            self.config.workspace.default_directory = parent.into();
-            self.error = self.persist_preferences().err();
-            if self.error.is_some() {
-                cx.notify();
-                return;
-            }
-            self.apply_theme(window, cx);
-            self.state.update(cx, |s, ctx| {
-                s.configure_editor(&self.config.editor);
-                s.preferences = self.config.workspace.clone();
-                ctx.notify();
-            });
+            self.apply_preferences(cx);
         } else {
             let mut created_canvas: Option<(pg_model::Document, String)> = None;
             let result = self.state.update(cx, |s, ctx| -> Result<(), String> {
@@ -568,12 +589,6 @@ impl Workspace {
         cx.notify();
     }
     pub(crate) fn cancel_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.form, Some(Dialog::Settings)) {
-            use pg_config::ConfigStore;
-            if let Ok(config) = pg_config::FileConfigStore::with_default_directory().load() {
-                self.config = config;
-            }
-        }
         self.form = None;
         self.menu = None;
         self.tab_menu = None;
