@@ -107,6 +107,8 @@ fn main() {
     // Chinese, anything else English. The switcher was removed, so the choice
     // only changes when the user edits the config.
     let language = i18n::Language::parse(&config.appearance.locale);
+    let theme_mode = config.appearance.theme.clone();
+    let theme_variant = config.appearance.theme_variant.clone();
 
     gpui_kit::application()
         // AllAssets embeds the complete Lucide catalog: the toolbar uses
@@ -115,8 +117,10 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
 
-            // Follow the OS light/dark appearance from the first frame.
-            theme::apply_system_appearance(cx.window_appearance(), cx);
+            // Register bundled palettes, then apply the configured one + mode.
+            theme::register_presets(cx);
+            let mode = theme::mode_from_config(&theme_mode, cx.window_appearance());
+            theme::apply_theme(&theme_variant, mode, cx);
 
             i18n::activate(language, cx);
             cx.bind_keys([

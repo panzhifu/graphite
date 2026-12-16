@@ -216,6 +216,16 @@ impl Workspace {
                 ],
             ),
             dropdown_item(
+                ui.theme_variant,
+                weak,
+                |w| w.config.appearance.theme_variant.clone().into(),
+                |w, value: SharedString| w.config.appearance.theme_variant = value.to_string(),
+                crate::theme::PRESET_THEMES
+                    .iter()
+                    .map(|name| ((*name).into(), (*name).into()))
+                    .collect(),
+            ),
+            dropdown_item(
                 ui.theme,
                 weak,
                 |w| w.config.appearance.theme.clone().into(),

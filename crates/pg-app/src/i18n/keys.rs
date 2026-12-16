@@ -255,6 +255,7 @@ keys! {
     snapshot_interval;
     collision_mode;
     theme;
+    theme_variant;
     recent_projects_count;
     restore_defaults;
     settings_general;
