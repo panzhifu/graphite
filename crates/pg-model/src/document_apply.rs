@@ -71,7 +71,9 @@ impl Document {
             } => {
                 resource = self.inherited_attributes(*id)?;
             }
-            ResolvedCommand::Custom { target: None, .. } => {}
+            ResolvedCommand::Custom { target: None, .. }
+            | ResolvedCommand::UndoTransaction { .. }
+            | ResolvedCommand::RedoTransaction { .. } => {}
             ResolvedCommand::SetAttribute {
                 target: crate::AttributeTarget::Edge(id),
                 ..
@@ -554,6 +556,11 @@ impl Document {
                     operation: operation.clone(),
                     inverse,
                 })
+            }
+            // Compensating markers: state was already rolled back by the
+            // Document's undo/redo driver; applying the marker is a no-op.
+            ResolvedCommand::UndoTransaction { .. } | ResolvedCommand::RedoTransaction { .. } => {
+                Ok(InverseOp::None)
             }
         }
     }

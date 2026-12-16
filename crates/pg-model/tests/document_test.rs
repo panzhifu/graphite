@@ -71,7 +71,10 @@ fn commit_adds_node_and_undo_removes_it() {
     doc.undo(tx).unwrap();
     assert!(doc.nodes().get(node).is_none());
     assert!(doc.roots().is_empty());
-    assert_eq!(doc.event_log().len(), 0);
+    // History is append-only: the undo adds a compensating marker instead of
+    // truncating the original event.
+    assert_eq!(doc.event_log().len(), 2);
+    assert_eq!(doc.oplog().ops().len(), 2);
 }
 
 #[test]
@@ -491,12 +494,12 @@ fn redo_transaction_restores_node_and_event_log() {
 
     doc.undo(tx).unwrap();
     assert!(doc.nodes().get(node).is_none());
-    assert_eq!(doc.event_log().len(), 0);
+    assert_eq!(doc.event_log().len(), 2); // original + compensating undo marker
     assert!(doc.undo(tx).is_err());
 
     doc.redo_transaction(&transaction).unwrap();
     assert!(doc.nodes().get(node).is_some());
-    assert_eq!(doc.event_log().len(), 1);
+    assert_eq!(doc.event_log().len(), 3); // + redo commit
     assert!(doc.undo(tx).is_ok());
 }
 
@@ -748,4 +751,38 @@ fn collision_resolution_chains_and_excludes_family() {
         "C chained: {}",
         resolved[&c].position.x.to_f64()
     );
+}
+
+#[test]
+fn commit_populates_oplog_and_frontiers() {
+    let (mut doc, actor) = doc_with_editor();
+    assert!(doc.oplog().ops().is_empty());
+    assert_eq!(doc.state_version(), 0);
+
+    let node = NodeId::from_u128(77);
+    let tx = TransactionId::new();
+    doc.commit(Transaction::new(
+        tx,
+        actor,
+        vec![command(
+            tx,
+            actor,
+            1,
+            vec![],
+            ResolvedCommand::AddNode {
+                id: node,
+                kind: KindId::from_u128(1),
+                parent: None,
+                position: 0,
+                transform: Transform2D::at(0.0, 0.0, 10.0, 10.0),
+            },
+        )],
+    ))
+    .unwrap();
+
+    assert_eq!(doc.oplog().ops().len(), 1);
+    assert_eq!(doc.version_vector().get(actor), 1);
+    assert_eq!(doc.frontiers().len(), 1);
+    assert_eq!(doc.state_version(), 1);
+    assert!(doc.nodes().contains(node));
 }

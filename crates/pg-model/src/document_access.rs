@@ -6,6 +6,22 @@ use crate::{
 };
 
 impl Document {
+    pub fn oplog(&self) -> &crate::OpLog {
+        &self.oplog
+    }
+
+    pub fn state_version(&self) -> u64 {
+        self.state.state_version()
+    }
+
+    pub fn frontiers(&self) -> &crate::Frontiers {
+        self.oplog.frontiers()
+    }
+
+    pub fn version_vector(&self) -> &crate::VersionVector {
+        self.oplog.version_vector()
+    }
+
     pub fn principals(&self) -> &BTreeMap<u128, Principal> {
         &self.principals
     }
@@ -85,6 +101,7 @@ impl Document {
 
     pub fn set_local_actor(&mut self, actor: ActorId) {
         self.local_actor = actor;
+        self.undo_manager.set_peer(actor);
     }
 
     pub(crate) fn lamport_mut_assign(&mut self, observed: u64) {

@@ -201,13 +201,13 @@ mod tests {
 
         assert!(history.undo(&mut doc));
         assert_eq!(doc.nodes().len(), 0);
-        assert_eq!(doc.event_log().len(), 0);
+        assert_eq!(doc.event_log().len(), 2); // original + undo marker
         assert!(doc.undo(tx).is_err());
         assert!(history.can_redo());
 
         assert!(history.redo(&mut doc));
         assert_eq!(doc.nodes().len(), 1);
-        assert_eq!(doc.event_log().len(), 1);
+        assert_eq!(doc.event_log().len(), 3); // + redo commit
     }
 
     #[test]
@@ -230,7 +230,7 @@ mod tests {
 
         assert!(history.undo(&mut doc));
         assert_eq!(doc.nodes().len(), 0);
-        assert_eq!(doc.event_log().len(), 0);
+        assert_eq!(doc.event_log().len(), 3); // 2 original commands + undo marker
         assert!(!history.can_undo());
     }
 

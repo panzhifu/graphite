@@ -27,6 +27,8 @@ pub struct Document {
     pub(crate) lamport: u64,
     pub(crate) clock: u64,
     pub(crate) local_actor: ActorId,
+    /// Local, per-peer undo stack. Remote ops never enter this stack.
+    pub(crate) undo_manager: crate::UndoManager,
     #[serde(skip, default)]
     pub(crate) pending_edits: Vec<CommittedEdit>,
 }
@@ -59,6 +61,7 @@ impl Document {
             lamport: 0,
             clock: 0,
             local_actor: ActorId::from_u128(0),
+            undo_manager: crate::UndoManager::new(ActorId::from_u128(0)),
             pending_edits: Vec::new(),
         }
     }
@@ -228,10 +231,22 @@ impl Document {
 
         let start = self.event_log.len();
         let mut inverses = Vec::with_capacity(transaction.commands.len());
+        let mut undo_op_ids = Vec::with_capacity(transaction.commands.len());
         for (sequence, command) in transaction.commands.iter().enumerate() {
             self.clock = self.clock.saturating_add(1);
+            // Capture causal parents *before* appending this op.
+            let deps = self.oplog.frontiers().clone();
             let inverse = self.apply(&command.payload)?;
             inverses.push(inverse.clone());
+            let op_id = crate::OpId::from_revision(command.revision);
+            undo_op_ids.push(op_id);
+            // OpLog is the source of truth; EventLog is a compatibility view.
+            self.oplog.append(crate::OpEntry::from_revision(
+                command.revision,
+                deps,
+                command.payload.clone(),
+            ));
+            self.state.bump_state_version();
             let event = Event::from_command(command.clone(), sequence as u32, self.clock, inverse);
             self.event_log.append(event);
         }
@@ -239,6 +254,11 @@ impl Document {
         self.transaction_events
             .insert(transaction.id.get().as_u128(), (start, end));
         self.undone.retain(|id| *id != transaction.id);
+        // Only local edits enter the local undo stack (Loro semantics).
+        if transaction.actor == self.local_actor && !undo_op_ids.is_empty() {
+            self.undo_manager
+                .push(crate::UndoEntry::new(undo_op_ids, inverses.clone()));
+        }
         Ok(inverses)
     }
 
@@ -253,6 +273,9 @@ impl Document {
         std::mem::take(&mut self.pending_edits)
     }
 
+    /// Undo a transaction by applying its inverses and appending a compensating
+    /// operation to the OpLog. History is never truncated: the undo is itself
+    /// observable by collaborators via sync.
     pub fn undo(&mut self, id: TransactionId) -> Result<(), Conflict> {
         let (start, end) = self
             .transaction_events
@@ -264,15 +287,23 @@ impl Document {
         for event in entries.iter().rev() {
             self.apply_inverse(&event.inverse);
         }
-        self.event_log.truncate(start);
-        for range in self.transaction_events.values_mut() {
-            if range.0 >= end {
-                *range = (
-                    range.0.saturating_sub(end - start),
-                    range.1.saturating_sub(end - start),
-                );
-            }
-        }
+
+        // Append a compensating op: the inverse of the whole transaction.
+        let deps = self.oplog.frontiers().clone();
+        let revision = self.revision_for(self.local_actor);
+        let op_id = crate::OpId::from_revision(revision);
+        self.oplog.append(crate::OpEntry::new(
+            op_id,
+            deps,
+            crate::ResolvedCommand::UndoTransaction { transaction: id },
+        ));
+        self.state.bump_state_version();
+        self.clock = self.clock.saturating_add(1);
+        let event = Event::new_undo_marker(op_id, id, self.clock);
+        self.event_log.append(event);
+
+        // The transaction's own events stay in the log; remove only the undo
+        // index so a second undo on the same transaction fails cleanly.
         self.transaction_events.remove(&id.get().as_u128());
         self.undone.push(id);
         Ok(())

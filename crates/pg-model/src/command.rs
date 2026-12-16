@@ -108,6 +108,15 @@ pub enum ResolvedCommand {
         transform: Transform2D,
         mode: crate::SizeAdjust,
     },
+    /// Compensating operation: marks a transaction as undone. Carried in the
+    /// OpLog so the undo is observable by collaborators (Loro-style).
+    UndoTransaction {
+        transaction: TransactionId,
+    },
+    /// Compensating operation: re-applies an undone transaction.
+    RedoTransaction {
+        transaction: TransactionId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

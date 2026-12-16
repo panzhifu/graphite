@@ -39,6 +39,7 @@ pub mod spatial;
 pub mod style;
 pub mod sync;
 pub mod text;
+pub mod undo_manager;
 pub mod version_vector;
 
 pub use abac::{Decision, Policy, PolicySet};
@@ -91,6 +92,7 @@ pub use style::{
 };
 pub use sync::{ChangeSet, SyncCursor};
 pub use text::{CharId, TextBuffer, TextOp};
+pub use undo_manager::{UndoEntry, UndoManager};
 pub use version_vector::VersionVector;
 
 pub use pg_geometry::{
