@@ -15,6 +15,7 @@ use gpui_kit::{
         h_flex,
         kbd::Kbd,
         setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
+        v_flex,
     },
     div, px,
 };
@@ -167,6 +168,7 @@ impl Workspace {
         .map(|(label, key)| toggle_item(label, key, weak))
         .collect::<Vec<_>>();
         let theme_group = SettingGroup::new().title(ui.appearance_group).items([
+            theme_mode_item(weak),
             dropdown_item(
                 ui.theme_variant,
                 weak,
@@ -176,17 +178,6 @@ impl Workspace {
                     .iter()
                     .map(|name| ((*name).into(), (*name).into()))
                     .collect(),
-            ),
-            dropdown_item(
-                ui.theme,
-                weak,
-                |w| w.config.appearance.theme.clone().into(),
-                |w, value: SharedString| w.config.appearance.theme = value.to_string(),
-                vec![
-                    ("dark".into(), "dark".into()),
-                    ("light".into(), "light".into()),
-                    ("system".into(), "system".into()),
-                ],
             ),
         ]);
         let values = [
@@ -461,4 +452,109 @@ fn dropdown_item(
             },
         ),
     )
+}
+
+/// Full-row setting for choosing light / dark / follow-system. Each option is
+/// a card with a miniature UI preview; the selected one gets an accent border.
+fn theme_mode_item(weak: &WeakEntity<Workspace>) -> SettingItem {
+    let w = weak.clone();
+    SettingItem::render(move |_, _, cx| {
+        let ui = crate::i18n::ui();
+        let current = w
+            .read_with(cx, |workspace, _| workspace.config.appearance.theme.clone())
+            .unwrap_or_else(|_| "system".into());
+        let accent = cx.theme().accent;
+        let border = cx.theme().border;
+        let mut row = h_flex().gap_3().w_full();
+        for (index, (value, label)) in [
+            ("light", ui.theme_light),
+            ("dark", ui.theme_dark),
+            ("system", ui.theme_system),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let w = w.clone();
+            let value = value.to_string();
+            let selected = current == value;
+            let preview = theme_preview(value.as_str());
+            let card = v_flex()
+                .id(("theme-mode", index))
+                .gap_2()
+                .p_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(if selected { accent } else { border })
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    let _ = w.update(cx, |workspace, cx| {
+                        workspace.config.appearance.theme = value.clone();
+                        workspace.apply_preferences(cx);
+                    });
+                })
+                .child(preview)
+                .child(div().text_sm().child(label));
+            row = row.child(card.flex_1());
+        }
+        v_flex().w_full().gap_2().child(ui.theme).child(row)
+    })
+}
+
+/// A tiny stylized window preview for a theme mode card. Colors are fixed so
+/// each card shows its target appearance rather than the current theme.
+fn theme_preview(mode: &str) -> gpui_kit::AnyElement {
+    let (bar, body, text, accent) = match mode {
+        "light" => (
+            gpui_kit::rgb(0xd1d5db),
+            gpui_kit::rgb(0xf3f4f6),
+            gpui_kit::rgb(0x9ca3af),
+            gpui_kit::rgb(0xf97316),
+        ),
+        "dark" => (
+            gpui_kit::rgb(0x374151),
+            gpui_kit::rgb(0x1f2937),
+            gpui_kit::rgb(0x6b7280),
+            gpui_kit::rgb(0xf97316),
+        ),
+        _ => (
+            gpui_kit::rgb(0x9ca3af),
+            gpui_kit::rgb(0xe5e7eb),
+            gpui_kit::rgb(0x6b7280),
+            gpui_kit::rgb(0xf97316),
+        ),
+    };
+    let line = |width: f32, color| div().h(px(3.)).w(px(width)).rounded_full().bg(color);
+    div()
+        .h(px(56.))
+        .rounded_md()
+        .border_1()
+        .border_color(gpui_kit::rgb(0x4b5563))
+        .bg(body)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .h(px(12.))
+                .w_full()
+                .bg(bar)
+                .flex()
+                .items_center()
+                .px_1()
+                .gap_1()
+                .child(div().size(px(4.)).rounded_full().bg(accent))
+                .child(line(18., text)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .p_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(line(34., text))
+                .child(line(26., text))
+                .child(div().mt_auto().w(px(16.)).h(px(6.)).rounded_sm().bg(accent)),
+        )
+        .into_any_element()
 }
