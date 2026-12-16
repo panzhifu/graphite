@@ -3,6 +3,8 @@
 本文件给 AI Agent 使用。  
 在开始修改 Graphite 代码前，先按下面顺序阅读文档，并按 `docs/11-AI_WORKFLOW.md` 的规范执行。
 
+> 未经用户明确授权，禁止使用 Computer Use（`computer-use`）技能及其操作工具。分发任务时须同步此限制，详见 [开发规则](AGENTS.md#computer-use-使用权限)。
+
 ## 1. 必读文档
 
 1. `AGENTS.md`
