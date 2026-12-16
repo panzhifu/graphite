@@ -5,7 +5,8 @@ use std::{path::PathBuf, sync::Arc};
 use pg_history::DocumentHistory;
 use pg_interaction::{Selection, ToolKind, ToolState, dispatch_action};
 use pg_model::{
-    ActorId, Camera, Command, Document, PluginRegistry, ProjectId, ProjectManifest, Transaction,
+    ActorId, Camera, Command, Document, PluginRegistry, ProjectId, ProjectManifest,
+    ResolvedCommand, Transaction,
 };
 use pg_plugin_host::{InstalledPlugin, PluginCatalog};
 use pg_storage::{FileSystemStore, SqliteProjectStore};
@@ -501,25 +502,25 @@ impl AppState {
             pg_model::Point2D::from_f64((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
     }
 
-    /// The single write path for canvas commands.
-    pub fn commit_commands(&mut self, commands: Vec<Command>) {
+    pub fn commit_commands(&mut self, mut commands: Vec<Command>) {
+        pg_model::group::append_fit_commands(&self.document, &mut commands);
+        self.commit_exact_commands(commands);
+    }
+
+    /// Record one undo unit without changing the set of affected nodes.
+    pub(crate) fn commit_exact_commands(&mut self, commands: Vec<Command>) {
         let Some(first) = commands.first() else {
             return;
         };
         self.cancel_drag();
-        let tx = first.transaction;
-        let mut commands = commands;
-        pg_model::group::append_fit_commands(&self.document, &mut commands);
-        if let Err(error) = self.record_transaction(Transaction::new(tx, self.actor, commands)) {
-            self.edit_error = Some(format!("{error:?}"));
-            log::warn!(target: "graphite", "commit rejected: {error:?}");
+        let tx = Transaction::new(first.transaction, self.actor, commands);
+        match self.history.record(&mut self.document, tx) {
+            Ok(()) => self.transaction_recorded(),
+            Err(error) => {
+                self.edit_error = Some(format!("{error:?}"));
+                log::warn!(target: "graphite", "commit rejected: {error:?}");
+            }
         }
-    }
-
-    fn record_transaction(&mut self, tx: Transaction) -> Result<(), pg_model::Conflict> {
-        self.history.record(&mut self.document, tx)?;
-        self.transaction_recorded();
-        Ok(())
     }
 
     pub(crate) fn transaction_recorded(&mut self) {
@@ -533,7 +534,7 @@ impl AppState {
     /// Replace a node's text via the CRDT path (single undo unit). This is the
     /// canonical text store; rendering projects it into the node view.
     pub fn set_node_text(&mut self, node: pg_model::NodeId, text: &str) {
-        use pg_model::{CharId, Command, EventId, ResolvedCommand, TextBuffer, TextOp};
+        use pg_model::{CharId, EventId, TextBuffer, TextOp};
         let (live, existing) = {
             let doc = &self.document;
             (
@@ -581,14 +582,18 @@ impl AppState {
     }
 
     /// Submit one resolved command as its own undo unit.
-    pub fn submit_payload(&mut self, payload: pg_model::ResolvedCommand) {
+    pub fn submit_payload(&mut self, payload: ResolvedCommand) {
         self.submit_payloads(vec![payload]);
     }
 
-    pub fn submit_payloads(&mut self, payloads: Vec<pg_model::ResolvedCommand>) {
-        use pg_model::{Command, EventId, Revision, TransactionId};
+    pub fn submit_payloads(&mut self, payloads: Vec<ResolvedCommand>) {
+        self.commit_commands(self.commands_for(payloads));
+    }
+
+    pub(crate) fn commands_for(&self, payloads: Vec<ResolvedCommand>) -> Vec<Command> {
+        use pg_model::{EventId, Revision, TransactionId};
         let tx = TransactionId::new();
-        let commands = payloads
+        payloads
             .into_iter()
             .enumerate()
             .map(|(i, p)| {
@@ -601,8 +606,7 @@ impl AppState {
                     p,
                 )
             })
-            .collect();
-        self.commit_commands(commands);
+            .collect()
     }
 
     /// Invoke a plugin-declared operation on a node through the command path.
@@ -612,7 +616,6 @@ impl AppState {
         operation: &str,
         payload: serde_json::Value,
     ) {
-        use pg_model::ResolvedCommand;
         match operation {
             "shape.set_label" => {
                 let label = payload
@@ -744,7 +747,7 @@ impl AppState {
             && self.selection.is_empty()
             && let Some(id) = self.wiring.selected
         {
-            self.submit_wires(vec![pg_model::ResolvedCommand::RemoveEdge { id }]);
+            self.submit_wires(vec![ResolvedCommand::RemoveEdge { id }]);
             return;
         }
         if action == pg_interaction::action_names::SELECT_ALL {

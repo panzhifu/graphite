@@ -2,6 +2,7 @@
 //! interaction. The canvas reads and mutates shared [`AppState`] rather than
 //! owning document state itself.
 
+mod arrange;
 mod find;
 mod guides;
 mod image;
@@ -721,6 +722,7 @@ impl Render for CanvasPanel {
             .size_full()
             .overflow_hidden()
             .child(surface)
+            .children(self.arrange_overlay(cx))
             .children(editor)
             .children(self.palette_overlay(cx))
             .children(find)
