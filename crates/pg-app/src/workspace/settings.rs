@@ -10,10 +10,13 @@ use gpui_kit::{
     AnyElement, App, Context, SharedString, WeakEntity,
     component::{
         button::{Button, ButtonVariants as _},
+        h_flex,
+        kbd::Kbd,
         setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
     },
     div, px,
 };
+use std::collections::BTreeMap;
 
 impl Workspace {
     pub(crate) fn settings_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -256,10 +259,20 @@ impl Workspace {
 
     fn editing_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
         let ui = crate::i18n::ui();
-        let weak = weak.clone();
+
+        // Group bindings by (context, action) so one action with several
+        // chords (e.g. Delete / Backspace) is a single, readable row.
+        let mut grouped: BTreeMap<(String, String), Vec<pg_shortcuts::Binding>> = BTreeMap::new();
+        for binding in self.keymap.bindings() {
+            grouped
+                .entry((binding.context.to_string(), binding.action.to_string()))
+                .or_default()
+                .push(binding);
+        }
+
         let reset = {
             let weak = weak.clone();
-            SettingItem::render(move |_, _, _cx| {
+            SettingItem::render(move |_, _, _| {
                 let w = weak.clone();
                 div().child(
                     Button::new("reset-keys")
@@ -274,29 +287,83 @@ impl Workspace {
                         }),
                 )
             })
+            .keywords([crate::i18n::ui().restore_defaults])
         };
-        let mut group = SettingGroup::new().item(reset);
-        for (i, binding) in self.keymap.bindings().into_iter().enumerate() {
-            let weak = weak.clone();
-            let label = format!("{} · {}", binding.context, binding.action);
-            let chord = binding.chord.to_string();
-            group = group.item(SettingItem::render(move |_, _, _cx| {
-                let w = weak.clone();
-                let b = binding.clone();
-                div().justify_between().child(label.clone()).child(
-                    Button::new(("edit-key", i))
+
+        let mut next_id = 0usize;
+        let groups = [
+            (pg_shortcuts::contexts::GLOBAL, ui.shortcut_context_global),
+            (pg_shortcuts::contexts::CANVAS, ui.shortcut_context_canvas),
+            (
+                pg_shortcuts::contexts::TEXT_EDIT,
+                ui.shortcut_context_text_edit,
+            ),
+        ]
+        .into_iter()
+        .map(|(context, context_label)| {
+            let mut group = SettingGroup::new().title(context_label);
+            if context == pg_shortcuts::contexts::GLOBAL {
+                group = group.item(reset.clone());
+            }
+            let rows: Vec<_> = grouped
+                .iter()
+                .filter(|((row_context, _), _)| row_context.as_str() == context)
+                .collect();
+            for ((_, action), chords) in rows {
+                group = group.item(shortcut_item(action, chords, weak, next_id));
+                next_id += 1;
+            }
+            group
+        })
+        .collect::<Vec<_>>();
+
+        SettingPage::new(ui.settings_editing)
+            .description(ui.shortcut_hint)
+            .groups(groups)
+    }
+}
+
+/// Render one shortcut row: friendly title, action id as description, and a
+/// clickable keycap per chord. Clicking opens the existing edit dialog, so the
+/// change/save behaviour is unchanged.
+fn shortcut_item(
+    action: &str,
+    bindings: &[pg_shortcuts::Binding],
+    weak: &WeakEntity<Workspace>,
+    row_id: usize,
+) -> SettingItem {
+    let title = crate::i18n::action_label(action);
+    let action = action.to_owned();
+    let w = weak.clone();
+    let keys: Vec<(SharedString, pg_shortcuts::Binding)> = bindings
+        .iter()
+        .map(|b| (b.chord.to_string().into(), b.clone()))
+        .collect();
+    let base = (row_id * 100) as u64;
+
+    let item = SettingItem::new(
+        title,
+        SettingField::render(move |_, _, _| {
+            let mut row = h_flex().gap_1().justify_end();
+            for (i, (chord, binding)) in keys.iter().enumerate() {
+                let w = w.clone();
+                let binding = binding.clone();
+                row = row.child(
+                    Button::new(("edit-key", base + i as u64))
                         .ghost()
-                        .child(chord.clone())
                         .on_click(move |_, window, cx| {
                             let _ = w.update(cx, |w, cx| {
-                                w.dialog(Dialog::Shortcut(b.clone()), window, cx)
+                                w.dialog(Dialog::Shortcut(binding.clone()), window, cx)
                             });
-                        }),
-                )
-            }));
-        }
-        SettingPage::new(ui.settings_editing).group(group)
-    }
+                        })
+                        .child(Kbd::label(chord.clone()).outline()),
+                );
+            }
+            row
+        }),
+    )
+    .description(action.clone());
+    item.keywords([action])
 }
 
 #[derive(Clone, Copy)]

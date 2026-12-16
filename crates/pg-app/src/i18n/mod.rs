@@ -5,7 +5,7 @@
 //! stays language-neutral (port labels, node names etc. are never translated).
 
 use crate::i18n::keys::Messages;
-use gpui_kit::App;
+use gpui_kit::{App, SharedString};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -149,6 +149,39 @@ impl Messages {
             _ => &port.label,
         }
     }
+
+    /// Friendly, localized name for a shortcut action id. Unknown or plugin
+    /// actions fall back to their id so nothing disappears from the list.
+    pub fn action_label(&self, action: &str) -> SharedString {
+        match action {
+            a if a == pg_shortcuts::actions::NEW_PROJECT => self.shortcut_action_new_project.into(),
+            a if a == pg_shortcuts::actions::OPEN_PROJECT => {
+                self.shortcut_action_open_project.into()
+            }
+            a if a == pg_shortcuts::actions::NEW_CANVAS => self.shortcut_action_new_canvas.into(),
+            a if a == pg_shortcuts::actions::CLOSE_TAB => self.shortcut_action_close_tab.into(),
+            a if a == pg_shortcuts::actions::SAVE_ALL => self.shortcut_action_save_all.into(),
+            a if a == pg_shortcuts::actions::SAVE => self.shortcut_action_save.into(),
+            a if a == pg_shortcuts::actions::SAVE_AS => self.shortcut_action_save_as.into(),
+            a if a == pg_shortcuts::actions::UNDO => self.shortcut_action_undo.into(),
+            a if a == pg_shortcuts::actions::REDO => self.shortcut_action_redo.into(),
+            a if a == pg_shortcuts::actions::DELETE => self.shortcut_action_delete.into(),
+            a if a == pg_shortcuts::actions::SELECT_ALL => self.shortcut_action_select_all.into(),
+            a if a == pg_shortcuts::actions::ZOOM_IN => self.shortcut_action_zoom_in.into(),
+            a if a == pg_shortcuts::actions::ZOOM_OUT => self.shortcut_action_zoom_out.into(),
+            a if a == pg_shortcuts::actions::COPY => self.shortcut_action_copy.into(),
+            a if a == pg_shortcuts::actions::CUT => self.shortcut_action_cut.into(),
+            a if a == pg_shortcuts::actions::PASTE => self.shortcut_action_paste.into(),
+            a if a == pg_shortcuts::actions::GROUP => self.shortcut_action_group.into(),
+            a if a == pg_shortcuts::actions::UNGROUP => self.shortcut_action_ungroup.into(),
+            _ => action.into(),
+        }
+    }
+}
+
+/// Public wrapper used by the shortcut settings page.
+pub(crate) fn action_label(action: &str) -> SharedString {
+    ui().action_label(action)
 }
 
 #[cfg(test)]

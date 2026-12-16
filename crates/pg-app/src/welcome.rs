@@ -99,23 +99,6 @@ impl Workspace {
             );
         }
         sidebar = sidebar
-            .child(div().h(px(1.)).bg(border).my_3())
-            .child(
-                Button::new("create-project")
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .child(ui.new_project)
-                    .on_click(
-                        cx.listener(|w, _, window, cx| w.dialog(Dialog::Project, window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("open-folder")
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .child(crate::i18n::ui().open_parent_folder)
-                    .on_click(cx.listener(|w, _, window, cx| w.choose(Pick::Open, window, cx))),
-            )
             .child(div().flex_1())
             .child(
                 Button::new("home-settings")
