@@ -204,11 +204,13 @@ pub(super) fn paint_ports(
             continue;
         }
         let active = preview.candidate.as_ref() == Some(pin);
-        let r = if active || hover == Some(pin) {
-            6.
-        } else {
-            (s.camera.scale.to_f32() * 5.).clamp(2., 5.)
-        };
+        let hovered = hover == Some(pin);
+        // Ports stay functional but are visually hidden until hovered or used
+        // in a connection, keeping the canvas clean for node text.
+        if !active && !hovered {
+            continue;
+        }
+        let r = 6.;
         let tint = if active {
             color
         } else if let Some([r, g, b]) = port.color {
@@ -225,7 +227,7 @@ pub(super) fn paint_ports(
                 .border_widths(px(1.))
                 .border_color(cx.theme().colors.background),
         );
-        if hover == Some(pin) && s.wire_hint.is_none() {
+        if hovered && s.wire_hint.is_none() {
             let ui = crate::i18n::ui();
             let side = ui.side(port.side);
             let direction = ui.port_direction(port.direction);

@@ -521,7 +521,7 @@ impl AppState {
     /// Replace a node's text via the CRDT path (single undo unit). This is the
     /// canonical text store; rendering projects it into the node view.
     pub fn set_node_text(&mut self, node: pg_model::NodeId, text: &str) {
-        use pg_model::{CharId, Command, EventId, ResolvedCommand, Revision, TextBuffer, TextOp};
+        use pg_model::{CharId, Command, EventId, ResolvedCommand, TextBuffer, TextOp};
         let (live, existing) = {
             let doc = &self.document;
             (
@@ -531,6 +531,11 @@ impl AppState {
                 doc.text_buffer(node).cloned().unwrap_or_default(),
             )
         };
+        // Advance the document lamport via the command's revision so the next
+        // replacement gets fresh CharIds. Previously this revision was hardcoded
+        // to 1, so successive edits generated identical ids and inserts were
+        // silently dropped by the CRDT (leaving only deletes = empty text).
+        let base = self.document.revision_for(self.actor);
         let anchor: Option<CharId> = live.last().map(|(id, _)| *id);
         let mut ops: Vec<TextOp> = live
             .iter()
@@ -538,17 +543,25 @@ impl AppState {
             .collect();
         if !text.is_empty() {
             let mut scratch = existing;
-            let base = self.document.revision_for(self.actor);
             ops.extend(scratch.insert_ops(text, anchor, base));
         }
         if ops.is_empty() {
             return;
         }
+        // insert_ops assigns CharIds base.lamport..base.lamport+len-1. The
+        // command revision must cover the highest id so Document::lamport
+        // advances past all of them; otherwise the next edit reuses ids and
+        // the CRDT silently drops the new inserts.
+        let revision = if text.is_empty() {
+            base
+        } else {
+            pg_model::Revision::new(base.lamport() + text.chars().count() as u64, self.actor)
+        };
         let command = Command::new(
             EventId::new(),
             pg_model::TransactionId::new(),
             self.actor,
-            Revision::new(1, self.actor),
+            revision,
             vec![],
             ResolvedCommand::EditText { node, ops },
         );
