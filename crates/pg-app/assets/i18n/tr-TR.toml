@@ -21,6 +21,8 @@ select_all = "Tümünü seç"
 delete = "Sil"
 duplicate_node = "Düğümü çoğalt"
 inspect_node = "Özellikler"
+collapse_branch = "Dalı daralt"
+expand_branch = "Dalı genişlet"
 save_all = "Tümünü kaydet"
 save_copy = "Tuvalin kopyasını kaydet"
 

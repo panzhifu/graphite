@@ -107,7 +107,7 @@ impl ResizeDrag {
         let node = layout.nodes().get(id)?;
         if node.transform.size.is_empty()
             || node.flags.contains(pg_model::NodeFlags::LOCKED)
-            || node.flags.contains(pg_model::NodeFlags::HIDDEN)
+            || !layout.is_node_visible(id)
         {
             return None;
         }

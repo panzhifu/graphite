@@ -30,6 +30,9 @@ fn half(length: Fixed) -> Fixed {
 }
 
 fn read_tree(doc: &Document, selected: NodeId, bounds: &SpatialIndex) -> Option<Vec<Topic>> {
+    if !doc.is_node_visible(selected) {
+        return None;
+    }
     let tree = Branches::read(doc);
     let root = tree.root(doc, selected)?;
     tree.children.get(&root)?;

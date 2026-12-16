@@ -7,8 +7,11 @@ use crate::{
     SpatialIndex, Transform2D,
 };
 
+mod folding;
 mod layout;
 mod movement;
+pub(crate) use folding::FoldedBranches;
+pub use folding::branch_collapsed;
 pub use layout::layout_right;
 pub use movement::SubtreeMove;
 
@@ -83,11 +86,7 @@ impl Branches {
             .flatten()
             .copied()
             .filter(|child| {
-                self.incoming.get(child) == Some(&Some(id))
-                    && doc
-                        .nodes()
-                        .get(*child)
-                        .is_some_and(|node| !node.flags.contains(NodeFlags::HIDDEN))
+                self.incoming.get(child) == Some(&Some(id)) && doc.is_node_visible(*child)
             })
             .collect();
         children.sort_by_key(|&child| {
@@ -166,6 +165,9 @@ pub fn parent(doc: &Document, id: NodeId) -> Option<NodeId> {
 /// Left/right follow parent and first child. Up/down visit adjacent siblings
 /// in visual order. Reaching an endpoint leaves selection to the caller.
 pub fn navigate(doc: &Document, id: NodeId, direction: Direction) -> Option<NodeId> {
+    if !doc.is_node_visible(id) {
+        return None;
+    }
     let tree = Branches::read(doc);
     tree.root(doc, id)?;
     if direction == Direction::Right {
@@ -173,7 +175,7 @@ pub fn navigate(doc: &Document, id: NodeId, direction: Direction) -> Option<Node
     }
     let parent = (*tree.incoming.get(&id)?)?;
     if direction == Direction::Left {
-        return (!doc.nodes().get(parent)?.flags.contains(NodeFlags::HIDDEN)).then_some(parent);
+        return doc.is_node_visible(parent).then_some(parent);
     }
     let siblings = tree.visible_children(doc, parent);
     let index = siblings.iter().position(|&child| child == id)?;
@@ -343,6 +345,74 @@ mod tests {
         assert_eq!(navigate(&doc, last, Direction::Left), Some(root));
         assert_eq!(navigate(&doc, first, Direction::Up), None);
         assert_eq!(navigate(&doc, last, Direction::Down), None);
+    }
+
+    #[test]
+    fn folding_follows_branch_edges_and_not_group_membership() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let group = topic(&mut doc, 160., 0.);
+        let grouped = NodeId::new();
+        submit(
+            &mut doc,
+            ResolvedCommand::AddNode {
+                id: grouped,
+                kind: TOPIC,
+                parent: Some(group),
+                position: 0,
+                transform: Transform2D::at(0., 0., 100., 40.),
+            },
+        )
+        .unwrap();
+        doc.nodes.get_mut(group).unwrap().kind = crate::GROUP_KIND;
+        branch(&mut doc, root, group).unwrap();
+        submit(
+            &mut doc,
+            ResolvedCommand::SetNodeFlag {
+                id: root,
+                flag: NodeFlags::BRANCH_COLLAPSED.bits(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        assert!(!doc.is_node_visible(group));
+        assert!(doc.is_node_visible(grouped));
+        assert_eq!(doc.nodes().get(grouped).unwrap().parent, Some(group));
+        assert_eq!(
+            doc.nodes().get(root).unwrap().flags,
+            NodeFlags::BRANCH_COLLAPSED
+        );
+    }
+
+    #[test]
+    fn moving_and_arranging_a_folded_branch_include_its_descendants() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let child = topic(&mut doc, 300., 200.);
+        let leaf = topic(&mut doc, 800., 400.);
+        branch(&mut doc, root, child).unwrap();
+        branch(&mut doc, child, leaf).unwrap();
+        let open = layout_right(&doc, root, doc.spatial()).unwrap();
+        let delta = crate::Vector2D::from_f64(25., 30.);
+        let subtree = SubtreeMove::new(&doc, root, doc.spatial()).unwrap();
+        let translated = subtree.translated(delta);
+        submit(
+            &mut doc,
+            ResolvedCommand::SetNodeFlag {
+                id: root,
+                flag: NodeFlags::BRANCH_COLLAPSED.bits(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        assert!(!subtree.is_current(&doc));
+        let moved = SubtreeMove::new(&doc, root, doc.spatial())
+            .unwrap()
+            .translated(delta);
+        assert_eq!(moved, translated);
+        assert!(SubtreeMove::new(&doc, child, doc.spatial()).is_none());
+        assert_eq!(layout_right(&doc, root, doc.spatial()).unwrap(), open);
+        assert!(layout_right(&doc, child, doc.spatial()).is_none());
     }
 
     #[test]

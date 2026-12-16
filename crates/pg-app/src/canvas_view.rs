@@ -449,6 +449,7 @@ impl Render for CanvasPanel {
                         );
                         this.context_menu = Some(
                             crate::context_menu::State::new(at, press.world, press.node)
+                                .with_branch_action(&this.state.read(cx).document)
                                 .fit(this.state.read(cx).viewport),
                         );
                     }

@@ -21,6 +21,8 @@ select_all = "Select All"
 delete = "Delete"
 duplicate_node = "Duplicate"
 inspect_node = "Properties"
+collapse_branch = "Collapse Branch"
+expand_branch = "Expand Branch"
 save_all = "Save all"
 save_copy = "Save a copy"
 

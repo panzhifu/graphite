@@ -123,7 +123,7 @@ fn build_node(
         return;
     };
     if let Some(descriptor) = descriptor_for(id, node, document, plugins) {
-        let hidden = node.flags.contains(NodeFlags::HIDDEN);
+        let hidden = !document.is_node_visible(id);
         tree.nodes.push(RenderNode {
             id,
             order: *order,
@@ -179,7 +179,7 @@ fn build_filtered_node(
             screen_bounds: None,
             local_transform: node.transform,
             descriptor,
-            hidden: node.flags.contains(NodeFlags::HIDDEN) || !bounds.intersects(*context.viewport),
+            hidden: !context.document.is_node_visible(id) || !bounds.intersects(*context.viewport),
         });
         *order += 1;
     }
@@ -207,7 +207,7 @@ fn descriptor_for(
         id,
         kind: node.kind,
         transform: node.transform,
-        hidden: node.flags.contains(NodeFlags::HIDDEN),
+        hidden: !document.is_node_visible(id),
         locked: node.flags.contains(NodeFlags::LOCKED),
         attributes: view_attrs,
         components: document.components().components_for_node(id),

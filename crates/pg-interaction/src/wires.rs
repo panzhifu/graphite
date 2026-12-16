@@ -1,8 +1,8 @@
 //! Port gestures and edge picking share the paths used by the painter.
 use crate::wire_path::{crosses, curve, distance, route, segment_distance};
 use pg_model::{
-    AttrValue, Connection, Document, EdgeFlags, EdgeId, Endpoint, Fixed, KindId, NodeFlags, NodeId,
-    Point2D as P, PortDirection as Dir, PortSide as Side, ResolvedCommand as Cmd,
+    AttrValue, Connection, Document, EdgeId, Endpoint, Fixed, KindId, NodeId, Point2D as P,
+    PortDirection as Dir, PortSide as Side, ResolvedCommand as Cmd,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +23,7 @@ impl WireLayout {
         let mut sides = BTreeMap::new();
         for (key, n) in doc.nodes().iter() {
             let id = NodeId::from_u128(*key);
-            if n.flags.contains(NodeFlags::HIDDEN) {
+            if !doc.is_node_visible(id) {
                 continue;
             }
             let Some(bounds) = doc.spatial().bounds_of(id) else {
@@ -58,16 +58,11 @@ impl WireLayout {
         }
         let mut paths = BTreeMap::new();
         for (key, e) in doc.edges().iter() {
-            if e.flags.contains(EdgeFlags::HIDDEN) {
+            let id = EdgeId::from_u128(*key);
+            if !doc.is_edge_visible(id) {
                 continue;
             }
-            let center = |id| {
-                doc.nodes()
-                    .get(id)
-                    .filter(|n| !n.flags.contains(NodeFlags::HIDDEN))
-                    .and_then(|_| doc.spatial().bounds_of(id))
-                    .map(|b| b.rect.center())
-            };
+            let center = |id| doc.spatial().bounds_of(id).map(|b| b.rect.center());
             let (a, b, placement) = if let Some(c) = e.connection() {
                 let (Some(&a), Some(&b)) = (ports.get(&c.source), ports.get(&c.target)) else {
                     continue;
@@ -87,7 +82,7 @@ impl WireLayout {
             let mut path = route(doc, [e.source, e.target], a, b, placement, style);
             path.dedup();
             if path.len() > 1 {
-                paths.insert(EdgeId::from_u128(*key), path);
+                paths.insert(id, path);
             }
         }
         Self {

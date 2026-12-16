@@ -20,6 +20,8 @@ select_all = "すべて選択"
 delete = "削除"
 duplicate_node = "ノードを複製"
 inspect_node = "プロパティ"
+collapse_branch = "ブランチを折りたたむ"
+expand_branch = "ブランチを展開"
 save_all = "すべて保存"
 save_copy = "キャンバスのコピーを保存"
 

@@ -1,6 +1,4 @@
-use pg_model::{
-    Document, Fixed, NodeFlags, NodeId, Point2D as P, PortSide as Side, Rect, Vector2D,
-};
+use pg_model::{Document, Fixed, NodeId, Point2D as P, PortSide as Side, Rect, Vector2D};
 
 pub(crate) fn distance(a: P, b: P) -> f64 {
     let d = a.vector_to(b);
@@ -103,11 +101,7 @@ fn orthogonal(doc: &Document, ends: [NodeId; 2], a: P, b: P, sides: [Side; 2]) -
         .spatial()
         .query_rect(area)
         .into_iter()
-        .filter(|id| {
-            doc.nodes()
-                .get(*id)
-                .is_some_and(|n| !n.flags.contains(NodeFlags::HIDDEN))
-        })
+        .filter(|&id| doc.is_node_visible(id))
         .filter_map(|id| {
             Some((
                 id,

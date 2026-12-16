@@ -54,6 +54,8 @@ keys! {
     delete;
     duplicate_node;
     inspect_node;
+    collapse_branch;
+    expand_branch;
     save_all;
     save_copy;
 

@@ -21,6 +21,8 @@ select_all = "Выделить всё"
 delete = "Удалить"
 duplicate_node = "Дублировать узел"
 inspect_node = "Свойства"
+collapse_branch = "Свернуть ветку"
+expand_branch = "Развернуть ветку"
 save_all = "Сохранить всё"
 save_copy = "Сохранить копию холста"
 

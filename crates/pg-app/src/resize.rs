@@ -17,8 +17,7 @@ use pg_model::{
 const BAND: f64 = 10.;
 
 fn eligible(node: &pg_model::Node) -> bool {
-    !node.flags.contains(NodeFlags::HIDDEN)
-        && !node.flags.contains(NodeFlags::LOCKED)
+    !node.flags.contains(NodeFlags::LOCKED)
         && !node.flags.contains(NodeFlags::COLLAPSED)
         && node.transform.rotation.is_zero()
 }
@@ -45,7 +44,7 @@ impl Handles {
         }
         let id = s.selection.anchor()?;
         let node = layout.nodes().get(id)?;
-        if !eligible(node) {
+        if !layout.is_node_visible(id) || !eligible(node) {
             return None;
         }
         let rect = layout.spatial().bounds_of(id)?.rect;

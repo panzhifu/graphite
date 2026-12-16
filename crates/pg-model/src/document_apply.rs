@@ -117,6 +117,7 @@ impl Document {
         revision: Revision,
     ) -> Result<crate::event::InverseOp, Conflict> {
         use crate::event::InverseOp;
+        self.state.folded_branches.clear();
         match command {
             ResolvedCommand::AddNode {
                 id,
@@ -467,7 +468,12 @@ impl Document {
                 })?;
                 let old = node.flags;
                 let flags = NodeFlags::from_bits(*flags);
-                for bit in [NodeFlags::HIDDEN, NodeFlags::LOCKED, NodeFlags::COLLAPSED] {
+                for bit in [
+                    NodeFlags::HIDDEN,
+                    NodeFlags::LOCKED,
+                    NodeFlags::COLLAPSED,
+                    NodeFlags::BRANCH_COLLAPSED,
+                ] {
                     if flags.contains(bit) {
                         if *enabled {
                             node.flags.set(bit);

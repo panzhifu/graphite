@@ -20,6 +20,8 @@ select_all = "모두 선택"
 delete = "삭제"
 duplicate_node = "노드 복제"
 inspect_node = "속성"
+collapse_branch = "분기 접기"
+expand_branch = "분기 펼치기"
 save_all = "모두 저장"
 save_copy = "캔버스 사본 저장"
 

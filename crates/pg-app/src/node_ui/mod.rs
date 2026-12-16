@@ -192,7 +192,7 @@ fn hit_in(
         let origin = doc.spatial().bounds_of(owner)?.rect.origin;
         let local = Point2D::ORIGIN + origin.vector_to(at);
         if !node.flags.contains(NodeFlags::LOCKED)
-            && !node.flags.contains(NodeFlags::HIDDEN)
+            && doc.is_node_visible(owner)
             && let Some((text, _)) = panel(node.kind)?
                 .menu(
                     owner,

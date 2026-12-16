@@ -556,6 +556,9 @@ pub(crate) fn paint_menu(
     let Some((id, key)) = s.card_menu else {
         return;
     };
+    if s.document.is_branch_hidden(id) {
+        return;
+    }
     let Some(node) = s.document.nodes().get(id) else {
         return;
     };

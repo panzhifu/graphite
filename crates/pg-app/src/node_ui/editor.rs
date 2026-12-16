@@ -216,7 +216,7 @@ impl Editor {
         let Some(node) = layout.nodes().get(id) else {
             return false;
         };
-        if node.flags.contains(NodeFlags::LOCKED) {
+        if node.flags.contains(NodeFlags::LOCKED) || !layout.is_node_visible(id) {
             return false;
         }
         if let Some(spec) = panel(node.kind) {

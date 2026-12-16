@@ -12,6 +12,7 @@ impl NodeFlags {
     pub const HIDDEN: Self = Self(1 << 0);
     pub const LOCKED: Self = Self(1 << 1);
     pub const COLLAPSED: Self = Self(1 << 2);
+    pub const BRANCH_COLLAPSED: Self = Self(1 << 3);
 
     pub const fn from_bits(bits: u32) -> Self {
         Self(bits)

@@ -117,7 +117,7 @@ pub fn dispatch_action(
             *sequence += commands.len() as u64;
             Ok(ActionOutcome::Commands(commands))
         }
-        action_names::SELECT_ALL => Ok(ActionOutcome::SetSelection(document.roots().to_vec())),
+        action_names::SELECT_ALL => Ok(ActionOutcome::SetSelection(selectable_roots(document))),
         action_names::DESELECT => Ok(ActionOutcome::SetSelection(Vec::new())),
         action_names::GROUP => {
             if selection.is_empty() {
@@ -190,10 +190,19 @@ pub fn commands_for_action(
 /// Compatibility helper: node ids to select for a selection-mutating action.
 pub fn selection_for_action(action: &str, document: &Document) -> Option<Vec<NodeId>> {
     match action {
-        action_names::SELECT_ALL => Some(document.roots().to_vec()),
+        action_names::SELECT_ALL => Some(selectable_roots(document)),
         action_names::DESELECT => Some(Vec::new()),
         _ => None,
     }
+}
+
+fn selectable_roots(document: &Document) -> Vec<NodeId> {
+    document
+        .roots()
+        .iter()
+        .copied()
+        .filter(|&id| !document.is_branch_hidden(id))
+        .collect()
 }
 
 #[cfg(test)]

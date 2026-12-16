@@ -23,6 +23,7 @@ impl Document {
     }
 
     pub(crate) fn apply_inverse(&mut self, inverse: &crate::event::InverseOp) {
+        self.state.folded_branches.clear();
         match inverse {
             InverseOp::None => {}
             InverseOp::RemoveNode(id) => self.remove_node_cascade(*id),

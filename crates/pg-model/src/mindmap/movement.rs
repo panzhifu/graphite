@@ -16,6 +16,9 @@ impl SubtreeMove {
     /// Include the selected topic and all its descendants. A leaf is a valid
     /// subtree, but an isolated canvas node has no mind map relationship.
     pub fn new(doc: &Document, selected: NodeId, bounds: &SpatialIndex) -> Option<Self> {
+        if !doc.is_node_visible(selected) {
+            return None;
+        }
         let tree = Branches::read(doc);
         if tree.root(doc, selected)? == selected && !tree.children.contains_key(&selected) {
             return None;

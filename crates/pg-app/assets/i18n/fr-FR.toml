@@ -22,6 +22,8 @@ select_all = "Tout sélectionner"
 delete = "Supprimer"
 duplicate_node = "Dupliquer le nœud"
 inspect_node = "Propriétés"
+collapse_branch = "Replier la branche"
+expand_branch = "Déplier la branche"
 save_all = "Tout enregistrer"
 save_copy = "Enregistrer une copie du canevas"
 

@@ -85,11 +85,11 @@ impl Overview {
             .nodes()
             .iter()
             .filter_map(|(key, _)| {
-                state
-                    .document
-                    .spatial()
-                    .bounds_of(NodeId::from_u128(*key))
-                    .map(|b| b.rect)
+                let id = NodeId::from_u128(*key);
+                if state.document.is_branch_hidden(id) {
+                    return None;
+                }
+                state.document.spatial().bounds_of(id).map(|b| b.rect)
             })
             .collect();
         let content = nodes.iter().copied().fold(view, Rect::union);

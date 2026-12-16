@@ -44,18 +44,18 @@ pub struct CollisionDrag {
 impl CollisionDrag {
     /// The layout document includes the host's measured sizes.
     pub fn new(layout: &Document, selected: BTreeSet<NodeId>, options: CollisionOptions) -> Self {
-        let original = layout
+        let original: BTreeMap<_, _> = layout
             .nodes()
             .iter()
             .map(|(key, n)| (NodeId::from_u128(*key), n.transform))
             .collect();
-        Self::build(
-            layout.nodes(),
-            original,
-            selected,
-            layout.spatial().clone(),
-            options,
-        )
+        let mut index = layout.spatial().clone();
+        for &id in original.keys() {
+            if layout.is_branch_hidden(id) {
+                index.remove(id);
+            }
+        }
+        Self::build(layout.nodes(), original, selected, index, options)
     }
 
     fn build(

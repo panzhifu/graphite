@@ -21,6 +21,8 @@ select_all = "Seleccionar todo"
 delete = "Eliminar"
 duplicate_node = "Duplicar nodo"
 inspect_node = "Propiedades"
+collapse_branch = "Contraer rama"
+expand_branch = "Expandir rama"
 save_all = "Guardar todo"
 save_copy = "Guardar copia del lienzo"
 

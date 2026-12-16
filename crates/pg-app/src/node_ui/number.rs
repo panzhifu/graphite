@@ -181,7 +181,7 @@ impl AppState {
         if self.document.id == slider.doc
             && let Some(node) = self.document.nodes().get(slider.id)
             && !node.flags.contains(NodeFlags::LOCKED)
-            && !node.flags.contains(NodeFlags::HIDDEN)
+            && self.document.is_node_visible(slider.id)
             && let Some(cmd) =
                 slider
                     .number

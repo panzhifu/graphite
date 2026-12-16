@@ -48,7 +48,8 @@ fn protected(doc: &Document, id: NodeId) -> bool {
 }
 
 fn can_cut(doc: &Document, id: NodeId) -> bool {
-    !protected(doc, id)
+    !doc.is_branch_hidden(id)
+        && !protected(doc, id)
         && !doc
             .query_ancestors(id)
             .into_iter()
@@ -76,7 +77,10 @@ impl Slice {
                 continue;
             }
             let children = doc.query_descendants(id);
-            if !children.iter().any(|&child| protected(doc, child)) {
+            if !children
+                .iter()
+                .any(|&child| protected(doc, child) || doc.is_branch_hidden(child))
+            {
                 self.nodes.insert(id);
                 self.nodes.extend(children);
             }

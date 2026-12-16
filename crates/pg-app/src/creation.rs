@@ -154,7 +154,7 @@ impl AppState {
     pub(crate) fn create_child_node(&mut self, parent_id: NodeId, kind: KindId) -> Option<NodeId> {
         let parent = self.document.nodes().get(parent_id)?;
         if parent.flags.contains(pg_model::NodeFlags::LOCKED)
-            || parent.flags.contains(pg_model::NodeFlags::HIDDEN)
+            || !self.document.is_node_visible(parent_id)
         {
             return None;
         }
@@ -182,6 +182,13 @@ impl AppState {
                 target: id,
             },
         ];
+        if parent.flags.contains(pg_model::NodeFlags::BRANCH_COLLAPSED) {
+            commands.push(Cmd::SetNodeFlag {
+                id: parent_id,
+                flag: pg_model::NodeFlags::BRANCH_COLLAPSED.bits(),
+                enabled: false,
+            });
+        }
         if let Some(ports) = crate::seed::ports_for_kind(kind) {
             commands.push(Cmd::set_ports(id, ports));
         }
@@ -473,5 +480,35 @@ mod tests {
         });
         assert_eq!(state.create_sibling_node(target, kind), None);
         assert_eq!(state.create_child_node(NodeId::new(), kind), None);
+    }
+
+    #[test]
+    fn project_reopens_with_fold_and_child_creation_expands_in_one_edit() {
+        use pg_model::NodeFlags;
+
+        let mut state = test_state();
+        state.create_project("Folded mind map").unwrap();
+        let project = state.project_id.unwrap();
+        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let root = state.create_kind_at(kind, Point2D::from_f64(4000., 100.));
+        let child = state.create_child_node(root, kind).unwrap();
+        state.submit_payload(Cmd::SetNodeFlag {
+            id: root,
+            flag: NodeFlags::BRANCH_COLLAPSED.bits(),
+            enabled: true,
+        });
+        state.try_save_tab(state.active_tab_index()).unwrap();
+        state.open_project(project).unwrap();
+        assert!(state.document.is_branch_collapsed(root));
+        assert!(state.document.is_branch_hidden(child));
+        let new_child = state.create_child_node(root, kind).unwrap();
+        assert!(state.document.is_node_visible(child));
+        assert!(state.document.is_node_visible(new_child));
+        assert!(state.undo());
+        assert!(state.document.is_branch_collapsed(root));
+        assert!(state.document.is_branch_hidden(child));
+        assert!(!state.document.nodes().contains(new_child));
+        assert!(state.redo());
+        assert!(state.document.is_node_visible(new_child));
     }
 }

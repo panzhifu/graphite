@@ -21,6 +21,8 @@ pub struct DocState {
     pub(crate) spatial: SpatialIndex,
     pub(crate) version: BTreeMap<u128, u64>,
     pub(crate) text_buffers: BTreeMap<u128, TextBuffer>,
+    #[serde(skip)]
+    pub(crate) folded_branches: crate::mindmap::FoldedBranches,
     /// Advances on every applied operation; used for cheap change detection.
     pub(crate) state_version: u64,
 }
@@ -42,6 +44,7 @@ impl DocState {
             spatial: SpatialIndex::new(256.0),
             version: BTreeMap::new(),
             text_buffers: BTreeMap::new(),
+            folded_branches: Default::default(),
             state_version: 0,
         }
     }

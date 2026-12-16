@@ -22,6 +22,8 @@ select_all = "Selecionar tudo"
 delete = "Excluir"
 duplicate_node = "Duplicar nó"
 inspect_node = "Propriedades"
+collapse_branch = "Recolher ramo"
+expand_branch = "Expandir ramo"
 save_all = "Salvar tudo"
 save_copy = "Salvar cópia da tela"
 

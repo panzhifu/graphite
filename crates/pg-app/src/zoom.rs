@@ -1,6 +1,6 @@
 use crate::app_state::AppState;
 use gpui_kit::ScrollDelta;
-use pg_model::{Fixed, Size2D};
+use pg_model::{Fixed, NodeId, Point2D, Size2D};
 
 fn wheel_factor(delta: ScrollDelta) -> Option<f64> {
     // Windows normally sends three lines per detent. Preserve fractional
@@ -16,6 +16,42 @@ fn wheel_factor(delta: ScrollDelta) -> Option<f64> {
 }
 
 impl AppState {
+    /// Fit the canvas content with a margin, up to 100% scale.
+    pub fn fit_to_content(&mut self) {
+        let mut nodes = self
+            .document
+            .nodes()
+            .iter()
+            .filter(|(key, _)| !self.document.is_branch_hidden(NodeId::from_u128(**key)))
+            .map(|(_, node)| {
+                let t = node.transform;
+                let x = t.position.x.to_f64();
+                let y = t.position.y.to_f64();
+                (x, y, x + t.size.width.to_f64(), y + t.size.height.to_f64())
+            });
+        let Some(first) = nodes.next() else {
+            self.camera.center = Point2D::ORIGIN;
+            self.camera.set_scale(Fixed::ONE);
+            return;
+        };
+        let (min_x, min_y, max_x, max_y) = nodes.fold(first, |bounds, (x0, y0, x1, y1)| {
+            (
+                bounds.0.min(x0),
+                bounds.1.min(y0),
+                bounds.2.max(x1),
+                bounds.3.max(y1),
+            )
+        });
+        let margin = 40.0;
+        let content_w = (max_x - min_x + margin * 2.0).max(1.0);
+        let content_h = (max_y - min_y + margin * 2.0).max(1.0);
+        let scale_x = f64::from(self.viewport.0) / content_w;
+        let scale_y = f64::from(self.viewport.1) / content_h;
+        self.camera
+            .set_scale(Fixed::from_f64(scale_x.min(scale_y).min(1.0)));
+        self.camera.center = Point2D::from_f64((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+    }
+
     pub(crate) fn scroll_zoom(&mut self, delta: ScrollDelta, pointer: (f32, f32)) -> bool {
         let Some(factor) = wheel_factor(delta) else {
             return false;
@@ -43,7 +79,6 @@ mod tests {
     use super::*;
     use crate::app_state::tests::test_state;
     use gpui_kit::{point, px};
-    use pg_model::Point2D;
 
     #[test]
     fn up_zooms_in_down_zooms_out_at_pointer_with_docks() {

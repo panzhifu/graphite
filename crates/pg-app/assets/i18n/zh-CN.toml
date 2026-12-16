@@ -20,6 +20,8 @@ select_all = "全选"
 delete = "删除"
 duplicate_node = "复制节点"
 inspect_node = "属性"
+collapse_branch = "折叠分支"
+expand_branch = "展开分支"
 save_all = "全部保存"
 save_copy = "另存为画布副本"
 

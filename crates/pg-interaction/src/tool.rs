@@ -188,6 +188,7 @@ impl ToolState {
                     }
                     let selected: std::collections::BTreeSet<NodeId> = selection
                         .ids()
+                        .filter(|&id| document.is_node_visible(id))
                         .filter(|&id| {
                             !document
                                 .query_ancestors(id)
@@ -301,7 +302,7 @@ impl ToolState {
                 let ids = index
                     .query_rect(rect)
                     .into_iter()
-                    .filter(|id| visible(document, *id));
+                    .filter(|id| document.is_node_visible(*id));
                 if additive {
                     for id in ids {
                         selection.add(id);
@@ -398,7 +399,7 @@ fn snap_candidates(
     let bounds = |id| document.spatial().bounds_of(id).map(|bounds| bounds.rect);
     for (&key, node) in document.nodes().iter() {
         let id = NodeId::from_u128(key);
-        if selected.contains(&id) || !visible(document, id) {
+        if selected.contains(&id) || !document.is_node_visible(id) {
             continue;
         }
         if node.parent.is_some()
@@ -424,17 +425,10 @@ fn snap_candidates(
     (candidates, moving)
 }
 
-fn visible(document: &Document, id: NodeId) -> bool {
-    document
-        .nodes()
-        .get(id)
-        .is_some_and(|n| !n.flags.contains(pg_model::NodeFlags::HIDDEN))
-}
-
 pub fn hit_test(document: &Document, point: Point2D) -> Option<NodeId> {
     let mut hits = document.spatial().query_point(point);
     hits.reverse();
-    hits.retain(|&id| visible(document, id));
+    hits.retain(|&id| document.is_node_visible(id));
     hits.iter().copied().find(|&id| {
         !pg_model::is_group_id(document, id)
             || !hits.iter().any(|&other| document.is_ancestor(id, other))

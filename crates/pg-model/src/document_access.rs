@@ -47,10 +47,12 @@ impl Document {
     }
 
     pub(crate) fn set_nodes(&mut self, nodes: Arena<Node>) {
+        self.state.folded_branches.clear();
         self.nodes = nodes;
     }
 
     pub(crate) fn set_edges(&mut self, edges: Arena<Edge>) {
+        self.state.folded_branches.clear();
         self.edges = edges;
     }
 

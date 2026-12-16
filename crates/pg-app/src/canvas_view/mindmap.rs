@@ -64,13 +64,7 @@ impl Action {
             return None;
         }
         let current = state.selection.anchor()?;
-        if state
-            .document
-            .nodes()
-            .get(current)?
-            .flags
-            .contains(pg_model::NodeFlags::HIDDEN)
-        {
+        if !state.document.is_node_visible(current) {
             return None;
         }
         let kind = KindId::from_u128(crate::node_registry::RECT);

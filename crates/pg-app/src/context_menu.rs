@@ -5,7 +5,7 @@
 //! conflict with the existing right-drag wire slicing gesture.
 
 use gpui_kit::{App, Bounds, Pixels, Window, component::ActiveTheme, fill, point, px, size};
-use pg_model::KindId;
+use pg_model::{Document, KindId, NodeFlags, NodeId, ResolvedCommand, mindmap};
 
 /// Screen-pixel size of one menu row.
 const ROW_H: f32 = 28.;
@@ -41,6 +41,7 @@ pub(crate) enum Action {
     Duplicate,
     Delete,
     Inspect,
+    SetBranchCollapsed(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,18 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub fn with_branch_action(mut self, document: &Document) -> Self {
+        self.items = match self
+            .node
+            .and_then(|id| mindmap::branch_collapsed(document, id))
+        {
+            Some(false) => COLLAPSE_ITEMS,
+            Some(true) => EXPAND_ITEMS,
+            None => self.items,
+        };
+        self
+    }
+
     pub fn new(at: (f32, f32), world: pg_model::Point2D, node: Option<pg_model::NodeId>) -> Self {
         Self {
             at,
@@ -114,7 +127,7 @@ impl State {
     }
 }
 
-const NODE_ITEMS: &[Item] = &[
+const NODE_ITEMS: &[Item; 3] = &[
     Item {
         action: Action::Duplicate,
     },
@@ -125,6 +138,18 @@ const NODE_ITEMS: &[Item] = &[
         action: Action::Inspect,
     },
 ];
+const fn branch_items(collapsed: bool) -> [Item; 4] {
+    [
+        Item {
+            action: Action::SetBranchCollapsed(collapsed),
+        },
+        NODE_ITEMS[0],
+        NODE_ITEMS[1],
+        NODE_ITEMS[2],
+    ]
+}
+const COLLAPSE_ITEMS: &[Item] = &branch_items(true);
+const EXPAND_ITEMS: &[Item] = &branch_items(false);
 static BLANK_ITEMS: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| {
     crate::node_registry::NodeKindRegistry::creatable()
         .map(|entry| Item {
@@ -143,6 +168,8 @@ pub(crate) fn label(item: Item) -> String {
         Action::Duplicate => ui.duplicate_node.to_owned(),
         Action::Delete => ui.delete.to_owned(),
         Action::Inspect => ui.inspect_node.to_owned(),
+        Action::SetBranchCollapsed(true) => ui.collapse_branch.to_owned(),
+        Action::SetBranchCollapsed(false) => ui.expand_branch.to_owned(),
     }
 }
 
@@ -154,6 +181,12 @@ pub(crate) fn activate(
     item: Item,
     window: &Window,
 ) {
+    if menu
+        .node
+        .is_some_and(|id| !state.document.is_node_visible(id))
+    {
+        return;
+    }
     match item.action {
         Action::Create(id) => {
             let kind = KindId::from_u128(id);
@@ -194,6 +227,26 @@ pub(crate) fn activate(
                 state.selection.select(node);
             }
         }
+        Action::SetBranchCollapsed(collapsed) => {
+            if let Some(id) = menu.node {
+                set_branch_collapsed(state, id, collapsed);
+            }
+        }
+    }
+}
+
+fn set_branch_collapsed(state: &mut crate::app_state::AppState, id: NodeId, enabled: bool) {
+    if mindmap::branch_collapsed(&state.document, id) != Some(!enabled) {
+        return;
+    }
+    state.submit_payload(ResolvedCommand::SetNodeFlag {
+        id,
+        flag: NodeFlags::BRANCH_COLLAPSED.bits(),
+        enabled,
+    });
+    if mindmap::branch_collapsed(&state.document, id) == Some(enabled) {
+        state.selection.select(id);
+        state.wiring.selected = None;
     }
 }
 
@@ -299,6 +352,92 @@ mod tests {
             menu.items
                 .iter()
                 .all(|item| !matches!(item.action, Action::Create(_)))
+        );
+    }
+
+    #[test]
+    fn branch_menu_keeps_nested_folds_and_hides_hits_and_incident_wires() {
+        use pg_interaction::{tool::hit_test, wires::WireLayout};
+        use pg_model::{EdgeId, Endpoint, Fixed, Point2D, mindmap::Direction};
+
+        let mut state = crate::app_state::tests::test_state();
+        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let root = state.create_kind_at(kind, Point2D::ORIGIN);
+        let child = state.create_child_node(root, kind).unwrap();
+        let leaf = state.create_child_node(child, kind).unwrap();
+        let outside = state.create_kind_at(kind, Point2D::from_f64(700., 500.));
+        let inside_link = EdgeId::new();
+        let outside_link = EdgeId::new();
+        for (id, source) in [(inside_link, leaf), (outside_link, root)] {
+            state.submit_payload(ResolvedCommand::AddEdge {
+                id,
+                kind,
+                source,
+                target: outside,
+            });
+        }
+        let menu = |document: &Document, id| {
+            State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_branch_action(document)
+        };
+        let leaf_center = state
+            .document
+            .spatial()
+            .bounds_of(leaf)
+            .unwrap()
+            .rect
+            .center();
+        assert_eq!(hit_test(&state.document, leaf_center), Some(leaf));
+        assert_eq!(menu(&state.document, outside).items, NODE_ITEMS);
+        assert_eq!(menu(&state.document, leaf).items, NODE_ITEMS);
+        assert_eq!(menu(&state.document, root).items, COLLAPSE_ITEMS);
+
+        let edges = state.document.edges().clone();
+        set_branch_collapsed(&mut state, child, true);
+        let history = state.document.undo_manager().len();
+        set_branch_collapsed(&mut state, root, true);
+        assert_eq!(state.document.undo_manager().len(), history + 1);
+        assert_eq!(menu(&state.document, root).items, EXPAND_ITEMS);
+        assert_eq!(
+            mindmap::navigate(&state.document, root, Direction::Right),
+            None
+        );
+        assert_eq!(
+            mindmap::navigate(&state.document, child, Direction::Left),
+            None
+        );
+        let wires = WireLayout::new(&state.document, Fixed::ONE);
+        assert_eq!(
+            wires.paths.keys().copied().collect::<Vec<_>>(),
+            [outside_link]
+        );
+        assert!(
+            !wires
+                .ports
+                .keys()
+                .any(|p: &Endpoint| [child, leaf].contains(&p.node))
+        );
+        assert_eq!(hit_test(&state.document, leaf_center), None);
+        assert_eq!(state.document.edges(), &edges);
+        assert!(state.undo());
+        assert!(state.document.is_node_visible(child));
+        assert!(!state.document.is_node_visible(leaf));
+        state.selection.select(child);
+        assert!(state.redo());
+        assert!(state.selection.is_empty());
+        let reloaded = Document::from_bytes(&state.document.to_bytes().unwrap()).unwrap();
+        assert_eq!(menu(&reloaded, root).items, EXPAND_ITEMS);
+        assert!(!reloaded.is_node_visible(child));
+        assert!(!reloaded.is_node_visible(leaf));
+
+        set_branch_collapsed(&mut state, root, false);
+        assert_eq!(menu(&state.document, child).items, EXPAND_ITEMS);
+        assert!(!state.document.is_node_visible(leaf));
+        set_branch_collapsed(&mut state, child, false);
+        assert_eq!(hit_test(&state.document, leaf_center), Some(leaf));
+        assert!(
+            WireLayout::new(&state.document, Fixed::ONE)
+                .paths
+                .contains_key(&inside_link)
         );
     }
 

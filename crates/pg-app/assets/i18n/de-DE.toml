@@ -22,6 +22,8 @@ select_all = "Alles auswählen"
 delete = "Löschen"
 duplicate_node = "Knoten duplizieren"
 inspect_node = "Eigenschaften"
+collapse_branch = "Zweig einklappen"
+expand_branch = "Zweig ausklappen"
 save_all = "Alle speichern"
 save_copy = "Kopie der Zeichenfläche speichern"
 

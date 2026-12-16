@@ -34,6 +34,9 @@ impl Entry {
     }
 
     pub fn locate(&self, state: &mut AppState) {
+        if !state.document.is_node_visible(self.id) {
+            return;
+        }
         state.selection.select(self.id);
         state.wiring.selected = None;
         state.camera.center = self.center;

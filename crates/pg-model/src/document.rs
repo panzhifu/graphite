@@ -340,10 +340,7 @@ impl Document {
             if other == id {
                 continue;
             }
-            let Some(node) = self.nodes.get(other) else {
-                continue;
-            };
-            if node.flags.contains(crate::NodeFlags::HIDDEN) {
+            if !self.is_node_visible(other) {
                 continue;
             }
             // Exclude family: world bounds of a node include its ancestors.

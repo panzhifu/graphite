@@ -59,7 +59,10 @@ impl Render for OutlinePanel {
         let (rows, selected, names) = {
             let state = self.state.read(cx);
             (
-                super::flatten(&state.document, state.document.roots(), 0),
+                super::flatten(&state.document, state.document.roots(), 0)
+                    .into_iter()
+                    .filter(|&(id, _)| !state.document.is_branch_hidden(id))
+                    .collect::<Vec<_>>(),
                 state.selection.ids().collect::<Vec<_>>(),
                 super::display_names(&state.document),
             )
@@ -95,7 +98,9 @@ impl Render for OutlinePanel {
                         let state_entity = state_entity.clone();
                         move |_, _, _, cx| {
                             state_entity.update(cx, |state, _| {
-                                state.selection.set(vec![id]);
+                                if !state.document.is_branch_hidden(id) {
+                                    state.selection.select(id);
+                                }
                             });
                             cx.notify();
                         }
