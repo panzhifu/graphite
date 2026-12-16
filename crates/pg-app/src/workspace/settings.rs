@@ -172,6 +172,29 @@ impl Workspace {
         .into_iter()
         .map(|(label, key)| toggle_item(label, key, weak))
         .collect::<Vec<_>>();
+        let theme_group = SettingGroup::new().title(ui.appearance_group).items([
+            dropdown_item(
+                ui.theme_variant,
+                weak,
+                |w| w.config.appearance.theme_variant.clone().into(),
+                |w, value: SharedString| w.config.appearance.theme_variant = value.to_string(),
+                crate::theme::PRESET_THEMES
+                    .iter()
+                    .map(|name| ((*name).into(), (*name).into()))
+                    .collect(),
+            ),
+            dropdown_item(
+                ui.theme,
+                weak,
+                |w| w.config.appearance.theme.clone().into(),
+                |w, value: SharedString| w.config.appearance.theme = value.to_string(),
+                vec![
+                    ("dark".into(), "dark".into()),
+                    ("light".into(), "light".into()),
+                    ("system".into(), "system".into()),
+                ],
+            ),
+        ]);
         let values = [
             dropdown_item(
                 ui.snapshot_interval,
@@ -216,27 +239,6 @@ impl Workspace {
                 ],
             ),
             dropdown_item(
-                ui.theme_variant,
-                weak,
-                |w| w.config.appearance.theme_variant.clone().into(),
-                |w, value: SharedString| w.config.appearance.theme_variant = value.to_string(),
-                crate::theme::PRESET_THEMES
-                    .iter()
-                    .map(|name| ((*name).into(), (*name).into()))
-                    .collect(),
-            ),
-            dropdown_item(
-                ui.theme,
-                weak,
-                |w| w.config.appearance.theme.clone().into(),
-                |w, value: SharedString| w.config.appearance.theme = value.to_string(),
-                vec![
-                    ("dark".into(), "dark".into()),
-                    ("light".into(), "light".into()),
-                    ("system".into(), "system".into()),
-                ],
-            ),
-            dropdown_item(
                 ui.recent_projects_count,
                 weak,
                 |w| w.config.workspace.recent_limit.to_string().into(),
@@ -251,6 +253,7 @@ impl Workspace {
             ),
         ];
         SettingPage::new(ui.settings_general).groups([
+            theme_group,
             SettingGroup::new()
                 .title(ui.default_parent_folder)
                 .items([folder, browse]),
