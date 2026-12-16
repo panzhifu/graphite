@@ -14,24 +14,34 @@ use crate::{
 pub struct Document {
     pub id: DocumentId,
     pub schema_version: u32,
-    pub(crate) nodes: Arena<Node>,
-    pub(crate) edges: Arena<Edge>,
-    pub(crate) components: ComponentStore,
-    pub(crate) assets: AssetStore,
+    /// Visible state; a projection of `oplog`. Document derefs to this so all
+    /// existing `document.nodes()` / `.edges()` call sites stay unchanged.
+    pub(crate) state: crate::DocState,
+    /// Append-only causal history — the source of truth.
+    pub(crate) oplog: crate::OpLog,
     pub(crate) event_log: EventLog,
-    pub(crate) root_ids: Vec<NodeId>,
     pub(crate) principals: BTreeMap<u128, Principal>,
     pub(crate) policies: PolicySet,
-    pub(crate) spatial: SpatialIndex,
-    pub(crate) version: BTreeMap<u128, u64>,
     pub(crate) transaction_events: BTreeMap<u128, (usize, usize)>,
     pub(crate) undone: Vec<TransactionId>,
     pub(crate) lamport: u64,
     pub(crate) clock: u64,
     pub(crate) local_actor: ActorId,
-    pub(crate) text_buffers: std::collections::BTreeMap<u128, crate::TextBuffer>,
     #[serde(skip, default)]
     pub(crate) pending_edits: Vec<CommittedEdit>,
+}
+
+impl std::ops::Deref for Document {
+    type Target = crate::DocState;
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for Document {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
+    }
 }
 
 impl Document {
@@ -39,22 +49,16 @@ impl Document {
         Self {
             id,
             schema_version: 1,
-            nodes: Arena::new(),
-            edges: Arena::new(),
-            components: ComponentStore::new(),
-            assets: AssetStore::new(),
+            state: crate::DocState::new(),
+            oplog: crate::OpLog::new(),
             event_log: EventLog::new(),
-            root_ids: Vec::new(),
             principals: BTreeMap::new(),
             policies: PolicySet::new(),
-            spatial: SpatialIndex::new(256.0),
-            version: BTreeMap::new(),
             transaction_events: BTreeMap::new(),
             undone: Vec::new(),
             lamport: 0,
             clock: 0,
             local_actor: ActorId::from_u128(0),
-            text_buffers: std::collections::BTreeMap::new(),
             pending_edits: Vec::new(),
         }
     }
