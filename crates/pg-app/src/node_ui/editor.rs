@@ -18,8 +18,7 @@ struct Draft {
     id: NodeId,
     key: &'static str,
     row: Row,
-    /// True when editing a raw node attribute (e.g. a rectangle's `label`)
-    /// that has no panel field. Such drafts commit directly via `property`.
+    /// Direct shape drafts commit to the CRDT text buffer.
     direct: bool,
 }
 
@@ -110,6 +109,29 @@ impl Editor {
         }
     }
 
+    fn cancel(
+        panel: &mut CanvasPanel,
+        _: &Escape,
+        window: &mut Window,
+        cx: &mut Context<CanvasPanel>,
+    ) {
+        let editor = &mut panel.editor;
+        let composing = if editor.draft.is_some_and(Draft::multiline) {
+            editor.textarea.read(cx).is_composing()
+        } else {
+            editor.input.read(cx).is_composing()
+        };
+        if composing {
+            cx.propagate();
+            return;
+        }
+        editor.draft = None;
+        editor.error = None;
+        editor.canvas.focus(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn on_event(
         &mut self,
         multi: bool,
@@ -161,7 +183,12 @@ impl Editor {
             if d.direct {
                 // Mind-map / panel-less nodes store their text in the canonical
                 // CRDT buffer so editing and rendering share one source.
-                s.set_node_text(d.id, &value);
+                if let Some(node) = s.document.nodes().get(d.id)
+                    && !node.flags.contains(NodeFlags::LOCKED)
+                    && crate::node_paint::shape_text(&s.document, d.id, node) != value.as_ref()
+                {
+                    s.set_node_text(d.id, &value);
+                }
                 ctx.notify();
                 None
             } else {
@@ -177,9 +204,6 @@ impl Editor {
         self.draft.is_none()
     }
 
-    /// Begin editing a node's `label` attribute directly, without requiring a
-    /// panel field. Used by the Enter shortcut for mind-map nodes (rectangles).
-    /// Returns true if editing started.
     pub(crate) fn begin_edit_label(
         &mut self,
         layout: &Document,
@@ -195,15 +219,15 @@ impl Editor {
         if node.flags.contains(NodeFlags::LOCKED) {
             return false;
         }
-        // Nodes with a panel use their first text field so the editor overlay
-        // can position itself against that cell. Panel-less shapes use `label`.
         if let Some(spec) = panel(node.kind) {
-            let key = spec
+            let field = spec
                 .keys()
                 .into_iter()
-                .find(|key| matches!(spec.field(key), Some(Row::Text { .. })));
-            if let Some(key) = key {
-                let row = spec.field(key).expect("checked text field above");
+                .find_map(|key| match spec.field(key) {
+                    Some(row @ Row::Text { .. }) => Some((key, row)),
+                    _ => None,
+                });
+            if let Some((key, row)) = field {
                 let text = string(node, key).unwrap_or_default().to_owned();
                 let d = Draft {
                     doc: layout.id,
@@ -226,13 +250,15 @@ impl Editor {
                 cx.notify();
                 return true;
             }
+            return false;
         }
-        let crdt_text = layout.text_of(id);
-        let text = if crdt_text.is_empty() {
-            string(node, "label").unwrap_or_default().to_owned()
-        } else {
-            crdt_text
-        };
+        if !matches!(
+            node.kind.get().as_u128(),
+            crate::node_registry::RECT | crate::node_registry::ELLIPSE | crate::node_registry::TEXT
+        ) {
+            return false;
+        }
+        let text = crate::node_paint::shape_text(layout, id, node);
         self.draft = Some(Draft {
             doc: layout.id,
             id,
@@ -246,6 +272,7 @@ impl Editor {
         });
         self.input.update(cx, |input, ctx| {
             input.set_value(text, window, ctx);
+            input.select_all(window, ctx);
         });
         self.input.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -448,13 +475,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .occlude()
-                .capture_action(cx.listener(|panel, _: &Escape, window, cx| {
-                    panel.editor.draft = None;
-                    panel.editor.error = None;
-                    panel.editor.canvas.focus(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
+                .capture_action(cx.listener(Self::cancel))
                 .on_key_down(|_, _, cx| cx.stop_propagation())
                 .child(if draft.multiline() {
                     Textarea::new(&self.textarea)
@@ -492,13 +513,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .occlude()
-                .capture_action(cx.listener(|panel, _: &Escape, window, cx| {
-                    panel.editor.draft = None;
-                    panel.editor.error = None;
-                    panel.editor.canvas.focus(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
+                .capture_action(cx.listener(Self::cancel))
                 .on_key_down(|_, _, cx| cx.stop_propagation())
                 .child(Input::new(&self.input).into_any_element())
                 .into_any_element(),

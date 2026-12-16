@@ -242,22 +242,35 @@ pub(super) fn paint_node(
     }
 }
 
-/// Paint a node's `label` attribute centred inside its bounds. Used for
-/// panel-less mind-map shapes, whose descriptor only draws the background.
+pub(super) fn shape_text(doc: &Document, id: pg_model::NodeId, node: &pg_model::Node) -> String {
+    doc.text_buffer(id)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            node.attributes
+                .get("label")
+                .and_then(pg_model::AttrValue::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        })
+}
+
 pub(super) fn paint_label(
-    label: &str,
+    label: String,
     bounds: Bounds<Pixels>,
     scale: f32,
+    size: i32,
+    color: Option<pg_model::Color>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    const FONT_SIZE: f32 = 14.0;
-    let text_style = window.text_style();
-    let font_size = px(FONT_SIZE * scale);
+    let font_size = px(size as f32 * scale);
     let run = TextRun {
         len: label.len(),
-        font: text_style.font(),
-        color: text_style.color,
+        font: window.text_style().font(),
+        color: color
+            .as_ref()
+            .map(color_to_hsla)
+            .unwrap_or(cx.theme().foreground),
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -265,7 +278,7 @@ pub(super) fn paint_label(
     let pad = px(TEXT_PADDING as f32 * scale);
     let width = (bounds.size.width - pad * 2.).max(px(1.));
     if let Ok(lines) = window.text_system().shape_text(
-        SharedString::from(label.to_owned()),
+        SharedString::from(label),
         font_size,
         &[run],
         Some(width),

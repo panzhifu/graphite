@@ -75,32 +75,25 @@ pub(super) fn paint_canvas(
                 window,
                 cx,
             );
-            // Panel-less shapes paint their text on top of the descriptor. Prefer
-            // the canonical CRDT text; the raw `label` attribute is a fallback
-            // for legacy documents and other writers.
-            let text = {
-                let from_crdt = snapshot.document.text_of(node.id);
-                if !from_crdt.is_empty() {
-                    from_crdt
-                } else {
-                    snapshot
-                        .document
-                        .nodes()
-                        .get(node.id)
-                        .and_then(|n| n.attributes.get("label"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_owned()
+            if matches!(
+                node.descriptor,
+                pg_model::RenderDescriptor::Rect { .. }
+                    | pg_model::RenderDescriptor::Ellipse { .. }
+            ) && let Some(shape) = snapshot.document.nodes().get(node.id)
+            {
+                let text = crate::node_paint::shape_text(&snapshot.document, node.id, shape);
+                if !text.is_empty() {
+                    let style = pg_model::resolve_style_from_attributes(&shape.attributes);
+                    crate::node_paint::paint_label(
+                        text,
+                        node_bounds,
+                        zoom,
+                        snapshot.font.resolve(&style),
+                        style.text_color,
+                        window,
+                        cx,
+                    );
                 }
-            };
-            if !text.is_empty() {
-                crate::node_paint::paint_label(
-                    &text,
-                    node_bounds,
-                    snapshot.camera.scale.to_f32(),
-                    window,
-                    cx,
-                );
             }
         }
         if snapshot.wire_preview.cut_nodes.contains(&node.id) {

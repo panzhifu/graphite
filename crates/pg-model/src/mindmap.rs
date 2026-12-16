@@ -1,0 +1,355 @@
+//! Branches use ordinary persistent edges with a distinct kind. Group membership
+//! stays independent, and cross-links never participate in tree navigation.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{Conflict, Document, Fixed, KindId, NodeFlags, NodeId, Point2D, Size2D};
+
+pub const BRANCH: KindId = KindId::from_u128(0x6772617068697465_6d696e646d617001);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Default)]
+struct Branches {
+    // A second incoming branch invalidates the target even in imported data.
+    incoming: BTreeMap<NodeId, Option<NodeId>>,
+    children: BTreeMap<NodeId, Vec<NodeId>>,
+}
+
+impl Branches {
+    fn read(doc: &Document) -> Self {
+        let mut tree = Self::default();
+        for (_, edge) in doc.edges().iter().filter(|(_, edge)| edge.kind == BRANCH) {
+            tree.incoming
+                .entry(edge.target)
+                .and_modify(|parent| *parent = None)
+                .or_insert(Some(edge.source));
+            tree.children
+                .entry(edge.source)
+                .or_default()
+                .push(edge.target);
+        }
+        tree
+    }
+
+    fn root(&self, doc: &Document, mut id: NodeId) -> Option<NodeId> {
+        // A valid path cannot traverse more edges than there are children.
+        for _ in 0..=self.incoming.len() {
+            doc.nodes().get(id)?;
+            match self.incoming.get(&id) {
+                None => return Some(id),
+                Some(parent) => id = (*parent)?,
+            }
+        }
+        None
+    }
+
+    fn visible_children(&self, doc: &Document, id: NodeId) -> Vec<NodeId> {
+        let mut children: Vec<_> = self
+            .children
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|child| {
+                self.incoming.get(child) == Some(&Some(id))
+                    && doc
+                        .nodes()
+                        .get(*child)
+                        .is_some_and(|node| !node.flags.contains(NodeFlags::HIDDEN))
+            })
+            .collect();
+        children.sort_by_key(|&child| {
+            (
+                doc.spatial()
+                    .bounds_of(child)
+                    .map(|bounds| bounds.rect.center().y),
+                child,
+            )
+        });
+        children
+    }
+}
+
+pub(crate) fn validate_branch(
+    doc: &Document,
+    source: NodeId,
+    target: NodeId,
+) -> Result<(), Conflict> {
+    let tree = Branches::read(doc);
+    if tree.incoming.contains_key(&target) {
+        return Err(Conflict::Invalid {
+            reason: "mind map topic already has a parent".into(),
+        });
+    }
+    // A parentless target can only be an ancestor if it is the source's root.
+    if tree.root(doc, source).is_none_or(|root| root == target) {
+        return Err(Conflict::Invalid {
+            reason: "invalid or cyclic mind map branch".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Resolve a unique parent only when the entire path to the root is valid.
+pub fn parent(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let tree = Branches::read(doc);
+    tree.root(doc, id)?;
+    *tree.incoming.get(&id)?
+}
+
+/// Left/right follow parent and first child. Up/down visit adjacent siblings
+/// in visual order. Reaching an endpoint leaves selection to the caller.
+pub fn navigate(doc: &Document, id: NodeId, direction: Direction) -> Option<NodeId> {
+    let tree = Branches::read(doc);
+    tree.root(doc, id)?;
+    if direction == Direction::Right {
+        return tree.visible_children(doc, id).first().copied();
+    }
+    let parent = (*tree.incoming.get(&id)?)?;
+    if direction == Direction::Left {
+        return (!doc.nodes().get(parent)?.flags.contains(NodeFlags::HIDDEN)).then_some(parent);
+    }
+    let siblings = tree.visible_children(doc, parent);
+    let index = siblings.iter().position(|&child| child == id)?;
+    let target = if direction == Direction::Up {
+        index.checked_sub(1)?
+    } else {
+        index + 1
+    };
+    siblings.get(target).copied()
+}
+
+/// Place a new topic in world coordinates without moving existing branches.
+/// Append below the complete descendant block, then skip occupied rows from
+/// neighbouring branches and unrelated canvas nodes in this column.
+pub fn child_position(doc: &Document, parent: NodeId, size: Size2D) -> Option<Point2D> {
+    if size.width <= Fixed::ZERO || size.height <= Fixed::ZERO {
+        return None;
+    }
+    let tree = Branches::read(doc);
+    tree.root(doc, parent)?;
+    let bounds = doc.spatial().bounds_of(parent)?.rect;
+    let gap = Fixed::from_f64(24.);
+    let x = bounds.max().x + Fixed::from_f64(60.);
+    let mut y = bounds.center().y - size.height / Fixed::from_f64(2.);
+    let mut stack = vec![parent];
+    let mut seen = BTreeSet::new();
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            return None;
+        }
+        if node != parent {
+            y = y.max(doc.spatial().bounds_of(node)?.rect.max().y + gap);
+        }
+        if let Some(children) = tree.children.get(&node) {
+            stack.extend(children);
+        }
+    }
+    let mut occupied: Vec<_> = doc
+        .nodes()
+        .iter()
+        .filter_map(|(key, _)| {
+            let rect = doc.spatial().bounds_of(NodeId::from_u128(*key))?.rect;
+            (rect.max().x >= x && rect.min().x <= x + size.width)
+                .then_some((rect.min().y, rect.max().y))
+        })
+        .collect();
+    occupied.sort_unstable();
+    for (top, bottom) in occupied {
+        if y + size.height + gap <= top {
+            break;
+        }
+        y = y.max(bottom + gap);
+    }
+    (x + size.width > x && y + size.height > y).then_some(Point2D::new(x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Action, ActorId, Attributes, Command, Decision, DocumentId, EdgeId, EventId, PasteParams,
+        Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, Transform2D,
+        copy_graph, paste_commands,
+    };
+
+    const TOPIC: KindId = KindId::from_u128(1);
+
+    fn document() -> Document {
+        let mut doc = Document::new(DocumentId::from_u128(7));
+        let actor = ActorId::from_u128(1);
+        doc.set_local_actor(actor);
+        doc.register_principal(Principal::new(actor, PrincipalKind::User));
+        doc.policies_mut().add(Policy {
+            id: "edit".into(),
+            effect: Decision::Allow,
+            resource: Attributes::new(),
+            actor: Attributes::new(),
+            actions: vec![Action::Create, Action::Write, Action::Delete],
+        });
+        doc
+    }
+
+    fn submit(doc: &mut Document, payload: ResolvedCommand) -> Result<(), Conflict> {
+        let tx = TransactionId::new();
+        let actor = doc.local_actor();
+        let cmd = Command::new(
+            EventId::new(),
+            tx,
+            actor,
+            doc.revision_for(actor),
+            vec![],
+            payload,
+        );
+        doc.commit(Transaction::new(tx, actor, vec![cmd]))
+            .map(|_| ())
+    }
+
+    fn topic(doc: &mut Document, x: f64, y: f64) -> NodeId {
+        let id = NodeId::new();
+        submit(
+            doc,
+            ResolvedCommand::AddNode {
+                id,
+                kind: TOPIC,
+                parent: None,
+                position: 0,
+                transform: Transform2D::at(x, y, 100., 40.),
+            },
+        )
+        .unwrap();
+        id
+    }
+
+    fn branch(doc: &mut Document, source: NodeId, target: NodeId) -> Result<(), Conflict> {
+        submit(
+            doc,
+            ResolvedCommand::AddEdge {
+                id: EdgeId::new(),
+                kind: BRANCH,
+                source,
+                target,
+            },
+        )
+    }
+
+    #[test]
+    fn links_and_branches_have_independent_semantics() {
+        let mut doc = document();
+        let a = topic(&mut doc, 0., 0.);
+        let b = topic(&mut doc, 160., 0.);
+        let c = topic(&mut doc, 320., 0.);
+        branch(&mut doc, a, b).unwrap();
+        branch(&mut doc, b, c).unwrap();
+        assert!(branch(&mut doc, c, a).is_err());
+        assert!(branch(&mut doc, a, c).is_err());
+        assert!(branch(&mut doc, a, a).is_err());
+        submit(
+            &mut doc,
+            ResolvedCommand::AddEdge {
+                id: EdgeId::new(),
+                kind: TOPIC,
+                source: c,
+                target: a,
+            },
+        )
+        .unwrap();
+        assert_eq!(parent(&doc, a), None);
+        assert_eq!(parent(&doc, c), Some(b));
+        assert_eq!(doc.nodes().get(c).unwrap().parent, None);
+    }
+
+    #[test]
+    fn navigation_follows_visual_order_and_stops_at_ends() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let last = topic(&mut doc, 160., 80.);
+        let first = topic(&mut doc, 160., 0.);
+        branch(&mut doc, root, last).unwrap();
+        branch(&mut doc, root, first).unwrap();
+        assert_eq!(navigate(&doc, root, Direction::Right), Some(first));
+        assert_eq!(navigate(&doc, first, Direction::Down), Some(last));
+        assert_eq!(navigate(&doc, last, Direction::Up), Some(first));
+        assert_eq!(navigate(&doc, last, Direction::Left), Some(root));
+        assert_eq!(navigate(&doc, first, Direction::Up), None);
+        assert_eq!(navigate(&doc, last, Direction::Down), None);
+    }
+
+    #[test]
+    fn right_growth_accounts_for_subtrees_and_neighbouring_branches() {
+        let mut doc = document();
+        let root = topic(&mut doc, -160., -20.);
+        let size = Size2D::from_f64(100., 80.);
+        assert_eq!(
+            child_position(&doc, root, size),
+            Some(Point2D::from_f64(0., -40.))
+        );
+        let first = topic(&mut doc, 0., -20.);
+        let leaf = topic(&mut doc, 160., 68.);
+        branch(&mut doc, root, first).unwrap();
+        branch(&mut doc, first, leaf).unwrap();
+        assert_eq!(
+            child_position(&doc, root, size),
+            Some(Point2D::from_f64(0., 132.))
+        );
+        let second = topic(&mut doc, 0., 132.);
+        branch(&mut doc, root, second).unwrap();
+        let cousin = topic(&mut doc, 160., 132.);
+        branch(&mut doc, second, cousin).unwrap();
+        assert_eq!(
+            child_position(&doc, first, size),
+            Some(Point2D::from_f64(160., 196.))
+        );
+    }
+
+    #[test]
+    fn branch_survives_sync_save_and_clipboard_history() {
+        let mut doc = document();
+        let a = topic(&mut doc, 0., 0.);
+        let b = topic(&mut doc, 160., 0.);
+        branch(&mut doc, a, b).unwrap();
+        let mut peer = document();
+        peer.set_local_actor(ActorId::from_u128(2));
+        peer.apply_changes(&doc.changes_since(None)).unwrap();
+        assert_eq!(parent(&peer, b), Some(a));
+        let mut restored = Document::from_binary(&doc.to_binary().unwrap()).unwrap();
+        restored.set_local_actor(doc.local_actor());
+        assert_eq!(parent(&restored, b), Some(a));
+        let params = PasteParams {
+            actor: restored.local_actor(),
+            transaction: TransactionId::new(),
+            target_center: Point2D::from_f64(800., 500.),
+        };
+        let mut seq = restored.lamport();
+        let plan = paste_commands(
+            &copy_graph(&restored, &[a, b]).unwrap(),
+            &restored,
+            &params,
+            &mut seq,
+        )
+        .unwrap();
+        restored
+            .commit(Transaction::new(
+                params.transaction,
+                params.actor,
+                plan.commands,
+            ))
+            .unwrap();
+        let pasted = plan
+            .new_node_ids
+            .iter()
+            .find_map(|id| parent(&restored, *id).map(|source| (source, *id)))
+            .unwrap();
+        assert!(plan.new_node_ids.contains(&pasted.0));
+        restored.undo_last().unwrap();
+        assert_eq!(parent(&restored, pasted.1), None);
+        restored.redo_via_manager().unwrap();
+        assert_eq!(parent(&restored, pasted.1), Some(pasted.0));
+    }
+}

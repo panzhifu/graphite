@@ -397,6 +397,9 @@ impl Document {
                     });
                 }
 
+                if *kind == crate::mindmap::BRANCH {
+                    crate::mindmap::validate_branch(self, *source, *target)?;
+                }
                 self.edges.insert(
                     *id,
                     Edge {

@@ -6,9 +6,6 @@ use pg_model::{
 };
 use std::time::{Duration, Instant};
 
-/// Horizontal gap between a mind-map parent and its newly created child.
-const HORIZONTAL_GAP: f64 = 60.0;
-
 fn centered(center: Point2D) -> Rect {
     let (w, h) = DEFAULT_SHAPE_SIZE;
     Rect::new(
@@ -149,22 +146,20 @@ impl AppState {
         id
     }
 
-    /// Create a child node to the right of `parent_id` and connect them with a
-    /// single edge, all in one undo unit. Used by the Tab/backslash mind-map
-    /// shortcuts. Returns the new node id on success.
+    pub(crate) fn create_sibling_node(&mut self, selected: NodeId, kind: KindId) -> Option<NodeId> {
+        let parent = pg_model::mindmap::parent(&self.document, selected)?;
+        self.create_child_node(parent, kind)
+    }
+
     pub(crate) fn create_child_node(&mut self, parent_id: NodeId, kind: KindId) -> Option<NodeId> {
         let parent = self.document.nodes().get(parent_id)?;
-        if parent.flags.contains(pg_model::NodeFlags::LOCKED) {
+        if parent.flags.contains(pg_model::NodeFlags::LOCKED)
+            || parent.flags.contains(pg_model::NodeFlags::HIDDEN)
+        {
             return None;
         }
-        let bounds = self.document.spatial().bounds_of(parent_id)?;
-        let parent_rect = bounds.rect;
         let size = crate::node_registry::NodeKindRegistry::default_size(kind);
-        let gap = Fixed::from_f64(HORIZONTAL_GAP);
-        let position = Point2D::new(
-            parent_rect.max().x + gap,
-            parent_rect.center().y - size.height / Fixed::from_f64(2.),
-        );
+        let position = pg_model::mindmap::child_position(&self.document, parent_id, size)?;
         let transform = Transform2D {
             position,
             size,
@@ -182,7 +177,7 @@ impl AppState {
             },
             Cmd::AddEdge {
                 id: EdgeId::new(),
-                kind,
+                kind: pg_model::mindmap::BRANCH,
                 source: parent_id,
                 target: id,
             },
@@ -191,6 +186,7 @@ impl AppState {
             commands.push(Cmd::set_ports(id, ports));
         }
         self.submit_payloads(commands);
+        self.document.nodes().get(id)?;
         self.selection.select(id);
         Some(id)
     }
@@ -436,5 +432,46 @@ mod tests {
             assert_eq!(pg_interaction::tool::hit_test(&layout, center), Some(id));
             assert!(state.undo());
         }
+    }
+
+    #[test]
+    fn mindmap_branch_survives_history_and_reload() {
+        use pg_model::mindmap::{Direction, navigate, parent};
+        let mut state = test_state();
+        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let root = state.create_kind_at(kind, Point2D::ORIGIN);
+        assert_eq!(state.create_sibling_node(root, kind), None);
+        let first = state.create_child_node(root, kind).unwrap();
+        let leaf = state.create_child_node(first, kind).unwrap();
+        let second = state.create_sibling_node(first, kind).unwrap();
+        let bounds = |id| state.document.spatial().bounds_of(id).unwrap().rect;
+        assert!(bounds(first).max().y < bounds(second).min().y);
+        assert_eq!(parent(&state.document, second), Some(root));
+        assert!(state.undo());
+        assert!(!state.document.nodes().contains(second));
+        assert!(state.document.nodes().contains(leaf));
+        assert!(state.redo());
+        let doc = pg_model::Document::from_bytes(&state.document.to_bytes().unwrap()).unwrap();
+        assert_eq!(navigate(&doc, first, Direction::Down), Some(second));
+        assert_eq!(navigate(&doc, second, Direction::Up), Some(first));
+        assert_eq!(navigate(&doc, first, Direction::Right), Some(leaf));
+        assert_eq!(parent(&doc, leaf), Some(first));
+        assert_eq!(parent(&doc, second), Some(root));
+    }
+
+    #[test]
+    fn ordinary_wires_are_not_mindmap_branches() {
+        let mut state = test_state();
+        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let root = state.create_kind_at(kind, Point2D::ORIGIN);
+        let target = state.create_kind_at(kind, Point2D::from_f64(500., 0.));
+        state.submit_payload(Cmd::AddEdge {
+            id: EdgeId::new(),
+            kind,
+            source: root,
+            target,
+        });
+        assert_eq!(state.create_sibling_node(target, kind), None);
+        assert_eq!(state.create_child_node(NodeId::new(), kind), None);
     }
 }
