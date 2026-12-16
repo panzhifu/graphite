@@ -44,6 +44,9 @@ impl CanvasPanel {
             return;
         }
         let document = state.document.id;
+        if state.tool.is_moving_subtree() {
+            self.state.update(cx, |s, _| s.cancel_drag());
+        }
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::ui().find_prompt));
         cx.subscribe_in(

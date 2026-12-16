@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use super::{Branches, HORIZONTAL_GAP, VERTICAL_GAP};
-use crate::{Document, Fixed, NodeFlags, NodeId, Point2D, Rect, ResolvedCommand, SpatialIndex};
+use super::{Branches, HORIZONTAL_GAP, VERTICAL_GAP, add, checked_bounds, movable_topic};
+use crate::{Document, Fixed, NodeId, Point2D, Rect, ResolvedCommand, SpatialIndex};
 
 struct Topic {
     id: NodeId,
@@ -12,33 +12,9 @@ struct Topic {
 
 impl Topic {
     fn read(doc: &Document, bounds: &SpatialIndex, id: NodeId) -> Option<Self> {
-        let node = doc.nodes().get(id)?;
-        let rect = bounds.bounds_of(id)?.rect;
-        // Group auto-fit or moving a container could also move unrelated nodes.
-        if node.flags.contains(NodeFlags::LOCKED)
-            || node.flags.contains(NodeFlags::HIDDEN)
-            || node.parent.is_some()
-            || !node.children.is_empty()
-            || crate::is_group(node)
-        {
-            return None;
-        }
-        for size in [node.transform.size, rect.size] {
-            if size.width <= Fixed::ZERO || size.height <= Fixed::ZERO {
-                return None;
-            }
-        }
-        // Saturation here loses the offset between the pivot and rotated bounds.
-        if !node.transform.rotation.is_zero()
-            && (rect.origin.x == Fixed::MIN || rect.origin.y == Fixed::MIN)
-        {
-            return None;
-        }
-        add(rect.origin.x, rect.size.width)?;
-        add(rect.origin.y, rect.size.height)?;
         Some(Self {
             id,
-            rect,
+            rect: checked_bounds(bounds, id, movable_topic(doc, id)?.rotation)?,
             children: 0..0,
             children_height: Fixed::ZERO,
         })
@@ -47,11 +23,6 @@ impl Topic {
     fn height(&self) -> Fixed {
         self.rect.size.height.max(self.children_height)
     }
-}
-
-// Fixed arithmetic normally saturates. Clipping a layout could stack topics.
-fn add(a: Fixed, b: Fixed) -> Option<Fixed> {
-    a.raw().checked_add(b.raw()).map(Fixed::from_raw)
 }
 
 fn half(length: Fixed) -> Fixed {
@@ -69,12 +40,10 @@ fn read_tree(doc: &Document, selected: NodeId, bounds: &SpatialIndex) -> Option<
     let mut index = 0;
     while index < topics.len() {
         let parent = topics[index].id;
-        if let Some(children) = tree.children.get(&parent) {
+        let children = tree.checked_children(parent)?;
+        if !children.is_empty() {
             let start = topics.len();
             for &id in children {
-                if tree.incoming.get(&id) != Some(&Some(parent)) {
-                    return None;
-                }
                 topics.push(Topic::read(doc, bounds, id)?);
             }
             topics[start..].sort_unstable_by_key(|t| (t.rect.center().y, t.id));

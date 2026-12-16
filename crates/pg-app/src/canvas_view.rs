@@ -73,6 +73,7 @@ impl CanvasPanel {
                 state.pan_keys.clear();
                 state.cancel_drag();
             });
+            cx.notify();
         });
         Self {
             empty_click: Default::default(),
@@ -105,6 +106,20 @@ impl CanvasPanel {
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
         }
         state.drain_external_edits();
+    }
+
+    fn finish_tool_drag(state: &mut AppState, world: pg_model::Point2D) {
+        let mut sequence = state.document.lamport();
+        let outcome = state.tool.pointer_up(
+            &state.document,
+            &mut state.selection,
+            world,
+            state.actor,
+            pg_model::TransactionId::new(),
+            &mut sequence,
+        );
+        Self::apply_outcome(outcome, state);
+        state.preview_transforms.clear();
     }
 
     /// Run a right-click menu item. Returns true when a menu was open.
@@ -475,6 +490,11 @@ impl Render for CanvasPanel {
                     if this.state.read(cx).wiring.slicing() {
                         return;
                     }
+                    if this.handle_subtree_press(event, &layout, window, cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
                     this.focus_handle.focus(window, cx);
                     let shift = event.modifiers.shift;
                     this.state.update(cx, |state, _| state.edit_error = None);
@@ -630,6 +650,12 @@ impl Render for CanvasPanel {
                         state.wiring.update(&state.document, &moving, world);
                         return;
                     }
+                    if state.tool.is_moving_subtree()
+                        && event.pressed_button != Some(MouseButton::Left)
+                    {
+                        state.cancel_drag();
+                        return;
+                    }
                     let outcome = state.tool.pointer_move(world);
                     Self::apply_outcome(outcome, state);
                 });
@@ -648,9 +674,13 @@ impl Render for CanvasPanel {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
                     this.state.update(cx, |state, _| {
+                        if state.tool.is_moving_subtree() && !this.focus_handle.is_focused(window) {
+                            state.cancel_drag();
+                            return;
+                        }
                         let world = state.screen_to_world(position.0, position.1);
                         if state.wiring.slicing() {
                             return;
@@ -671,18 +701,7 @@ impl Render for CanvasPanel {
                             state.finish_create_drag(world);
                             return;
                         }
-                        let mut sequence = 0u64;
-                        let outcome = state.tool.pointer_up(
-                            &state.document,
-                            &mut state.selection,
-                            world,
-                            state.actor,
-                            pg_model::TransactionId::new(),
-                            &mut sequence,
-                        );
-                        Self::apply_outcome(outcome, state);
-
-                        state.preview_transforms.clear();
+                        Self::finish_tool_drag(state, world);
                     });
                     App::notify(cx, this.state.entity_id());
                     cx.notify();
@@ -690,8 +709,23 @@ impl Render for CanvasPanel {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |state, _| {
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.state.update(cx, |state, scx| {
+                        // GPUI reports no hover after a key press, even when
+                        // the pointer stayed over the canvas during zoom.
+                        if state.tool.is_moving_subtree()
+                            && window.last_input_was_keyboard()
+                            && this.focus_handle.is_focused(window)
+                        {
+                            let (x, y) = (event.position.x.as_f32(), event.position.y.as_f32());
+                            if (0.0..state.viewport.0).contains(&(x - state.canvas_origin.0))
+                                && (0.0..state.viewport.1).contains(&(y - state.canvas_origin.1))
+                            {
+                                Self::finish_tool_drag(state, state.screen_to_world(x, y));
+                                scx.notify();
+                                return;
+                            }
+                        }
                         if state.tool.is_dragging()
                             || state.resize.is_some()
                             || state.slider.is_some()
