@@ -46,6 +46,7 @@
 | --- | --- | --- | --- |
 | DOC-050 | `docs/10-STATUS_CONVENTIONS.md` | 文档状态标签约定 | 项目规范 |
 | DOC-051 | `docs/11-AI_WORKFLOW.md` | AI 执行流程 | 项目规范 |
+| DOC-052 | `docs/14-BRANCH_STRATEGY.md` | 双分支并行开发策略 | 项目规范 |
 
 ## 编号使用规则
 

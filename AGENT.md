@@ -51,6 +51,11 @@
    - pstack 适配后的开发规范
    - skill / principle / playbook 使用方式
 
+10. `docs/14-BRANCH_STRATEGY.md`
+   - 双分支并行开发策略
+   - `main`（框架）与 `canvas-data-structure`（思维导图产品）的分工与同步规则
+   - 参考项目管理（`reference/` 目录检查与项目清单）
+
 按任务追加阅读：
 
 - 修改画布 API：`docs/05-CANVAS_API.md`
