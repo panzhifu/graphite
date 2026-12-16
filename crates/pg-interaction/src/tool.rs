@@ -1,8 +1,9 @@
 //! Tool state machine: turns pointer input into selection changes and commands.
 
-use pg_geometry::{Point2D, Rect, Size2D};
+use pg_geometry::{Point2D, Rect, Size2D, Vector2D};
 use pg_model::{
     Command, Document, EventId, NodeId, ResolvedCommand, Revision, TransactionId, Transform2D,
+    mindmap::SubtreeMove,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,12 @@ enum Drag {
         candidates: Vec<pg_geometry::Rect>,
         /// Original visual rects of the moving nodes.
         moving: Vec<pg_geometry::Rect>,
+    },
+    MoveSubtree {
+        start: Point2D,
+        preview_delta: Vector2D,
+        root: NodeId,
+        subtree: SubtreeMove,
     },
     Pan {
         start: Point2D,
@@ -113,9 +120,46 @@ impl ToolState {
         self.drag.is_some()
     }
 
+    pub fn is_moving_subtree(&self) -> bool {
+        matches!(self.drag, Some(Drag::MoveSubtree { .. }))
+    }
+
     pub fn cancel(&mut self) {
         self.drag = None;
         self.guides.clear();
+    }
+
+    /// Only an explicit press on the single selected topic can start this
+    /// gesture. Rejection leaves the selection intact and starts no fallback.
+    pub fn begin_subtree_move(
+        &mut self,
+        document: &Document,
+        layout: &Document,
+        selection: &Selection,
+        point: Point2D,
+    ) -> bool {
+        if self.tool != ToolKind::Select
+            || self.is_dragging()
+            || selection.len() != 1
+            || document.id != layout.id
+            || document.state_version() != layout.state_version()
+        {
+            return false;
+        }
+        let Some(root) = hit_test(layout, point).filter(|id| selection.contains(*id)) else {
+            return false;
+        };
+        let Some(subtree) = SubtreeMove::new(document, root, layout.spatial()) else {
+            return false;
+        };
+        self.guides.clear();
+        self.drag = Some(Drag::MoveSubtree {
+            start: point,
+            preview_delta: Vector2D::ZERO,
+            root,
+            subtree,
+        });
+        true
     }
 
     /// Pointer down in world coordinates.
@@ -192,6 +236,15 @@ impl ToolState {
                 *last = point;
                 ToolOutcome::None
             }
+            Some(Drag::MoveSubtree {
+                start,
+                preview_delta,
+                subtree,
+                ..
+            }) => {
+                *preview_delta = start.vector_to(point);
+                ToolOutcome::PreviewTransform(subtree.translated(*preview_delta))
+            }
             Some(Drag::MoveNodes {
                 start,
                 scene,
@@ -258,6 +311,23 @@ impl ToolState {
                 }
                 ToolOutcome::SelectionChanged
             }
+            Some(Drag::MoveSubtree {
+                preview_delta,
+                root,
+                subtree,
+                ..
+            }) => {
+                if !subtree.is_current(document)
+                    || selection.len() != 1
+                    || !selection.contains(root)
+                {
+                    return ToolOutcome::None;
+                }
+                // Panning or zooming can change the world point under a
+                // stationary mouse. Commit exactly the last visible offset.
+                let changes = subtree.translated(preview_delta);
+                move_commands(changes.into_iter(), actor, transaction, sequence)
+            }
             Some(Drag::MoveNodes {
                 start,
                 mut scene,
@@ -269,37 +339,45 @@ impl ToolState {
                 let changes = scene.advance(snap_result.delta);
                 // Only positions belong to the gesture. Preserve authored sizes
                 // even when the host used measured bounds for picking.
-                let commands: Vec<Command> = changes
-                    .iter()
-                    .filter_map(|(&id, t)| {
-                        let original = document.nodes().get(id)?.transform;
-                        (original.position != t.position).then_some((
-                            id,
-                            Transform2D {
-                                position: t.position,
-                                ..original
-                            },
-                        ))
-                    })
-                    .map(|(id, transform)| {
-                        *sequence += 1;
-                        Command::new(
-                            EventId::new(),
-                            transaction,
-                            actor,
-                            Revision::new(*sequence, actor),
-                            vec![],
-                            ResolvedCommand::SetTransform { id, transform },
-                        )
-                    })
-                    .collect();
-                if commands.is_empty() {
-                    ToolOutcome::None
-                } else {
-                    ToolOutcome::Commands(commands)
-                }
+                let moves = changes.iter().filter_map(|(&id, t)| {
+                    let original = document.nodes().get(id)?.transform;
+                    (original.position != t.position).then_some((
+                        id,
+                        Transform2D {
+                            position: t.position,
+                            ..original
+                        },
+                    ))
+                });
+                move_commands(moves, actor, transaction, sequence)
             }
         }
+    }
+}
+
+fn move_commands(
+    moves: impl Iterator<Item = (NodeId, Transform2D)>,
+    actor: pg_model::ActorId,
+    transaction: TransactionId,
+    sequence: &mut u64,
+) -> ToolOutcome {
+    let commands: Vec<_> = moves
+        .map(|(id, transform)| {
+            *sequence += 1;
+            Command::new(
+                EventId::new(),
+                transaction,
+                actor,
+                Revision::new(*sequence, actor),
+                vec![],
+                ResolvedCommand::SetTransform { id, transform },
+            )
+        })
+        .collect();
+    if commands.is_empty() {
+        ToolOutcome::None
+    } else {
+        ToolOutcome::Commands(commands)
     }
 }
 
@@ -464,6 +542,85 @@ mod tests {
             selection.to_vec(),
             vec![NodeId::from_u128(1), NodeId::from_u128(2)]
         );
+    }
+
+    #[test]
+    fn subtree_move_requires_a_single_hit_and_a_current_document() {
+        let mut doc = document_with_two_nodes();
+        let root = NodeId::from_u128(1);
+        let child = NodeId::from_u128(2);
+        let actor = ActorId::from_u128(1);
+        let connect = |doc: &mut Document, kind| {
+            let tx = TransactionId::new();
+            let command = Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                doc.revision_for(actor),
+                vec![],
+                ResolvedCommand::AddEdge {
+                    id: pg_model::EdgeId::new(),
+                    kind,
+                    source: root,
+                    target: child,
+                },
+            );
+            doc.commit(pg_model::Transaction::new(tx, actor, vec![command]))
+                .unwrap();
+        };
+        connect(&mut doc, pg_model::mindmap::BRANCH);
+        let mut selection = Selection::new();
+        let mut tool = ToolState::new();
+        let start = Point2D::from_f64(5., 5.);
+        let end = Point2D::from_f64(55., 5.);
+        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, start));
+        selection.select(root);
+        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, end));
+        selection.add(child);
+        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, start));
+        selection.select(root);
+        tool.set_tool(ToolKind::Hand);
+        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, start));
+        tool.set_tool(ToolKind::Select);
+        assert!(tool.begin_subtree_move(&doc, &doc, &selection, start));
+        assert!(tool.is_moving_subtree());
+        tool.pointer_move(end);
+        assert_eq!(
+            tool.pointer_move(start),
+            ToolOutcome::PreviewTransform(vec![])
+        );
+        let mut sequence = doc.lamport();
+        let initial = sequence;
+        assert_eq!(
+            tool.pointer_up(
+                &doc,
+                &mut selection,
+                start,
+                actor,
+                TransactionId::new(),
+                &mut sequence
+            ),
+            ToolOutcome::None
+        );
+        let layout = doc.clone();
+        assert!(tool.begin_subtree_move(&doc, &layout, &selection, start));
+        tool.pointer_move(end);
+        connect(&mut doc, KindId::from_u128(1));
+        assert_eq!(
+            tool.pointer_up(
+                &doc,
+                &mut selection,
+                end,
+                actor,
+                TransactionId::new(),
+                &mut sequence
+            ),
+            ToolOutcome::None
+        );
+        assert!(!tool.begin_subtree_move(&doc, &layout, &selection, start));
+        assert!(!tool.is_dragging());
+        assert_eq!(selection.to_vec(), [root]);
+        assert_eq!(sequence, initial);
     }
 
     #[test]

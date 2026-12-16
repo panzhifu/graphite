@@ -2,10 +2,15 @@
 //! stays independent, and cross-links never participate in tree navigation.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Conflict, Document, Fixed, KindId, NodeFlags, NodeId, Point2D, Size2D};
+use crate::{
+    Conflict, Document, EdgeFlags, Fixed, KindId, NodeFlags, NodeId, Point2D, Rect, Size2D,
+    SpatialIndex, Transform2D,
+};
 
 mod layout;
+mod movement;
 pub use layout::layout_right;
+pub use movement::SubtreeMove;
 
 pub const BRANCH: KindId = KindId::from_u128(0x6772617068697465_6d696e646d617001);
 const HORIZONTAL_GAP: Fixed = Fixed::from_raw(60 * Fixed::ONE.raw());
@@ -24,12 +29,16 @@ struct Branches {
     // A second incoming branch invalidates the target even in imported data.
     incoming: BTreeMap<NodeId, Option<NodeId>>,
     children: BTreeMap<NodeId, Vec<NodeId>>,
+    hidden_branches: BTreeSet<NodeId>,
 }
 
 impl Branches {
     fn read(doc: &Document) -> Self {
         let mut tree = Self::default();
         for (_, edge) in doc.edges().iter().filter(|(_, edge)| edge.kind == BRANCH) {
+            if edge.flags.contains(EdgeFlags::HIDDEN) {
+                tree.hidden_branches.insert(edge.target);
+            }
             tree.incoming
                 .entry(edge.target)
                 .and_modify(|parent| *parent = None)
@@ -40,6 +49,18 @@ impl Branches {
                 .push(edge.target);
         }
         tree
+    }
+
+    fn checked_children(&self, parent: NodeId) -> Option<&[NodeId]> {
+        let children = self
+            .children
+            .get(&parent)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        children
+            .iter()
+            .all(|id| self.incoming.get(id) == Some(&Some(parent)))
+            .then_some(children)
     }
 
     fn root(&self, doc: &Document, mut id: NodeId) -> Option<NodeId> {
@@ -79,6 +100,40 @@ impl Branches {
         });
         children
     }
+}
+
+// Saturation could clip one topic and change its offset from the rest.
+fn add(a: Fixed, b: Fixed) -> Option<Fixed> {
+    a.raw().checked_add(b.raw()).map(Fixed::from_raw)
+}
+
+fn movable_topic(doc: &Document, id: NodeId) -> Option<Transform2D> {
+    let node = doc.nodes().get(id)?;
+    // Group auto-fit or moving a container could also move unrelated nodes.
+    if node.flags.contains(NodeFlags::LOCKED)
+        || node.flags.contains(NodeFlags::HIDDEN)
+        || node.parent.is_some()
+        || !node.children.is_empty()
+        || crate::is_group(node)
+        || node.transform.size.width <= Fixed::ZERO
+        || node.transform.size.height <= Fixed::ZERO
+    {
+        return None;
+    }
+    Some(node.transform)
+}
+
+fn checked_bounds(bounds: &SpatialIndex, id: NodeId, rotation: Fixed) -> Option<Rect> {
+    let rect = bounds.bounds_of(id)?.rect;
+    if rect.size.width <= Fixed::ZERO || rect.size.height <= Fixed::ZERO {
+        return None;
+    }
+    if !rotation.is_zero() && (rect.origin.x == Fixed::MIN || rect.origin.y == Fixed::MIN) {
+        return None;
+    }
+    add(rect.origin.x, rect.size.width)?;
+    add(rect.origin.y, rect.size.height)?;
+    Some(rect)
 }
 
 pub(crate) fn validate_branch(
@@ -180,8 +235,8 @@ mod tests {
     use super::*;
     use crate::{
         Action, ActorId, Attributes, Command, Decision, DocumentId, EdgeId, EventId, PasteParams,
-        Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, Transform2D,
-        copy_graph, paste_commands,
+        Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, copy_graph,
+        paste_commands,
     };
 
     const TOPIC: KindId = KindId::from_u128(1);
@@ -490,6 +545,136 @@ mod tests {
             );
             assert!(layout_right(&imported, current, imported.spatial()).is_none());
         }
+    }
+
+    #[test]
+    fn subtree_move_rejects_unsafe_members_but_ignores_stationary_siblings() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let selected = topic(&mut doc, 160., 0.);
+        let leaf = topic(&mut doc, 320., 0.);
+        let sibling = topic(&mut doc, 160., 100.);
+        let outside = topic(&mut doc, 480., 0.);
+        branch(&mut doc, root, selected).unwrap();
+        branch(&mut doc, root, sibling).unwrap();
+        branch(&mut doc, selected, leaf).unwrap();
+        let plan = |doc: &Document, id| SubtreeMove::new(doc, id, doc.spatial());
+        assert!(plan(&doc, outside).is_none());
+        let delta = crate::Vector2D::from_f64(-9.25, 3.5);
+        assert_eq!(plan(&doc, leaf).unwrap().translated(delta).len(), 1);
+        assert_eq!(plan(&doc, root).unwrap().translated(delta).len(), 4);
+        doc.nodes
+            .get_mut(sibling)
+            .unwrap()
+            .flags
+            .set(NodeFlags::LOCKED);
+        assert!(plan(&doc, root).is_none());
+        assert_eq!(plan(&doc, selected).unwrap().translated(delta).len(), 2);
+        for id in [selected, leaf] {
+            for flag in [NodeFlags::LOCKED, NodeFlags::HIDDEN] {
+                let mut invalid = doc.clone();
+                invalid.nodes.get_mut(id).unwrap().flags.set(flag);
+                assert!(plan(&invalid, selected).is_none());
+            }
+            let mut group = doc.clone();
+            group.nodes.get_mut(id).unwrap().kind = crate::GROUP_KIND;
+            assert!(plan(&group, selected).is_none());
+            for (child, parent) in [(outside, id), (id, outside)] {
+                let mut grouped = doc.clone();
+                submit(
+                    &mut grouped,
+                    ResolvedCommand::SetParent {
+                        id: child,
+                        parent: Some(parent),
+                        position: 0,
+                    },
+                )
+                .unwrap();
+                assert!(plan(&grouped, selected).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn subtree_move_refuses_corrupt_ancestry_and_descendant_branches() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let selected = topic(&mut doc, 160., 0.);
+        let leaf = topic(&mut doc, 320., 0.);
+        let other = topic(&mut doc, 320., 100.);
+        branch(&mut doc, root, selected).unwrap();
+        branch(&mut doc, selected, leaf).unwrap();
+        let edge = doc.edges().iter().next().unwrap().1.clone();
+        for (source, target) in [
+            (other, selected),
+            (other, leaf),
+            (selected, leaf),
+            (leaf, root),
+            (leaf, selected),
+            (leaf, leaf),
+            (leaf, NodeId::new()),
+            (NodeId::new(), root),
+        ] {
+            let mut imported = doc.clone();
+            imported.edges.insert(
+                EdgeId::new(),
+                crate::Edge {
+                    source,
+                    target,
+                    ..edge.clone()
+                },
+            );
+            assert!(SubtreeMove::new(&imported, selected, imported.spatial()).is_none());
+        }
+        doc.edges.insert(
+            EdgeId::new(),
+            crate::Edge {
+                source: leaf,
+                target: other,
+                flags: EdgeFlags::HIDDEN,
+                ..edge
+            },
+        );
+        assert!(SubtreeMove::new(&doc, selected, doc.spatial()).is_none());
+    }
+
+    #[test]
+    fn subtree_move_checks_the_entire_measured_footprint_before_translation() {
+        let mut doc = document();
+        let root = topic(&mut doc, 0., 0.);
+        let mut last = Transform2D::at(0., 0., 80., 40.);
+        last.position.x = Fixed::MAX - Fixed::from_f64(120.);
+        let leaf = add_topic(&mut doc, last);
+        branch(&mut doc, root, leaf).unwrap();
+        let mut layout = doc.clone();
+        let mut measured = last;
+        measured.size.width = Fixed::from_f64(110.);
+        layout.preview_transform(leaf, measured);
+        let plan = SubtreeMove::new(&doc, root, layout.spatial()).unwrap();
+        assert!(plan.translated(crate::Vector2D::ZERO).is_empty());
+        assert!(
+            plan.translated(crate::Vector2D::from_f64(11., 0.))
+                .is_empty()
+        );
+        let delta = crate::Vector2D::from_f64(10., -3.);
+        let translated = plan.translated(delta);
+        assert_eq!(translated.len(), 2);
+        assert!(translated.contains(&(
+            leaf,
+            Transform2D {
+                position: last.position + delta,
+                ..last
+            }
+        )));
+        let smaller = SubtreeMove::new(&layout, root, doc.spatial()).unwrap();
+        assert!(
+            smaller
+                .translated(crate::Vector2D::from_f64(11., 0.))
+                .is_empty()
+        );
+        measured.size = Size2D::ZERO;
+        layout.preview_transform(leaf, measured);
+        assert!(SubtreeMove::new(&doc, root, layout.spatial()).is_none());
     }
 
     #[test]

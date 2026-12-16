@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::{AppState, CanvasPanel, measure_text};
-use gpui_kit::{Context, KeyDownEvent, Modifiers, Window};
+use gpui_kit::{Context, KeyDownEvent, Modifiers, MouseDownEvent, Window};
 use pg_model::{
     Document, KindId, NodeId, Size2D,
     mindmap::{self, Direction},
@@ -13,6 +13,16 @@ enum Action {
     Edit,
     Move(Direction),
     LayoutRight,
+}
+
+fn can_move_topics(state: &AppState) -> bool {
+    !state.tool.is_dragging()
+        && state.resize.is_none()
+        && !state.wiring.active()
+        && state.slider.is_none()
+        && state.create_start.is_none()
+        && !state.panning
+        && state.preview_transforms.is_empty()
 }
 
 impl Action {
@@ -46,7 +56,11 @@ impl Action {
         state: &mut AppState,
         layout: impl FnOnce(&AppState) -> Arc<Document>,
     ) -> Option<NodeId> {
-        if state.selection.len() != 1 || state.resize.is_some() || state.wiring.slicing() {
+        if state.selection.len() != 1
+            || state.resize.is_some()
+            || state.wiring.slicing()
+            || state.tool.is_moving_subtree()
+        {
             return None;
         }
         let current = state.selection.anchor()?;
@@ -66,13 +80,7 @@ impl Action {
             Self::Edit => current,
             Self::Move(direction) => mindmap::navigate(&state.document, current, *direction)?,
             Self::LayoutRight => {
-                if state.tool.is_dragging()
-                    || state.wiring.active()
-                    || state.slider.is_some()
-                    || state.create_start.is_some()
-                    || state.panning
-                    || !state.preview_transforms.is_empty()
-                {
+                if !can_move_topics(state) {
                     return None;
                 }
                 let commands =
@@ -96,6 +104,48 @@ impl Action {
 }
 
 impl CanvasPanel {
+    pub(super) fn handle_subtree_press(
+        &mut self,
+        event: &MouseDownEvent,
+        layout: &Document,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.modifiers != Modifiers::secondary_key(cx) {
+            return false;
+        }
+        let state = self.state.read(cx);
+        if state.tool.tool() != pg_interaction::ToolKind::Select
+            || state.create_kind != crate::app_state::CreateKind::None
+        {
+            return false;
+        }
+        // Consume the chord before the normal press can blur an input, edit a
+        // control or fall back to moving just the root of an unsafe subtree.
+        self.empty_click.clear();
+        if !self.focus_handle.is_focused(window)
+            || self.editor.is_editing()
+            || self.find.is_some()
+            || self.palette.is_some()
+            || self.editor.menu.is_some()
+            || self.right_press.is_some()
+            || !can_move_topics(state)
+        {
+            return true;
+        }
+        let at = state.screen_to_world(event.position.x.as_f32(), event.position.y.as_f32());
+        self.state.update(cx, |state, scx| {
+            if state
+                .tool
+                .begin_subtree_move(&state.document, layout, &state.selection, at)
+            {
+                state.edit_error = None;
+                scx.notify();
+            }
+        });
+        true
+    }
+
     pub(super) fn handle_mindmap_shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -320,6 +370,105 @@ mod tests {
         assert!(state.redo());
         assert_eq!(transforms(&state), after);
         assert_eq!(state.document.edges(), &edges);
+    }
+
+    #[test]
+    fn subtree_preview_and_release_preserve_cross_links_sizes_and_stationary_topics() {
+        use pg_interaction::wires::WireLayout;
+        use pg_model::Vector2D;
+
+        let mut state = test_state();
+        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let root = state.create_kind_at(kind, Point2D::ORIGIN);
+        let selected = state.create_child_node(root, kind).unwrap();
+        let sibling = state.create_child_node(root, kind).unwrap();
+        let a = state.create_child_node(selected, kind).unwrap();
+        let b = state.create_child_node(selected, kind).unwrap();
+        let leaf = state.create_child_node(b, kind).unwrap();
+        state.set_node_text(selected, "wider than the stored topic");
+        let other = state.create_kind_at(kind, Point2D::from_f64(260., 420.));
+        let outside = state.create_child_node(other, kind).unwrap();
+        let link = EdgeId::new();
+        for (id, source, target) in [(link, leaf, sibling), (EdgeId::new(), a, outside)] {
+            state.submit_payload(ResolvedCommand::AddEdge {
+                id,
+                kind,
+                source,
+                target,
+            });
+        }
+        state.selection.select(selected);
+        state.dirty = false;
+        let before = state.document.clone();
+        let layout = measured(&state);
+        let center = |id| layout.spatial().bounds_of(id).unwrap().rect.center();
+        let start = center(selected) + Vector2D::from_f64(50., 0.);
+        assert!(
+            !before
+                .spatial()
+                .bounds_of(selected)
+                .unwrap()
+                .rect
+                .contains(start)
+        );
+        assert!(
+            state
+                .tool
+                .begin_subtree_move(&state.document, &layout, &state.selection, start)
+        );
+        for action in [
+            Action::Child,
+            Action::Edit,
+            Action::Move(Direction::Right),
+            Action::LayoutRight,
+        ] {
+            assert_eq!(action.apply(&mut state, measured), None);
+        }
+        let delta = center(selected).vector_to(center(other));
+        let end = start + delta;
+        for at in [center(sibling), end + Vector2D::from_f64(73., 19.), end] {
+            CanvasPanel::apply_outcome(state.tool.pointer_move(at), &mut state);
+        }
+        assert_eq!(state.document, before);
+        assert!(!state.dirty);
+        assert_eq!(state.preview_transforms.len(), 4);
+        for id in [selected, a, b, leaf] {
+            let mut expected = before.nodes().get(id).unwrap().transform;
+            expected.position = expected.position + delta;
+            assert_eq!(state.preview_transforms[&id], expected);
+        }
+        let preview = measured(&state);
+        let wires = WireLayout::new(&preview, state.camera.scale);
+        assert_eq!(wires.paths[&link].first(), Some(&(center(leaf) + delta)));
+        assert_eq!(wires.paths[&link].last(), Some(&center(sibling)));
+        CanvasPanel::finish_tool_drag(&mut state, end);
+        assert!(state.preview_transforms.is_empty());
+        assert_eq!(state.selection.to_vec(), [selected]);
+        assert_eq!(state.document.edges(), before.edges());
+        assert_eq!(
+            state.document.undo_manager().len(),
+            before.undo_manager().len() + 1
+        );
+        let after = measured(&state);
+        assert_eq!(
+            WireLayout::new(&after, state.camera.scale).paths,
+            wires.paths
+        );
+        for id in [selected, a, b, leaf, root, sibling, other, outside] {
+            let mut expected = before.nodes().get(id).unwrap().transform;
+            if [selected, a, b, leaf].contains(&id) {
+                expected.position = expected.position + delta;
+            }
+            assert_eq!(state.document.nodes().get(id).unwrap().transform, expected);
+            assert_eq!(
+                preview.spatial().bounds_of(id),
+                after.spatial().bounds_of(id)
+            );
+        }
+        assert!(state.undo());
+        assert_eq!(state.document.nodes(), before.nodes());
+        assert!(state.redo());
+        assert_eq!(measured(&state).nodes(), preview.nodes());
     }
 
     #[test]

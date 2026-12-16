@@ -1,8 +1,8 @@
 mod agent;
 pub(crate) mod browser;
-mod dialogs;
 #[cfg(all(test, target_os = "windows"))]
-mod find_ui;
+mod canvas_ui;
+mod dialogs;
 mod home_projects;
 pub(crate) mod operations;
 mod panes;
