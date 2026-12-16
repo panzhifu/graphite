@@ -302,7 +302,7 @@ impl Render for InspectorPanel {
             );
         }
         for id in &selected {
-            content = content.child(node_section(*id, &this, &schemas, window, cx));
+            content = content.child(node_section(*id, &this, &self.state, &schemas, window, cx));
         }
         if let Some(id) = selected.first().copied() {
             content = content.child(super::style_editor::section(
@@ -322,7 +322,7 @@ impl Render for InspectorPanel {
         }
         if selected
             .iter()
-            .any(|&id| pg_model::is_group_id(&this.read(cx).state.read(cx).document, id))
+            .any(|&id| pg_model::is_group_id(&self.state.read(cx).document, id))
         {
             let state = self.state.clone();
             content = content.child(Button::new(crate::i18n::ui().ungroup).small().on_click(
@@ -338,12 +338,13 @@ impl Render for InspectorPanel {
 fn node_section(
     id: NodeId,
     panel: &Entity<InspectorPanel>,
+    state: &Entity<crate::app_state::AppState>,
     schemas: &[pg_model::ComponentSchema],
     window: &Window,
     cx: &mut Context<InspectorPanel>,
 ) -> gpui_kit::AnyElement {
     let (node, name, ops) = {
-        let state = panel.read(cx).state.read(cx);
+        let state = state.read(cx);
         let node = state.document.nodes().get(id).cloned();
         let name = super::display_names(&state.document)
             .get(&id)
@@ -360,12 +361,11 @@ fn node_section(
     };
 
     let displayed = match node.size_adjust {
-        SizeAdjust::Auto => crate::canvas_view::auto_size(
-            &panel.read(cx).state.read(cx).document,
-            id,
-            &node,
-            &mut |text| crate::canvas_view::measure_text(window, text),
-        ),
+        SizeAdjust::Auto => {
+            crate::canvas_view::auto_size(&state.read(cx).document, id, &node, &mut |text| {
+                crate::canvas_view::measure_text(window, text)
+            })
+        }
         SizeAdjust::Manual => crate::node_ui::size_for(&node)
             .unwrap_or_else(|| crate::node_ui::manual_size(&node, node.transform.size)),
     };
@@ -374,7 +374,7 @@ fn node_section(
         (SizeAdjust::Auto, crate::i18n::ui().auto_size),
         (SizeAdjust::Manual, crate::i18n::ui().manual_size),
     ] {
-        let state = panel.read(cx).state.clone();
+        let state = state.clone();
         modes = modes.child(
             Button::new(format!("size-mode-{id}-{mode:?}"))
                 .ghost()
@@ -418,9 +418,7 @@ fn node_section(
         .child(modes);
 
     for schema in schemas.iter().filter(|schema| schema.kind == node.kind) {
-        let values = panel
-            .read(cx)
-            .state
+        let values = state
             .read(cx)
             .document
             .components()
@@ -468,9 +466,9 @@ fn node_section(
         ));
     }
 
-    rows = rows.child(port_section(panel, id, &node, cx));
+    rows = rows.child(port_section(panel, state, id, &node, cx));
     let flags = node.flags;
-    let state = panel.read(cx).state.clone();
+    let state = state.clone();
     rows = rows.child(
         h_flex()
             .gap_2()
@@ -495,6 +493,7 @@ fn node_section(
                 crate::i18n::ui().locked,
                 flags.contains(NodeFlags::LOCKED),
                 {
+                    let state = state.clone();
                     move |_, _, cx: &mut App| {
                         state.update(cx, |state, _| {
                             state.submit_payload(pg_model::ResolvedCommand::SetNodeFlags {
@@ -509,7 +508,7 @@ fn node_section(
     );
 
     for op in ops {
-        let state = panel.read(cx).state.clone();
+        let state = state.clone();
         rows = rows.child(
             Button::new(format!("node-op-{}-{}", id, op.id))
                 .ghost()
@@ -575,6 +574,7 @@ fn flag_button(
 
 fn port_section(
     panel: &Entity<InspectorPanel>,
+    state: &Entity<crate::app_state::AppState>,
     id: NodeId,
     node: &pg_model::Node,
     cx: &mut Context<InspectorPanel>,
@@ -602,7 +602,7 @@ fn port_section(
         for side in pg_model::PortSide::ALL {
             let title = crate::i18n::ui().side(side);
             let key = port.id.clone();
-            let state = panel.read(cx).state.clone();
+            let state = state.clone();
             sides = sides.child(
                 Button::new(format!("side-{id}-{key}-{side:?}"))
                     .ghost()
@@ -639,7 +639,7 @@ fn port_section(
             ),
             ("remove", crate::i18n::ui().remove),
         ] {
-            let state = panel.read(cx).state.clone();
+            let state = state.clone();
             let key = port.id.clone();
             actions = actions.child(
                 Button::new(format!("{id}-{action}-{key}"))
@@ -669,7 +669,7 @@ fn port_section(
         (D::Input, crate::i18n::ui().add_input),
         (D::Output, crate::i18n::ui().add_output),
     ] {
-        let state = panel.read(cx).state.clone();
+        let state = state.clone();
         buttons = buttons.child(
             Button::new(format!("{id}-{dir:?}"))
                 .ghost()
