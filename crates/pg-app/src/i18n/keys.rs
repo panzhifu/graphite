@@ -54,6 +54,10 @@ keys! {
     delete;
     duplicate_node;
     inspect_node;
+    arrange_selection;
+    arrange_row;
+    arrange_column;
+    arrange_grid;
     save_all;
     save_copy;
 
