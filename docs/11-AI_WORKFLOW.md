@@ -3,6 +3,8 @@
 > 来源：Cursor 开源插件 `cursor/plugins/pstack`  
 > 适配目标：作为 Graphite 仓库的 AI Agent 开发规范，而不是运行时功能。
 
+> 开发与验收默认使用源码审查、命令行和项目测试。只有用户明确允许时才可使用 Computer Use（`computer-use`）技能及其操作工具。此限制同样适用于子代理和自动化任务，详见 [开发规则](../AGENTS.md#computer-use-使用权限)。
+
 ## 1. 目标
 
 本规范约束 AI Agent 如何修改 Graphite 代码：
