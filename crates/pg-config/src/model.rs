@@ -118,6 +118,8 @@ impl Default for LogConfig {
 pub struct AppearanceConfig {
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_theme_variant")]
+    pub theme_variant: String,
     #[serde(default = "default_font_size")]
     pub font_size: u32,
     #[serde(default = "default_locale")]
@@ -126,6 +128,9 @@ pub struct AppearanceConfig {
 
 fn default_theme() -> String {
     "system".into()
+}
+fn default_theme_variant() -> String {
+    "Default".into()
 }
 fn default_font_size() -> u32 {
     14
@@ -138,6 +143,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme: default_theme(),
+            theme_variant: default_theme_variant(),
             font_size: default_font_size(),
             locale: default_locale(),
         }
@@ -335,6 +341,7 @@ mod tests {
         assert_eq!(config.version, CONFIG_VERSION);
         assert_eq!(config.log.level, "Info");
         assert_eq!(config.appearance.font_size, 14);
+        assert_eq!(config.appearance.theme_variant, "Default");
         assert!(config.editor.grid_visible);
         assert!(!config.sync.enabled);
         assert!(
@@ -362,6 +369,7 @@ mod tests {
         let config: AppConfig =
             serde_json::from_str(r#"{"appearance":{"theme":"light"}}"#).unwrap();
         assert_eq!(config.appearance.theme, "light");
+        assert_eq!(config.appearance.theme_variant, "Default");
         assert_eq!(config.appearance.font_size, 14);
         assert_eq!(config.editor.autosave_interval_secs, 30);
         assert!(config.editor.autosave_enabled);

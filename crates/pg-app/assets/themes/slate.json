@@ -1,0 +1,41 @@
+{
+  "name": "Slate",
+  "themes": [
+    {
+      "name": "Slate Light",
+      "mode": "light",
+      "colors": {
+        "background": "#f8fafc",
+        "foreground": "#0f172a",
+        "border": "#cbd5e1",
+        "muted": "#eef2f6",
+        "muted.foreground": "#64748b",
+        "accent.background": "#e2e8f0",
+        "accent.foreground": "#1e293b",
+        "primary.background": "#334155",
+        "primary.foreground": "#ffffff",
+        "ring": "#94a3b8",
+        "input": "#ffffff",
+        "selection.background": "#e2e8f0"
+      }
+    },
+    {
+      "name": "Slate Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#0f172a",
+        "foreground": "#e2e8f0",
+        "border": "#334155",
+        "muted": "#1e293b",
+        "muted.foreground": "#94a3b8",
+        "accent.background": "#334155",
+        "accent.foreground": "#e2e8f0",
+        "primary.background": "#e2e8f0",
+        "primary.foreground": "#0f172a",
+        "ring": "#64748b",
+        "input": "#1e293b",
+        "selection.background": "#334155"
+      }
+    }
+  ]
+}

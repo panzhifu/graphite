@@ -1,0 +1,41 @@
+{
+  "name": "Rose",
+  "themes": [
+    {
+      "name": "Rose Light",
+      "mode": "light",
+      "colors": {
+        "background": "#fff8fa",
+        "foreground": "#3f1230",
+        "border": "#f0c9d8",
+        "muted": "#fbe9f0",
+        "muted.foreground": "#7a4a63",
+        "accent.background": "#ffe4e6",
+        "accent.foreground": "#9f1239",
+        "primary.background": "#e11d48",
+        "primary.foreground": "#ffffff",
+        "ring": "#fb7185",
+        "input": "#ffffff",
+        "selection.background": "#fecdd3"
+      }
+    },
+    {
+      "name": "Rose Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#20101a",
+        "foreground": "#ffe4ee",
+        "border": "#4a2536",
+        "muted": "#301825",
+        "muted.foreground": "#d6a5bb",
+        "accent.background": "#4c1d32",
+        "accent.foreground": "#ffe4e6",
+        "primary.background": "#f43f5e",
+        "primary.foreground": "#ffffff",
+        "ring": "#f43f5e",
+        "input": "#281522",
+        "selection.background": "#4c1d32"
+      }
+    }
+  ]
+}

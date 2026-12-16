@@ -87,6 +87,9 @@ impl Workspace {
                 c.editor.clone_from(&self.config.editor);
                 c.shortcuts.clone_from(&self.config.shortcuts);
                 c.appearance.theme.clone_from(&self.config.appearance.theme);
+                c.appearance
+                    .theme_variant
+                    .clone_from(&self.config.appearance.theme_variant);
                 c.plugins.clone_from(&self.config.plugins);
             })
             .map_err(|e| e.to_string())?;
@@ -97,21 +100,14 @@ impl Workspace {
     /// Called by every settings field on change so settings take effect and
     /// survive a restart without an explicit confirm button.
     pub(crate) fn apply_preferences(&mut self, cx: &mut gpui_kit::App) {
-        use gpui_kit::component::{Theme, ThemeMode};
         self.error = self.persist_preferences().err();
         if self.error.is_some() {
             cx.refresh_windows();
             return;
         }
-        let mode = match self.config.appearance.theme.as_str() {
-            "light" => ThemeMode::Light,
-            "dark" => ThemeMode::Dark,
-            _ => ThemeMode::from(cx.window_appearance()),
-        };
-        if Theme::global(cx).mode != mode {
-            Theme::change(mode, None, cx);
-            crate::theme::tune_contrast(cx);
-        }
+        let mode =
+            crate::theme::mode_from_config(&self.config.appearance.theme, cx.window_appearance());
+        crate::theme::apply_theme(&self.config.appearance.theme_variant, mode, cx);
         let editor = self.config.editor.clone();
         let workspace_prefs = self.config.workspace.clone();
         self.state.update(cx, |s, ctx| {
