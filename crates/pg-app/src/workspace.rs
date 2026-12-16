@@ -4,6 +4,7 @@ mod dialogs;
 mod home_projects;
 pub(crate) mod operations;
 mod panes;
+mod recovery;
 mod settings;
 mod settings_about;
 mod settings_plugins;

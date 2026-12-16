@@ -22,6 +22,22 @@ pub struct RecoveryEntry {
     pub bytes: u64,
 }
 
+impl RecoveryEntry {
+    fn from_metadata(project: ProjectId, canvas: DocumentId, metadata: fs::Metadata) -> Self {
+        Self {
+            project,
+            canvas,
+            saved_at: metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or_default(),
+            bytes: metadata.len(),
+        }
+    }
+}
+
 /// File-backed autosave store rooted at `<root>/recovery`.
 #[derive(Debug, Clone)]
 pub struct AutosaveStore {
@@ -109,12 +125,35 @@ impl AutosaveStore {
         project: ProjectId,
         canvas: DocumentId,
     ) -> Result<Document, String> {
-        let bytes = fs::read(self.path_for(project, canvas)?).map_err(|e| e.to_string())?;
+        self.preview_recovery(project, canvas)?
+            .map(|(_, doc)| doc)
+            .ok_or_else(|| "recovery snapshot not found".into())
+    }
+
+    /// Keep the preview metadata and contents tied to the same file even
+    /// if autosave replaces the snapshot during the read.
+    pub fn preview_recovery(
+        &self,
+        project: ProjectId,
+        canvas: DocumentId,
+    ) -> Result<Option<(RecoveryEntry, Document)>, String> {
+        use std::io::Read;
+        let mut file = match fs::File::open(self.path_for(project, canvas)?) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
         let document = Document::from_bytes(&bytes)?;
         if document.id != canvas {
             return Err("recovery snapshot canvas ID mismatch".into());
         }
-        Ok(document)
+        Ok(Some((
+            RecoveryEntry::from_metadata(project, canvas, metadata),
+            document,
+        )))
     }
 
     /// List all valid recovery snapshots with their timestamps.
@@ -152,17 +191,7 @@ impl AutosaveStore {
                 };
                 regular_entry(&path)?;
                 let metadata = file.metadata().map_err(|e| e.to_string())?;
-                result.push(RecoveryEntry {
-                    project,
-                    canvas,
-                    saved_at: metadata
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or_default(),
-                    bytes: metadata.len(),
-                });
+                result.push(RecoveryEntry::from_metadata(project, canvas, metadata));
             }
         }
         result.sort_by_key(|entry| (entry.project.to_string(), entry.canvas.to_string()));

@@ -66,6 +66,7 @@ impl Workspace {
                     .map(|p| p.name.clone())
                     .unwrap_or_default()
             }
+            Dialog::Recovery(snapshot) => fields[0] = snapshot.name(s),
             Dialog::Copy(id) => {
                 let name = s
                     .catalog
@@ -157,6 +158,7 @@ impl Workspace {
             Dialog::RenameProject | Dialog::HomeRename(_) => ui.rename_project,
             Dialog::HomeDelete(_) => ui.home_project_delete,
             Dialog::Move(_) => crate::i18n::ui().move_to,
+            Dialog::Recovery(_) => ui.recover_snapshot,
             Dialog::Copy(_) => crate::i18n::ui().save_copy,
             Dialog::Trash(_) => crate::i18n::ui().move_to_project_trash,
             Dialog::Confirm(..) => crate::i18n::ui().save_unsaved_changes,
@@ -186,6 +188,20 @@ impl Workspace {
                 // Settings is a full gpui-kit Settings component with its own
                 // page navigation and search, not a standard dialog body.
                 return self.settings_view(cx);
+            }
+            Dialog::Recovery(snapshot) => {
+                submit = ui.save_copy;
+                body = body
+                    .child(snapshot.source.display().to_string())
+                    .child(snapshot.summary())
+                    .child(ui.snapshot_copy_hint)
+                    .child(field(0));
+                buttons = buttons.child(
+                    Button::new("cancel-recovery")
+                        .ghost()
+                        .label(ui.home_project_cancel)
+                        .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
+                );
             }
             Dialog::Shortcut(binding) => {
                 body = body
