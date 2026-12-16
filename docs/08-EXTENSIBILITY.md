@@ -52,7 +52,7 @@ ResolvedCommand::SetAttribute { target, key, value }
 
 ### 2.3 Agent 工具
 
-旧 `pg-agent-core::ToolRegistry` 已删除，重建设计见 [09-AGENT_CORE.md](09-AGENT_CORE.md)。新工具直接映射到 `ResolvedCommand` 并经 `CommandEngine` 提交。
+`pg-agent-core::ToolRegistry` 已重建，详见 [09-AGENT_CORE.md](09-AGENT_CORE.md)。新工具直接映射到 `ResolvedCommand` 并经 `CommandEngine` 提交。
 
 ### 2.4 当前差距
 
@@ -63,7 +63,7 @@ ResolvedCommand::SetAttribute { target, key, value }
 | 声明式渲染描述符 | 已实现（`RenderDescriptor`） |
 | WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas ABI） |
 | `CommandEngine` 统一写入 | 已实现；`pg-app` 完整接入进行中 |
-| Agent 画布工具 | 未实现（见 [09-AGENT_CORE.md](09-AGENT_CORE.md)） |
+| Agent 画布工具 | 已实现（见 [09-AGENT_CORE.md](09-AGENT_CORE.md)） |
 | 插件 manifest / host | 已实现（`pg-plugin-host`：discover / install / enable / registry） |
 | 插件管理设置页 / 面板 | 设置页已实现；插件面板未实现 |
 
@@ -169,7 +169,7 @@ EventLog + InverseOp
 
 详见 [05-CANVAS_API.md](05-CANVAS_API.md)。
 
-## 7. Agent 工具 [第二阶段]
+## 7. Agent 工具 [已实现]
 
 Agent 通过工具操作画布：
 

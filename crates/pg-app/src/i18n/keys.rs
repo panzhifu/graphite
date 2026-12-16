@@ -183,6 +183,15 @@ keys! {
     just_now;
     toggle_favorite;
     remove_from_list_only;
+    home_project_manage;
+    home_project_collapse;
+    home_project_reveal;
+    home_project_delete;
+    home_project_warning;
+    home_project_cancel;
+    home_project_name_hint;
+    home_project_deleted;
+    home_project_unavailable;
 
     // --- Project / folder browser ---
     project_files;
@@ -190,9 +199,11 @@ keys! {
     open_canvas_first;
     browse;
     canvases;
+    home_canvas_search;
+    home_canvas_changed;
+    home_canvas_empty;
     canvas_count;
     canvas_root;
-    main_canvas;
     new_folder;
     find_files;
     search_hint;
@@ -225,8 +236,6 @@ keys! {
     parent_folder;
     default_parent_folder;
     choose_parent_folder;
-    create_initial_canvas;
-    create_initial_checked;
     remember_parent;
     save_unsaved_changes;
     save_and_continue;

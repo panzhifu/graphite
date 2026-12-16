@@ -69,10 +69,21 @@ impl NodeKindEntry {
         if self.body == Body::Group {
             return Some(vec![]);
         }
-        let (input, output, label, color) = self.ports?;
-        let mut ports = pg_model::ports::four_sided_ports(input, output);
+        use pg_model::{
+            Port,
+            PortDirection::{Input, Output},
+            PortSide,
+        };
+        let (input, output, label, color) = self.ports.unwrap_or(("*", "*", "", None));
+        let mut ports = Vec::from(pg_model::ports::four_sided_ports(input, output));
+        ports.extend([
+            Port::new("out_left", Output, output).on(PortSide::Left),
+            Port::new("in_right", Input, input).on(PortSide::Right),
+            Port::new("out_top", Output, output).on(PortSide::Top),
+            Port::new("in_bottom", Input, input).on(PortSide::Bottom),
+        ]);
         for port in &mut ports {
-            if port.direction == pg_model::PortDirection::Output {
+            if port.direction == Output && !label.is_empty() {
                 port.label = label.into();
                 port.color = color;
             } else if input == "image" {
@@ -80,7 +91,7 @@ impl NodeKindEntry {
                 port.color = Some([177, 119, 232]);
             }
         }
-        Some(ports.into())
+        Some(ports)
     }
 }
 

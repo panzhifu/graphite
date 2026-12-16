@@ -1,12 +1,15 @@
 use super::operations::Pick;
 use super::*;
+use crate::home_canvases::Edit;
 use gpui_kit::{
     AnyElement,
+    assets::IconName,
     component::{
         Selectable,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
+        switch::Switch,
         v_flex,
     },
 };
@@ -25,9 +28,11 @@ impl Workspace {
                 .default_directory
                 .to_string_lossy()
                 .into_owned(),
-            crate::i18n::ui().main_canvas.into(),
         ];
         match &form {
+            Dialog::HomeCanvas(target, edit) => {
+                fields[0] = self.home_canvases.initial_name(target, *edit)
+            }
             Dialog::Shortcut(binding) => fields[0] = binding.chord.to_string(),
             Dialog::Project => fields[0] = crate::i18n::ui().new_project.into(),
             Dialog::Canvas => {
@@ -53,6 +58,7 @@ impl Workspace {
                     .to_string_lossy()
                     .into()
             }
+            Dialog::HomeRename(project) => fields[0].clone_from(&project.name),
             Dialog::RenameProject => {
                 fields[0] = s
                     .project
@@ -79,7 +85,11 @@ impl Workspace {
         }
         if matches!(
             form,
-            Dialog::Trash(_) | Dialog::Confirm(..) | Dialog::Settings
+            Dialog::HomeDelete(_)
+                | Dialog::HomeCanvas(_, Edit::Trash)
+                | Dialog::Trash(_)
+                | Dialog::Confirm(..)
+                | Dialog::Settings
         ) {
             self.focus.focus(window, cx);
         } else {
@@ -137,11 +147,15 @@ impl Workspace {
         let ui = crate::i18n::ui();
         let state = self.state.read(cx);
         let title = match form {
+            Dialog::HomeCanvas(_, Edit::Rename) => ui.rename,
+            Dialog::HomeCanvas(_, Edit::Copy) => ui.duplicate_canvas,
+            Dialog::HomeCanvas(_, Edit::Trash) => ui.move_to_project_trash,
             Dialog::Project => ui.new_project,
             Dialog::Canvas => ui.new_canvas,
             Dialog::Folder => crate::i18n::ui().new_folder,
             Dialog::Rename(_) => crate::i18n::ui().rename,
-            Dialog::RenameProject => crate::i18n::ui().rename_project,
+            Dialog::RenameProject | Dialog::HomeRename(_) => ui.rename_project,
+            Dialog::HomeDelete(_) => ui.home_project_delete,
             Dialog::Move(_) => crate::i18n::ui().move_to,
             Dialog::Copy(_) => crate::i18n::ui().save_copy,
             Dialog::Trash(_) => crate::i18n::ui().move_to_project_trash,
@@ -167,12 +181,6 @@ impl Workspace {
                 })
                 .child(Input::new(&self.fields[index]))
         };
-        let browse = |pick| {
-            Button::new("browse")
-                .ghost()
-                .child(crate::i18n::ui().browse)
-                .on_click(cx.listener(move |s, _, window, cx| s.choose(pick, window, cx)))
-        };
         match form {
             Dialog::Settings => {
                 // Settings is a full gpui-kit Settings component with its own
@@ -186,50 +194,40 @@ impl Workspace {
                     .child(crate::i18n::ui().shortcut_example);
             }
             Dialog::Project => {
-                submit = crate::i18n::ui().create_project;
-                let path = PathBuf::from(self.fields[1].read(cx).value().to_string())
-                    .join(self.fields[0].read(cx).value().to_string());
-                body = body
-                    .child(crate::i18n::ui().project_name)
-                    .child(field(0))
-                    .child(crate::i18n::ui().parent_folder)
+                submit = ui.create_project;
+                let location = h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(field(1)))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(field(1)))
-                            .child(browse(Pick::Parent)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(path.display().to_string()),
-                    )
-                    .child(
-                        Button::new("initial")
-                            .ghost()
-                            .selected(self.initial_canvas)
-                            .child(if self.initial_canvas {
-                                crate::i18n::ui().create_initial_checked
-                            } else {
-                                crate::i18n::ui().create_initial_canvas
-                            })
-                            .on_click(cx.listener(|w, _, _, cx| {
-                                w.initial_canvas = !w.initial_canvas;
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.initial_canvas, |d| d.child(field(2)))
-                    .child(
-                        Button::new("remember")
-                            .ghost()
-                            .selected(self.remember_parent)
-                            .child(crate::i18n::ui().remember_parent)
-                            .on_click(cx.listener(|w, _, _, cx| {
-                                w.remember_parent = !w.remember_parent;
-                                cx.notify();
-                            })),
+                        Button::new("browse")
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label(ui.browse)
+                            .on_click(
+                                cx.listener(|w, _, window, cx| w.choose(Pick::Parent, window, cx)),
+                            ),
                     );
+                body = body
+                    .child(v_flex().gap_2().child(ui.project_name).child(field(0)))
+                    .child(v_flex().gap_2().child(ui.parent_folder).child(location))
+                    .child(
+                        h_flex().child(
+                            Switch::new("remember-parent")
+                                .label(ui.remember_parent)
+                                .checked(self.remember_parent)
+                                .on_click(cx.listener(|w, checked: &bool, _, cx| {
+                                    w.remember_parent = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                buttons = buttons.child(
+                    Button::new("cancel-project")
+                        .ghost()
+                        .label(ui.home_project_cancel)
+                        .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
+                );
             }
             Dialog::Confirm(_, indices) => {
                 submit = crate::i18n::ui().save_and_continue;
@@ -246,7 +244,36 @@ impl Workspace {
                         .on_click(cx.listener(|w, _, window, cx| w.answer(false, window, cx))),
                 );
             }
-            Dialog::Trash(path) => {
+            Dialog::HomeDelete(project) | Dialog::HomeRename(project) => {
+                body = body.child(
+                    div()
+                        .id("home-project-path")
+                        .overflow_x_scroll()
+                        .child(div().whitespace_normal().child(project.path.clone())),
+                );
+                if matches!(form, Dialog::HomeDelete(_)) {
+                    submit = ui.home_project_delete;
+                    body = body
+                        .child(project.name.clone())
+                        .child(ui.home_project_warning);
+                } else {
+                    body = body.child(ui.home_project_name_hint).child(field(0));
+                }
+                buttons = buttons.child(
+                    Button::new("home-project-cancel")
+                        .ghost()
+                        .child(ui.home_project_cancel)
+                        .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
+                );
+            }
+            Dialog::Trash(path)
+            | Dialog::HomeCanvas(crate::home_canvases::CanvasTarget { path, .. }, Edit::Trash) => {
+                buttons = buttons.child(
+                    Button::new("trash-cancel")
+                        .ghost()
+                        .child(ui.home_project_cancel)
+                        .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
+                );
                 submit = crate::i18n::ui().move_to_trash;
                 body = body
                     .child(path.display().to_string())
@@ -321,7 +348,16 @@ impl Workspace {
         }
         buttons = buttons.child(
             Button::new("confirm")
-                .primary()
+                .when_else(
+                    matches!(
+                        form,
+                        Dialog::HomeDelete(_)
+                            | Dialog::HomeCanvas(_, Edit::Trash)
+                            | Dialog::Trash(_)
+                    ),
+                    |b| b.danger(),
+                    |b| b.primary(),
+                )
                 .child(submit)
                 .on_click(cx.listener(|w, _, window, cx| w.confirm(window, cx))),
         );

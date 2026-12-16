@@ -99,7 +99,8 @@ impl Node {
             if n == 0 {
                 continue;
             }
-            let length = crate::Fixed::from_f64((n + 1) as f64 * 16.);
+            // A pair uses half-step margins, leaving the same footprint as a single pin.
+            let length = crate::Fixed::from_f64(if n == 2 { 32. } else { (n + 1) as f64 * 16. });
             match side {
                 PortSide::Top | PortSide::Bottom => size.width = size.width.max(length),
                 PortSide::Left | PortSide::Right => size.height = size.height.max(length),

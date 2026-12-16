@@ -159,6 +159,7 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) snap_guides: Vec<pg_interaction::SnapGuide>,
     pub(crate) slider: Option<crate::node_ui::SliderDrag>,
     pub(crate) handles: Option<crate::resize::Handles>,
+    pub(crate) selection: pg_interaction::Selection,
     pub(crate) card_menu: Option<(NodeId, &'static str)>,
 }
 
@@ -220,6 +221,7 @@ impl Render for CanvasPanel {
             .context_menu
             .and_then(|menu| menu.hit(mouse.x.as_f32() - origin.0, mouse.y.as_f32() - origin.1));
         let snapshot = CanvasSnapshot {
+            selection: state.selection.clone(),
             card_view: self.editor.view.clone(),
             creation: crate::creation::preview(state),
             context_menu: self.context_menu,

@@ -14,6 +14,7 @@ mod context_menu;
 mod creation;
 mod dock_skin;
 mod edges;
+mod home_canvases;
 mod i18n;
 mod menu;
 mod minimap;

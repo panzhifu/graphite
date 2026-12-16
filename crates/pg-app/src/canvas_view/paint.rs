@@ -45,9 +45,30 @@ pub(super) fn paint_canvas(
             px(screen_bounds.size.height.to_f32().max(1.0)),
         );
         let node_bounds = Bounds::new(origin, node_size);
+        let zoom = snapshot.camera.scale.to_f32();
+        let selected = snapshot.selection.contains(node.id);
+        let radius = match &node.descriptor {
+            pg_model::RenderDescriptor::Hidden => continue,
+            pg_model::RenderDescriptor::Rect { corner_radius, .. } => *corner_radius as f32,
+            _ => 10.,
+        };
+        if selected {
+            let ring = node_bounds.dilate(px(3.));
+            let accent = crate::edges::BLUE;
+            window.paint_quad(
+                fill(ring.dilate(px(3.)), accent.alpha(0.1)).corner_radii(px(radius * zoom + 6.)),
+            );
+            window.paint_quad(
+                fill(ring, gpui_kit::transparent_black())
+                    .border_color(accent)
+                    .border_widths(px(1.75))
+                    .corner_radii(px(radius * zoom + 3.)),
+            );
+        }
         if !crate::node_ui::paint(node.id, node_bounds, snapshot, window, cx) {
             crate::node_paint::paint_node(
                 &node.descriptor,
+                snapshot.document.nodes().get(node.id),
                 node_bounds,
                 &snapshot.document,
                 snapshot.camera.scale.to_f32(),

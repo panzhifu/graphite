@@ -97,13 +97,9 @@ flowchart TD
 - WASM 插件校验与渲染描述符
 - 版本化二进制工程读写与同步游标
 - 统一错误与日志基础设施
+- [Agent 面板](docs/09-AGENT_CORE.md) 支持离线指令和可选的 DeepSeek 联网对话、九个画布工具、逐次审批、历史恢复与子任务委派。
 
-下一步路线：
-
-1. 重建 Agent 核心（会话、模型适配、工具注册）
-2. 把画布能力注册为 Agent 工具（经 `CommandEngine` 写入）
-3. 接入 UI 审批与 Agent 面板
-4. 扩展 WASM 插件 ABI
+下一步计划扩展 WASM 插件 ABI。
 
 ## 文档索引
 

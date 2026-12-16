@@ -1,4 +1,5 @@
 use super::*;
+use crate::home_canvases::{CanvasTarget, Edit};
 use pg_model::{DocumentId, ProjectManifest};
 use pg_storage::SqliteProjectStore;
 use std::path::Path;
@@ -15,12 +16,14 @@ pub(crate) enum Action {
     Exit,
     Home,
     Open(PathBuf),
-    Create(PathBuf, String, Option<String>),
+    OpenCanvas(CanvasTarget),
+    Create(PathBuf, String),
     Close(Vec<usize>),
     Trash(PathBuf),
 }
 #[derive(Clone)]
 pub(crate) enum Dialog {
+    HomeCanvas(CanvasTarget, Edit),
     Project,
     Canvas,
     Folder,
@@ -28,6 +31,8 @@ pub(crate) enum Dialog {
     Move(PathBuf),
     Copy(DocumentId),
     RenameProject,
+    HomeRename(pg_config::RecentProjectRef),
+    HomeDelete(pg_config::RecentProjectRef),
     Confirm(Action, Vec<usize>),
     Trash(PathBuf),
     Settings,
@@ -44,7 +49,7 @@ pub(crate) enum Pick {
     Plugin,
 }
 
-fn canvas_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn canvas_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let name = name.trim().strip_suffix(".graphite").unwrap_or(name.trim());
     if name.is_empty() || name.contains(['/', '\\']) {
         return Err(crate::i18n::ui().enter_valid_canvas_name.into());
@@ -79,7 +84,7 @@ impl Workspace {
         self.pending_chord = None;
         Ok(())
     }
-    fn persist_preferences(&mut self) -> Result<(), String> {
+    pub(crate) fn persist_preferences(&mut self) -> Result<(), String> {
         let updated = save_preferences(
             &pg_config::FileConfigStore::with_default_directory(),
             &self.config,
@@ -148,6 +153,14 @@ impl Workspace {
         });
         self.persist_preferences()
     }
+    pub(super) fn set_default_directory(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.config.workspace.default_directory.as_os_str() == path.as_os_str() {
+            return;
+        }
+        self.config.workspace.default_directory = path;
+        self.apply_preferences(cx);
+    }
+
     pub(crate) fn choose(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let files = matches!(pick, Pick::Asset | Pick::Import | Pick::Plugin);
         let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -181,8 +194,13 @@ impl Workspace {
                             });
                         }
                         Pick::DefaultDirectory => {
-                            w.config.workspace.default_directory = path.clone();
-                            w.apply_preferences(cx);
+                            if !matches!(w.form, Some(Dialog::Settings)) {
+                                return;
+                            }
+                            w.fields[1].update(cx, |v, ctx| {
+                                v.set_value(path.to_string_lossy().into_owned(), window, ctx)
+                            });
+                            w.set_default_directory(path, cx);
                         }
                         Pick::Asset | Pick::Import => {
                             if w.state.read(cx).project_id != project {
@@ -369,23 +387,14 @@ impl Workspace {
                 })?;
                 self.remember(cx)?;
             }
-            Action::Open(path) => self.attach(SqliteProjectStore::open_folder(&path)?, cx)?,
-            Action::Create(parent, name, first) => {
-                let pair = if let Some(first) = first {
-                    let doc = crate::seed::seed_document().0;
-                    SqliteProjectStore::create_folder_with_canvas(
-                        &parent,
-                        &name,
-                        &doc,
-                        &canvas_path(Path::new(""), &first)?,
-                    )?
-                } else {
-                    SqliteProjectStore::create_folder(&parent, &name)?
-                };
+            Action::Open(path) => self.attach(SqliteProjectStore::open_folder(&path)?, None, cx)?,
+            Action::OpenCanvas(target) => self.attach(target.open()?, Some(&target), cx)?,
+            Action::Create(parent, name) => {
+                let pair = SqliteProjectStore::create_folder(&parent, &name)?;
                 if self.remember_parent {
                     self.config.workspace.default_directory = parent;
                 }
-                self.attach(pair, cx)?;
+                self.attach(pair, None, cx)?;
             }
         }
         Ok(())
@@ -393,12 +402,18 @@ impl Workspace {
     fn attach(
         &mut self,
         (store, project): (SqliteProjectStore, ProjectManifest),
+        target: Option<&CanvasTarget>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.state.update(cx, |s, ctx| {
             ctx.notify();
-            s.attach_folder(store, project, self.config.workspace.restore_tabs)
+            let restore = self.config.workspace.restore_tabs;
+            match target {
+                Some(t) => s.attach_folder_at(store, project, restore, Some((t.id, &t.path))),
+                None => s.attach_folder(store, project, restore),
+            }
         })?;
+        self.collapse_project();
         self.section = browser::Section::Files;
         self.info = None;
         self.error = self.remember(cx).err();
@@ -408,7 +423,12 @@ impl Workspace {
         let Some(Dialog::Confirm(action, indices)) = self.form.clone() else {
             return;
         };
-        if !save && matches!(action, Action::Open(_) | Action::Create(..)) {
+        if !save
+            && matches!(
+                action,
+                Action::Open(_) | Action::OpenCanvas(_) | Action::Create(..)
+            )
+        {
             // Do not discard the source if the target cannot be opened.
             let s = self.state.read(cx);
             let previous = s.project_id.map(|project| {
@@ -450,7 +470,7 @@ impl Workspace {
         };
         self.error = None;
         let value = |i: usize| self.fields[i].read(cx).value().trim().to_owned();
-        let (name, parent, first) = (value(0), value(1), value(2));
+        let name = value(0);
         if matches!(form, Dialog::Folder | Dialog::Rename(_))
             && (name.is_empty()
                 || name.contains([std::path::MAIN_SEPARATOR, '/'])
@@ -461,17 +481,22 @@ impl Workspace {
             return;
         }
         if matches!(form, Dialog::Project) {
-            if !std::path::Path::new(&parent).is_absolute() {
+            let parent = PathBuf::from(value(1));
+            if !parent.is_absolute() {
                 self.error = Some(crate::i18n::ui().choose_parent_folder.into());
                 cx.notify();
                 return;
             }
-            self.request(
-                Action::Create(parent.into(), name, self.initial_canvas.then_some(first)),
-                window,
-                cx,
-            );
+            self.request(Action::Create(parent, name), window, cx);
             return;
+        }
+        match form {
+            Dialog::HomeRename(project) => return self.rename_recent(project, &name, window, cx),
+            Dialog::HomeDelete(project) => return self.delete_recent(project, window, cx),
+            Dialog::HomeCanvas(target, edit) => {
+                return self.confirm_home_canvas(target, edit, &name, window, cx);
+            }
+            _ => {}
         }
         if let Dialog::Trash(path) = form {
             self.request(Action::Trash(path), window, cx);
@@ -617,6 +642,21 @@ fn font_size_survives_preference_save_and_reload() {
     let updated = save_preferences(&store, &config).unwrap();
     assert_eq!(updated.appearance.font_size, 24);
     assert_eq!(store.load().unwrap().appearance.font_size, 24);
+    std::fs::remove_file(store.path()).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn default_project_directory_survives_preference_save_and_reload() {
+    use pg_config::ConfigStore;
+    let dir = std::env::temp_dir().join(format!("graphite-directory-{}", DocumentId::new()));
+    let store = pg_config::FileConfigStore::new(&dir);
+    let mut config = store.load().unwrap();
+    for path in [dir.join("设计项目 Graphite").join("画布"), PathBuf::new()] {
+        config.workspace.default_directory.clone_from(&path);
+        save_preferences(&store, &config).unwrap();
+        assert_eq!(store.load().unwrap().workspace.default_directory, path);
+    }
     std::fs::remove_file(store.path()).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }

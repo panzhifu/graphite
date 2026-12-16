@@ -213,7 +213,14 @@ impl Session {
     }
 
     pub fn save(&self, path: &Path) -> AgentResult<()> {
-        std::fs::write(path, self.to_jsonl()?)?;
+        use std::io::Write;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(self.to_jsonl()?.as_bytes())?;
+        file.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
 
