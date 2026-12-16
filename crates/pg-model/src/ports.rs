@@ -1,7 +1,7 @@
 //! Port definitions are node data. Port IDs are local to a node and stable across renames.
 use crate::{
-    ActorId, AttrValue, AttributeTarget, Attributes, Conflict, Document, Edge, EdgeFlags, EdgeId,
-    InverseOp, KindId, Node, NodeId, ResolvedCommand, Revision,
+    AttrValue, AttributeTarget, Attributes, Conflict, Document, Edge, EdgeFlags, EdgeId, InverseOp,
+    KindId, Node, NodeId, ResolvedCommand, Revision,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::LazyLock};
@@ -346,9 +346,10 @@ impl Document {
         id: EdgeId,
         create: Option<KindId>,
         c: &Connection,
+        revision: Revision,
     ) -> Result<InverseOp, Conflict> {
         self.check_endpoints(id, create.is_some(), c)?;
-        let revision = Revision::new(self.lamport, ActorId::from_u128(0));
+
         let inverse = if let Some(kind) = create {
             self.edges.insert(
                 id,

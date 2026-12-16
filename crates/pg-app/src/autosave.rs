@@ -9,11 +9,11 @@ struct Batch {
     project: ProjectId,
     docs: Vec<Document>,
 }
-type Stamp = (u64, usize);
+type Stamp = u64;
 type Prepared = Vec<(DocumentId, Stamp, Result<PendingSnapshot, String>)>;
 
 fn stamp(doc: &Document) -> Stamp {
-    (doc.change_count(), doc.event_log().len())
+    doc.state_version()
 }
 impl Batch {
     fn prepare(self) -> Prepared {

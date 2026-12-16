@@ -179,6 +179,23 @@ impl Workspace {
                     .map(|name| ((*name).into(), (*name).into()))
                     .collect(),
             ),
+            dropdown_item(
+                ui.font_size,
+                weak,
+                |w| format!("{} px", w.config.appearance.font_size).into(),
+                |w, value: SharedString| {
+                    w.config.appearance.font_size =
+                        value.trim_end_matches(" px").parse().unwrap_or(14);
+                },
+                vec![
+                    ("12 px".into(), "12 px".into()),
+                    ("14 px".into(), "14 px".into()),
+                    ("16 px".into(), "16 px".into()),
+                    ("18 px".into(), "18 px".into()),
+                    ("20 px".into(), "20 px".into()),
+                    ("24 px".into(), "24 px".into()),
+                ],
+            ),
         ]);
         let values = [
             dropdown_item(

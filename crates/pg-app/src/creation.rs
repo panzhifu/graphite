@@ -62,8 +62,9 @@ impl AppState {
         center: Point2D,
         window: &gpui_kit::Window,
     ) -> NodeId {
+        let font_size = self.font.size();
         self.create_measured(kind, center, |text| {
-            crate::canvas_view::measure_text(window, text)
+            crate::canvas_view::measure_text(window, text, font_size)
         })
     }
 
@@ -363,7 +364,7 @@ mod tests {
         assert_eq!(expected, Rect::new(end, Size2D::from_f64(195., 110.)));
         s.finish_create_drag(end);
         let id = s.selection.anchor().unwrap();
-        let layout = canvas_layout(&s, |_| (0., 18.));
+        let layout = canvas_layout(&s, |_, _| (0., 18.));
         assert_eq!(layout.spatial().bounds_of(id).unwrap().rect, expected);
         assert!(s.undo());
         assert!(s.document.nodes().is_empty());
@@ -404,7 +405,7 @@ mod tests {
         for _ in 0..2 {
             let center = s.screen_to_world(550., 285.);
             let id = s.create_kind_at(KindId::from_u128(crate::node_registry::NOTE), center);
-            let layout = canvas_layout(&s, |_| (0., 18.));
+            let layout = canvas_layout(&s, |_, _| (0., 18.));
             assert_eq!(
                 layout.spatial().bounds_of(id).unwrap().rect.center(),
                 expected
@@ -419,7 +420,7 @@ mod tests {
         let center = Point2D::from_f64(-22., -55.);
         for entry in crate::node_registry::NodeKindRegistry::creatable() {
             let id = state.create_measured(entry.kind(), center, |_| (36., 18.));
-            let layout = canvas_layout(&state, |_| (36., 18.));
+            let layout = canvas_layout(&state, |_, _| (36., 18.));
             let tree = pg_model::build_render_tree_for_camera(
                 &layout,
                 &state.plugins,

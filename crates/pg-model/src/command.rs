@@ -108,6 +108,17 @@ pub enum ResolvedCommand {
         transform: Transform2D,
         mode: crate::SizeAdjust,
     },
+    /// Compensating operation carrying the exact inverses to roll back.
+    /// Both local and remote replicas apply the same inverses via `apply`.
+    UndoTransaction {
+        transaction: TransactionId,
+        inverse_ops: Vec<crate::InverseOp>,
+    },
+    /// Compensating operation carrying the original commands to re-apply.
+    RedoTransaction {
+        transaction: TransactionId,
+        payloads: Vec<ResolvedCommand>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

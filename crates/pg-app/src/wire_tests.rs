@@ -24,7 +24,7 @@ fn setup() -> (AppState, [NodeId; 3]) {
 }
 
 fn layout(s: &AppState) -> (Document, WireLayout) {
-    let doc = canvas_layout(s, |_| (0., 18.));
+    let doc = canvas_layout(s, |_, _| (0., 18.));
     let wires = WireLayout::new(&doc, s.camera.scale);
     (doc, wires)
 }

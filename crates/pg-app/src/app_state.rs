@@ -66,6 +66,8 @@ pub struct AppState {
     pub grid_visible: bool,
     pub preferences: pg_config::model::WorkspacePreferences,
     pub autosave_seconds: u64,
+    /// Base font size for canvas node text, from config.appearance.font_size.
+    pub(crate) font: crate::seed::CanvasFont,
     pub panning: bool,
     pub last_screen: Option<(f32, f32)>,
     pub pan_keys: PanKeys,
@@ -133,6 +135,7 @@ impl AppState {
             grid_visible: self.grid_visible,
             preferences: self.preferences.clone(),
             autosave_seconds: self.autosave_seconds,
+            font: self.font.clone(),
             panning: false,
             last_screen: None,
             pan_keys: PanKeys::default(),
@@ -158,7 +161,8 @@ impl AppState {
 
     /// Construct state with an explicit project store (used by tests).
     pub fn new_with_store(project_store: SqliteProjectStore) -> Self {
-        let (document, plugins) = seed_document();
+        let font = crate::seed::CanvasFont::default();
+        let (document, plugins) = crate::seed::seed_with_font(font.clone());
         let plugin_catalog = Arc::new(PluginCatalog::new(PluginCatalog::default_directory()));
         let actor = ActorId::from_u128(1);
         let document_title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
@@ -185,6 +189,7 @@ impl AppState {
             grid_visible: true,
             preferences: Default::default(),
             autosave_seconds: 30,
+            font,
             panning: false,
             last_screen: None,
             pan_keys: PanKeys::default(),
@@ -225,6 +230,11 @@ impl AppState {
         self.tool = ToolState::with_collision_options(self.collision_options);
     }
 
+    /// Apply appearance settings that affect canvas layout.
+    pub(crate) fn configure_appearance(&mut self, font_size: u32) {
+        self.font.set(font_size);
+    }
+
     /// Rebuild the plugin registry from disk so enabled/disabled and installed
     /// plugins take effect immediately. The canvas observes `AppState` and
     /// redraws with the new registry on the next frame.
@@ -236,7 +246,7 @@ impl AppState {
                 return;
             }
         }
-        let base = seed_document().1;
+        let base = crate::seed::seed_with_font(self.font.clone()).1;
         match self.plugin_catalog.build_registry(base) {
             Ok(registry) => {
                 self.plugins = Arc::new(registry);
@@ -500,22 +510,24 @@ impl AppState {
         let tx = first.transaction;
         let mut commands = commands;
         pg_model::group::append_fit_commands(&self.document, &mut commands);
-        match self.history.record(
-            &mut self.document,
-            Transaction::new(tx, self.actor, commands),
-        ) {
-            Ok(()) => {
-                self.dirty = true;
-                self.wiring.selected = self
-                    .wiring
-                    .selected
-                    .filter(|id| self.document.edges().contains(*id));
-            }
-            Err(error) => {
-                self.edit_error = Some(format!("{error:?}"));
-                log::warn!(target: "graphite", "commit rejected: {error:?}");
-            }
+        if let Err(error) = self.record_transaction(Transaction::new(tx, self.actor, commands)) {
+            self.edit_error = Some(format!("{error:?}"));
+            log::warn!(target: "graphite", "commit rejected: {error:?}");
         }
+    }
+
+    fn record_transaction(&mut self, tx: Transaction) -> Result<(), pg_model::Conflict> {
+        self.history.record(&mut self.document, tx)?;
+        self.transaction_recorded();
+        Ok(())
+    }
+
+    pub(crate) fn transaction_recorded(&mut self) {
+        self.dirty = true;
+        self.wiring.selected = self
+            .wiring
+            .selected
+            .filter(|id| self.document.edges().contains(*id));
     }
 
     /// Replace a node's text via the CRDT path (single undo unit). This is the

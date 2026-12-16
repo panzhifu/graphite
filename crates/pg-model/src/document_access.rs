@@ -1,11 +1,27 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    ActorId, Arena, AssetStore, ComponentStore, Conflict, Document, Edge, Event, EventId, EventLog,
-    Node, PolicySet, Principal, ResolvedCommand, SpatialIndex,
+    ActorId, Arena, AssetStore, ComponentStore, Document, Edge, Event, EventId, EventLog, Node,
+    PolicySet, Principal, SpatialIndex,
 };
 
 impl Document {
+    pub fn oplog(&self) -> &crate::OpLog {
+        &self.oplog
+    }
+
+    pub fn state_version(&self) -> u64 {
+        self.state.state_version()
+    }
+
+    pub fn frontiers(&self) -> &crate::Frontiers {
+        self.oplog.frontiers()
+    }
+
+    pub fn version_vector(&self) -> &crate::VersionVector {
+        self.oplog.version_vector()
+    }
+
     pub fn principals(&self) -> &BTreeMap<u128, Principal> {
         &self.principals
     }
@@ -80,11 +96,12 @@ impl Document {
     }
 
     pub fn local_actor(&self) -> ActorId {
-        self.local_actor
+        self.local_actor.unwrap_or_else(|| ActorId::from_u128(0))
     }
 
     pub fn set_local_actor(&mut self, actor: ActorId) {
-        self.local_actor = actor;
+        self.local_actor = Some(actor);
+        self.undo_manager.set_peer(actor);
     }
 
     pub(crate) fn lamport_mut_assign(&mut self, observed: u64) {
@@ -98,15 +115,28 @@ impl Document {
             .any(|event| event.id == id)
     }
 
-    pub(crate) fn apply_remote_payload(
-        &mut self,
-        payload: &ResolvedCommand,
-    ) -> Result<crate::InverseOp, Conflict> {
-        self.apply(payload)
-    }
-
     pub(crate) fn append_event(&mut self, event: Event) {
         self.event_log.append(event);
+    }
+
+    pub(crate) fn set_oplog(&mut self, oplog: crate::OpLog) {
+        self.oplog = oplog;
+    }
+
+    /// Rebuild the transaction→event-range index from the event log after a
+    /// snapshot load. Undo markers share their target transaction id, so this
+    /// simply records the full span per transaction.
+    pub(crate) fn rebuild_transaction_index(&mut self) {
+        self.transaction_events.clear();
+        for (index, event) in self.event_log.entries().iter().enumerate() {
+            let key = event.transaction.get().as_u128();
+            match self.transaction_events.get_mut(&key) {
+                Some((_start, end)) => *end = index + 1,
+                None => {
+                    self.transaction_events.insert(key, (index, index + 1));
+                }
+            }
+        }
     }
 
     /// Reorder the log by the total Lamport order and rebuild transaction

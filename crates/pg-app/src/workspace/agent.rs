@@ -1,0 +1,285 @@
+mod runtime;
+
+use super::{AppState, Workspace};
+use gpui_kit::{
+    AnyElement, Context, Entity, Focusable, Task, Window,
+    component::{
+        ActiveTheme,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use pg_agent_core::{AgentStreamEvent, SessionEvent};
+use pg_model::DocumentId;
+use runtime::Event;
+use std::sync::mpsc;
+
+pub(super) struct Panel {
+    target: Entity<AppState>,
+    document: DocumentId,
+    version: u64,
+    input: Entity<InputState>,
+    lines: Vec<String>,
+    task: Option<Task<()>>,
+    approval: Option<mpsc::Sender<bool>>,
+    running: bool,
+}
+
+impl Panel {
+    fn matches(&self, state: &Entity<AppState>, cx: &Context<Workspace>) -> bool {
+        let current = state.read(cx);
+        self.target == *state
+            && !current.show_welcome
+            && !current.tabs.is_empty()
+            && current.document.id == self.document
+    }
+
+    fn finish(&mut self, message: String) {
+        self.lines.push(message);
+        self.running = false;
+        self.approval = None;
+    }
+}
+
+impl Workspace {
+    pub(crate) fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent.take().is_some() {
+            self.canvas_focus_handle(cx).focus(window, cx);
+        } else {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("例如：新建 项目计划"));
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.send_agent(window, cx);
+                }
+            })
+            .detach();
+            input.focus_handle(cx).focus(window, cx);
+            self.agent = Some(Panel {
+                target: self.state.clone(),
+                document: self.state.read(cx).document.id,
+                version: self.state.read(cx).document.change_count(),
+                input,
+                lines: vec![],
+                task: None,
+                approval: None,
+                running: false,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn check_agent_target(&mut self, cx: &Context<Self>) {
+        if self
+            .agent
+            .as_ref()
+            .is_some_and(|p| !p.matches(&self.state, cx))
+        {
+            self.agent = None;
+        }
+    }
+
+    fn send_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_agent_target(cx);
+        let Some(panel) = self.agent.as_mut() else {
+            return;
+        };
+        let input = panel.input.read(cx).value().trim().to_owned();
+        if panel.running || input.is_empty() {
+            return;
+        }
+        let state = self.state.read(cx);
+        let snapshot = state.document.clone();
+        panel.version = snapshot.change_count();
+        let center = state.camera.center;
+        panel
+            .input
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        panel.lines = vec![format!("你 · {input}")];
+        panel.running = true;
+        cx.notify();
+        let (tx, rx) = async_channel::bounded(8);
+        if let Err(error) = std::thread::Builder::new()
+            .name("canvas-agent".into())
+            .spawn(move || {
+                let result = runtime::run(input, snapshot, center, &tx);
+                let _ = tx.send_blocking(Event::Finished(result));
+            })
+        {
+            panel.finish(format!("无法启动 Agent · {error}"));
+            return;
+        }
+        panel.task = Some(cx.spawn(async move |weak, cx| {
+            while let Ok(event) = rx.recv().await {
+                if !weak
+                    .update(cx, |w, cx| w.handle_agent(event, cx))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+            let _ = weak.update(cx, |w, cx| {
+                if let Some(panel) = &mut w.agent {
+                    panel.finish("后台任务意外中断".into());
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn handle_agent(&mut self, event: Event, cx: &mut Context<Self>) -> bool {
+        self.check_agent_target(cx);
+        let Some(panel) = &mut self.agent else {
+            return false;
+        };
+        cx.notify();
+        if matches!(event, Event::Ask(_))
+            && self.state.read(cx).document.change_count() != panel.version
+        {
+            panel.finish("画布已更改，请重新发送指令。".into());
+            return false;
+        }
+        match event {
+            Event::Stream(AgentStreamEvent::ToolCall { name, arguments }) => {
+                panel.lines.push(format!("工具 · {name}"));
+                panel.lines.push(format!("{arguments:#}"));
+                if name == "canvas.undo" {
+                    panel
+                        .lines
+                        .push("将撤销当前画布最近一步，可能包含你的编辑。".into());
+                }
+            }
+            Event::Stream(AgentStreamEvent::TextDelta(text)) => panel.lines.push(text),
+            Event::Stream(AgentStreamEvent::TurnEnd(_)) => (),
+            Event::Ask(reply) => panel.approval = Some(reply),
+            Event::Apply(edit, reply) => {
+                let result = self.state.update(cx, |state, cx| {
+                    let result = edit.apply(state, panel.version);
+                    cx.notify();
+                    result
+                });
+                let _ = reply.send(result);
+            }
+            Event::Record(SessionEvent::Assistant { text }) => panel.lines.push(text),
+            Event::Record(SessionEvent::ToolResult { ok, output, .. }) => {
+                let label = if ok { "结果" } else { "工具失败" };
+                panel.lines.push(format!("{label} · {output}"));
+            }
+            Event::Record(_) => (),
+            Event::Finished(result) => panel.finish(match result {
+                Ok(()) => "本轮结束".into(),
+                Err(error) => format!("执行失败 · {error}"),
+            }),
+        }
+        panel.running
+    }
+
+    fn resolve_agent(&mut self, allow: bool, cx: &mut Context<Self>) {
+        self.check_agent_target(cx);
+        if let Some(panel) = &mut self.agent
+            && let Some(reply) = panel.approval.take()
+        {
+            if allow && self.state.read(cx).document.change_count() != panel.version {
+                panel.lines.push("画布已更改，请重新发送指令。".into());
+                let _ = reply.send(false);
+                cx.notify();
+                return;
+            }
+            let _ = reply.send(allow);
+            panel.lines.push(
+                if allow {
+                    "已允许本次调用"
+                } else {
+                    "已拒绝"
+                }
+                .into(),
+            );
+            cx.notify();
+        }
+    }
+
+    pub(super) fn agent_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let panel = self.agent.as_ref()?;
+        let mut controls = h_flex().gap_2();
+        if panel.approval.is_some() {
+            controls = controls
+                .child(
+                    Button::new("deny-agent")
+                        .label("拒绝")
+                        .on_click(cx.listener(|w, _, _, cx| w.resolve_agent(false, cx))),
+                )
+                .child(
+                    Button::new("allow-agent")
+                        .primary()
+                        .label("允许本次调用")
+                        .on_click(cx.listener(|w, _, _, cx| w.resolve_agent(true, cx))),
+                );
+        } else if panel.running {
+            controls = controls.child("正在执行…");
+        } else {
+            controls = controls
+                .child(div().flex_1().child(Input::new(&panel.input)))
+                .child(
+                    Button::new("send-agent")
+                        .primary()
+                        .label("发送")
+                        .on_click(cx.listener(|w, _, window, cx| w.send_agent(window, cx))),
+                );
+        }
+        Some(
+            v_flex()
+                .absolute()
+                .top(px(48.))
+                .right_2()
+                .bottom(px(38.))
+                .w(px(372.))
+                .occlude()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded_lg()
+                .shadow_lg()
+                .p_3()
+                .gap_2()
+                .text_sm()
+                .on_key_down(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex().justify_between().child("Agent · 本地离线").child(
+                        Button::new("close-agent")
+                            .ghost()
+                            .label(if panel.running {
+                                "取消并关闭"
+                            } else {
+                                "关闭"
+                            })
+                            .on_click(cx.listener(|w, _, window, cx| w.toggle_agent(window, cx))),
+                    ),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("查询 · 新建 文字 · 撤销 · canvas.工具名 JSON"),
+                )
+                .child(
+                    v_flex()
+                        .id("agent-log")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .gap_2()
+                        .children(
+                            panel
+                                .lines
+                                .iter()
+                                .map(|line| div().flex_shrink_0().child(line.clone())),
+                        ),
+                )
+                .child(controls)
+                .into_any_element(),
+        )
+    }
+}

@@ -3,6 +3,7 @@
 > 状态：[已废弃 →待按新内核重写]
 > **架构变更（`ebd8e28`）**：本文档写于旧架构时期，描述的 `NodeTypeId + payload` 模型、`f32` 几何类型、`pg-runtime` 运行时层均已删除或替换。当前真实结构见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md) 与各 crate 源码；下文所有 `[已实现]` 标签在重构后不再准确，仅作历史设计参考。
 > 状态标签定义见 [10-STATUS_CONVENTIONS.md](10-STATUS_CONVENTIONS.md)。
+> **更新（Loro 范式）**：`pg-model` 现采用 OpLog（append-only 因果操作历史）/ DocState（可见状态投影）分离，配套 `VersionVector`、`Frontiers`、`UndoManager`（补偿 op）与 shallow snapshot。详见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md) 的 pg-model 模块表。
 
 ## 0. 设计定位 [已实现 + 设计中]
 

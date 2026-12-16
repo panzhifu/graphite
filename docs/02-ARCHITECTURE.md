@@ -23,7 +23,7 @@ graphite/
 ├── crates/
 │   ├── pg-geometry/           # 定点数几何、相机、变换
 │   ├── pg-model/              # 文档内核：命令/事件/事务、ABAC、CRDT、索引、快照、同步
-│   ├── pg-history/            # 基于 undo crate 的全局撤销历史
+│   ├── pg-history/            # 文档本地历史的应用层接口
 │   ├── pg-storage/            # .graphite 二进制持久化与云同步引擎
 │   ├── pg-wasm/               # wasmi 插件运行时
 │   ├── pg-plugin-host/        # 插件 manifest/目录/生命周期
@@ -86,13 +86,18 @@ graph TD
 
 ### 4.2 pg-model [已实现]
 
-确定性文档内核，文档状态是唯一事实来源。所有修改经单一管线进入；事件日志只服务于撤销、协作与同步。
+确定性文档内核，采用 Loro 范式：`OpLog`（append-only 因果操作历史）是事实来源，`DocState`（可见状态）是其投影。`Document` 通过 Deref 委托状态读 API，上层无感知。事件日志作为兼容视图保留。
 
 核心模块：
 
 | 模块 | 职责 |
 | --- | --- |
-| `document` | `Document`：节点 arena、边、父子关系、事件日志、提交与查询 |
+| `document` | `Document`（OpLog + DocState 门面）、提交与查询 |
+| `doc_state` | `DocState`：可见状态投影（节点/边/文本/空间索引/state_version） |
+| `oplog` | `OpLog` / `OpEntry`：append-only 因果 DAG、ops_since、shallow_snapshot |
+| `frontier` | `Frontiers` / `OpId`：因果 DAG 尖端，紧凑版本引用 |
+| `version_vector` | `VersionVector`：per-actor 因果摘要，同步差集 |
+| `undo_manager` | `UndoManager`：本地单 peer 结构化撤销，撤销以补偿 op 追加到 OpLog |
 | `command` | `Command` / `ResolvedCommand` / `Transaction` / `ReadSet` |
 | `event` | `Event` / `EventLog` / `InverseOp`（精确逆操作） |
 | `engine` | `CommandEngine`：插件校验 → ABAC → 提交的唯一写入入口 |
@@ -105,8 +110,8 @@ graph TD
 | `text` | CRDT 文本缓冲（`TextBuffer` / `TextOp` / `CharId`） |
 | `rtree` / `spatial` | R-tree 空间索引与矩形查询 |
 | `render_tree` | 按相机视口裁剪的渲染树 |
-| `snapshot` | `DocumentSnapshot`：bincode 二进制序列化（`MAGIC` / `BINARY_VERSION`） |
-| `sync` | `SyncCursor` / `ChangeSet`：增量同步与远端变更合并 |
+| `snapshot` | `DocumentSnapshot`：bincode 序列化（`MAGIC` / `BINARY_VERSION=4`），含 OpLog 与 shallow snapshot；**不兼容旧版本文件** |
+| `sync` | `SyncCursor` / `ChangeSet` / `VersionVector`：增量同步与远端变更合并 |
 | `migration` | 版本迁移注册表 |
 
 不变量：
@@ -118,12 +123,13 @@ graph TD
 
 ### 4.3 pg-history [已实现]
 
-基于 `undo` crate 的全局历史：
+每份文档由 `UndoManager` 维护当前本地 actor 的撤销和重做记录。
 
 - `DocumentHistory::record` 提交事务并入栈（同一事务是一个撤销单元）
+- `DocumentHistory::record_approved_agent` 将用户批准的 Agent 事务纳入同一撤销栈，事件仍由 Agent 署名。
 - `undo` / `redo` 复用 `Document` 自身的事务撤销与重做路径，事件日志与撤销标记同步更新
 - `with_limit` 控制历史栈上限；`record_committed` 接收引擎已提交的事务
-- `CommandEngine` 提交的事务进入待接入队列，由宿主 drain 后并入历史；远程同步不进本地栈
+- `CommandEngine` 的本地事务在提交时入栈，宿主取出通知时只执行容量限制。远端重放不改变本地历史。
 
 ### 4.4 pg-storage [已实现]
 
@@ -192,7 +198,7 @@ GPUI 桌面应用入口，当前模块：
 - `canvas_view.rs`：画布渲染（渲染树 + 视口裁剪）、指针交互、动作分发
 - `actions.rs`：GPUI Action 类型与 KeyBinding
 
-当前 UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令，经 `DocumentHistory::record` 提交并进入全局撤销栈；撤销 / 重做只由 `pg-shortcuts` 的 keymap 驱动（可通过 `keymap.json` 配置）。外部 `CommandEngine` 写入会进入待接入队列，由宿主 drain 到历史栈。
+当前 UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令，经 `DocumentHistory::record` 提交并进入全局撤销栈。撤销和重做快捷键可通过 `keymap.json` 配置。经用户审批的 `canvas.undo` 也会撤销最近一次本地编辑。宿主消费 `CommandEngine` 的提交通知时只执行历史容量限制。
 
 ### 4.13 已删除的旧 crate [已废弃]
 
@@ -244,9 +250,10 @@ GPUI 桌面应用入口，当前模块：
 | `Shift+V` / `Shift+A` | 切换到视频或音频节点创建工具 |
 | `Ctrl+Z` / `Ctrl+Shift+Z`（Cmd 同） | 撤销 / 重做（可通过 `keymap.json` 重绑定） |
 | `Ctrl+0` / `Ctrl+9`（Cmd 同） | 放大 / 缩小 |
-| `Ctrl+S` / `Cmd+S` | 保存（由 keymap 驱动；`Ctrl+K, Ctrl+S` 的另存尚未实现） |
 | `Tab` / `\`（选中节点，画布聚焦） | 在选中节点右侧创建一个矩形子节点并用边连接（一次撤销），新节点自动选中（思维导图快捷键） |
 | `Enter`（选中节点，画布聚焦） | 进入选中节点的文字编辑模式：有面板的节点编辑首个文本字段，矩形等节点编辑 `label` |
+| `Ctrl+S` / `Cmd+S` | 保存（由 keymap 驱动） |
+| `Ctrl+Shift+S` / `Ctrl+K, Ctrl+S` / `Cmd+K, Cmd+S` | 打开当前画布的副本对话框，另存为新画布 |
 
 ## 7. 验证策略
 

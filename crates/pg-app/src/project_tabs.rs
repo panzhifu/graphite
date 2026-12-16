@@ -19,7 +19,7 @@ pub(crate) struct Catalog {
     pub folders: Vec<PathBuf>,
     pub expanded: BTreeSet<PathBuf>,
     pub selected: PathBuf,
-    pub last_autosave: BTreeMap<DocumentId, (u64, usize)>,
+    pub last_autosave: BTreeMap<DocumentId, u64>,
     pub width: f32,
     pub sidebar: bool,
     pub tree_open: bool,

@@ -96,6 +96,25 @@ impl Event {
             timestamp,
         }
     }
+
+    /// A compensating undo event carrying the exact inverses to replay.
+    pub fn new_undo_marker(
+        op_id: crate::OpId,
+        target: TransactionId,
+        timestamp: u64,
+        payload: ResolvedCommand,
+    ) -> Self {
+        Self {
+            id: EventId::new(),
+            transaction: target,
+            sequence: 0,
+            revision: op_id.to_revision(),
+            actor: op_id.actor,
+            payload,
+            inverse: InverseOp::None,
+            timestamp,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

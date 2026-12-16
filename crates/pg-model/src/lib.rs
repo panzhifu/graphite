@@ -12,18 +12,22 @@ pub mod component;
 pub mod conflict;
 pub mod crdt;
 pub mod data;
+pub mod doc_state;
 pub mod document;
 pub mod document_access;
 pub mod document_apply;
+mod document_history;
 pub mod engine;
 pub mod errors;
 pub mod event;
+pub mod frontier;
 pub mod geometry;
 pub mod group;
 pub mod id;
 pub mod migration;
 pub mod node;
 pub mod node_type;
+pub mod oplog;
 pub mod plugin;
 pub mod ports;
 pub mod principal;
@@ -36,6 +40,8 @@ pub mod spatial;
 pub mod style;
 pub mod sync;
 pub mod text;
+pub mod undo_manager;
+pub mod version_vector;
 
 pub use abac::{Decision, Policy, PolicySet};
 pub use attribute::{AttrValue, Attributes};
@@ -49,9 +55,11 @@ pub use component::{
 };
 pub use conflict::{CommitResult, Conflict};
 pub use data::{DataValue, PortValues};
+pub use doc_state::DocState;
 pub use document::Document;
 pub use engine::{CommandEngine, CommittedEdit, EngineError};
 pub use event::{Event, EventLog, InverseOp, Transaction};
+pub use frontier::{Frontiers, OpId};
 pub use geometry::{WorldBounds, compute_world_bounds, descendants, is_ancestor, would_cycle};
 pub use group::{
     AUTO_FIT_KEY, DEFAULT_PADDING, GROUP_KIND, GroupError, GroupPlan, PADDING_KEY, TITLE_KEY,
@@ -66,6 +74,7 @@ pub use id::{
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
 pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
 pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
+pub use oplog::{OpEntry, OpLog};
 pub use plugin::{
     Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke, ToolDescriptor,
     ValidationError,
@@ -84,6 +93,8 @@ pub use style::{
 };
 pub use sync::{ChangeSet, SyncCursor};
 pub use text::{CharId, TextBuffer, TextOp};
+pub use undo_manager::{UndoEntry, UndoManager};
+pub use version_vector::VersionVector;
 
 pub use pg_geometry::{
     Camera, DEFAULT_SCALE, Fixed, MAX_SCALE, MIN_SCALE, Point2D, Rect, Size2D, Transform2D,

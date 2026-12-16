@@ -1,6 +1,10 @@
 //! Built-in seed document and node kinds used by the app.
 
 use pg_model::{ActorId, Document, DocumentId, PluginRegistry};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI32, Ordering},
+};
 
 /// Display name of a node kind registered by [`seed_document`].
 pub fn kind_name(kind: pg_model::KindId) -> &'static str {
@@ -14,12 +18,42 @@ pub(crate) fn ports_for_kind(kind: pg_model::KindId) -> Option<Vec<pg_model::Por
 }
 
 pub(crate) fn seed_document() -> (Document, PluginRegistry) {
+    seed_with_font(CanvasFont::default())
+}
+
+/// Shared by the workspace panes and their built-in text renderer.
+#[derive(Clone)]
+pub(crate) struct CanvasFont(Arc<AtomicI32>);
+
+impl Default for CanvasFont {
+    fn default() -> Self {
+        Self(Arc::new(AtomicI32::new(
+            pg_config::AppearanceConfig::default().font_size as i32,
+        )))
+    }
+}
+
+impl CanvasFont {
+    pub(crate) fn set(&self, size: u32) {
+        self.0.store(size.clamp(8, 72) as i32, Ordering::Relaxed);
+    }
+
+    pub(crate) fn size(&self) -> i32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn resolve(&self, style: &pg_model::NodeStyle) -> i32 {
+        style.font_size.unwrap_or_else(|| self.size()).max(1)
+    }
+}
+
+pub(crate) fn seed_with_font(font: CanvasFont) -> (Document, PluginRegistry) {
     use pg_model::{
         AttrValue, ComponentSchema, Decision, FieldDef, FieldType, KindId, Plugin, Policy,
         Principal, PrincipalKind, RenderDescriptor,
     };
 
-    struct ShapePlugin;
+    struct ShapePlugin(CanvasFont);
     impl Plugin for ShapePlugin {
         fn id(&self) -> &str {
             "builtin-shape"
@@ -69,6 +103,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
             let body = NodeKindRegistry::entry(kind)?.body;
             let style = pg_model::resolve_style_from_attributes(&view.attributes);
             let fallback = pg_model::default_style_for_kind(kind);
+            let font_size = self.0.resolve(&style);
             let fill = style.fill.or(fallback.fill);
             let stroke = style
                 .stroke
@@ -89,7 +124,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
                             _ => None,
                         })
                         .unwrap_or_else(|| crate::i18n::ui().text.into()),
-                    size: style.font_size.or(fallback.font_size).unwrap_or(18),
+                    size: font_size,
                     color: style
                         .text_color
                         .or(fallback.text_color)
@@ -174,7 +209,7 @@ pub(crate) fn seed_document() -> (Document, PluginRegistry) {
     });
 
     let mut plugins = PluginRegistry::new();
-    plugins.register(Box::new(ShapePlugin));
+    plugins.register(Box::new(ShapePlugin(font)));
     (document, plugins)
 }
 

@@ -654,62 +654,65 @@ impl Workspace {
             .p_1();
         for (name, key) in entries {
             let p = path.clone();
-            list = list.child(Button::new(key).ghost().child(name).on_click(cx.listener(
-                move |w, _, window, cx| {
-                    cx.stop_propagation();
-                    w.menu = None;
-                    let tab = w.tab_menu.take();
-                    let s = w.state.read(cx);
-                    let file = s.catalog.id_for(&p);
-                    let absolute = if p.as_os_str().is_empty() {
-                        s.project_store.projects_root().to_owned()
-                    } else {
-                        s.project_store.projects_root().join("canvases").join(&p)
-                    };
-                    match key {
-                        "path" => cx.write_to_clipboard(ClipboardItem::new_string(
-                            absolute.display().to_string(),
-                        )),
-                        "reveal" => cx.reveal_path(&absolute),
-                        "rename" => w.dialog(
-                            if p.as_os_str().is_empty() {
-                                Dialog::RenameProject
-                            } else {
-                                Dialog::Rename(p.clone())
-                            },
-                            window,
-                            cx,
-                        ),
-                        "open" => w.tree_click(p.clone(), true, window, cx),
-                        "copy" => {
-                            if let Some(id) = file {
-                                w.dialog(Dialog::Copy(id), window, cx);
+            list = list.child(
+                Button::new(format!("popup-{key}"))
+                    .ghost()
+                    .child(name)
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        cx.stop_propagation();
+                        w.menu = None;
+                        let tab = w.tab_menu.take();
+                        let s = w.state.read(cx);
+                        let file = s.catalog.id_for(&p);
+                        let absolute = if p.as_os_str().is_empty() {
+                            s.project_store.projects_root().to_owned()
+                        } else {
+                            s.project_store.projects_root().join("canvases").join(&p)
+                        };
+                        match key {
+                            "path" => cx.write_to_clipboard(ClipboardItem::new_string(
+                                absolute.display().to_string(),
+                            )),
+                            "reveal" => cx.reveal_path(&absolute),
+                            "rename" => w.dialog(
+                                if p.as_os_str().is_empty() {
+                                    Dialog::RenameProject
+                                } else {
+                                    Dialog::Rename(p.clone())
+                                },
+                                window,
+                                cx,
+                            ),
+                            "open" => w.tree_click(p.clone(), true, window, cx),
+                            "copy" => {
+                                if let Some(id) = file {
+                                    w.dialog(Dialog::Copy(id), window, cx);
+                                }
+                            }
+                            "folder" => w.dialog(Dialog::Folder, window, cx),
+                            "add" => w.dialog(Dialog::Canvas, window, cx),
+                            "home" => w.request(Action::Home, window, cx),
+                            "import" => w.choose(Pick::Import, window, cx),
+                            "asset" => w.choose(Pick::Asset, window, cx),
+                            "move" => w.dialog(Dialog::Move(p.clone()), window, cx),
+                            "trash" => w.dialog(Dialog::Trash(p.clone()), window, cx),
+                            _ => {
+                                if let Some(i) = tab {
+                                    let indices = (0..s.tabs.len())
+                                        .filter(|&j| match key {
+                                            "close" => j == i,
+                                            "others" => j != i,
+                                            "right" => j > i,
+                                            _ => true,
+                                        })
+                                        .collect();
+                                    w.request(Action::Close(indices), window, cx);
+                                }
                             }
                         }
-                        "folder" => w.dialog(Dialog::Folder, window, cx),
-                        "add" => w.dialog(Dialog::Canvas, window, cx),
-                        "home" => w.request(Action::Home, window, cx),
-                        "import" => w.choose(Pick::Import, window, cx),
-                        "asset" => w.choose(Pick::Asset, window, cx),
-                        "move" => w.dialog(Dialog::Move(p.clone()), window, cx),
-                        "trash" => w.dialog(Dialog::Trash(p.clone()), window, cx),
-                        _ => {
-                            if let Some(i) = tab {
-                                let indices = (0..s.tabs.len())
-                                    .filter(|&j| match key {
-                                        "close" => j == i,
-                                        "others" => j != i,
-                                        "right" => j > i,
-                                        _ => true,
-                                    })
-                                    .collect();
-                                w.request(Action::Close(indices), window, cx);
-                            }
-                        }
-                    }
-                    cx.notify();
-                },
-            )));
+                        cx.notify();
+                    })),
+            );
         }
         Some(
             div()

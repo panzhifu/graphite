@@ -1,3 +1,4 @@
+mod agent;
 pub(crate) mod browser;
 mod dialogs;
 pub(crate) mod operations;
@@ -47,6 +48,7 @@ struct CanvasPane {
 }
 
 pub struct Workspace {
+    agent: Option<agent::Panel>,
     area: Entity<DockArea>,
     canvas: Entity<CanvasPanel>,
     pub(crate) state: Entity<AppState>,
@@ -99,6 +101,7 @@ impl Workspace {
         let state = cx.new(|_| {
             let mut state = AppState::new();
             state.configure_editor(&config.editor);
+            state.configure_appearance(config.appearance.font_size);
             state.preferences = config.workspace.clone();
             state.reload_plugins();
             state
@@ -267,6 +270,7 @@ impl Workspace {
             focused_pane,
             keymap,
             pending_chord: None,
+            agent: None,
             config: config.clone(),
             form: None,
             fields,
@@ -452,6 +456,7 @@ impl Render for Workspace {
             });
         }
         let empty = state.read(cx).tabs.is_empty();
+        self.check_agent_target(cx);
         let right = if show_welcome {
             div().into_any_element()
         } else if empty {
@@ -638,6 +643,7 @@ impl Render for Workspace {
             .when(!show_welcome, |d| {
                 d.child(shell::floating_top_bar(&state, &this, window, cx))
                     .child(shell::floating_status_bar(&state, cx))
+                    .children(self.agent_view(cx))
             })
             .children(popup)
             .children(modal)

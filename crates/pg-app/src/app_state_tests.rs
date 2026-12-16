@@ -362,7 +362,7 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
             None,
         );
     }
-    let layout = crate::canvas_view::canvas_layout(&state, |_| (0., 18.));
+    let layout = crate::canvas_view::canvas_layout(&state, |_, _| (0., 18.));
     let a = hit_test(&layout, point(5.)).unwrap();
     let b = hit_test(&layout, point(105.)).unwrap();
     assert!(hit_test(&layout, point(70.)).is_none());
@@ -378,7 +378,7 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
     };
     assert_eq!(preview.len(), 2);
     state.preview_transforms = preview.into_iter().collect();
-    let visual = crate::canvas_view::canvas_layout(&state, |_| (0., 18.));
+    let visual = crate::canvas_view::canvas_layout(&state, |_, _| (0., 18.));
     assert_eq!(
         visual.nodes().get(b).unwrap().transform.position.x.to_f64(),
         115.
@@ -413,7 +413,7 @@ fn wide_text_is_pickable_and_cancel_discards_preview() {
     use pg_model::Point2D;
     let mut state = test_state();
     state.paste_plain_text("wide label");
-    let layout = crate::canvas_view::canvas_layout(&state, |s| {
+    let layout = crate::canvas_view::canvas_layout(&state, |s, _| {
         assert_eq!(s, "wide label");
         (300., 18.)
     });
@@ -448,7 +448,7 @@ fn created_shape_is_visually_centered_after_pan_zoom_and_docking() {
     state.camera.set_scale(Fixed::from_f64(2.));
     let at = state.screen_to_world(588., 294.);
     state.create_default_shape_at(at);
-    let doc = crate::canvas_view::canvas_layout(&state, |_| (0., 18.));
+    let doc = crate::canvas_view::canvas_layout(&state, |_, _| (0., 18.));
     let bounds = doc.spatial().bounds_of(doc.roots()[0]).unwrap().rect;
     let pixel = state
         .camera
@@ -465,7 +465,7 @@ fn ellipse_tool_responds_to_one_click() {
     s.finish_create_drag(at);
     assert_eq!(s.document.nodes().len(), 1);
     let id = s.document.roots()[0];
-    let doc = crate::canvas_view::canvas_layout(&s, |_| (0., 18.));
+    let doc = crate::canvas_view::canvas_layout(&s, |_, _| (0., 18.));
     assert_eq!(doc.spatial().bounds_of(id).unwrap().rect.center(), at);
     assert_eq!(
         doc.nodes().get(id).unwrap().kind,
@@ -573,7 +573,7 @@ fn grouped_media_retains_world_bounds_ports_and_render_descriptors() {
         .ids()
         .find(|&id| pg_model::is_group_id(&state.document, id))
         .unwrap();
-    let layout = canvas_layout(&state, |_| (0., 18.));
+    let layout = canvas_layout(&state, |_, _| (0., 18.));
     let tree = build_render_tree(&layout, &state.plugins);
     assert_eq!([video, audio].map(|id| bounds(&layout, id)), before);
     assert_eq!(tree.get(video).unwrap().world_bounds, before[0]);
@@ -761,4 +761,14 @@ fn node_text_replacement_uses_fresh_crdt_ids() {
     assert_eq!(state.document.text_of(node), "思维导图节点");
     assert!(state.undo());
     assert!(state.document.text_of(node).is_empty());
+
+    for expected in ["思维导图节点", "新文本", ""] {
+        assert!(state.redo());
+        assert_eq!(state.document.text_of(node), expected);
+    }
+    assert!(!state.redo());
+    assert!(state.undo());
+    state.set_node_text(node, "新分支");
+    assert!(!state.redo());
+    assert_eq!(state.document.text_of(node), "新分支");
 }

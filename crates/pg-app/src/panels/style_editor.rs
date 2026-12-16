@@ -74,7 +74,7 @@ pub(crate) fn section(
             let state = state.clone();
             let base_style = style.clone();
             row = row.child(
-                Button::new(*name)
+                Button::new(format!("color-{group}-{name}"))
                     .small()
                     .when(active, |button: Button| button.primary())
                     .on_click(move |_: &ClickEvent, _window, cx| {
@@ -99,7 +99,7 @@ pub(crate) fn section(
         (crate::i18n::ui().corner_radius, style.corner_radius, 1),
         (
             crate::i18n::ui().font_size,
-            style.font_size.unwrap_or(18),
+            state.read(cx).font.resolve(&style),
             2,
         ),
     ] {
@@ -108,20 +108,21 @@ pub(crate) fn section(
         for (text, amount) in [("-", -1i32), ("+", 1)] {
             let state = state.clone();
             let base_style = style.clone();
-            row = row.child(Button::new(text).small().on_click(
-                move |_: &ClickEvent, _window, cx| {
-                    let mut style = base_style.clone();
-                    match apply {
-                        0 => style.stroke_width = (style.stroke_width + amount).max(0),
-                        1 => style.corner_radius = (style.corner_radius + amount).max(1),
-                        _ => {
-                            let size = style.font_size.unwrap_or(18);
-                            style.font_size = Some((size + amount).max(1));
+            row = row.child(
+                Button::new(format!("step-{apply}-{text}"))
+                    .small()
+                    .on_click(move |_: &ClickEvent, _window, cx| {
+                        let mut style = base_style.clone();
+                        match apply {
+                            0 => style.stroke_width = (style.stroke_width + amount).max(0),
+                            1 => style.corner_radius = (style.corner_radius + amount).max(1),
+                            _ => {
+                                style.font_size = Some(value.saturating_add(amount).max(1));
+                            }
                         }
-                    }
-                    submit(&state, id, &style, cx);
-                },
-            ));
+                        submit(&state, id, &style, cx);
+                    }),
+            );
         }
         section = section.child(row);
     }

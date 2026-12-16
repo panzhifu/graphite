@@ -341,7 +341,7 @@ DB schema 版本与业务格式版本相互独立：
 | --- | --- |
 | `schema_meta.schema_version` | SQLite 表结构版本，从 1 开始 |
 | `ProjectManifest::format_version` | 项目清单格式版本，当前 1 |
-| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | 新写入的 `.graphite` 容器为版本 3，快照版本为 1。版本 3 在资源内容之后记录 MIME 类型。仍可读取版本 2 的容器，旧资源的 MIME 类型默认为未知。版本 1 的容器不受支持 |
+| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | Loro 范式后容器版本为 **4**，快照版本为 2；快照含完整 OpLog（ops + version vector + frontiers）+ shallow snapshot 标记。**版本 4 不兼容旧文件**，旧版本（1/2/3）一律拒绝加载 |
 | `Document.schema_version` | 组件 schema 版本 |
 
 启动流程：
