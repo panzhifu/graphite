@@ -80,19 +80,10 @@ impl Workspace {
         Ok(())
     }
     fn persist_preferences(&mut self) -> Result<(), String> {
-        let updated =
-            pg_config::update(&pg_config::FileConfigStore::with_default_directory(), |c| {
-                c.recent_projects.clone_from(&self.config.recent_projects);
-                c.workspace.clone_from(&self.config.workspace);
-                c.editor.clone_from(&self.config.editor);
-                c.shortcuts.clone_from(&self.config.shortcuts);
-                c.appearance.theme.clone_from(&self.config.appearance.theme);
-                c.appearance
-                    .theme_variant
-                    .clone_from(&self.config.appearance.theme_variant);
-                c.plugins.clone_from(&self.config.plugins);
-            })
-            .map_err(|e| e.to_string())?;
+        let updated = save_preferences(
+            &pg_config::FileConfigStore::with_default_directory(),
+            &self.config,
+        )?;
         self.config = updated;
         Ok(())
     }
@@ -110,8 +101,10 @@ impl Workspace {
         crate::theme::apply_theme(&self.config.appearance.theme_variant, mode, cx);
         let editor = self.config.editor.clone();
         let workspace_prefs = self.config.workspace.clone();
+        let font_size = self.config.appearance.font_size;
         self.state.update(cx, |s, ctx| {
             s.configure_editor(&editor);
+            s.configure_appearance(font_size);
             s.preferences = workspace_prefs;
             ctx.notify();
         });
@@ -593,4 +586,37 @@ impl Workspace {
         self.focus_body(window, cx);
         cx.notify();
     }
+}
+
+fn save_preferences(
+    store: &impl pg_config::ConfigStore,
+    config: &pg_config::AppConfig,
+) -> Result<pg_config::AppConfig, String> {
+    pg_config::update(store, |c| {
+        c.recent_projects.clone_from(&config.recent_projects);
+        c.workspace.clone_from(&config.workspace);
+        c.editor.clone_from(&config.editor);
+        c.shortcuts.clone_from(&config.shortcuts);
+        c.appearance.font_size = config.appearance.font_size;
+        c.appearance.theme.clone_from(&config.appearance.theme);
+        c.appearance
+            .theme_variant
+            .clone_from(&config.appearance.theme_variant);
+        c.plugins.clone_from(&config.plugins);
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[test]
+fn font_size_survives_preference_save_and_reload() {
+    use pg_config::ConfigStore;
+    let dir = std::env::temp_dir().join(format!("graphite-font-{}", DocumentId::new()));
+    let store = pg_config::FileConfigStore::new(&dir);
+    let mut config = store.load().unwrap();
+    config.appearance.font_size = 24;
+    let updated = save_preferences(&store, &config).unwrap();
+    assert_eq!(updated.appearance.font_size, 24);
+    assert_eq!(store.load().unwrap().appearance.font_size, 24);
+    std::fs::remove_file(store.path()).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

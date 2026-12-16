@@ -99,7 +99,7 @@ pub(crate) fn section(
         (crate::i18n::ui().corner_radius, style.corner_radius, 1),
         (
             crate::i18n::ui().font_size,
-            style.font_size.unwrap_or(18),
+            state.read(cx).font.resolve(&style),
             2,
         ),
     ] {
@@ -117,8 +117,7 @@ pub(crate) fn section(
                             0 => style.stroke_width = (style.stroke_width + amount).max(0),
                             1 => style.corner_radius = (style.corner_radius + amount).max(1),
                             _ => {
-                                let size = style.font_size.unwrap_or(18);
-                                style.font_size = Some((size + amount).max(1));
+                                style.font_size = Some(value.saturating_add(amount).max(1));
                             }
                         }
                         submit(&state, id, &style, cx);

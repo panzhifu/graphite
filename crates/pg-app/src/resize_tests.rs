@@ -5,7 +5,7 @@ use pg_interaction::wires::WireLayout;
 use pg_model::{Connection, EdgeId, Endpoint, KindId, ResolvedCommand as Cmd, Vector2D};
 
 fn layout(s: &AppState) -> Document {
-    canvas_layout(s, |_| (0., 18.))
+    canvas_layout(s, |_, _| (0., 18.))
 }
 fn setup() -> (AppState, [NodeId; 3]) {
     let mut s = test_state();

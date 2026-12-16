@@ -1,18 +1,19 @@
 //! Local, per-peer structured undo manager (Loro-style).
 //!
-//! Undo only covers operations authored by this document's local actor. Remote
-//! operations never enter the local undo stack. Undo is performed by appending
+//! Local edits and explicitly approved agent edits share a single stack.
+//! Remote replay never enters it. Undo is performed by appending
 //! a compensating operation to the OpLog — history is never physically
 //! truncated — so the undo itself is observable by collaborators.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ActorId, InverseOp, OpId};
+use crate::{ActorId, InverseOp, OpId, TransactionId};
 
 /// One undoable unit: the ops it produced and their inverses, plus optional
 /// UI state (cursor/selection) captured by the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UndoEntry {
+    pub transaction: TransactionId,
     pub op_ids: Vec<OpId>,
     pub inverses: Vec<InverseOp>,
     #[serde(default)]
@@ -20,8 +21,9 @@ pub struct UndoEntry {
 }
 
 impl UndoEntry {
-    pub fn new(op_ids: Vec<OpId>, inverses: Vec<InverseOp>) -> Self {
+    pub fn new(transaction: TransactionId, op_ids: Vec<OpId>, inverses: Vec<InverseOp>) -> Self {
         Self {
+            transaction,
             op_ids,
             inverses,
             custom_state: serde_json::Value::Null,
@@ -98,6 +100,7 @@ impl UndoManager {
 
     /// Push a completed unit of local work. New work clears the redo branch.
     pub fn push(&mut self, entry: UndoEntry) {
+        self.redo_stack.clear();
         if let Some(index) = self.group_start
             && let Some(existing) = self.undo_stack.get_mut(index)
         {
@@ -106,7 +109,6 @@ impl UndoManager {
             return;
         }
         self.undo_stack.push(entry);
-        self.redo_stack.clear();
     }
 
     /// Begin grouping subsequent pushes into one undo step.
@@ -120,16 +122,48 @@ impl UndoManager {
         self.group_start = None;
     }
 
-    pub fn pop_undo(&mut self) -> Option<UndoEntry> {
+    pub(crate) fn undo_entry(&self) -> Option<&UndoEntry> {
+        self.undo_stack.last()
+    }
+
+    pub(crate) fn redo_entry(&self) -> Option<&UndoEntry> {
+        self.redo_stack.last()
+    }
+
+    pub(crate) fn finish_redo(&mut self, inverses: Vec<InverseOp>) -> Option<serde_json::Value> {
+        self.redo_stack.last_mut()?.inverses = inverses;
+        self.move_redo().map(|entry| entry.custom_state.clone())
+    }
+
+    pub(crate) fn finish_undo(&mut self) -> Option<serde_json::Value> {
+        self.move_undo().map(|entry| entry.custom_state.clone())
+    }
+
+    fn move_undo(&mut self) -> Option<&UndoEntry> {
         let entry = self.undo_stack.pop()?;
-        self.redo_stack.push(entry.clone());
-        Some(entry)
+        self.group_end();
+        self.redo_stack.push(entry);
+        self.redo_stack.last()
+    }
+
+    fn move_redo(&mut self) -> Option<&UndoEntry> {
+        let entry = self.redo_stack.pop()?;
+        self.group_end();
+        self.undo_stack.push(entry);
+        self.undo_stack.last()
+    }
+
+    pub(crate) fn trim(&mut self, limit: usize) {
+        let excess = self.undo_stack.len().saturating_sub(limit);
+        self.undo_stack.drain(..excess);
+    }
+
+    pub fn pop_undo(&mut self) -> Option<UndoEntry> {
+        self.move_undo().cloned()
     }
 
     pub fn pop_redo(&mut self) -> Option<UndoEntry> {
-        let entry = self.redo_stack.pop()?;
-        self.undo_stack.push(entry.clone());
-        Some(entry)
+        self.move_redo().cloned()
     }
 
     pub fn clear(&mut self) {
@@ -146,7 +180,7 @@ mod tests {
     #[test]
     fn push_pop_and_redo_branch() {
         let mut m = UndoManager::new(ActorId::from_u128(1));
-        let e = UndoEntry::new(vec![], vec![]);
+        let e = UndoEntry::new(TransactionId::from_u128(1), vec![], vec![]);
         m.push(e.clone());
         assert!(m.can_undo());
         let popped = m.pop_undo().unwrap();
@@ -161,20 +195,20 @@ mod tests {
     #[test]
     fn new_push_clears_redo() {
         let mut m = UndoManager::new(ActorId::from_u128(1));
-        m.push(UndoEntry::new(vec![], vec![]));
+        m.push(UndoEntry::new(TransactionId::from_u128(1), vec![], vec![]));
         m.pop_undo();
         assert!(m.can_redo());
-        m.push(UndoEntry::new(vec![], vec![]));
+        m.push(UndoEntry::new(TransactionId::from_u128(1), vec![], vec![]));
         assert!(!m.can_redo());
     }
 
     #[test]
     fn grouping_merges_entries() {
         let mut m = UndoManager::new(ActorId::from_u128(1));
-        m.push(UndoEntry::new(vec![], vec![]));
+        m.push(UndoEntry::new(TransactionId::from_u128(1), vec![], vec![]));
         m.group_start();
-        m.push(UndoEntry::new(vec![], vec![]));
-        m.push(UndoEntry::new(vec![], vec![]));
+        m.push(UndoEntry::new(TransactionId::from_u128(1), vec![], vec![]));
+        m.push(UndoEntry::new(TransactionId::from_u128(1), vec![], vec![]));
         m.group_end();
         assert_eq!(m.len(), 1);
     }
@@ -182,7 +216,7 @@ mod tests {
     #[test]
     fn peer_change_resets_stack() {
         let mut m = UndoManager::new(ActorId::from_u128(1));
-        m.push(UndoEntry::new(vec![], vec![]));
+        m.push(UndoEntry::new(TransactionId::from_u128(1), vec![], vec![]));
         m.set_peer(ActorId::from_u128(2));
         assert!(!m.can_undo());
     }

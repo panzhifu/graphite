@@ -16,6 +16,7 @@ pub mod doc_state;
 pub mod document;
 pub mod document_access;
 pub mod document_apply;
+mod document_history;
 pub mod engine;
 pub mod errors;
 pub mod event;

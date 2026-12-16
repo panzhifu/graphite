@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    ActorId, Attributes, Conflict, Edge, EdgeFlags, EdgeId, Node, NodeFlags, NodeId,
-    ResolvedCommand, Revision, compute_world_bounds, descendants, would_cycle,
+    Attributes, Conflict, Edge, EdgeFlags, EdgeId, Node, NodeFlags, NodeId, ResolvedCommand,
+    Revision, compute_world_bounds, descendants, would_cycle,
 };
 
 use super::Document;
@@ -114,6 +114,7 @@ impl Document {
     pub(crate) fn apply(
         &mut self,
         command: &ResolvedCommand,
+        revision: Revision,
     ) -> Result<crate::event::InverseOp, Conflict> {
         use crate::event::InverseOp;
         match command {
@@ -129,7 +130,7 @@ impl Document {
                         reason: "duplicate node".into(),
                     });
                 }
-                let revision = Revision::new(self.lamport, ActorId::from_u128(0));
+
                 let mut node = Node::new(*kind, *transform, revision);
                 node.parent = *parent;
                 match parent {
@@ -275,9 +276,9 @@ impl Document {
                 id,
                 kind,
                 connection,
-            } => self.apply_connection(*id, Some(*kind), connection),
+            } => self.apply_connection(*id, Some(*kind), connection, revision),
             ResolvedCommand::ReconnectPorts { id, connection } => {
-                self.apply_connection(*id, None, connection)
+                self.apply_connection(*id, None, connection, revision)
             }
             ResolvedCommand::SetAttribute { target, key, value } => {
                 self.validate_port_attribute(target, key, Some(value))?;
@@ -395,7 +396,7 @@ impl Document {
                         reason: "invalid edge endpoints".into(),
                     });
                 }
-                let revision = Revision::new(self.lamport, ActorId::from_u128(0));
+
                 self.edges.insert(
                     *id,
                     Edge {
@@ -557,189 +558,17 @@ impl Document {
                     inverse,
                 })
             }
-            // Compensating markers: state was already rolled back by the
-            // Document's undo/redo driver; applying the marker is a no-op.
-            ResolvedCommand::UndoTransaction { .. } | ResolvedCommand::RedoTransaction { .. } => {
+            // Compensating operations: the payload carries enough information
+            // for every replica (local or remote) to reproduce the same result.
+            ResolvedCommand::UndoTransaction { inverse_ops, .. } => {
+                for inverse in inverse_ops.iter().rev() {
+                    self.apply_inverse(inverse);
+                }
                 Ok(InverseOp::None)
             }
-        }
-    }
-
-    pub(crate) fn apply_inverse(&mut self, inverse: &crate::event::InverseOp) {
-        use crate::event::InverseOp;
-        match inverse {
-            InverseOp::None => {}
-            InverseOp::RemoveNode(id) => self.remove_node_cascade(*id),
-            InverseOp::RestoreNode {
-                id,
-                node,
-                index_in_parent,
-                descendants,
-                edges,
-                components,
-                text_buffers,
-            } => {
-                self.nodes.insert(*id, node.clone());
-                match node.parent {
-                    Some(parent) => {
-                        if let Some(parent_node) = self.nodes.get_mut(parent) {
-                            let index = (*index_in_parent).min(parent_node.children.len());
-                            parent_node.children.insert(index, *id);
-                        }
-                    }
-                    None => {
-                        let index = (*index_in_parent).min(self.root_ids.len());
-                        self.root_ids.insert(index, *id);
-                    }
-                }
-                self.version.insert(id.get().as_u128(), 1);
-                for (child_id, child_node) in descendants {
-                    let parent = child_node.parent;
-                    self.nodes.insert(*child_id, child_node.clone());
-                    if let Some(parent) = parent
-                        && let Some(parent_node) = self.nodes.get_mut(parent)
-                    {
-                        parent_node.children.push(*child_id);
-                    }
-                    self.version.insert(child_id.get().as_u128(), 1);
-                    self.refresh_bounds(*child_id);
-                }
-                for (edge_id, edge) in edges {
-                    self.edges.insert(*edge_id, edge.clone());
-                }
-                for (node_id, component, values) in components {
-                    if let Err(error) = self.components.set(*node_id, *component, values.clone()) {
-                        log::warn!(target: "pg_model", "restore component failed: {error}");
-                    }
-                }
-                for (node_id, buffer) in text_buffers {
-                    self.text_buffers
-                        .insert(node_id.get().as_u128(), buffer.clone());
-                }
-                self.refresh_bounds(*id);
-            }
-            InverseOp::RestoreSize {
-                id,
-                transform,
-                mode,
-            } => {
-                if let Some(node) = self.nodes.get_mut(*id) {
-                    node.transform = *transform;
-                    node.size_adjust = *mode;
-                    self.bump_version(*id);
-                    self.refresh_subtree_bounds(*id);
-                }
-            }
-            InverseOp::SetTransform { id, old } => {
-                if let Some(node) = self.nodes.get_mut(*id) {
-                    node.transform = *old;
-                    self.bump_version(*id);
-                    self.refresh_subtree_bounds(*id);
-                }
-            }
-            InverseOp::SetFlags { id, old } => {
-                if let Some(node) = self.nodes.get_mut(*id) {
-                    node.flags = *old;
-                    self.bump_version(*id);
-                }
-            }
-            InverseOp::SetAttribute { target, key, old } => match target {
-                crate::AttributeTarget::Node(id) => {
-                    if let Some(node) = self.nodes.get_mut(*id) {
-                        match old {
-                            Some(value) => {
-                                node.attributes.insert(key.clone(), value.clone());
-                            }
-                            None => {
-                                node.attributes.remove(key);
-                            }
-                        }
-                        self.bump_version(*id);
-                    }
-                }
-                crate::AttributeTarget::Edge(id) => {
-                    if let Some(edge) = self.edges.get_mut(*id) {
-                        match old {
-                            Some(value) => {
-                                edge.attributes.insert(key.clone(), value.clone());
-                            }
-                            None => {
-                                edge.attributes.remove(key);
-                            }
-                        }
-                    }
-                }
-            },
-            InverseOp::SetParent {
-                id,
-                old_parent,
-                old_position,
-            } => {
-                if let Some(node) = self.nodes.get(*id) {
-                    let current_parent = node.parent;
-                    if let Some(parent) = current_parent {
-                        if let Some(node) = self.nodes.get_mut(parent) {
-                            node.children.retain(|child| child != id);
-                        }
-                    } else {
-                        self.root_ids.retain(|root| root != id);
-                    }
-                    match old_parent {
-                        Some(parent) => {
-                            if let Some(node) = self.nodes.get_mut(*parent) {
-                                let index = (*old_position).min(node.children.len());
-                                node.children.insert(index, *id);
-                            }
-                        }
-                        None => {
-                            let index = (*old_position).min(self.root_ids.len());
-                            self.root_ids.insert(index, *id);
-                        }
-                    }
-                    if let Some(node) = self.nodes.get_mut(*id) {
-                        node.parent = *old_parent;
-                        self.bump_version(*id);
-                    }
-                    self.refresh_subtree_bounds(*id);
-                }
-            }
-            InverseOp::RemoveEdge(id) => {
-                self.edges.remove(*id);
-            }
-            InverseOp::RestoreEdge { id, edge } => {
-                self.edges.insert(*id, edge.clone());
-            }
-            InverseOp::SetComponent {
-                node,
-                component,
-                old,
-            } => {
-                match old {
-                    Some(values) => {
-                        let _ = self.components.set(*node, *component, values.clone());
-                    }
-                    None => self.components.remove(*node, *component),
-                }
-                self.bump_version(*node);
-            }
-            InverseOp::SetTextBuffer { node, old } => {
-                match old {
-                    Some(buffer) => {
-                        self.text_buffers
-                            .insert(node.get().as_u128(), buffer.clone());
-                    }
-                    None => {
-                        self.text_buffers.remove(&node.get().as_u128());
-                    }
-                }
-                self.bump_version(*node);
-            }
-            InverseOp::Custom {
-                target, inverse, ..
-            } => {
-                // Hosts that support custom operations can intercept this
-                // inverse by observing the event log; no core state is changed.
-                let _ = (target, inverse);
+            ResolvedCommand::RedoTransaction { payloads, .. } => {
+                self.replay_commands(payloads, revision)?;
+                Ok(InverseOp::None)
             }
         }
     }

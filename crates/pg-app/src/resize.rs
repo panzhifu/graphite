@@ -183,12 +183,14 @@ impl AppState {
         window: &Window,
     ) {
         self.cancel_drag();
-        let layout = canvas_layout(self, |t| measure_text(window, t));
+        let layout = canvas_layout(self, |t, size| measure_text(window, t, size));
         let Some(node) = layout.nodes().get(id).filter(|n| eligible(n)) else {
             return;
         };
         let size = match mode {
-            SizeAdjust::Auto => auto_size(&layout, id, node, &mut |t| measure_text(window, t)),
+            SizeAdjust::Auto => auto_size(&self.font, &layout, id, node, &mut |t, size| {
+                measure_text(window, t, size)
+            }),
             SizeAdjust::Manual => {
                 node_ui::manual_size(node, requested.unwrap_or(node.transform.size))
             }

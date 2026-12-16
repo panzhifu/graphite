@@ -10,7 +10,7 @@ fn setup() -> (AppState, NodeId) {
     (s, id)
 }
 fn layout(s: &AppState) -> Document {
-    canvas_layout(s, |_| {
+    canvas_layout(s, |_, _| {
         panic!("custom panels must not use the plain text size")
     })
 }

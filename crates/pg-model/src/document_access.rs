@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    ActorId, Arena, AssetStore, ComponentStore, Conflict, Document, Edge, Event, EventId, EventLog,
-    Node, PolicySet, Principal, ResolvedCommand, SpatialIndex,
+    ActorId, Arena, AssetStore, ComponentStore, Document, Edge, Event, EventId, EventLog, Node,
+    PolicySet, Principal, SpatialIndex,
 };
 
 impl Document {
@@ -96,11 +96,11 @@ impl Document {
     }
 
     pub fn local_actor(&self) -> ActorId {
-        self.local_actor
+        self.local_actor.unwrap_or_else(|| ActorId::from_u128(0))
     }
 
     pub fn set_local_actor(&mut self, actor: ActorId) {
-        self.local_actor = actor;
+        self.local_actor = Some(actor);
         self.undo_manager.set_peer(actor);
     }
 
@@ -113,13 +113,6 @@ impl Document {
             .entries()
             .iter()
             .any(|event| event.id == id)
-    }
-
-    pub(crate) fn apply_remote_payload(
-        &mut self,
-        payload: &ResolvedCommand,
-    ) -> Result<crate::InverseOp, Conflict> {
-        self.apply(payload)
     }
 
     pub(crate) fn append_event(&mut self, event: Event) {

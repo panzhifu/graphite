@@ -108,14 +108,16 @@ pub enum ResolvedCommand {
         transform: Transform2D,
         mode: crate::SizeAdjust,
     },
-    /// Compensating operation: marks a transaction as undone. Carried in the
-    /// OpLog so the undo is observable by collaborators (Loro-style).
+    /// Compensating operation carrying the exact inverses to roll back.
+    /// Both local and remote replicas apply the same inverses via `apply`.
     UndoTransaction {
         transaction: TransactionId,
+        inverse_ops: Vec<crate::InverseOp>,
     },
-    /// Compensating operation: re-applies an undone transaction.
+    /// Compensating operation carrying the original commands to re-apply.
     RedoTransaction {
         transaction: TransactionId,
+        payloads: Vec<ResolvedCommand>,
     },
 }
 

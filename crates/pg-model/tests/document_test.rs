@@ -915,3 +915,46 @@ fn shallow_snapshot_preserves_visible_state() {
     assert_eq!(restored.nodes(), doc.nodes());
     assert!(restored.oplog().shallow_since().is_some());
 }
+
+#[test]
+fn undo_redo_via_manager_restores_state_and_custom_data() {
+    let (mut doc, actor) = doc_with_editor();
+    doc.set_local_actor(actor);
+    let node = NodeId::from_u128(900);
+    let tx = TransactionId::from_u128(901);
+    doc.commit(Transaction::new(
+        tx,
+        actor,
+        vec![command(
+            tx,
+            actor,
+            1,
+            vec![],
+            ResolvedCommand::AddNode {
+                id: node,
+                kind: KindId::from_u128(1),
+                parent: None,
+                position: 0,
+                transform: Transform2D::at(0.0, 0.0, 10.0, 10.0),
+            },
+        )],
+    ))
+    .unwrap();
+    assert!(doc.nodes().contains(node));
+
+    let state = doc.undo_via_manager().unwrap();
+    assert_eq!(state, Some(serde_json::Value::Null)); // no custom state captured by default
+    assert!(!doc.nodes().contains(node));
+    assert_eq!(doc.undo_via_manager().unwrap(), None); // stack empty
+
+    let state = doc.redo_via_manager().unwrap();
+    assert_eq!(state, Some(serde_json::Value::Null));
+    assert!(doc.nodes().contains(node));
+    // Redo marker appended to OpLog.
+    assert!(
+        doc.oplog()
+            .ops()
+            .iter()
+            .any(|op| matches!(op.payload, ResolvedCommand::RedoTransaction { .. }))
+    );
+}

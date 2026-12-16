@@ -249,7 +249,7 @@ fn main() {
     );
     let _ = std::fs::remove_dir_all(&storage_root);
 
-    let mut history = pg_history::DocumentHistory::new();
+    let history = pg_history::DocumentHistory::new();
     let gpui_tx = TransactionId::from_u128(104);
     history
         .record(
@@ -281,7 +281,7 @@ fn main() {
         doc.spatial()
             .bounds_of(root)
             .map(|bounds| bounds.rect.origin),
-        history.can_redo()
+        history.can_redo(&doc)
     );
     history.redo(&mut doc);
     log::info!(target: "graphite",

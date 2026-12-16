@@ -13,7 +13,7 @@
 - `canvases/` 下的文件夹和具名 `.graphite` 文件构成画布目录树。文件名决定显示名称，文件中的文档 ID 在重命名和移动后保持不变。移动项目时先关闭项目，再复制完整文件夹。
 - `assets/` 保存按类型归档的资源，`exports/` 展示已有导出文件。应用内部的索引、工作区状态、自动备份快照与回收站放在 `.graphite/`。删除项目树条目会移到 `.graphite/trash/<标识>/`，可手动移回并刷新。备份时包括隐藏目录。
 - 在文件树选择目录后点击「＋」或按 Ctrl+N 添加画布。双击文件打开，按 F2 重命名，拖到目录移动。右键项目名称可导入画布、导入资源、打开所在位置和关闭项目。双击标签可重命名，中键关闭。关闭最后一张画布后保留项目和文件树。
-- Ctrl+Shift+N 新建项目，Ctrl+O 选择项目目录，Ctrl+S 保存当前画布，Ctrl+Alt+S 保存全部，Ctrl+Shift+S 另存副本，Ctrl+W 关闭标签，Ctrl+B 切换侧边栏。保存通过快捷键或 File 菜单触发；设置中可修改快捷键、主题、碰撞策略和自动备份间隔。
+- Ctrl+Shift+N 新建项目，Ctrl+O 选择项目目录，Ctrl+S 保存当前画布，Ctrl+Alt+S 保存全部，Ctrl+Shift+S 另存副本，Ctrl+W 关闭标签，Ctrl+B 切换侧边栏。保存通过快捷键或 File 菜单触发；设置中可修改快捷键、主题、画布文本默认字号、碰撞策略和自动备份间隔。
 - 后台会按设置将脏画布静默写入 `.graphite/recovery/` 作为手动备份；应用不提供恢复界面，备份快照不参与日常保存或删除流程。
 - 按 Space 按名称、别名或分类搜索节点，右键空白画布可快捷创建。双击空图片占位区域选择本地图片。「笔记」演示嵌套容器、折叠区域、选项卡和滚动区。布局定义见 [layout.rs](../crates/pg-app/src/node_ui/layout.rs)。
 
@@ -68,6 +68,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 按 `Ctrl/Cmd+G` 分组，按 `Ctrl/Cmd+Shift+G` 取消分组。按 `Ctrl+Alt+G`（macOS 上为 `Cmd+Option+G`）切换网格。
 - 拖动节点时 `pg_interaction::snap_move` 比较移动集与其他节点的左/中/右、上/中/下边缘，在阈值内吸附并输出 `SnapGuide`，由画布叠加层绘制辅助线。`config.editor.smart_snap` 与 `snap_threshold_px` 控制开关和像素阈值。
 - 节点样式是 `Node.attributes["graphite.style"]` 中的序列化 `NodeStyle`（填充/边框/宽度/圆角/文字色/字号），经 `SetAttribute` 提交、可撤销并随工程保存。`resolve_style` 按节点 → 父容器 → kind 默认值合并；检查器提供色板、数值增减、复制/粘贴/重置。
+- 内置文本节点优先使用节点样式中的字号，未指定时使用本机的 `appearance.font_size`（默认 14 px）。修改默认字号会立即刷新各分栏的文本绘制、自动尺寸和连线布局，手动尺寸保持不变。此偏好保存在本机配置中，不写入工程。
 
 ### 在鼠标位置创建图形 [已实现]
 

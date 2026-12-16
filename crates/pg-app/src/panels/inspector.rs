@@ -362,9 +362,14 @@ fn node_section(
 
     let displayed = match node.size_adjust {
         SizeAdjust::Auto => {
-            crate::canvas_view::auto_size(&state.read(cx).document, id, &node, &mut |text| {
-                crate::canvas_view::measure_text(window, text)
-            })
+            let state = state.read(cx);
+            crate::canvas_view::auto_size(
+                &state.font,
+                &state.document,
+                id,
+                &node,
+                &mut |text, font_size| crate::canvas_view::measure_text(window, text, font_size),
+            )
         }
         SizeAdjust::Manual => crate::node_ui::size_for(&node)
             .unwrap_or_else(|| crate::node_ui::manual_size(&node, node.transform.size)),

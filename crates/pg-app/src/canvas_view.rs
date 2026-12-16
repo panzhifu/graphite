@@ -192,7 +192,9 @@ impl Focusable for CanvasPanel {
 impl Render for CanvasPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
-        let (layout, wires) = self.layout.get(state, |text| measure_text(window, text));
+        let (layout, wires) = self
+            .layout
+            .get(state, |text, size| measure_text(window, text, size));
         let handles = crate::resize::Handles::new(state, &layout);
         let mouse = window.mouse_position();
         let hovered =

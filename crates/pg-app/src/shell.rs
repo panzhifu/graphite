@@ -69,6 +69,14 @@ pub(super) fn floating_top_bar(
                 .h_full()
                 .window_control_area(gpui_kit::WindowControlArea::Drag),
         )
+        .when(!s.tabs.is_empty(), |bar| {
+            bar.child(
+                Button::new("toggle-agent")
+                    .ghost()
+                    .label("Agent")
+                    .on_click(cx.listener(|w, _, window, cx| w.toggle_agent(window, cx))),
+            )
+        })
         .child(panel_toggle_right(workspace))
         .child(window_controls(cx))
 }

@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+pg-agent-core = { path = "../pg-agent-core" }
+async-channel = "2"
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 pg-model.workspace = true
 pg-interaction.workspace = true

@@ -5,6 +5,5 @@ edition.workspace = true
 
 [dependencies]
 pg-model.workspace = true
-undo.workspace = true
 
 log.workspace = true
