@@ -1,6 +1,8 @@
 mod agent;
 pub(crate) mod browser;
 mod dialogs;
+#[cfg(all(test, target_os = "windows"))]
+mod find_ui;
 mod home_projects;
 pub(crate) mod operations;
 mod panes;
@@ -361,6 +363,11 @@ impl Workspace {
                 _ if self.state.read(cx).show_welcome => return,
                 keys::NEW_CANVAS => self.dialog(Dialog::Canvas, window, cx),
                 _ if self.state.read(cx).tabs.is_empty() => return,
+                keys::FIND => {
+                    if self.menu.is_none() && self.tab_menu.is_none() {
+                        window.dispatch_action(Box::new(actions::FindNodes), cx);
+                    }
+                }
                 keys::CLOSE_TAB => self.request(
                     Action::Close(vec![self.state.read(cx).active_tab]),
                     window,
@@ -517,6 +524,14 @@ impl Render for Workspace {
                 }
                 if event.keystroke.key == "escape" {
                     this.cancel_modal(window, cx);
+                    return;
+                }
+                if window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("Input"))
+                {
+                    this.pending_chord = None;
                     return;
                 }
                 if this.form.is_none() {

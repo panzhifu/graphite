@@ -37,12 +37,31 @@ use actions::*;
 use gpui_kit::*;
 use pg_config::ConfigStore;
 
+fn saved_keymap(json: &str) -> Result<pg_shortcuts::Keymap, pg_shortcuts::ShortcutError> {
+    use pg_shortcuts::{Keymap, actions};
+
+    let mut map = Keymap::from_json_full(json)?;
+    // Settings saves a full snapshot. Older snapshots predate Find, and the
+    // settings page only lists actions that have at least one binding.
+    let find = actions::action(actions::FIND);
+    if map.bindings_for(&find).is_empty() {
+        for binding in Keymap::default_keymap().bindings_for(&find) {
+            if map.action_for(&binding.chord, &binding.context).is_none()
+                && !map.has_longer_prefix(&binding.chord, &binding.context)
+            {
+                map.bind(binding.chord, binding.action, binding.context)?;
+            }
+        }
+    }
+    Ok(map)
+}
+
 fn load_keymap(
     store: &pg_config::FileConfigStore,
     config: &pg_config::AppConfig,
 ) -> pg_shortcuts::Keymap {
     if let Some(json) = config.shortcuts.custom_bindings.as_deref()
-        && let Ok(map) = pg_shortcuts::Keymap::from_json_full(json)
+        && let Ok(map) = saved_keymap(json)
     {
         return map;
     }
@@ -185,4 +204,38 @@ fn main() {
         });
 
     pg_log::flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use pg_shortcuts::{Chord, Keymap, actions, contexts};
+
+    #[test]
+    fn saved_shortcuts_gain_find_without_overriding_existing_bindings_or_prefixes() {
+        let find = actions::action(actions::FIND);
+        let context = contexts::context(contexts::CANVAS);
+        let chord = |value: &str| value.parse::<Chord>().unwrap();
+        let load = |map: &Keymap| super::saved_keymap(&map.to_json().unwrap()).unwrap();
+        let mut map = Keymap::new();
+        assert_eq!(
+            load(&map).action_for(&chord("Ctrl+F"), &context),
+            Some(&find)
+        );
+        map.bind(
+            chord("Ctrl+F"),
+            actions::action(actions::SAVE),
+            contexts::context(contexts::GLOBAL),
+        )
+        .unwrap();
+        map.bind(
+            chord("Super+F, Super+S"),
+            actions::action(actions::SAVE_AS),
+            context.clone(),
+        )
+        .unwrap();
+        assert_eq!(load(&map), map);
+        let mut remapped = Keymap::new();
+        remapped.bind(chord("Ctrl+J"), find, context).unwrap();
+        assert_eq!(load(&remapped), remapped);
+    }
 }

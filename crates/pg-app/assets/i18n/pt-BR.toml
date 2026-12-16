@@ -115,6 +115,10 @@ clipboard_empty = "Não há imagem na área de transferência. Copie uma primeir
 double_click_image = "Clique duas vezes para selecionar"
 palette_prompt = "Pesquisar nós ou categorias…"
 palette_no_matches = "Nenhum nó encontrado"
+find_prompt = "Pesquisar por texto, nome ou tipo…"
+find_previous = "Resultado anterior"
+find_next = "Próximo resultado"
+find_close = "Fechar pesquisa"
 
 # --- Erros de conexão (também exibidos como avisos) ---
 invalid = "Operação recusada"
@@ -276,6 +280,7 @@ shortcut_action_undo = "Desfazer"
 shortcut_action_redo = "Refazer"
 shortcut_action_delete = "Excluir seleção"
 shortcut_action_select_all = "Selecionar tudo"
+shortcut_action_find = "Pesquisar na tela"
 shortcut_action_zoom_in = "Aumentar zoom"
 shortcut_action_zoom_out = "Diminuir zoom"
 shortcut_action_copy = "Copiar"

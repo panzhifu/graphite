@@ -113,6 +113,10 @@ clipboard_empty = "クリップボードに画像がありません。先にコ�
 double_click_image = "ダブルクリックして選択"
 palette_prompt = "ノードやカテゴリを検索…"
 palette_no_matches = "ノードが見つかりません"
+find_prompt = "テキスト、名前、種類で検索…"
+find_previous = "前の検索結果"
+find_next = "次の検索結果"
+find_close = "検索を閉じる"
 
 # --- 接続エラー（通知としても表示） ---
 invalid = "操作が拒否されました"
@@ -274,6 +278,7 @@ shortcut_action_undo = "元に戻す"
 shortcut_action_redo = "やり直す"
 shortcut_action_delete = "選択を削除"
 shortcut_action_select_all = "すべて選択"
+shortcut_action_find = "キャンバス内を検索"
 shortcut_action_zoom_in = "拡大"
 shortcut_action_zoom_out = "縮小"
 shortcut_action_copy = "コピー"

@@ -236,6 +236,7 @@ impl Messages {
             a if a == pg_shortcuts::actions::REDO => self.shortcut_action_redo.into(),
             a if a == pg_shortcuts::actions::DELETE => self.shortcut_action_delete.into(),
             a if a == pg_shortcuts::actions::SELECT_ALL => self.shortcut_action_select_all.into(),
+            a if a == pg_shortcuts::actions::FIND => self.shortcut_action_find.into(),
             a if a == pg_shortcuts::actions::ZOOM_IN => self.shortcut_action_zoom_in.into(),
             a if a == pg_shortcuts::actions::ZOOM_OUT => self.shortcut_action_zoom_out.into(),
             a if a == pg_shortcuts::actions::COPY => self.shortcut_action_copy.into(),

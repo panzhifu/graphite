@@ -3,9 +3,9 @@
 #[cfg(debug_assertions)]
 use crate::actions::ToggleBottomDock;
 use crate::actions::{
-    CopySelection, CreateNode, CutSelection, DeleteSelection, FitView, NewProject, OpenProject,
-    PasteClipboard, SaveDocument, SelectAll, ToggleGrid, ToggleLeftDock, ToggleRightDock, ZoomIn,
-    ZoomOut,
+    CopySelection, CreateNode, CutSelection, DeleteSelection, FindNodes, FitView, NewProject,
+    OpenProject, PasteClipboard, SaveDocument, SelectAll, ToggleGrid, ToggleLeftDock,
+    ToggleRightDock, ZoomIn, ZoomOut,
 };
 use gpui_kit::{App, Menu, MenuItem};
 
@@ -37,6 +37,8 @@ pub fn register(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(ui.select_all, SelectAll),
             MenuItem::action(ui.delete, DeleteSelection),
+            MenuItem::separator(),
+            MenuItem::action(ui.shortcut_action_find, FindNodes),
         ]),
         Menu::new(ui.view).items([
             MenuItem::action(ui.toggle_left, ToggleLeftDock),
