@@ -32,7 +32,6 @@ pub(crate) enum Dialog {
     Trash(PathBuf),
     Settings,
     Shortcut(pg_shortcuts::Binding),
-    About,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Pick {
@@ -482,10 +481,6 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            return;
-        }
-        if matches!(form, Dialog::About) {
-            self.cancel_modal(window, cx);
             return;
         }
         if matches!(form, Dialog::Settings) {
