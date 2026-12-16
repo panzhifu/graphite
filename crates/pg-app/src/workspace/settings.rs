@@ -8,7 +8,9 @@ use super::*;
 use crate::workspace::operations::Pick;
 use gpui_kit::{
     AnyElement, App, Context, SharedString, WeakEntity,
+    assets::IconName,
     component::{
+        Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         kbd::Kbd,
@@ -57,22 +59,26 @@ impl Workspace {
                         .flex_col()
                         .gap_3()
                         .child(
-                            div()
-                                .text_lg()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(ui.settings),
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child(ui.settings),
+                                )
+                                .child(
+                                    Button::new("settings-close")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .on_click(cx.listener(|w, _, window, cx| {
+                                            w.cancel_modal(window, cx)
+                                        })),
+                                ),
                         )
-                        .child(div().flex_1().min_h_0().child(settings))
-                        .child(
-                            div().justify_end().child(
-                                Button::new("settings-done")
-                                    .primary()
-                                    .child(ui.ok)
-                                    .on_click(
-                                        cx.listener(|w, _, window, cx| w.confirm(window, cx)),
-                                    ),
-                            ),
-                        ),
+                        .child(div().flex_1().min_h_0().child(settings)),
                 )
                 .into_any_element(),
         )
@@ -137,7 +143,7 @@ impl Workspace {
                     move |value: SharedString, cx: &mut App| {
                         let _ = write_weak.update(cx, |w, cx| {
                             w.config.workspace.default_directory = value.to_string().into();
-                            cx.notify();
+                            w.apply_preferences(cx);
                         });
                     },
                 ),
@@ -395,7 +401,7 @@ fn toggle_item(
             move |value: bool, cx: &mut App| {
                 let _ = write_weak.update(cx, |w, cx| {
                     write_toggle(w, key, value);
-                    cx.notify();
+                    w.apply_preferences(cx);
                 });
             },
         ),
@@ -443,7 +449,7 @@ fn dropdown_item(
             move |value: SharedString, cx: &mut App| {
                 let _ = write_weak.update(cx, |w, cx| {
                     write(w, value);
-                    cx.notify();
+                    w.apply_preferences(cx);
                 });
             },
         ),
