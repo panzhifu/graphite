@@ -79,7 +79,7 @@ impl Workspace {
         }
         if matches!(
             form,
-            Dialog::Trash(_) | Dialog::Confirm(..) | Dialog::About | Dialog::Settings
+            Dialog::Trash(_) | Dialog::Confirm(..) | Dialog::Settings
         ) {
             self.focus.focus(window, cx);
         } else {
@@ -148,7 +148,6 @@ impl Workspace {
             Dialog::Confirm(..) => crate::i18n::ui().save_unsaved_changes,
             Dialog::Settings => ui.settings,
             Dialog::Shortcut(_) => crate::i18n::ui().edit_shortcut,
-            Dialog::About => ui.about,
         };
         let mut body = v_flex()
             .id("dialog-body")
@@ -175,16 +174,6 @@ impl Workspace {
                 .on_click(cx.listener(move |s, _, window, cx| s.choose(pick, window, cx)))
         };
         match form {
-            Dialog::About => {
-                body = body
-                    .child(format!("Graphite  {}", env!("CARGO_PKG_VERSION")))
-                    .child(crate::i18n::ui().about_blurb)
-                    .child(format!(
-                        "{} · {}",
-                        std::env::consts::OS,
-                        std::env::consts::ARCH
-                    ))
-            }
             Dialog::Settings => {
                 // Settings is a full gpui-kit Settings component with its own
                 // page navigation and search, not a standard dialog body.
@@ -329,14 +318,6 @@ impl Workspace {
                 }
                 body = body.child(field(0));
             }
-        }
-        if !matches!(form, Dialog::About) {
-            buttons = buttons.child(
-                Button::new("cancel")
-                    .ghost()
-                    .child(crate::i18n::ui().cancel)
-                    .on_click(cx.listener(|w, _, window, cx| w.cancel_modal(window, cx))),
-            );
         }
         buttons = buttons.child(
             Button::new("confirm")

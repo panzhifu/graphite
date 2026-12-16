@@ -98,24 +98,13 @@ impl Workspace {
                     })),
             );
         }
-        sidebar = sidebar
-            .child(div().flex_1())
-            .child(
-                Button::new("home-settings")
-                    .ghost()
-                    .icon(IconName::Settings)
-                    .child(ui.settings)
-                    .on_click(
-                        cx.listener(|w, _, window, cx| w.dialog(Dialog::Settings, window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("about")
-                    .ghost()
-                    .icon(IconName::Info)
-                    .child(ui.about)
-                    .on_click(cx.listener(|w, _, window, cx| w.dialog(Dialog::About, window, cx))),
-            );
+        sidebar = sidebar.child(div().flex_1()).child(
+            Button::new("home-settings")
+                .ghost()
+                .icon(IconName::Settings)
+                .child(ui.settings)
+                .on_click(cx.listener(|w, _, window, cx| w.dialog(Dialog::Settings, window, cx))),
+        );
         let shortcut = |key: &str| {
             self.keymap
                 .bindings_for(&pg_shortcuts::ActionId::new(key))

@@ -67,7 +67,6 @@ keys! {
     fit;
     welcome;
     settings;
-    about;
     new_canvas;
     new_canvas_short;
     close_canvas_tab;
@@ -221,7 +220,6 @@ keys! {
 
     // --- Dialogs ---
     ok;
-    cancel;
     create_project;
     project_name;
     parent_folder;
