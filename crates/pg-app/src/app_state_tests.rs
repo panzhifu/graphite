@@ -735,3 +735,30 @@ fn create_child_node_links_parent_to_child_in_one_undo_step() {
     assert!(!state.document.nodes().contains(child));
     assert_eq!(state.document.edges().len(), edges_before);
 }
+
+#[test]
+fn node_text_replacement_uses_fresh_crdt_ids() {
+    let mut state = test_state();
+    let node = state.create_node(
+        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::Transform2D::at(100.0, 100.0, 160.0, 100.0),
+        None,
+    );
+    assert!(state.document.text_of(node).is_empty());
+
+    state.set_node_text(node, "思维导图节点");
+    assert_eq!(state.document.text_of(node), "思维导图节点");
+
+    state.set_node_text(node, "新文本");
+    assert_eq!(state.document.text_of(node), "新文本");
+
+    state.set_node_text(node, "");
+    assert!(state.document.text_of(node).is_empty());
+
+    assert!(state.undo());
+    assert_eq!(state.document.text_of(node), "新文本");
+    assert!(state.undo());
+    assert_eq!(state.document.text_of(node), "思维导图节点");
+    assert!(state.undo());
+    assert!(state.document.text_of(node).is_empty());
+}

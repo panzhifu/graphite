@@ -54,18 +54,27 @@ pub(super) fn paint_canvas(
                 window,
                 cx,
             );
-            // Panel-less shapes store their mind-map text in `label`; paint it
-            // on top of the descriptor so edited nodes remain readable.
-            if let Some(label) = snapshot
-                .document
-                .nodes()
-                .get(node.id)
-                .and_then(|n| n.attributes.get("label"))
-                .and_then(|v| v.as_str())
-                .filter(|text| !text.is_empty())
-            {
+            // Panel-less shapes paint their text on top of the descriptor. Prefer
+            // the canonical CRDT text; the raw `label` attribute is a fallback
+            // for legacy documents and other writers.
+            let text = {
+                let from_crdt = snapshot.document.text_of(node.id);
+                if !from_crdt.is_empty() {
+                    from_crdt
+                } else {
+                    snapshot
+                        .document
+                        .nodes()
+                        .get(node.id)
+                        .and_then(|n| n.attributes.get("label"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_owned()
+                }
+            };
+            if !text.is_empty() {
                 crate::node_paint::paint_label(
-                    label,
+                    &text,
                     node_bounds,
                     snapshot.camera.scale.to_f32(),
                     window,

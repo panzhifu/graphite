@@ -159,8 +159,9 @@ impl Editor {
                 return None;
             }
             if d.direct {
-                let cmd = property(d.id, d.key, AttrValue::Str(value.to_string()));
-                s.submit_payload(cmd);
+                // Mind-map / panel-less nodes store their text in the canonical
+                // CRDT buffer so editing and rendering share one source.
+                s.set_node_text(d.id, &value);
                 ctx.notify();
                 None
             } else {
@@ -226,7 +227,12 @@ impl Editor {
                 return true;
             }
         }
-        let text = string(node, "label").unwrap_or_default().to_owned();
+        let crdt_text = layout.text_of(id);
+        let text = if crdt_text.is_empty() {
+            string(node, "label").unwrap_or_default().to_owned()
+        } else {
+            crdt_text
+        };
         self.draft = Some(Draft {
             doc: layout.id,
             id,
