@@ -86,13 +86,18 @@ graph TD
 
 ### 4.2 pg-model [已实现]
 
-确定性文档内核，文档状态是唯一事实来源。所有修改经单一管线进入；事件日志只服务于撤销、协作与同步。
+确定性文档内核，采用 Loro 范式：`OpLog`（append-only 因果操作历史）是事实来源，`DocState`（可见状态）是其投影。`Document` 通过 Deref 委托状态读 API，上层无感知。事件日志作为兼容视图保留。
 
 核心模块：
 
 | 模块 | 职责 |
 | --- | --- |
-| `document` | `Document`：节点 arena、边、父子关系、事件日志、提交与查询 |
+| `document` | `Document`（OpLog + DocState 门面）、提交与查询 |
+| `doc_state` | `DocState`：可见状态投影（节点/边/文本/空间索引/state_version） |
+| `oplog` | `OpLog` / `OpEntry`：append-only 因果 DAG、ops_since、shallow_snapshot |
+| `frontier` | `Frontiers` / `OpId`：因果 DAG 尖端，紧凑版本引用 |
+| `version_vector` | `VersionVector`：per-actor 因果摘要，同步差集 |
+| `undo_manager` | `UndoManager`：本地单 peer 结构化撤销，撤销以补偿 op 追加到 OpLog |
 | `command` | `Command` / `ResolvedCommand` / `Transaction` / `ReadSet` |
 | `event` | `Event` / `EventLog` / `InverseOp`（精确逆操作） |
 | `engine` | `CommandEngine`：插件校验 → ABAC → 提交的唯一写入入口 |
@@ -105,8 +110,8 @@ graph TD
 | `text` | CRDT 文本缓冲（`TextBuffer` / `TextOp` / `CharId`） |
 | `rtree` / `spatial` | R-tree 空间索引与矩形查询 |
 | `render_tree` | 按相机视口裁剪的渲染树 |
-| `snapshot` | `DocumentSnapshot`：bincode 二进制序列化（`MAGIC` / `BINARY_VERSION`） |
-| `sync` | `SyncCursor` / `ChangeSet`：增量同步与远端变更合并 |
+| `snapshot` | `DocumentSnapshot`：bincode 序列化（`MAGIC` / `BINARY_VERSION=4`），含 OpLog 与 shallow snapshot；**不兼容旧版本文件** |
+| `sync` | `SyncCursor` / `ChangeSet` / `VersionVector`：增量同步与远端变更合并 |
 | `migration` | 版本迁移注册表 |
 
 不变量：

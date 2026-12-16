@@ -28,7 +28,7 @@ fn prefix(path: &Path) -> Result<(u32, DocumentId, u32, u32), String> {
         .and_then(|_| file.read_exact(&mut version))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let binary = u32::from_le_bytes(version);
-    if magic != *MAGIC || !(2..=BINARY_VERSION).contains(&binary) {
+    if magic != *MAGIC || binary != BINARY_VERSION {
         return Err(format!(
             "Unrecognized or unsupported canvas: {}",
             path.display()

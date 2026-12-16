@@ -8,6 +8,10 @@ use crate::DocumentStore;
 pub trait CloudStore {
     /// Changes authored by other peers since the given cursor.
     fn pull_since(&self, cursor: Option<SyncCursor>) -> Result<ChangeSet, String>;
+    /// VV-based pull. Defaults to the legacy cursor path for compatibility.
+    fn pull_since_vv(&self, _vv: &pg_model::VersionVector) -> Result<ChangeSet, String> {
+        self.pull_since(None)
+    }
     /// Upload a batch of changes authored by `origin`.
     fn push(&mut self, origin: ActorId, changes: &ChangeSet) -> Result<(), String>;
 }
@@ -55,6 +59,32 @@ pub struct SyncEngine<'a> {
 impl<'a> SyncEngine<'a> {
     pub fn new(store: &'a mut dyn DocumentStore) -> Self {
         Self { store }
+    }
+
+    /// Version-vector based sync: computes the delta per actor instead of
+    /// relying on a single total-order cursor heuristic.
+    pub fn synchronize_vv(
+        &mut self,
+        document: &mut Document,
+        cloud: &mut dyn CloudStore,
+    ) -> Result<SyncReport, String> {
+        let vv = document.version_vector().clone();
+        let local_changes = document.changes_since_vv(&vv);
+        if !local_changes.is_empty() {
+            cloud.push(document.local_actor(), &local_changes)?;
+        }
+        let remote = cloud.pull_since_vv(&vv)?;
+        let applied = if remote.is_empty() {
+            0
+        } else {
+            document.apply_changes_vv(&remote)?.applied
+        };
+        self.store.save(document)?;
+        Ok(SyncReport {
+            document: document.id,
+            pushed: local_changes.events.len(),
+            pulled: applied,
+        })
     }
 
     /// Push local changes, pull remote changes, apply them and persist.
@@ -190,7 +220,11 @@ mod tests {
 
         assert_eq!(doc_a.nodes().len(), 2);
         assert_eq!(doc_b.nodes().len(), 2);
-        assert_eq!(doc_a.snapshot(), doc_b.snapshot());
+        // Converged state; per-replica OpLog deps/order may differ.
+        assert_eq!(doc_a.nodes(), doc_b.nodes());
+        assert_eq!(doc_a.event_log(), doc_b.event_log());
+        assert_eq!(doc_a.version_vector(), doc_b.version_vector());
+        assert_eq!(doc_a.frontiers(), doc_b.frontiers());
         let _ = std::fs::remove_dir_all(&root);
     }
 

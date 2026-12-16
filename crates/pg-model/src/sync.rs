@@ -54,6 +54,12 @@ impl ChangeSet {
     }
 }
 
+/// Result of applying a remote change set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApplyReport {
+    pub applied: usize,
+}
+
 impl Document {
     /// Events produced locally since the given cursor, in deterministic order.
     pub fn changes_since(&self, cursor: Option<SyncCursor>) -> ChangeSet {
@@ -62,6 +68,21 @@ impl Document {
             .entries()
             .iter()
             .filter(|event| cursor.is_none_or(|since| SyncCursor::new(event.revision) > since))
+            .cloned()
+            .collect();
+        events.sort_by_key(|event| SyncCursor::new(event.revision));
+        ChangeSet::new(self.local_actor(), events)
+    }
+
+    /// Version-vector based delta: events not yet observed by the peer. Unlike
+    /// the single-cursor version, this never drops concurrent same-lamport
+    /// events from other actors.
+    pub fn changes_since_vv(&self, vv: &crate::VersionVector) -> ChangeSet {
+        let mut events: Vec<Event> = self
+            .event_log()
+            .entries()
+            .iter()
+            .filter(|event| !vv.contains(event.revision))
             .cloned()
             .collect();
         events.sort_by_key(|event| SyncCursor::new(event.revision));
@@ -99,6 +120,16 @@ impl Document {
             let mut stored = event.clone();
             self.lamport_mut_assign(event.revision.lamport());
             stored.inverse = inverse;
+            // Mirror into the OpLog so both replicas' histories converge.
+            // deps are unknown on the wire, so record the frontier observed at
+            // apply time (sufficient for VV-based sync and idempotency).
+            let deps = self.oplog.frontiers().clone();
+            self.oplog.append(crate::OpEntry::from_revision(
+                event.revision,
+                deps,
+                event.payload.clone(),
+            ));
+            self.state.bump_state_version();
             self.append_event(stored);
             applied += 1;
         }
@@ -106,6 +137,15 @@ impl Document {
             self.sort_event_log_global();
         }
         Ok(applied)
+    }
+
+    /// VV-oriented wrapper returning a structured report. The wire format is
+    /// unchanged (ChangeSet); callers use `changes_since_vv` for the delta and
+    /// this method for structured application.
+    pub fn apply_changes_vv(&mut self, changes: &ChangeSet) -> Result<ApplyReport, String> {
+        Ok(ApplyReport {
+            applied: self.apply_changes(changes)?,
+        })
     }
 
     pub fn remote_cursor(&self) -> Option<SyncCursor> {
@@ -189,7 +229,12 @@ mod tests {
 
         assert_eq!(a.nodes().len(), 2);
         assert_eq!(b.nodes().len(), 2);
-        assert_eq!(a.snapshot(), b.snapshot());
+        // Visible state, events and causal summary converge. Per-replica OpLog
+        // entry order and locally-observed deps are allowed to differ.
+        assert_eq!(a.nodes(), b.nodes());
+        assert_eq!(a.event_log(), b.event_log());
+        assert_eq!(a.version_vector(), b.version_vector());
+        assert_eq!(a.frontiers(), b.frontiers());
     }
 
     #[test]

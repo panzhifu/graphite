@@ -126,6 +126,26 @@ impl Document {
         self.event_log.append(event);
     }
 
+    pub(crate) fn set_oplog(&mut self, oplog: crate::OpLog) {
+        self.oplog = oplog;
+    }
+
+    /// Rebuild the transaction→event-range index from the event log after a
+    /// snapshot load. Undo markers share their target transaction id, so this
+    /// simply records the full span per transaction.
+    pub(crate) fn rebuild_transaction_index(&mut self) {
+        self.transaction_events.clear();
+        for (index, event) in self.event_log.entries().iter().enumerate() {
+            let key = event.transaction.get().as_u128();
+            match self.transaction_events.get_mut(&key) {
+                Some((_start, end)) => *end = index + 1,
+                None => {
+                    self.transaction_events.insert(key, (index, index + 1));
+                }
+            }
+        }
+    }
+
     /// Reorder the log by the total Lamport order and rebuild transaction
     /// index ranges. Called after merging remote events so every peer ends
     /// up with byte-identical logs.

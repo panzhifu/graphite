@@ -29,10 +29,8 @@ struct DerivedLayout {
 impl DerivedLayout {
     fn matches(&self, state: &AppState) -> bool {
         self.layout.id == state.document.id
-            && self.layout.change_count() == state.document.change_count()
-            // Undo truncates the log without decreasing the event clock.
-            && self.layout.event_log().len() == state.document.event_log().len()
-            && self.language==crate::i18n::current()
+            && self.layout.state_version() == state.document.state_version()
+            && self.language == crate::i18n::current()
             && self.scale == state.camera.scale
             && self.resizing == state.resize.as_ref().map(|drag| drag.id)
             && self.preview == state.preview_transforms
