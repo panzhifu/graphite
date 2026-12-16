@@ -256,6 +256,9 @@ keys! {
     collision_mode;
     theme;
     theme_variant;
+    theme_light;
+    theme_dark;
+    theme_system;
     appearance_group;
     recent_projects_count;
     restore_defaults;
