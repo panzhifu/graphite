@@ -76,6 +76,27 @@ impl SubAgentSpawner for LocalSubAgentSpawner {
         parent: &Session,
         ctx: &mut ToolContext<'_>,
     ) -> AgentResult<SubAgentResult> {
+        self.run_child(request, parent, ctx, None)
+    }
+}
+impl LocalSubAgentSpawner {
+    pub fn spawn_stream(
+        &self,
+        request: SubAgentRequest,
+        parent: &Session,
+        ctx: &mut ToolContext<'_>,
+        callback: &mut dyn FnMut(crate::AgentStreamEvent) -> AgentResult<()>,
+    ) -> AgentResult<SubAgentResult> {
+        self.run_child(request, parent, ctx, Some(callback))
+    }
+
+    fn run_child(
+        &self,
+        request: SubAgentRequest,
+        parent: &Session,
+        ctx: &mut ToolContext<'_>,
+        callback: Option<&mut dyn FnMut(crate::AgentStreamEvent) -> AgentResult<()>>,
+    ) -> AgentResult<SubAgentResult> {
         let parent_depth = parent.header.delegation_depth;
         if parent_depth >= self.max_depth {
             return Err(AgentError::DelegationLimitExceeded(parent_depth as usize));
@@ -99,7 +120,13 @@ impl SubAgentSpawner for LocalSubAgentSpawner {
             ));
         }
 
-        let reason = self.loop_engine.run_turn(&mut child, request.prompt, ctx)?;
+        let reason = match callback {
+            Some(callback) => {
+                self.loop_engine
+                    .run_turn_stream(&mut child, request.prompt, ctx, callback)?
+            }
+            None => self.loop_engine.run_turn(&mut child, request.prompt, ctx)?,
+        };
         let final_text = child
             .events()
             .filter_map(|event| match event {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_state::tests::test_state;
+use pg_agent_core::SessionId;
 use pg_model::{KindId, NodeId};
 
 fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
@@ -7,10 +8,16 @@ fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
     let snapshot = state.document.clone();
     let version = snapshot.change_count();
     let input = input.to_owned();
-    let worker = std::thread::spawn(move || run(input, snapshot, Point2D::ORIGIN, &events));
+    let worker = std::thread::spawn(move || {
+        let mut session = Session::new(SessionId::generate());
+        Turn::default()
+            .run(input, snapshot, Point2D::ORIGIN, &events, &mut session)
+            .unwrap();
+        session
+    });
     let mut called = false;
     let mut asked = false;
-    let mut result = None;
+
     while let Ok(event) = rx.recv_blocking() {
         match event {
             Event::Stream(AgentStreamEvent::ToolCall { .. }) => called = true,
@@ -21,17 +28,22 @@ fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
             }
             Event::Apply(edit, reply) => {
                 assert!(asked && allow);
-                reply.send(edit.apply(state, version)).unwrap();
-            }
-            Event::Record(SessionEvent::ToolResult { ok, output, .. }) => {
-                result = Some((ok, output))
+                reply
+                    .send(edit.apply(state, version).map(|_| state.document.clone()))
+                    .unwrap();
             }
             _ => {}
         }
     }
-    worker.join().unwrap().unwrap();
+    let session = worker.join().unwrap();
     assert!(asked);
-    result.unwrap()
+    session
+        .events()
+        .find_map(|event| match event {
+            SessionEvent::ToolResult { ok, output, .. } => Some((*ok, output.clone())),
+            _ => None,
+        })
+        .unwrap()
 }
 
 fn user_node(state: &mut AppState) -> NodeId {
@@ -228,7 +240,17 @@ fn invalid_arguments_and_disconnected_ui_are_recoverable() {
     assert!(!turn(&mut state, "canvas.create_node {}", true).0);
     let (events, rx) = async_channel::bounded(8);
     drop(rx);
-    assert!(run("新建".into(), state.document, Point2D::ORIGIN, &events).is_err());
+    assert!(
+        Turn::default()
+            .run(
+                "新建".into(),
+                state.document,
+                Point2D::ORIGIN,
+                &events,
+                &mut Session::new(SessionId::generate())
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -263,4 +285,150 @@ fn approved_agent_edits_sync_with_history_without_entering_remote_stack() {
             assert_eq!(peer.text_of(id), "跨端验收");
         }
     }
+}
+
+#[test]
+fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut config = DeepSeekConfig::new("local-test-only");
+    config.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut bodies = vec![];
+        for step in 0..5 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&sock);
+            let mut len = 0;
+            let mut auth = false;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = value.trim().parse().unwrap();
+                }
+                auth |= line.trim() == "Authorization: Bearer local-test-only";
+            }
+            assert!(auth);
+            let mut data = vec![0; len];
+            reader.read_exact(&mut data).unwrap();
+            bodies.push(serde_json::from_slice::<Value>(&data).unwrap());
+            let delta = match step {
+                0 | 1 => {
+                    json!({"tool_calls":[{"index":0,"function":{"name":"canvas__create_node","arguments":json!({"text":"测试","x":step*200,"y":0}).to_string()}}]})
+                }
+                2 => json!({"content":"已创建两个节点"}),
+                3 => json!({"content":"独立任务完成"}),
+                _ => json!({"content":"总结完成"}),
+            };
+            let body = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":delta}]})
+            );
+            write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+        bodies
+    });
+    let mut state = test_state();
+    let before = state.document.nodes().len();
+    let snapshot = state.document.clone();
+    let mut version = snapshot.change_count();
+    let (events, rx) = async_channel::bounded(8);
+    let worker = std::thread::spawn(move || {
+        let mut session = Session::new(SessionId::generate());
+
+        for (delegate, input) in [(false, "创建两个节点"), (true, "分析"), (false, "总结")]
+        {
+            Turn {
+                config: Some(config.clone()),
+                delegate,
+            }
+            .run(
+                input.into(),
+                snapshot.clone(),
+                Point2D::ORIGIN,
+                &events,
+                &mut session,
+            )
+            .unwrap();
+        }
+        session
+    });
+    let mut approvals = 0;
+    while let Ok(event) = rx.recv_blocking() {
+        match event {
+            Event::Ask(reply) => {
+                approvals += 1;
+                reply.send(true).unwrap();
+            }
+            Event::Apply(edit, reply) => {
+                edit.apply(&mut state, version).unwrap();
+                version = state.document.change_count();
+                reply.send(Ok(state.document.clone())).unwrap();
+            }
+            _ => {}
+        }
+    }
+    let session = worker.join().unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(approvals, 2);
+    assert_eq!(state.document.nodes().len(), before + 2);
+    assert!(!session.to_jsonl().unwrap().contains("local-test-only"));
+    let messages = &requests[2]["messages"];
+    for i in [2, 4] {
+        let call = &messages[i]["tool_calls"][0];
+        assert_eq!(call["function"]["name"], "canvas__create_node");
+        assert_eq!(messages[i + 1]["role"], "tool");
+        assert_eq!(messages[i + 1]["tool_call_id"], call["id"]);
+    }
+    assert!(
+        !requests[3]["messages"]
+            .to_string()
+            .contains("已创建两个节点")
+    );
+    let context = requests[4]["messages"].to_string();
+    assert!(context.contains("已创建两个节点") && context.contains("独立任务完成"));
+}
+
+#[test]
+fn denied_child_edit_is_reported_without_mutating_canvas() {
+    let snapshot = test_state().document;
+    let (events, rx) = async_channel::bounded(8);
+    let worker = std::thread::spawn(move || {
+        let mut parent = Session::new(SessionId::generate());
+        Turn {
+            delegate: true,
+            config: None,
+        }
+        .run(
+            "新建 任务".into(),
+            snapshot,
+            Point2D::ORIGIN,
+            &events,
+            &mut parent,
+        )
+        .unwrap();
+        parent
+    });
+    let mut asked = false;
+    while let Ok(event) = rx.recv_blocking() {
+        match event {
+            Event::Ask(reply) => {
+                asked = true;
+                reply.send(false).unwrap();
+            }
+            Event::Apply(..) => panic!("denied delegation reached the canvas"),
+            _ => {}
+        }
+    }
+    let session = worker.join().unwrap();
+    assert!(asked);
+    assert!(
+        session.events().any(
+            |e| matches!(e,SessionEvent::Assistant{text} if text.contains("permission denied"))
+        )
+    );
 }

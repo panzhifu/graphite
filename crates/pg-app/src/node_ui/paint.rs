@@ -252,9 +252,26 @@ pub(crate) fn paint(
         theme.border,
         theme.muted,
     );
-    let accent: Hsla = gpui_kit::rgb(0x4384da).into();
+    let dark = cx.theme().mode.is_dark();
+    let accent: Hsla = gpui_kit::rgb(if dark { 0x92afff } else { 0x395fc5 }).into();
+    let bg = bg.blend(ink.alpha(if dark { 0.045 } else { 0.008 }));
+    let well = bg.blend(well.alpha(0.74));
+    let border = border.blend(ink.alpha(0.06));
     let approved: Hsla = gpui_kit::rgb(0x238c73).into();
     let folded = node.flags.contains(NodeFlags::COLLAPSED);
+    if scale > 0.35 {
+        window.paint_drop_shadows(
+            bounds,
+            px(12. * scale).into(),
+            &[gpui_kit::BoxShadow {
+                color: gpui_kit::black().alpha(if dark { 0.28 } else { 0.10 }),
+                offset: point(px(0.), px(3. * scale)),
+                blur_radius: px(12. * scale),
+                spread_radius: px(-2. * scale),
+                inset: false,
+            }],
+        );
+    }
     window.paint_quad(
         fill(bounds, bg)
             .corner_radii(px(12. * scale))
@@ -269,17 +286,24 @@ pub(crate) fn paint(
     };
 
     let w = node.transform.size.width.to_f64();
-    p.block(rect(16., 15., 9., 9.), accent, 4.5);
+    p.block(rect(12., 9., 22., 22.), accent.alpha(0.14), 6.);
+    for (y, width) in [(15., 11.), (19., 11.), (23., 7.)] {
+        p.block(rect(17.5, y, width, 1.6), accent, 0.8);
+    }
+    if !folded {
+        p.block(rect(14., 39., w - 28., 1.), border, 0.);
+    }
     let title = string(node, "name")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| super::note::label(spec.title));
     p.text(
-        rect(32., 0., w - 80., 39.),
+        rect(42., 0., w - 90., 39.),
         title,
         15.,
         ink,
         TextAlign::Left,
     );
+    p.block(rect(w - 41., 8., 22., 22.), well, 6.);
     p.text(
         spec.fold(w),
         if folded { "＋" } else { "−" },
@@ -337,13 +361,18 @@ pub(crate) fn paint(
                         for (index, (label, _)) in pages.iter().enumerate() {
                             let tab = rect(x + index as f64 * col + 2., y + 2., col - 4., 28.);
                             if index == active {
-                                p.block(tab, accent.alpha(0.2), 5.);
+                                p.block(tab, bg, 5.);
+                                p.block(
+                                    rect(tab.min().x.to_f64() + col * 0.33, y + 28., col * 0.3, 2.),
+                                    accent,
+                                    1.,
+                                );
                             }
                             p.text(
                                 tab,
                                 super::note::label(label),
                                 13.,
-                                if index == active { ink } else { muted },
+                                if index == active { accent } else { muted },
                                 TextAlign::Center,
                             );
                         }
@@ -506,8 +535,8 @@ pub(crate) fn paint(
                         );
                     }
                     Row::Button { label, .. } => {
-                        p.block(r, accent.alpha(0.14), 6.);
-                        p.text(r, super::note::label(label), 13., ink, TextAlign::Center);
+                        p.block(r, accent.alpha(0.12), 8.);
+                        p.text(r, super::note::label(label), 13., accent, TextAlign::Center);
                     }
                 }
             });

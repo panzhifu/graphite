@@ -81,7 +81,14 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     assert_eq!(tree.visible().next().unwrap().world_bounds, bounds);
     let input = Endpoint::new(id, "in");
     let wire = WireLayout::new(&doc, Fixed::ONE);
-    assert_eq!(wire.ports[&input].y, bounds.center().y);
+    assert_eq!(
+        wire.ports[&input].y,
+        bounds.center().y - Fixed::from_f64(11.)
+    );
+    assert_eq!(
+        wire.ports[&Endpoint::new(id, "out_left")].y,
+        bounds.center().y + Fixed::from_f64(11.)
+    );
     assert!(hit(&doc, wire.ports[&input], None).is_none());
     assert!(matches!(hit(&doc, world(&s, id, row("note.title")), None),
             Some(Hit::Edit(target, "note.title")) if target == id));
@@ -98,7 +105,7 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     assert!(pg_interaction::tool::hit_test(&folded, world(&s, id, row("note.title"))).is_none());
     assert_eq!(
         WireLayout::new(&folded, Fixed::ONE).ports[&input].y,
-        bounds.min().y + Fixed::from_f64(20.)
+        bounds.min().y + Fixed::from_f64(10.)
     );
     assert!(s.undo());
     assert_eq!(layout(&s).spatial().bounds_of(id).unwrap().rect, bounds);

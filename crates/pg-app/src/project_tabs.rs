@@ -133,7 +133,22 @@ impl AppState {
         manifest: ProjectManifest,
         restore: bool,
     ) -> Result<(), String> {
+        self.attach_folder_at(store, manifest, restore, None)
+    }
+
+    pub(crate) fn attach_folder_at(
+        &mut self,
+        store: SqliteProjectStore,
+        manifest: ProjectManifest,
+        restore: bool,
+        target: Option<(DocumentId, &Path)>,
+    ) -> Result<(), String> {
         let files: BTreeMap<_, _> = store.canvas_files(manifest.id)?.into_iter().collect();
+        if let Some((id, path)) = target
+            && files.get(&id).map(PathBuf::as_path) != Some(path)
+        {
+            return Err(crate::i18n::ui().home_canvas_changed.into());
+        }
         let folders = store.folders()?;
         let settings = store
             .load_workspace()?
@@ -169,17 +184,25 @@ impl AppState {
                     }
                 }
             }
-        } else if let Some(&first) = manifest
-            .active_canvas
-            .as_ref()
-            .filter(|id| catalog.files.contains_key(id))
-            .or_else(|| manifest.canvas_ids.first())
+        } else if target.is_none()
+            && let Some(&first) = manifest
+                .active_canvas
+                .as_ref()
+                .filter(|id| catalog.files.contains_key(id))
+                .or_else(|| manifest.canvas_ids.first())
         {
             ids.push(first);
         }
-        let active = settings["active"]
-            .as_str()
-            .and_then(|v| DocumentId::parse(v).ok());
+        if let Some((id, _)) = target
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+        let active = target.map(|(id, _)| id).or_else(|| {
+            settings["active"]
+                .as_str()
+                .and_then(|v| DocumentId::parse(v).ok())
+        });
         let mut tabs = Vec::new();
         for id in ids {
             let mut doc = store.load_canvas(manifest.id, id)?;

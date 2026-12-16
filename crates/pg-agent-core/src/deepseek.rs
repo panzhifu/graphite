@@ -40,6 +40,13 @@ impl DeepSeekConfig {
     }
 }
 
+fn wire_name(name: &str) -> String {
+    name.replacen("canvas.", "canvas__", 1)
+}
+fn local_name(name: &str) -> String {
+    name.replacen("canvas__", "canvas.", 1)
+}
+
 pub struct DeepSeekAdapter {
     config: DeepSeekConfig,
 }
@@ -80,9 +87,22 @@ impl DeepSeekAdapter {
                 Message::System { text } => json!({"role": "system", "content": text}),
                 Message::User { text } => json!({"role": "user", "content": text}),
                 Message::Assistant { text } => json!({"role": "assistant", "content": text}),
-                Message::ToolResult { name, output, ok } => json!({
+                Message::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => json!({
+                    "role":"assistant","content":null,"tool_calls":[{"id":id,"type":"function",
+                    "function":{"name":wire_name(name),"arguments":arguments.to_string()}}]
+                }),
+                Message::ToolResult {
+                    call_id,
+                    output,
+                    ok,
+                    ..
+                } => json!({
                     "role": "tool",
-                    "name": name,
+                    "tool_call_id": call_id,
                     "content": format!("{}: {}", if *ok { "ok" } else { "error" }, output),
                 }),
             })
@@ -95,7 +115,7 @@ impl DeepSeekAdapter {
                 json!({
                     "type": "function",
                     "function": {
-                        "name": tool.name,
+                        "name": wire_name(&tool.name),
                         "description": tool.description,
                         "parameters": tool.parameters,
                     }
@@ -105,6 +125,7 @@ impl DeepSeekAdapter {
 
         json!({
             "model": model,
+            "thinking":{"type":"disabled"},
             "messages": messages,
             "tools": tools,
             "stream": stream,
@@ -137,7 +158,7 @@ impl DeepSeekAdapter {
                         ))
                     })?;
                 actions.push(ModelAction::ToolCall {
-                    name: call.function.name.clone(),
+                    name: local_name(&call.function.name),
                     arguments,
                 });
             }
@@ -162,6 +183,7 @@ impl ModelAdapter for DeepSeekAdapter {
 
         let body = Self::build_request_body(request, &self.config.model);
         let response = ureq::post(&self.config.chat_completions_url())
+            .timeout(std::time::Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {}", self.config.api_key))
             .set("Content-Type", "application/json")
             .send_json(body)
@@ -181,6 +203,7 @@ impl ModelAdapter for DeepSeekAdapter {
 
         let body = Self::build_request_body_with_stream(request, &self.config.model, true);
         let response = ureq::post(&self.config.chat_completions_url())
+            .timeout(std::time::Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {}", self.config.api_key))
             .set("Content-Type", "application/json")
             .set("Accept", "text/event-stream")
@@ -297,7 +320,7 @@ impl DeepSeekAdapter {
                 ))
             })?;
             actions.push(ModelAction::ToolCall {
-                name: call.name,
+                name: local_name(&call.name),
                 arguments,
             });
         }

@@ -17,7 +17,7 @@ const PANEL: Panel = Panel {
                     padding: 0.,
                     child: &Row::Stack(&[
                         Row::Preview {
-                            inputs: &["in", "in_top"],
+                            inputs: &["in", "in_top", "in_right", "in_bottom"],
                             height: 98.,
                             framing: |_| 0.16,
                         },

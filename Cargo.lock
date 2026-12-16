@@ -4626,6 +4626,7 @@ dependencies = [
  "pg-model",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "ureq",
 ]
@@ -4757,6 +4758,7 @@ dependencies = [
  "log",
  "pg-model",
  "rusqlite",
+ "rustix",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

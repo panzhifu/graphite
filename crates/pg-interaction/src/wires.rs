@@ -34,9 +34,16 @@ impl WireLayout {
                 let group = n.ports().iter().filter(|p| p.side == side);
                 let count = group.clone().count();
                 for (i, port) in group.enumerate() {
-                    let t = Fixed::from_f64((i + 1) as f64 / (count + 1) as f64);
-                    let x = r.min().x + r.size.width * t;
-                    let y = r.min().y + r.size.height * t;
+                    let offset = |length: Fixed| {
+                        if count == 2 {
+                            let gap = (length.to_f64() * 0.25).min(11.);
+                            Fixed::from_f64(length.to_f64() * 0.5 + if i == 0 { -gap } else { gap })
+                        } else {
+                            length * Fixed::from_f64((i + 1) as f64 / (count + 1) as f64)
+                        }
+                    };
+                    let x = r.min().x + offset(r.size.width);
+                    let y = r.min().y + offset(r.size.height);
                     let pos = match side {
                         Side::Left => P::new(r.min().x, y),
                         Side::Right => P::new(r.max().x, y),

@@ -3,7 +3,7 @@ use crate::{
     shell,
     workspace::{
         Workspace,
-        operations::{Action, Dialog, Pick, Screen},
+        operations::{Dialog, Pick, Screen},
     },
 };
 use gpui_kit::{
@@ -92,6 +92,7 @@ impl Workspace {
                     .child(Icon::new(icon))
                     .child(label)
                     .on_click(cx.listener(move |w, _, window, cx| {
+                        w.collapse_project();
                         w.screen = screen;
                         w.search.update(cx, |v, ctx| v.set_value("", window, ctx));
                         cx.notify();
@@ -184,9 +185,13 @@ impl Workspace {
                 })
                 .child(div().w(px(242.)).child(Input::new(&self.search))),
         );
+        if let Some(undo) = self.project_undo_view(cx) {
+            content = content.child(undo);
+        }
         let mut list = v_flex()
             .id("recent-list")
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .gap_1();
         let mut count = 0;
@@ -203,7 +208,8 @@ impl Workspace {
             count += 1;
             let path = p.path.clone();
             let fav = path.clone();
-            let forget = path.clone();
+            let project = p.clone();
+            let expanded = self.project_expanded(p);
             let star = if p.favorite { "★" } else { "☆" };
             let age = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -224,6 +230,7 @@ impl Workspace {
             );
             list = list.child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap_2()
                     .border_b_1()
                     .border_color(border)
@@ -254,7 +261,7 @@ impl Workspace {
                                     ),
                             )
                             .on_click(cx.listener(move |w, _, window, cx| {
-                                w.request(Action::Open(path.clone().into()), window, cx)
+                                w.open_recent(&path, window, cx)
                             })),
                     )
                     .child(
@@ -265,13 +272,21 @@ impl Workspace {
                             .on_click(cx.listener(move |w, _, _, cx| w.favorite(&fav, cx))),
                     )
                     .child(
-                        Button::new(("forget", index))
+                        Button::new(("manage-project", index))
                             .ghost()
-                            .icon(IconName::X)
-                            .tooltip(crate::i18n::ui().remove_from_list_only)
-                            .on_click(cx.listener(move |w, _, _, cx| w.forget(&forget, cx))),
+                            .child(if expanded {
+                                ui.home_project_collapse
+                            } else {
+                                ui.home_project_manage
+                            })
+                            .on_click(cx.listener(move |w, _, window, cx| {
+                                w.toggle_project(&project, window, cx)
+                            })),
                     ),
             );
+            if expanded {
+                list = list.child(self.project_management(p, cx));
+            }
         }
         if count == 0 {
             list = list.child(

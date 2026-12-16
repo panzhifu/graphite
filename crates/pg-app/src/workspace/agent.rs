@@ -1,8 +1,9 @@
+mod controls;
 mod runtime;
 
 use super::{AppState, Workspace};
 use gpui_kit::{
-    AnyElement, Context, Entity, Focusable, Task, Window,
+    AnyElement, Context, Entity, Focusable, ScrollHandle, Task, Window,
     component::{
         ActiveTheme,
         button::{Button, ButtonVariants as _},
@@ -14,7 +15,9 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use pg_agent_core::{AgentStreamEvent, SessionEvent};
+use pg_agent_core::{
+    AgentStreamEvent, DeepSeekConfig, Session, SessionEvent, SessionId, SessionStore,
+};
 use pg_model::DocumentId;
 use runtime::Event;
 use std::sync::mpsc;
@@ -25,6 +28,13 @@ pub(super) struct Panel {
     version: u64,
     input: Entity<InputState>,
     lines: Vec<String>,
+    scroll: ScrollHandle,
+    session: Session,
+    history: Vec<SessionId>,
+    config: Option<DeepSeekConfig>,
+    settings: Option<Entity<InputState>>,
+    delegate: bool,
+    streaming: bool,
     task: Option<Task<()>>,
     approval: Option<mpsc::Sender<bool>>,
     running: bool,
@@ -65,10 +75,18 @@ impl Workspace {
                 version: self.state.read(cx).document.change_count(),
                 input,
                 lines: vec![],
+                scroll: ScrollHandle::new(),
+                session: Session::new(SessionId::generate()),
+                history: vec![],
+                config: None,
+                settings: None,
+                delegate: false,
+                streaming: false,
                 task: None,
                 approval: None,
                 running: false,
             });
+            self.restore_agent(None, cx);
         }
         cx.notify();
     }
@@ -89,7 +107,7 @@ impl Workspace {
             return;
         };
         let input = panel.input.read(cx).value().trim().to_owned();
-        if panel.running || input.is_empty() {
+        if panel.running || panel.settings.is_some() || input.is_empty() {
             return;
         }
         let state = self.state.read(cx);
@@ -99,15 +117,42 @@ impl Workspace {
         panel
             .input
             .update(cx, |field, cx| field.set_value("", window, cx));
-        panel.lines = vec![format!("你 · {input}")];
+        let turn = runtime::Turn {
+            config: panel.config.clone(),
+            delegate: std::mem::take(&mut panel.delegate),
+        };
+        panel.lines.push(format!(
+            "你 · {}{input}",
+            if turn.delegate {
+                "委派子 Agent · "
+            } else {
+                ""
+            }
+        ));
+        panel.scroll.scroll_to_bottom();
+        panel.streaming = false;
+        let mut session = panel.session.clone();
+        let store = panel.store();
         panel.running = true;
         cx.notify();
         let (tx, rx) = async_channel::bounded(8);
         if let Err(error) = std::thread::Builder::new()
             .name("canvas-agent".into())
             .spawn(move || {
-                let result = runtime::run(input, snapshot, center, &tx);
-                let _ = tx.send_blocking(Event::Finished(result));
+                let start = session.len();
+                let result = turn.run(input, snapshot, center, &tx, &mut session);
+                if tx.is_closed() {
+                    return;
+                }
+                let warning = if session.len() > start {
+                    store
+                        .persist(&session)
+                        .err()
+                        .map(|e| format!("会话保存失败 · {e}"))
+                } else {
+                    None
+                };
+                let _ = tx.send_blocking(Event::Finished(Box::new(session), result, warning));
             })
         {
             panel.finish(format!("无法启动 Agent · {error}"));
@@ -145,6 +190,7 @@ impl Workspace {
         }
         match event {
             Event::Stream(AgentStreamEvent::ToolCall { name, arguments }) => {
+                panel.streaming = false;
                 panel.lines.push(format!("工具 · {name}"));
                 panel.lines.push(format!("{arguments:#}"));
                 if name == "canvas.undo" {
@@ -153,28 +199,46 @@ impl Workspace {
                         .push("将撤销当前画布最近一步，可能包含你的编辑。".into());
                 }
             }
-            Event::Stream(AgentStreamEvent::TextDelta(text)) => panel.lines.push(text),
+            Event::Stream(AgentStreamEvent::TextDelta(text)) => {
+                if panel.streaming
+                    && let Some(last) = panel.lines.last_mut()
+                {
+                    last.push_str(&text)
+                } else {
+                    panel.lines.push(format!("Agent · {text}"));
+                    panel.streaming = true;
+                }
+            }
             Event::Stream(AgentStreamEvent::TurnEnd(_)) => (),
             Event::Ask(reply) => panel.approval = Some(reply),
             Event::Apply(edit, reply) => {
                 let result = self.state.update(cx, |state, cx| {
-                    let result = edit.apply(state, panel.version);
+                    let result = edit.apply(state, panel.version).map(|_| {
+                        panel.version = state.document.change_count();
+                        state.document.clone()
+                    });
                     cx.notify();
                     result
                 });
                 let _ = reply.send(result);
             }
-            Event::Record(SessionEvent::Assistant { text }) => panel.lines.push(text),
-            Event::Record(SessionEvent::ToolResult { ok, output, .. }) => {
-                let label = if ok { "结果" } else { "工具失败" };
-                panel.lines.push(format!("{label} · {output}"));
+            Event::Finished(session, result, warning) => {
+                panel.session = *session;
+                if !panel.session.is_empty() {
+                    panel.history.retain(|id| id != panel.session.id());
+                    panel.history.insert(0, panel.session.id().clone());
+                }
+                panel.replay();
+                panel.finish(match result {
+                    Ok(()) => "本轮结束".into(),
+                    Err(error) => format!("执行失败 · {error}"),
+                });
+                if let Some(message) = warning {
+                    panel.lines.push(message);
+                }
             }
-            Event::Record(_) => (),
-            Event::Finished(result) => panel.finish(match result {
-                Ok(()) => "本轮结束".into(),
-                Err(error) => format!("执行失败 · {error}"),
-            }),
         }
+        panel.scroll.scroll_to_bottom();
         panel.running
     }
 
@@ -204,6 +268,9 @@ impl Workspace {
 
     pub(super) fn agent_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let panel = self.agent.as_ref()?;
+        if let Some(key) = &panel.settings {
+            return Some(self.agent_settings(panel, key, cx));
+        }
         let mut controls = h_flex().gap_2();
         if panel.approval.is_some() {
             controls = controls
@@ -236,7 +303,7 @@ impl Workspace {
                 .top(px(48.))
                 .right_2()
                 .bottom(px(38.))
-                .w(px(372.))
+                .w(px(420.))
                 .occlude()
                 .bg(cx.theme().background)
                 .border_1()
@@ -248,25 +315,42 @@ impl Workspace {
                 .text_sm()
                 .on_key_down(|_, _, cx| cx.stop_propagation())
                 .child(
-                    h_flex().justify_between().child("Agent · 本地离线").child(
-                        Button::new("close-agent")
-                            .ghost()
-                            .label(if panel.running {
-                                "取消并关闭"
-                            } else {
-                                "关闭"
-                            })
-                            .on_click(cx.listener(|w, _, window, cx| w.toggle_agent(window, cx))),
-                    ),
+                    h_flex()
+                        .justify_between()
+                        .child(if panel.config.is_some() {
+                            "Agent · DeepSeek"
+                        } else {
+                            "Agent · 本地离线"
+                        })
+                        .child(
+                            Button::new("close-agent")
+                                .ghost()
+                                .label(if panel.running {
+                                    "取消并关闭"
+                                } else {
+                                    "关闭"
+                                })
+                                .on_click(
+                                    cx.listener(|w, _, window, cx| w.toggle_agent(window, cx)),
+                                ),
+                        ),
                 )
+                .when(!panel.running, |v| v.child(self.agent_controls(panel, cx)))
                 .child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child("查询 · 新建 文字 · 撤销 · canvas.工具名 JSON"),
+                        .child(if panel.delegate {
+                            "子 Agent 将独立执行下一条任务，结果返回本会话"
+                        } else if panel.config.is_some() {
+                            "本会话与批准的工具结果将发送至 DeepSeek"
+                        } else {
+                            "查询 · 新建 文字 · 撤销 · canvas.工具名 JSON"
+                        }),
                 )
                 .child(
                     v_flex()
                         .id("agent-log")
+                        .track_scroll(&panel.scroll)
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()

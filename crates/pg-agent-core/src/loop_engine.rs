@@ -26,7 +26,13 @@ pub enum Message {
     Assistant {
         text: String,
     },
+    ToolCall {
+        id: ToolCallId,
+        name: String,
+        arguments: Value,
+    },
     ToolResult {
+        call_id: ToolCallId,
         name: String,
         output: String,
         ok: bool,
@@ -247,7 +253,8 @@ impl AgentLoop {
                         PermissionDecision::Ask => self
                             .approval
                             .as_ref()
-                            .and_then(|approval| approval.approve(&name, &arguments).ok())
+                            .map(|approval| approval.approve(&name, &arguments))
+                            .transpose()?
                             .unwrap_or(false),
                     };
 
@@ -298,8 +305,12 @@ impl AgentLoop {
                     messages.push(Message::Assistant { text: text.clone() })
                 }
                 SessionEvent::ToolResult {
-                    name, output, ok, ..
+                    call_id,
+                    name,
+                    output,
+                    ok,
                 } => messages.push(Message::ToolResult {
+                    call_id: call_id.clone(),
                     name: name.clone(),
                     output: output.clone(),
                     ok: *ok,
@@ -307,7 +318,16 @@ impl AgentLoop {
                 SessionEvent::System { text } => {
                     messages.push(Message::System { text: text.clone() })
                 }
-                SessionEvent::ToolCall { .. } | SessionEvent::TurnEnd { .. } => {}
+                SessionEvent::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => messages.push(Message::ToolCall {
+                    id: id.clone(),
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                }),
+                SessionEvent::TurnEnd { .. } => {}
             }
         }
 

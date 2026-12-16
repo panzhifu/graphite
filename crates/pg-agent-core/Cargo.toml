@@ -11,3 +11,4 @@ serde_json.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
 log.workspace = true
+tempfile = "3"

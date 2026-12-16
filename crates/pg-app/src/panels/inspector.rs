@@ -7,7 +7,7 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, Render, Window,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt,
         button::{Button, ButtonVariants as _},
         dock::{BasePanel, Panel, PanelEvent},
         h_flex,
@@ -632,7 +632,42 @@ fn port_section(
             );
         }
         rows = rows.child(sides);
+        let connected = state.read(cx).document.edges().iter().any(|(_, edge)| {
+            edge.port_pair().is_some_and(|pair| {
+                (edge.source == id && pair.source == port.id)
+                    || (edge.target == id && pair.target == port.id)
+            })
+        });
         let mut actions = h_flex().gap_1();
+        for direction in [D::Input, D::Output] {
+            let state = state.clone();
+            let key = port.id.clone();
+            actions = actions.child(
+                Button::new(format!("direction-{id}-{key}-{direction:?}"))
+                    .xsmall()
+                    .ghost()
+                    .selected(port.direction == direction)
+                    .disabled(connected)
+                    .child(crate::i18n::ui().port_direction(direction))
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, ctx| {
+                            let Some(node) = state.document.nodes().get(id) else {
+                                return;
+                            };
+                            let mut ports = node.ports().to_vec();
+                            if let Some(p) = ports
+                                .iter_mut()
+                                .find(|p| p.id == key && p.direction != direction)
+                            {
+                                p.direction = direction;
+                                p.multiple = direction == D::Output;
+                                state.submit_payload(ResolvedCommand::set_ports(id, ports));
+                                ctx.notify();
+                            }
+                        });
+                    }),
+            );
+        }
         for (action, text) in [
             (
                 "many",
@@ -648,6 +683,7 @@ fn port_section(
             let key = port.id.clone();
             actions = actions.child(
                 Button::new(format!("{id}-{action}-{key}"))
+                    .xsmall()
                     .ghost()
                     .child(text)
                     .on_click(move |_, _, cx| {

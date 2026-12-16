@@ -1,8 +1,6 @@
 //! Settings dialog built on gpui-kit's `Settings` component.
 //!
-//! The component owns page navigation, search and field rendering. Each field
-//! reads its value from the `Workspace` entity through a weak handle and writes
-//! it back on interaction; the dialog's OK button persists the config.
+//! Changes are persisted immediately.
 
 use super::*;
 use crate::workspace::operations::Pick;
@@ -13,6 +11,7 @@ use gpui_kit::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        input::Input,
         kbd::Kbd,
         setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
         v_flex,
@@ -118,46 +117,27 @@ impl Workspace {
     fn general_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
         let ui = crate::i18n::ui();
         let folder = {
-            let read_weak = weak.clone();
-            let write_weak = weak.clone();
-            SettingItem::new(
-                ui.default_parent_folder,
-                SettingField::input(
-                    move |cx: &App| {
-                        read_weak
-                            .read_with(cx, |w, _| {
-                                w.config
-                                    .workspace
-                                    .default_directory
-                                    .to_string_lossy()
-                                    .into_owned()
-                                    .into()
-                            })
-                            .unwrap_or_default()
-                    },
-                    move |value: SharedString, cx: &mut App| {
-                        let _ = write_weak.update(cx, |w, cx| {
-                            w.config.workspace.default_directory = value.to_string().into();
-                            w.apply_preferences(cx);
-                        });
-                    },
-                ),
-            )
-        };
-        let browse = {
             let weak = weak.clone();
+            let directory = self.fields[1].clone();
             SettingItem::render(move |_, _, _| {
                 let picker = weak.clone();
-                div().child(
-                    Button::new("browse")
-                        .ghost()
-                        .child(crate::i18n::ui().browse)
-                        .on_click(move |_, window, cx| {
-                            let _ = picker
-                                .update(cx, |w, cx| w.choose(Pick::DefaultDirectory, window, cx));
-                        }),
-                )
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&directory)))
+                    .child(
+                        Button::new("browse-default-directory")
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label(crate::i18n::ui().browse)
+                            .on_click(move |_, window, cx| {
+                                let _ = picker.update(cx, |w, cx| {
+                                    w.choose(Pick::DefaultDirectory, window, cx)
+                                });
+                            }),
+                    )
             })
+            .keywords([ui.default_parent_folder, ui.parent_folder, ui.browse])
         };
         let toggles = [
             (ui.show_home, ToggleSetting::ShowHome),
@@ -258,7 +238,7 @@ impl Workspace {
             theme_group,
             SettingGroup::new()
                 .title(ui.default_parent_folder)
-                .items([folder, browse]),
+                .item(folder),
             SettingGroup::new().items(toggles),
             SettingGroup::new().items(values),
         ])

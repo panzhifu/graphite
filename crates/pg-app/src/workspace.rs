@@ -1,6 +1,7 @@
 mod agent;
 pub(crate) mod browser;
 mod dialogs;
+mod home_projects;
 pub(crate) mod operations;
 mod panes;
 mod settings;
@@ -48,6 +49,7 @@ struct CanvasPane {
 }
 
 pub struct Workspace {
+    pub(crate) canvas_search: Entity<InputState>,
     agent: Option<agent::Panel>,
     area: Entity<DockArea>,
     canvas: Entity<CanvasPanel>,
@@ -57,13 +59,12 @@ pub struct Workspace {
     pub(crate) keymap: Keymap,
     pending_chord: Option<(KeyCombo, Instant)>,
     pub(super) form: Option<Dialog>,
-    pub(super) fields: [Entity<InputState>; 3],
+    pub(super) fields: [Entity<InputState>; 2],
     pub(super) search: Entity<InputState>,
     pub(super) screen: Screen,
     pub(super) config: pg_config::AppConfig,
     pub(super) error: Option<String>,
     pub(super) info: Option<String>,
-    pub(super) initial_canvas: bool,
     pub(super) remember_parent: bool,
     pub(super) resizing: bool,
     pub(super) menu: Option<(PathBuf, f32, f32)>,
@@ -77,6 +78,8 @@ pub struct Workspace {
     pub(super) update: updates::UpdateState,
 
     pub(super) exit_allowed: bool,
+    pub(crate) home_canvases: crate::home_canvases::HomeCanvases,
+    home_projects: home_projects::HomeProjects,
     home_store: pg_storage::SqliteProjectStore,
     window_title: String,
     language: crate::i18n::Language,
@@ -209,14 +212,25 @@ impl Workspace {
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         for field in &fields {
-            cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.confirm(window, cx);
-                }
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
+            cx.subscribe_in(
+                field,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    if matches!(this.form, Some(Dialog::Settings)) && *input == this.fields[1] {
+                        if matches!(event, InputEvent::Change) {
+                            let path = PathBuf::from(input.read(cx).value().as_str());
+                            this.set_default_directory(path, cx);
+                        }
+                        return;
+                    }
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.confirm(window, cx);
+                    }
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            )
             .detach();
         }
         cx.defer_in(window, |w, window, cx| w.apply_theme(window, cx));
@@ -261,7 +275,15 @@ impl Workspace {
         let update = updates::UpdateState::default();
         let auto_check = config.update.auto_check && !config.update.manifest_url.is_empty();
 
+        let canvas_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::ui().home_canvas_search)
+        });
+        cx.subscribe(&canvas_search, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         let workspace = Self {
+            home_canvases: Default::default(),
+            home_projects: Default::default(),
+            canvas_search,
             home_store: state.read(cx).project_store.clone(),
             area,
             canvas: canvas.clone(),
@@ -278,7 +300,6 @@ impl Workspace {
             screen: Screen::Home,
             error: None,
             info: None,
-            initial_canvas: true,
             remember_parent: true,
             resizing: false,
             menu: None,

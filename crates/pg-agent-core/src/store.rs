@@ -56,9 +56,42 @@ impl SessionStore {
             .sessions
             .get(id)
             .ok_or_else(|| AgentError::InvalidEvent(format!("unknown session: {}", id.as_str())))?;
+        self.persist(session)
+    }
+
+    pub fn persist(&self, session: &Session) -> AgentResult<()> {
         fs::create_dir_all(&self.dir)?;
-        session.save(&self.path_for(id))?;
-        Ok(())
+        session.save(&self.path_for(session.id()))
+    }
+
+    pub fn read(&self, id: &SessionId) -> AgentResult<Session> {
+        Session::load(&self.path_for(id), id.clone())
+    }
+
+    pub fn recent_ids(&self) -> AgentResult<Vec<SessionId>> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) => return Err(error.into()),
+        };
+        let mut ids = vec![];
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("jsonl")
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                ids.push((
+                    entry.metadata()?.modified()?,
+                    SessionId::new(decode_file_name(stem)),
+                ));
+            }
+        }
+        ids.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.as_str().cmp(a.1.as_str())));
+        Ok(ids.into_iter().map(|(_, id)| id).collect())
     }
 
     pub fn save_all(&self) -> AgentResult<()> {
@@ -70,8 +103,7 @@ impl SessionStore {
     }
 
     pub fn load(&mut self, id: &SessionId) -> AgentResult<()> {
-        let path = self.path_for(id);
-        let session = Session::load(&path, id.clone())?;
+        let session = self.read(id)?;
         self.sessions.insert(id.clone(), session);
         Ok(())
     }
@@ -157,4 +189,28 @@ mod tests {
     fn encode_file_name_keeps_safe_chars() {
         assert_eq!(encode_file_name("session/one:2"), "session_one_2");
     }
+}
+
+#[test]
+fn saved_history_can_be_resumed_and_replaced() {
+    use crate::{Session, SessionEvent, SessionId, SessionStore};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let mut first = Session::new(SessionId::generate());
+    first.append(SessionEvent::User {
+        text: "first".into(),
+    });
+    store.persist(&first).unwrap();
+    let second = Session::new(SessionId::generate());
+    store.persist(&second).unwrap();
+    let reopened = SessionStore::new(dir.path());
+    assert_eq!(reopened.recent_ids().unwrap().len(), 2);
+    let mut resumed = reopened.read(first.id()).unwrap();
+    assert_eq!(resumed, first);
+    resumed.append(SessionEvent::Assistant {
+        text: "second".into(),
+    });
+    reopened.persist(&resumed).unwrap();
+    assert_eq!(store.read(first.id()).unwrap(), resumed);
+    assert_eq!(store.read(second.id()).unwrap(), second);
 }

@@ -17,6 +17,7 @@ fn color_to_hsla(color: &pg_model::Color) -> gpui_kit::Hsla {
 /// Draw one node according to its descriptor.
 pub(super) fn paint_node(
     descriptor: &pg_model::RenderDescriptor,
+    node: Option<&pg_model::Node>,
     bounds: Bounds<Pixels>,
     document: &Document,
     scale: f32,
@@ -25,16 +26,35 @@ pub(super) fn paint_node(
 ) {
     const FALLBACK: gpui_kit::Hsla = gpui_kit::hsla(0.25, 0.45, 0.7, 1.0);
 
+    let unstyled = node.is_some_and(|n| n.attributes.get(pg_model::STYLE_KEY).is_none());
+    let dark = cx.theme().mode.is_dark();
     match descriptor {
         pg_model::RenderDescriptor::Rect {
             corner_radius,
             fill: fill_color,
             stroke,
         } => {
+            if unstyled
+                && node.is_some_and(|n| n.kind.get().as_u128() == crate::node_registry::RECT)
+            {
+                let tint: gpui_kit::Hsla =
+                    gpui_kit::rgb(if dark { 0x83abfa } else { 0x4778d9 }).into();
+                let bg = cx
+                    .theme()
+                    .background
+                    .blend(tint.alpha(if dark { 0.2 } else { 0.1 }));
+                window.paint_quad(
+                    fill(bounds, bg)
+                        .corner_radii(px(10. * scale))
+                        .border_color(tint.alpha(0.56))
+                        .border_widths(px(1.25)),
+                );
+                return;
+            }
             let background = fill_color.as_ref().map(color_to_hsla).unwrap_or(FALLBACK);
             let mut shape = fill(bounds, background);
             if *corner_radius > 0 {
-                let radius = px(*corner_radius as f32);
+                let radius = px(*corner_radius as f32 * scale);
                 shape = shape.corner_radii(radius);
             }
             if let Some(outline) = stroke {
@@ -53,7 +73,12 @@ pub(super) fn paint_node(
                 bounds.origin.y + bounds.size.height / 2.0,
             );
             let radii = point(bounds.size.width / 2.0, bounds.size.height / 2.0);
-            let background = fill_color.as_ref().map(color_to_hsla).unwrap_or(FALLBACK);
+            let tint: gpui_kit::Hsla = gpui_kit::rgb(if dark { 0xc09bf9 } else { 0x9460d7 }).into();
+            let background = if unstyled {
+                cx.theme().background.blend(tint.alpha(0.15))
+            } else {
+                fill_color.as_ref().map(color_to_hsla).unwrap_or(FALLBACK)
+            };
             let mut path = PathBuilder::fill();
             path.move_to(point(center.x + radii.x, center.y));
             path.arc_to(
@@ -75,7 +100,11 @@ pub(super) fn paint_node(
                 window.paint_path(path, background);
             }
             if let Some(outline) = stroke {
-                let mut border = PathBuilder::stroke(px(outline.width.max(0) as f32));
+                let mut border = PathBuilder::stroke(px(if unstyled {
+                    1.25
+                } else {
+                    outline.width.max(0) as f32
+                }));
                 border.move_to(point(center.x + radii.x, center.y));
                 border.arc_to(
                     radii,
@@ -93,7 +122,14 @@ pub(super) fn paint_node(
                 );
                 border.close();
                 if let Ok(path) = border.build() {
-                    window.paint_path(path, color_to_hsla(&outline.color));
+                    window.paint_path(
+                        path,
+                        if unstyled {
+                            tint.alpha(0.62)
+                        } else {
+                            color_to_hsla(&outline.color)
+                        },
+                    );
                 }
             }
         }
@@ -103,7 +139,14 @@ pub(super) fn paint_node(
             let run = TextRun {
                 len: body.len(),
                 font: text_style.font(),
-                color: color_to_hsla(color),
+                color: if node.is_some_and(|n| {
+                    pg_model::NodeStyle::from_attributes(&n.attributes)
+                        .is_none_or(|s| s.text_color.is_none())
+                }) {
+                    cx.theme().foreground
+                } else {
+                    color_to_hsla(color)
+                },
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -253,37 +296,49 @@ fn paint_media_badge(bounds: Bounds<Pixels>, glyph: &str, window: &mut Window, c
         bounds.origin.y + bounds.size.height / 2.0,
     );
     let style = window.text_style();
-    let size = px(28.0);
+    let diameter = bounds.size.width.min(bounds.size.height).min(px(42.));
+    let size = diameter * 0.48;
+    let half = diameter * 0.5;
+    window.paint_quad(
+        fill(
+            Bounds::new(
+                center - point(half, half),
+                gpui_kit::size(diameter, diameter),
+            ),
+            gpui_kit::rgb(0x4269cc),
+        )
+        .corner_radii(half),
+    );
     let run = TextRun {
         len: glyph.len(),
         font: style.font(),
-        color: cx.theme().colors.accent,
+        color: gpui_kit::white(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    if let Ok(lines) = window.text_system().shape_text(
-        SharedString::from(glyph.to_owned()),
-        size,
-        &[run],
-        None,
-        None,
-    ) && let Some(line) = lines.first()
-    {
-        let _ = line.paint(
-            center - point(px(10.0), px(14.0)),
-            size * 1.2,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
-    }
+    let line =
+        window
+            .text_system()
+            .shape_line(SharedString::from(glyph.to_owned()), size, &[run], None);
+    let _ = line.paint(
+        center - point(half, size * 0.6),
+        size * 1.2,
+        TextAlign::Center,
+        Some(diameter),
+        window,
+        cx,
+    );
 }
 
 fn paint_missing_placeholder(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let placeholder = cx.theme().colors.muted;
-    window.paint_quad(fill(bounds, placeholder).corner_radii(px(4.0)));
+    let theme = cx.theme();
+    window.paint_quad(
+        fill(bounds, theme.muted)
+            .corner_radii(px(10.))
+            .border_widths(px(1.))
+            .border_color(theme.border),
+    );
 }
 
 pub(super) fn asset_image(
@@ -332,5 +387,5 @@ pub(super) fn paint_preview(
             px(rect.size.height.to_f32() * scale),
         ),
     );
-    paint_node(shape, area, &snapshot.document, scale, window, cx);
+    paint_node(shape, None, area, &snapshot.document, scale, window, cx);
 }

@@ -5,6 +5,7 @@ mod index;
 pub(crate) mod paths;
 #[cfg(test)]
 mod tests;
+mod trash;
 
 use super::{SqliteProjectStore, now_secs};
 use crate::{CANVAS_DIR, MANIFEST_FILE};

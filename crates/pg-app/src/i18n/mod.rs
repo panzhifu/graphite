@@ -207,11 +207,14 @@ impl Messages {
     }
     pub fn port_label<'a>(&self, port: &'a pg_model::Port) -> &'a str {
         match (port.id.as_str(), port.label.as_str()) {
-            ("in", "in") | ("in_top", "in_top") => self.input,
-            ("out", "out") | ("out_bottom", "out_bottom") => self.output,
-            ("in" | "in_top", "参考图") => self.reference,
-            ("out" | "out_bottom", "图像") => self.image,
-            ("out" | "out_bottom", "文本") => self.text,
+            (
+                "in" | "in_top" | "in_right" | "in_bottom" | "out" | "out_bottom" | "out_left"
+                | "out_top",
+                label,
+            ) if label == port.id => self.port_direction(port.direction),
+            ("in" | "in_top" | "in_right" | "in_bottom", "参考图") => self.reference,
+            ("out" | "out_bottom" | "out_left" | "out_top", "图像") => self.image,
+            ("out" | "out_bottom" | "out_left" | "out_top", "文本") => self.text,
             _ => &port.label,
         }
     }

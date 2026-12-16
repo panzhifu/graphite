@@ -100,7 +100,16 @@ fn split_and_multi_cut_are_atomic() {
     let id = only(&s);
     let (doc, w) = layout(&s);
     s.selection.select(c);
-    assert!(s.wire_press(&doc, &w, P::from_f64(170., 20.8), false, true));
+    assert!(s.wire_press(
+        &doc,
+        &w,
+        P::new(
+            pg_model::Fixed::from_f64(170.),
+            w.ports[&Endpoint::new(a, "out")].y
+        ),
+        false,
+        true
+    ));
     assert_eq!(s.document.edges().len(), 2);
     assert_eq!(wire(&s, id).target.node, c);
     assert!(s.undo());
@@ -315,7 +324,7 @@ fn vertical_and_mixed_connections_preview_reconnect_and_persist() {
     let (doc, w) = layout(&s);
     for (pin, side) in [(&bottom, PortSide::Bottom), (&top, PortSide::Top)] {
         let r = doc.spatial().bounds_of(pin.node).unwrap().rect;
-        assert_eq!(w.ports[pin].x, r.center().x);
+        assert!(w.ports[pin].x > r.min().x && w.ports[pin].x < r.center().x);
         assert_eq!(
             w.ports[pin].y,
             if side == PortSide::Bottom {
@@ -424,7 +433,14 @@ fn slice_recomputes_the_final_line_and_undoes_nodes_and_edges_together() {
     let start = P::from_f64(170., -40.);
     let end = P::from_f64(170., 190.);
     assert!(!s.begin_slice(&doc, &w, P::from_f64(10., 10.)));
-    assert!(!s.begin_slice(&doc, &w, P::from_f64(170., 20.8)));
+    assert!(!s.begin_slice(
+        &doc,
+        &w,
+        P::new(
+            pg_model::Fixed::from_f64(170.),
+            w.ports[&Endpoint::new(a, "out")].y
+        )
+    ));
     s.selection.add(a);
     s.selection.add(c);
     assert!(s.begin_slice(&doc, &w, start));
@@ -469,8 +485,8 @@ fn slice_cancellation_jitter_and_protected_nodes_do_not_delete() {
     assert!(s.begin_slice(&doc, &w, P::from_f64(-20., 10.)));
     s.finish_slice(&doc, &w, P::from_f64(400., 10.));
     assert!(!s.begin_slice(&doc, &w, w.ports[&Endpoint::new(c, "in_top")]));
-    assert!(s.begin_slice(&doc, &w, P::from_f64(154., 99.)));
-    s.finish_slice(&doc, &w, P::from_f64(154., 101.));
+    assert!(s.begin_slice(&doc, &w, P::from_f64(170., 99.)));
+    s.finish_slice(&doc, &w, P::from_f64(170., 101.));
     let end = P::from_f64(170., 110.);
     assert!(s.begin_slice(&doc, &w, P::from_f64(170., 60.)));
     s.wiring.update(&doc, &w, end);
@@ -501,4 +517,42 @@ fn slice_previews_cascade_and_removes_incident_edge_only_once() {
     assert!(s.undo());
     assert_eq!(only(&s), edge);
     assert!(s.document.nodes().contains(a));
+}
+
+#[test]
+fn each_side_accepts_both_flow_directions_and_survives_history() {
+    use pg_model::PortSide;
+    let (mut s, [a, b, _]) = setup();
+    for side in PortSide::ALL {
+        let endpoint = |id, direction| {
+            let port = s
+                .document
+                .nodes()
+                .get(id)
+                .unwrap()
+                .ports()
+                .iter()
+                .find(|p| p.side == side && p.direction == direction)
+                .unwrap();
+            Endpoint::new(id, &port.id)
+        };
+        let src = endpoint(a, Dir::Output);
+        let dst = endpoint(b, Dir::Input);
+        let (_, wires) = layout(&s);
+        assert_ne!(wires.ports[&src], wires.ports[&endpoint(a, Dir::Input)]);
+        assert!(drag(&mut s, &src, &dst));
+        let edge = only(&s);
+        assert_eq!(
+            wire(&s, edge),
+            Connection {
+                source: src,
+                target: dst
+            }
+        );
+        assert!(s.undo());
+        assert!(s.document.edges().is_empty());
+        assert!(s.redo());
+        assert_eq!(only(&s), edge);
+        assert!(s.undo());
+    }
 }

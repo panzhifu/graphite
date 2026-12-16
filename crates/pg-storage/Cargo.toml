@@ -12,3 +12,6 @@ sha2.workspace = true
 rusqlite.workspace = true
 
 log.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
