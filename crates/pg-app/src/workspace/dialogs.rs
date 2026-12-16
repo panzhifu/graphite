@@ -192,7 +192,7 @@ impl Workspace {
             }
             Dialog::Shortcut(binding) => {
                 body = body
-                    .child(binding.action.to_string())
+                    .child(crate::i18n::action_label(binding.action.as_str()))
                     .child(field(0))
                     .child(crate::i18n::ui().shortcut_example);
             }
