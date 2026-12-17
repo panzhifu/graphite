@@ -303,7 +303,7 @@ pub(super) fn paint_label(
     }
 }
 
-fn paint_media_badge(bounds: Bounds<Pixels>, glyph: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn paint_media_badge(bounds: Bounds<Pixels>, glyph: &str, window: &mut Window, cx: &mut App) {
     let center = point(
         bounds.origin.x + bounds.size.width / 2.0,
         bounds.origin.y + bounds.size.height / 2.0,

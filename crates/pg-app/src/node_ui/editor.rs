@@ -388,6 +388,18 @@ impl Editor {
                 self.menu = Some((id, key));
                 (id, vec![])
             }
+            Hit::Media(id, _) => (id, vec![]),
+            Hit::RemoveMedia(id, block) => {
+                let Some(node) = layout.nodes().get(id) else {
+                    return false;
+                };
+                let mut blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes)
+                    .unwrap_or_else(pg_model::CompositeBlocks::with_defaults);
+                if blocks.remove(block).is_err() {
+                    return false;
+                }
+                (id, vec![blocks.command(id)])
+            }
             Hit::Submit(id, commands) => (id, commands),
             Hit::Dismiss => {
                 cx.notify();

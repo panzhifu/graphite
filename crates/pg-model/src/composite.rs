@@ -1,10 +1,17 @@
 //! Composite note blocks stored in a single versioned node attribute.
 //!
-//! A composite node holds an ordered list of typed blocks (paragraph text and
-//! formula source in this version). The list and each block's text live under
-//! [`BLOCKS_KEY`] as JSON, so every edit is one [`ResolvedCommand::SetAttribute`]:
-//! undoable, persisted with the existing snapshot format and visible to plugins
-//! through `NodeView::attributes`.
+//! A composite node holds an ordered list of typed blocks: paragraph text,
+//! formula source, code, and image, video or audio references. The list and
+//! each block's text live under [`BLOCKS_KEY`] as JSON, so every edit is one
+//! [`ResolvedCommand::SetAttribute`]: undoable, persisted with the existing
+//! snapshot format and visible to plugins through `NodeView::attributes`.
+//!
+//! A media block references bytes in the document
+//! [`AssetStore`](crate::AssetStore) by [`AssetRef`]; the bytes never enter
+//! the block list. Schema version 1 holds
+//! paragraph and formula blocks only, so a payload is upgraded to version 2
+//! when its first code or media block is appended. Earlier builds reject
+//! version 2 instead of misreading or silently rewriting it.
 //!
 //! Blocks are content, not graph structure. A block has no `NodeId`, never
 //! enters `Node::parent`/`children`, and never participates in the mindmap
@@ -15,7 +22,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{AttrValue, AttributeTarget, Attributes, KindId, Node, NodeId, ResolvedCommand};
+use crate::{
+    AssetRef, AttrValue, AttributeTarget, Attributes, KindId, Node, NodeId, ResolvedCommand,
+};
 
 /// Stable node kind for a composite note container.
 pub const COMPOSITE_KIND: KindId = KindId::from_u128(10);
@@ -23,8 +32,15 @@ pub const COMPOSITE_KIND: KindId = KindId::from_u128(10);
 /// Attribute key holding the JSON-encoded block list.
 pub const BLOCKS_KEY: &str = "graphite.composite.blocks";
 
-/// Highest block schema this build reads or writes.
-pub const BLOCKS_VERSION: u32 = 1;
+/// Highest block schema this build reads or writes. Version 2 adds code and
+/// media (image / video / audio) blocks; payloads written at version 1 still
+/// load.
+pub const BLOCKS_VERSION: u32 = 2;
+
+/// Schema version of a payload holding only paragraph and formula blocks.
+/// New nodes stay here so earlier builds keep reading them; appending a code
+/// or media block upgrades the payload to [`BLOCKS_VERSION`].
+const TEXT_ONLY_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -65,6 +81,10 @@ impl fmt::Display for BlockId {
 pub enum BlockKind {
     Paragraph,
     Formula,
+    Code,
+    Image,
+    Video,
+    Audio,
 }
 
 impl BlockKind {
@@ -72,7 +92,16 @@ impl BlockKind {
         match self {
             Self::Paragraph => "paragraph",
             Self::Formula => "formula",
+            Self::Code => "code",
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
         }
+    }
+
+    /// Whether the block shows bytes from the document asset store.
+    pub fn is_media(self) -> bool {
+        matches!(self, Self::Image | Self::Video | Self::Audio)
     }
 }
 
@@ -83,6 +112,9 @@ pub struct ContentBlock {
     pub kind: BlockKind,
     #[serde(default)]
     pub text: String,
+    /// Bytes shown by an image or video block. Present exactly on those kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<AssetRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +131,8 @@ pub enum CompositeError {
     UnsupportedVersion(u32),
     DuplicateBlock(BlockId),
     UnknownBlock(BlockId),
+    /// A media block without an asset, or a text block carrying one.
+    AssetMismatch(BlockId),
 }
 
 fn current_version() -> u32 {
@@ -118,21 +152,13 @@ impl CompositeBlocks {
     /// Block list written to newly created composite nodes: an editable
     /// paragraph plus an empty formula block ready for source input.
     pub fn with_defaults() -> Self {
-        Self {
-            version: BLOCKS_VERSION,
-            blocks: vec![
-                ContentBlock {
-                    id: BlockId::new(),
-                    kind: BlockKind::Paragraph,
-                    text: String::new(),
-                },
-                ContentBlock {
-                    id: BlockId::new(),
-                    kind: BlockKind::Formula,
-                    text: String::new(),
-                },
-            ],
-        }
+        let mut blocks = Self {
+            version: TEXT_ONLY_VERSION,
+            blocks: Vec::new(),
+        };
+        blocks.append(BlockKind::Paragraph, "");
+        blocks.append(BlockKind::Formula, "");
+        blocks
     }
 
     pub fn to_json(&self) -> String {
@@ -167,6 +193,9 @@ impl CompositeBlocks {
                 return Err(CompositeError::DuplicateBlock(block.id));
             }
             seen.push(block.id);
+            if block.asset.is_some() != block.kind.is_media() {
+                return Err(CompositeError::AssetMismatch(block.id));
+            }
         }
         Ok(())
     }
@@ -175,14 +204,13 @@ impl CompositeBlocks {
         self.blocks.iter().find(|block| block.id == id)
     }
 
+    /// Image and video blocks in list order.
+    pub fn media(&self) -> impl Iterator<Item = &ContentBlock> {
+        self.blocks.iter().filter(|block| block.kind.is_media())
+    }
+
     pub fn append(&mut self, kind: BlockKind, text: impl Into<String>) -> BlockId {
-        let id = BlockId::new();
-        self.blocks.push(ContentBlock {
-            id,
-            kind,
-            text: text.into(),
-        });
-        id
+        self.insert(self.blocks.len(), kind, text)
     }
 
     pub fn insert(&mut self, index: usize, kind: BlockKind, text: impl Into<String>) -> BlockId {
@@ -194,8 +222,50 @@ impl CompositeBlocks {
                 id,
                 kind,
                 text: text.into(),
+                asset: None,
             },
         );
+        id
+    }
+
+    /// Append an image block showing `asset`.
+    pub fn append_image(&mut self, asset: AssetRef) -> BlockId {
+        self.append_media(BlockKind::Image, asset)
+    }
+
+    /// Append a video block referencing `asset`.
+    pub fn append_video(&mut self, asset: AssetRef) -> BlockId {
+        self.append_media(BlockKind::Video, asset)
+    }
+
+    /// Append an audio block referencing `asset`.
+    pub fn append_audio(&mut self, asset: AssetRef) -> BlockId {
+        self.append_media(BlockKind::Audio, asset)
+    }
+
+    /// Append a code block with the given source text. Code is new in schema
+    /// version 2, so appending upgrades the payload like media blocks do.
+    pub fn append_code(&mut self, text: impl Into<String>) -> BlockId {
+        let id = BlockId::new();
+        self.version = BLOCKS_VERSION;
+        self.blocks.push(ContentBlock {
+            id,
+            kind: BlockKind::Code,
+            text: text.into(),
+            asset: None,
+        });
+        id
+    }
+
+    fn append_media(&mut self, kind: BlockKind, asset: AssetRef) -> BlockId {
+        let id = BlockId::new();
+        self.version = BLOCKS_VERSION;
+        self.blocks.push(ContentBlock {
+            id,
+            kind,
+            text: String::new(),
+            asset: Some(asset),
+        });
         id
     }
 
@@ -219,6 +289,20 @@ impl CompositeBlocks {
             .find(|block| block.id == id)
             .ok_or(CompositeError::UnknownBlock(id))?;
         block.text = text.into();
+        Ok(())
+    }
+
+    /// Show different bytes in a media block, keeping its kind and position.
+    pub fn set_block_asset(&mut self, id: BlockId, asset: AssetRef) -> Result<(), CompositeError> {
+        let block = self
+            .blocks
+            .iter_mut()
+            .find(|block| block.id == id)
+            .ok_or(CompositeError::UnknownBlock(id))?;
+        if !block.kind.is_media() {
+            return Err(CompositeError::AssetMismatch(id));
+        }
+        block.asset = Some(asset);
         Ok(())
     }
 
@@ -308,7 +392,7 @@ mod tests {
     #[test]
     fn defaults_create_two_distinct_blocks() {
         let blocks = CompositeBlocks::with_defaults();
-        assert_eq!(blocks.version, BLOCKS_VERSION);
+        assert_eq!(blocks.version, TEXT_ONLY_VERSION);
         assert_eq!(blocks.blocks.len(), 2);
         assert_eq!(blocks.blocks[0].kind, BlockKind::Paragraph);
         assert_eq!(blocks.blocks[1].kind, BlockKind::Formula);
@@ -356,11 +440,13 @@ mod tests {
                     id,
                     kind: BlockKind::Paragraph,
                     text: String::new(),
+                    asset: None,
                 },
                 ContentBlock {
                     id,
                     kind: BlockKind::Formula,
                     text: String::new(),
+                    asset: None,
                 },
             ],
         };
@@ -415,5 +501,111 @@ mod tests {
         assert_eq!(stored, blocks);
         assert_eq!(stored.blocks[0].text, "勾股定理");
         assert_eq!(stored.block(paragraph).unwrap().kind, BlockKind::Paragraph);
+    }
+
+    fn asset(hash: &str) -> AssetRef {
+        AssetRef {
+            hash: hash.into(),
+            mime: "image/png".into(),
+        }
+    }
+
+    #[test]
+    fn media_blocks_round_trip_and_upgrade_the_schema_version() {
+        let mut blocks = CompositeBlocks::with_defaults();
+        let image = blocks.append_image(asset("deadbeef"));
+        let video = blocks.append_video(AssetRef {
+            hash: "cafebabe".into(),
+            mime: "video/mp4".into(),
+        });
+        let audio = blocks.append_audio(AssetRef {
+            hash: "0123456".into(),
+            mime: "audio/mpeg".into(),
+        });
+        assert_eq!(blocks.version, BLOCKS_VERSION);
+        assert_eq!(blocks.media().count(), 3);
+        assert_eq!(
+            blocks
+                .media()
+                .map(|block| block.kind)
+                .collect::<Vec<_>>(),
+            [BlockKind::Image, BlockKind::Video, BlockKind::Audio]
+        );
+
+        let parsed = CompositeBlocks::from_json(&blocks.to_json()).unwrap();
+        assert_eq!(parsed, blocks);
+        assert_eq!(parsed.block(image).unwrap().asset, Some(asset("deadbeef")));
+        assert_eq!(
+            parsed.block(video).unwrap().asset.as_ref().map(|a| a.mime.as_str()),
+            Some("video/mp4")
+        );
+        assert!(parsed.block(audio).unwrap().kind.is_media());
+        // Text blocks keep their position and never serialize an empty asset.
+        assert_eq!(parsed.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(parsed.blocks[0].asset, None);
+        assert_eq!(parsed.searchable_text(), "");
+    }
+
+    #[test]
+    fn version_one_payloads_still_load_and_validate() {
+        let v1 = r#"{"version":1,"blocks":[
+            {"id":"01890000-0000-7000-8000-000000000001","kind":"paragraph","text":"勾股定理"},
+            {"id":"01890000-0000-7000-8000-000000000002","kind":"formula","text":"a^2"}]}"#;
+        let parsed = CompositeBlocks::from_json(v1).unwrap();
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.blocks.len(), 2);
+        assert_eq!(parsed.searchable_text(), "勾股定理\na^2");
+        // Editing text keeps the text-only payload at version 1.
+        let mut blocks = parsed;
+        blocks
+            .set_block_text(blocks.blocks[0].id, " edited")
+            .unwrap();
+        assert_eq!(blocks.version, 1);
+        assert_eq!(
+            CompositeBlocks::from_json(&blocks.to_json()).unwrap(),
+            blocks
+        );
+    }
+
+    #[test]
+    fn asset_fields_must_match_the_block_kind() {
+        let mut blocks = CompositeBlocks::with_defaults();
+        assert_eq!(
+            blocks.set_block_asset(blocks.blocks[0].id, asset("abc")),
+            Err(CompositeError::AssetMismatch(blocks.blocks[0].id))
+        );
+        let missing_asset = r#"{"version":2,"blocks":[
+            {"id":"01890000-0000-7000-8000-000000000003","kind":"image","text":""}]}"#;
+        assert_eq!(CompositeBlocks::from_json(missing_asset), None);
+        let text_with_asset = r#"{"version":1,"blocks":[
+            {"id":"01890000-0000-7000-8000-000000000004","kind":"paragraph","text":"",
+             "asset":{"hash":"abc","mime":"image/png"}}]}"#;
+        assert_eq!(CompositeBlocks::from_json(text_with_asset), None);
+    }
+
+    #[test]
+    fn replacing_bytes_and_removing_media_keep_the_rest() {
+        let mut blocks = CompositeBlocks::with_defaults();
+        let image = blocks.append_image(asset("first"));
+        let code = blocks.append_code("fn main() {}");
+        assert_eq!(blocks.version, BLOCKS_VERSION);
+        blocks
+            .set_block_asset(image, AssetRef {
+                hash: "second".into(),
+                mime: "image/webp".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            blocks.block(image).unwrap().asset.as_ref().map(|a| a.hash.as_str()),
+            Some("second")
+        );
+        assert_eq!(blocks.block(code).unwrap().text, "fn main() {}");
+        blocks.remove(image).unwrap();
+        assert_eq!(blocks.media().count(), 0);
+        assert_eq!(blocks.block(code).unwrap().text, "fn main() {}");
+        assert_eq!(
+            blocks.set_block_asset(image, asset("gone")),
+            Err(CompositeError::UnknownBlock(image))
+        );
     }
 }

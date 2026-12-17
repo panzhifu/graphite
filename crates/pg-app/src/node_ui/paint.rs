@@ -1,4 +1,4 @@
-use super::{FORMULA_KEY, MIN_SCALE, Row, cell_text, panel, rect, string};
+use super::{CODE_KEY, FORMULA_KEY, MIN_SCALE, Row, cell_text, panel, rect, string};
 use crate::canvas_view::CanvasSnapshot;
 use gpui_kit::{
     App, Bounds, ContentMask, Hsla, Pixels, SharedString, TextAlign, TextRun, Window,
@@ -406,6 +406,79 @@ pub(crate) fn paint(
                             TextAlign::Center,
                         );
                     }
+                    Row::MediaStrip => {
+                        let doc = &s.document;
+                        let media: Vec<_> = pg_model::blocks_of(node)
+                            .map(|blocks| blocks.media().cloned().collect())
+                            .unwrap_or_default();
+                        for (index, block) in media.iter().enumerate() {
+                            let tile = super::media_tile(r, index);
+                            let missing = block.asset.as_ref().is_some_and(|asset| {
+                                doc.assets().get_by_hash(&asset.hash).is_none()
+                            });
+                            match block.kind {
+                                pg_model::BlockKind::Image => {
+                                    let asset = block.asset.as_ref().filter(|_| !missing);
+                                    let image = asset.and_then(|asset| {
+                                        crate::node_paint::asset_image(
+                                            doc,
+                                            &asset.hash,
+                                            &asset.mime,
+                                            p.window,
+                                            p.cx,
+                                        )
+                                    });
+                                    if let Some(image) = image {
+                                        let area = p.screen(tile);
+                                        let fitted =
+                                            crate::node_paint::contain_image(area, image.size(0));
+                                        let _ = p.window.paint_image(
+                                            area,
+                                            fitted,
+                                            gpui_kit::Corners::default(),
+                                            image,
+                                            0,
+                                            false,
+                                        );
+                                    } else {
+                                        p.block(tile, well, 7.);
+                                        p.text(
+                                            tile,
+                                            crate::i18n::ui().image_missing,
+                                            12.,
+                                            muted,
+                                            TextAlign::Center,
+                                        );
+                                    }
+                                }
+                                kind => {
+                                    p.block(
+                                        tile,
+                                        if missing {
+                                            well
+                                        } else {
+                                            gpui_kit::rgb(0x1d2733).into()
+                                        },
+                                        7.,
+                                    );
+                                    let glyph = if kind == pg_model::BlockKind::Video {
+                                        "▶"
+                                    } else {
+                                        "♫"
+                                    };
+                                    crate::node_paint::paint_media_badge(
+                                        p.screen(tile),
+                                        glyph,
+                                        p.window,
+                                        p.cx,
+                                    );
+                                }
+                            }
+                            let button = super::media_remove(r, index);
+                            p.block(button, gpui_kit::black().alpha(0.55), 5.);
+                            p.text(button, "×", 13., gpui_kit::white(), TextAlign::Center);
+                        }
+                    }
                     Row::Text {
                         key,
                         placeholder,
@@ -413,7 +486,17 @@ pub(crate) fn paint(
                     } => {
                         let cell = cell_text(node, key);
                         let text = (!cell.is_empty()).then_some(cell.as_str());
-                        p.block(r, well, 6.);
+                        // Code keeps its own darker well so source reads
+                        // differently from prose and formula.
+                        p.block(
+                            r,
+                            if key == CODE_KEY {
+                                bg.blend(ink.alpha(if dark { 0.12 } else { 0.05 }))
+                            } else {
+                                well
+                            },
+                            6.,
+                        );
                         let color = if text.is_some() { ink } else { muted };
                         let value = text.unwrap_or_else(|| super::note::label(placeholder));
                         let formula = if key == FORMULA_KEY && text.is_some() {
