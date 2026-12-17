@@ -1,8 +1,4 @@
-use super::{Workspace, press_key, run};
-use gpui_kit::{
-    AnyWindowHandle, AsyncApp, Entity, EntityInputHandler, Focusable, MouseButton, MouseDownEvent,
-    MouseUpEvent, PlatformInput, component::input::InputState, point, px,
-use super::{AppState, Workspace, ui_test};
+use super::{super::AppState, super::ui_test, Workspace};
 use gpui_kit::{
     AnyWindowHandle, AsyncApp, Entity, EntityInputHandler, Focusable, component::input::InputState,
     point, px,
@@ -44,8 +40,6 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
             *slot.borrow_mut() = Some(cx.weak_entity());
         })
     });
-    let key = |cx: &mut AsyncApp, key| press_key(handle, cx, key);
-    let key = |cx: &mut AsyncApp, key| ui_test::key(handle, cx, key);
     let canvas_focused = |cx: &mut AsyncApp| {
         handle
             .update(cx, |_, window, cx| {
@@ -57,16 +51,16 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
             .unwrap()
     };
 
-    key(cx, "ctrl-f");
+    ui_test::key(handle, cx, "ctrl-f");
     let input = field.borrow().as_ref().unwrap().upgrade().unwrap();
     for k in ["w", "o", "r", "d", "space", "backspace"] {
-        key(cx, k);
+        ui_test::key(handle, cx, k);
     }
     assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "word");
     assert_eq!(selected(cx), Some(ids[0]));
-    key(cx, "up");
+    ui_test::key(handle, cx, "up");
     assert_eq!(selected(cx), Some(ids[1]));
-    key(cx, "down");
+    ui_test::key(handle, cx, "down");
     assert_eq!(selected(cx), Some(ids[0]));
 
     let click = |cx: &mut AsyncApp, index_from_right: f32| {
@@ -85,9 +79,9 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
     click(cx, 2.);
     assert_eq!(selected(cx), Some(ids[0]));
 
-    key(cx, "ctrl-a");
-    key(cx, "delete");
-    key(cx, "enter");
+    ui_test::key(handle, cx, "ctrl-a");
+    ui_test::key(handle, cx, "delete");
+    ui_test::key(handle, cx, "enter");
     assert!(!canvas_focused(cx));
     handle
         .update(cx, |_, window, cx| {
@@ -97,7 +91,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         })
         .unwrap();
     for k in ["down", "up", "enter", "escape"] {
-        key(cx, k);
+        ui_test::key(handle, cx, k);
         assert_eq!(selected(cx), Some(ids[0]));
         handle
             .update(cx, |_, window, cx| {
@@ -114,23 +108,23 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
             input.update(cx, |i, cx| i.replace_text_in_range(None, "你", window, cx))
         })
         .unwrap();
-    key(cx, "down");
-    key(cx, "enter");
+    ui_test::key(handle, cx, "down");
+    ui_test::key(handle, cx, "enter");
     assert_eq!(selected(cx), Some(ids[1]));
     assert!(canvas_focused(cx));
-    key(cx, "ctrl-f");
-    key(cx, "escape");
+    ui_test::key(handle, cx, "ctrl-f");
+    ui_test::key(handle, cx, "escape");
     assert!(canvas_focused(cx));
 
-    key(cx, "space");
+    ui_test::key(handle, cx, "space");
     let palette = field.borrow().as_ref().unwrap().upgrade().unwrap();
-    key(cx, "ctrl-f");
+    ui_test::key(handle, cx, "ctrl-f");
     handle
         .update(cx, |_, window, cx| {
             assert!(palette.focus_handle(cx).is_focused(window));
         })
         .unwrap();
-    key(cx, "escape");
+    ui_test::key(handle, cx, "escape");
     state.read_with(cx, |s, _| {
         assert_eq!(s.document, before);
         assert!(!s.dirty);

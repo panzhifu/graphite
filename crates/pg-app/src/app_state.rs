@@ -469,39 +469,6 @@ impl AppState {
         )
     }
 
-    /// Fit all nodes into the viewport: centre the camera on the content
-    /// bounding box and choose a scale that shows everything with a margin.
-    /// This is the recovery path for nodes panned out of view; it works for
-    /// any number of nodes, unlike hard clamping the camera or each node.
-    pub fn fit_to_content(&mut self) {
-        if self.document.nodes().is_empty() {
-            self.camera.center = pg_model::Point2D::from_f64(0.0, 0.0);
-            self.camera.set_scale(pg_model::Fixed::ONE);
-            return;
-        }
-        let margin = 40.0_f64;
-        let mut min_x = f64::MAX;
-        let mut min_y = f64::MAX;
-        let mut max_x = f64::MIN;
-        let mut max_y = f64::MIN;
-        for (_, node) in self.document.nodes().iter() {
-            let x = node.transform.position.x.to_f64();
-            let y = node.transform.position.y.to_f64();
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x + node.transform.size.width.to_f64());
-            max_y = max_y.max(y + node.transform.size.height.to_f64());
-        }
-        let content_w = (max_x - min_x + margin * 2.0).max(1.0);
-        let content_h = (max_y - min_y + margin * 2.0).max(1.0);
-        let scale_x = self.viewport.0 as f64 / content_w;
-        let scale_y = self.viewport.1 as f64 / content_h;
-        let scale = scale_x.min(scale_y).min(1.0); // never zoom past 100%
-        self.camera.set_scale(pg_model::Fixed::from_f64(scale));
-        self.camera.center =
-            pg_model::Point2D::from_f64((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
-    }
-
     /// The single write path for canvas commands.
     pub fn commit_commands(&mut self, mut commands: Vec<Command>) {
         pg_model::group::append_fit_commands(&self.document, &mut commands);
