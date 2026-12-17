@@ -192,7 +192,8 @@ pub(crate) fn activate(
             let kind = KindId::from_u128(id);
             let group = menu
                 .node
-                .filter(|&node| pg_model::is_group_id(&state.document, node));
+                .filter(|&node| pg_model::is_group_id(&state.document, node))
+                .or_else(|| state.group_at(menu.world));
             let node = if let Some(group) = group {
                 state.create_grouped_at_window(kind, menu.world, window, group)
             } else {
@@ -332,6 +333,31 @@ mod tests {
                 crate::node_registry::MEDIA_AUDIO,
             ]
         );
+    }
+
+    #[test]
+    fn blank_creation_inside_group_uses_group_membership() {
+        use pg_model::{ResolvedCommand as Cmd, Transform2D};
+
+        let mut state = crate::app_state::tests::test_state();
+        let group = pg_model::NodeId::new();
+        let transform = Transform2D::at(100., 80., 260., 180.);
+        state.submit_payloads(vec![
+            Cmd::AddNode {
+                id: group,
+                kind: pg_model::GROUP_KIND,
+                parent: None,
+                position: 0,
+                transform,
+            },
+            Cmd::ResizeNode {
+                id: group,
+                transform,
+                mode: pg_model::SizeAdjust::Manual,
+            },
+        ]);
+        let world = pg_model::Point2D::from_f64(180., 140.);
+        assert_eq!(state.group_at(world), Some(group));
     }
 
     #[test]

@@ -46,7 +46,7 @@ impl AppState {
     }
 
     #[cfg(test)]
-    pub(super) fn create_measured_grouped(
+    pub(crate) fn create_measured_grouped(
         &mut self,
         kind: KindId,
         center: Point2D,
