@@ -319,6 +319,7 @@ update_not_configured = "Fonte de atualização não configurada"
 update_no_download = "Nenhuma atualização baixada"
 
 # --- Textos do painel de notas ---
+composite_note = "Nota composta"
 note_panel_title = "Notas"
 note_title = "Título da nota"
 note_priority = "Prioridade"

@@ -318,6 +318,7 @@ update_not_configured = "Güncelleme kaynağı yapılandırılmadı"
 update_no_download = "İndirilmiş güncelleme yok"
 
 # --- Not paneli sabit metinleri ---
+composite_note = "Bileşik not"
 note_panel_title = "Notlar"
 note_title = "Not başlığı"
 note_priority = "Öncelik"

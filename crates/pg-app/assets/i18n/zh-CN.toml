@@ -317,6 +317,7 @@ update_not_configured = "尚未配置更新源"
 update_no_download = "没有已下载的更新"
 
 # --- 笔记面板字面量（存储键为中文，界面按语言显示） ---
+composite_note = "复合笔记"
 note_panel_title = "笔记"
 note_title = "笔记标题"
 note_priority = "优先级"

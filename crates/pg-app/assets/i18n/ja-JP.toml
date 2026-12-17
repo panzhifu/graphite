@@ -317,6 +317,7 @@ update_not_configured = "更新元が設定されていません"
 update_no_download = "ダウンロード済みの更新がありません"
 
 # --- ノートパネルのリテラル ---
+composite_note = "複合ノート"
 note_panel_title = "ノート"
 note_title = "ノートのタイトル"
 note_priority = "優先度"

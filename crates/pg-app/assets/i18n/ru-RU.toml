@@ -318,6 +318,7 @@ update_not_configured = "Источник обновлений не настро
 update_no_download = "Нет загруженных обновлений"
 
 # --- Литералы панели заметок ---
+composite_note = "Составная заметка"
 note_panel_title = "Заметки"
 note_title = "Заголовок заметки"
 note_priority = "Приоритет"

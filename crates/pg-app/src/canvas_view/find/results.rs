@@ -83,6 +83,15 @@ impl Index {
                         text.push_str(value);
                     });
                 }
+                if node.kind == pg_model::COMPOSITE_KIND {
+                    for key in [crate::node_ui::PARAGRAPH_KEY, crate::node_ui::FORMULA_KEY] {
+                        let value = crate::node_ui::cell_text(node, key);
+                        if !value.is_empty() {
+                            text.push('\n');
+                            text.push_str(&value);
+                        }
+                    }
+                }
                 let searchable = format!("{name}\n{kind}\n{aliases}\n{text}").to_lowercase();
                 Some(Entry {
                     id,

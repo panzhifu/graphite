@@ -1,7 +1,9 @@
 //! Built-in node panels. Row coordinates are in local world units.
+mod composite;
 mod editor;
 mod layout;
 mod note;
+pub(crate) use composite::{FORMULA_KEY, PARAGRAPH_KEY, composite_panel};
 pub(crate) use layout::View;
 use layout::{Cell, Length};
 pub(crate) use note::{NOTE, note_panel};
@@ -159,6 +161,66 @@ fn property(id: NodeId, key: &str, value: AttrValue) -> Cmd {
 
 fn string<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
     node.attributes.get(key).and_then(AttrValue::as_str)
+}
+
+/// Text shown in a composite node cell. Composite blocks are stored as one
+/// versioned attribute, so the two fixed cells are projections of that list.
+pub(crate) fn cell_text(node: &Node, key: &str) -> String {
+    if node.kind != pg_model::COMPOSITE_KIND {
+        return string(node, key).unwrap_or_default().to_owned();
+    }
+    let block_kind = if key == composite::FORMULA_KEY {
+        pg_model::BlockKind::Formula
+    } else {
+        pg_model::BlockKind::Paragraph
+    };
+    pg_model::CompositeBlocks::from_attributes(&node.attributes)
+        .and_then(|blocks| {
+            blocks
+                .blocks
+                .iter()
+                .find(|block| block.kind == block_kind)
+                .map(|block| block.text.clone())
+        })
+        .unwrap_or_default()
+}
+
+/// Write one composite cell back into the block attribute in a single command.
+pub(crate) fn set_cell_text(
+    state: &mut AppState,
+    id: NodeId,
+    key: &str,
+    value: String,
+) -> Result<(), String> {
+    let Some(node) = state.document.nodes().get(id) else {
+        return Ok(());
+    };
+    if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
+        return editor::commit_value(state, id, key, value);
+    }
+    if !matches!(key, composite::PARAGRAPH_KEY | composite::FORMULA_KEY) {
+        return Ok(());
+    }
+    let mut blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes)
+        .unwrap_or_else(pg_model::CompositeBlocks::with_defaults);
+    let block_kind = if key == composite::FORMULA_KEY {
+        pg_model::BlockKind::Formula
+    } else {
+        pg_model::BlockKind::Paragraph
+    };
+    let Some(block) = blocks
+        .blocks
+        .iter_mut()
+        .find(|block| block.kind == block_kind)
+    else {
+        return Ok(());
+    };
+    if block.text == value {
+        return Ok(());
+    }
+    block.text = value;
+    state.submit_payload(blocks.command(id));
+    Ok(())
 }
 
 fn paste_button(r: Rect) -> Rect {

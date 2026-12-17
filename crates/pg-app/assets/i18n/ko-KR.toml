@@ -317,6 +317,7 @@ update_not_configured = "업데이트 소스가 설정되지 않았습니다"
 update_no_download = "다운로드된 업데이트가 없습니다"
 
 # --- 노트 패널 리터럴 ---
+composite_note = "복합 메모"
 note_panel_title = "노트"
 note_title = "노트 제목"
 note_priority = "우선순위"

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::{AppState, CanvasPanel, measure_text};
 use gpui_kit::{Context, KeyDownEvent, Modifiers, MouseDownEvent, Window};
 use pg_model::{
-    Document, KindId, NodeId, Size2D,
+    Document, NodeId, Size2D,
     mindmap::{self, Direction},
 };
 
@@ -67,7 +67,7 @@ impl Action {
         if !state.document.is_node_visible(current) {
             return None;
         }
-        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let kind = pg_model::COMPOSITE_KIND;
         let target = match self {
             Self::Child => state.create_child_node(current, kind)?,
             Self::Sibling => state.create_sibling_node(current, kind)?,
@@ -183,7 +183,7 @@ mod tests {
     use crate::app_state::tests::test_state;
     use crate::canvas_view::canvas_layout;
     use gpui_kit::Keystroke;
-    use pg_model::{EdgeId, Fixed, NodeFlags, Point2D, ResolvedCommand, Transform2D};
+    use pg_model::{EdgeId, Fixed, KindId, NodeFlags, Point2D, ResolvedCommand, Transform2D};
 
     fn key_event(key: &str, modifiers: Modifiers, is_held: bool) -> KeyDownEvent {
         KeyDownEvent {

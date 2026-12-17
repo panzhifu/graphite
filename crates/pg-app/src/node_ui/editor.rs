@@ -1,4 +1,7 @@
-use super::{Hit, MIN_SCALE, Menu, Row, View, apply, hit_in, number, panel, property, string};
+use super::{
+    Hit, MIN_SCALE, Menu, Row, View, apply, cell_text, hit_in, number, panel, property,
+    set_cell_text, string,
+};
 use crate::{
     app_state::{AppState, CreateKind},
     canvas_view::CanvasPanel,
@@ -191,6 +194,15 @@ impl Editor {
                 }
                 ctx.notify();
                 None
+            } else if s
+                .document
+                .nodes()
+                .get(d.id)
+                .is_some_and(|node| node.kind == pg_model::COMPOSITE_KIND)
+            {
+                let error = set_cell_text(s, d.id, d.key, value.to_string()).err();
+                ctx.notify();
+                error
             } else {
                 let error = commit_value(s, d.id, d.key, value.to_string()).err();
                 ctx.notify();
@@ -228,7 +240,7 @@ impl Editor {
                     _ => None,
                 });
             if let Some((key, row)) = field {
-                let text = string(node, key).unwrap_or_default().to_owned();
+                let text = cell_text(node, key);
                 let d = Draft {
                     doc: layout.id,
                     id,
@@ -342,6 +354,7 @@ impl Editor {
                 };
                 let text = match row {
                     Row::Number(n) => n.format(n.read(node)),
+                    _ if node.kind == pg_model::COMPOSITE_KIND => cell_text(node, key),
                     _ => string(node, key).unwrap_or_default().to_owned(),
                 };
                 let d = Draft {

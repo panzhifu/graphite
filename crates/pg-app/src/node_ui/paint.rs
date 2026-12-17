@@ -1,4 +1,4 @@
-use super::{MIN_SCALE, Row, panel, rect, string};
+use super::{FORMULA_KEY, MIN_SCALE, Row, cell_text, panel, rect, string};
 use crate::canvas_view::CanvasSnapshot;
 use gpui_kit::{
     App, Bounds, ContentMask, Hsla, Pixels, SharedString, TextAlign, TextRun, Window,
@@ -411,11 +411,39 @@ pub(crate) fn paint(
                         placeholder,
                         lines,
                     } => {
-                        let text = string(node, key).filter(|v| !v.is_empty());
+                        let cell = cell_text(node, key);
+                        let text = (!cell.is_empty()).then_some(cell.as_str());
                         p.block(r, well, 6.);
                         let color = if text.is_some() { ink } else { muted };
                         let value = text.unwrap_or_else(|| super::note::label(placeholder));
-                        if lines > 1 {
+                        let formula = if key == FORMULA_KEY && text.is_some() {
+                            crate::formula::render(value, 15., p.window.scale_factor(), color)
+                                .filter(|rendered| {
+                                    rendered.width <= width as f32 - 20.
+                                        && rendered.height <= lines as f32 * 20.
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some(rendered) = formula {
+                            let boxed =
+                                p.screen(rect(x + 10., y + 9., width - 20., lines as f64 * 20.));
+                            let target = gpui_kit::Bounds::new(
+                                boxed.origin,
+                                gpui_kit::size(
+                                    gpui_kit::px(rendered.width * p.scale),
+                                    gpui_kit::px(rendered.height * p.scale),
+                                ),
+                            );
+                            let _ = p.window.paint_image(
+                                boxed,
+                                target,
+                                gpui_kit::Corners::default(),
+                                rendered.image,
+                                0,
+                                false,
+                            );
+                        } else if lines > 1 {
                             p.paragraph(
                                 rect(x + 10., y + 9., width - 20., lines as f64 * 20.),
                                 value,

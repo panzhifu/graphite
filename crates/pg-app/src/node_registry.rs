@@ -16,6 +16,7 @@ pub(crate) const MEDIA_AUDIO: u128 = 7;
 pub(crate) const MEDIA_VIDEO: u128 = 8;
 
 pub(crate) const NOTE: u128 = crate::node_ui::NOTE;
+pub(crate) const COMPOSITE: u128 = pg_model::COMPOSITE_KIND.get().as_u128();
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Body {
@@ -27,6 +28,7 @@ pub(crate) enum Body {
     Audio,
     Group,
     Card,
+    Composite,
 }
 
 type PortDefaults = (&'static str, &'static str, &'static str, Option<[u8; 3]>);
@@ -66,7 +68,7 @@ impl NodeKindEntry {
         self.panel.map(|f| f())
     }
     pub fn ports(self) -> Option<Vec<pg_model::Port>> {
-        if self.body == Body::Group {
+        if self.body == Body::Group || self.body == Body::Composite {
             return Some(vec![]);
         }
         use pg_model::{
@@ -137,6 +139,16 @@ const ENTRIES: &[NodeKindEntry] = {
             aliases: "image picture 图片 图像",
             ports: Some(("*", "image", "图像", Some([177, 119, 232]))),
             ..BASIC
+        },
+        NodeKindEntry {
+            id: COMPOSITE,
+            name: || crate::i18n::ui().composite_note,
+            body: Body::Composite,
+            mode: Auto,
+            category: Story,
+            aliases: "composite note math formula 复合 笔记 公式",
+            panel: Some(crate::node_ui::composite_panel),
+            ports: None,
         },
         NodeKindEntry {
             id: NOTE,
@@ -230,6 +242,13 @@ mod tests {
         assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len() - 1);
         assert!(NodeKindRegistry::entry(pg_model::GROUP_KIND).unwrap().body == Body::Group);
         assert!(NodeKindRegistry::entry(KindId::from_u128(99)).is_none());
+    }
+
+    #[test]
+    fn composite_is_registered_without_ports() {
+        let entry = NodeKindRegistry::entry(pg_model::COMPOSITE_KIND).unwrap();
+        assert!(matches!(entry.body, Body::Composite));
+        assert_eq!(entry.ports().unwrap(), Vec::new());
     }
 
     #[test]

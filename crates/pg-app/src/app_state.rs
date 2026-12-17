@@ -774,3 +774,7 @@ impl AppState {
 #[cfg(test)]
 #[path = "app_state_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "app_state_composite_tests.rs"]
+mod composite_tests;

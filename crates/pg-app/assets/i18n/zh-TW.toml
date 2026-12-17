@@ -317,6 +317,7 @@ update_not_configured = "尚未設定更新來源"
 update_no_download = "沒有已下載的更新"
 
 # --- 筆記面板字面值（儲存鍵為中文，介面依語言顯示） ---
+composite_note = "複合筆記"
 note_panel_title = "筆記"
 note_title = "筆記標題"
 note_priority = "優先順序"

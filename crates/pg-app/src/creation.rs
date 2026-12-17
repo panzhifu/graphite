@@ -192,6 +192,9 @@ impl AppState {
         if let Some(ports) = crate::seed::ports_for_kind(kind) {
             commands.push(Cmd::set_ports(id, ports));
         }
+        if kind == pg_model::COMPOSITE_KIND {
+            commands.push(pg_model::CompositeBlocks::with_defaults().command(id));
+        }
         self.submit_payloads(commands);
         self.document.nodes().get(id)?;
         self.selection.select(id);

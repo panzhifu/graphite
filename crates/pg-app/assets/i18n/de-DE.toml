@@ -319,6 +319,7 @@ update_not_configured = "Update-Quelle nicht konfiguriert"
 update_no_download = "Kein heruntergeladenes Update vorhanden"
 
 # --- Literale des Notizbereichs ---
+composite_note = "Komposite Notiz"
 note_panel_title = "Notizen"
 note_title = "Notiztitel"
 note_priority = "Priorität"

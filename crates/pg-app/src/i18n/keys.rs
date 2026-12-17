@@ -352,6 +352,8 @@ keys! {
     update_not_configured;
     update_no_download;
 
+    composite_note;
+
     // --- Note panel literals ---
     note_panel_title;
     note_title;

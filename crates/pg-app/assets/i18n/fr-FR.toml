@@ -319,6 +319,7 @@ update_not_configured = "Source de mise à jour non configurée"
 update_no_download = "Aucune mise à jour téléchargée"
 
 # --- Libellés du panneau de notes ---
+composite_note = "Note composite"
 note_panel_title = "Notes"
 note_title = "Titre de la note"
 note_priority = "Priorité"

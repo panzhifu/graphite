@@ -181,3 +181,32 @@ fn cached_results_follow_visibility_undo_and_canvas_changes() {
     results.refresh(&layout(&s), &s.plugins);
     assert_eq!(results.len(), 0);
 }
+
+#[test]
+fn searches_composite_block_text_and_formula_source() {
+    let mut s = test_state();
+    let node = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(0., 100.));
+    crate::node_ui::set_cell_text(
+        &mut s,
+        node,
+        crate::node_ui::PARAGRAPH_KEY,
+        "面积公式".into(),
+    )
+    .unwrap();
+    crate::node_ui::set_cell_text(
+        &mut s,
+        node,
+        crate::node_ui::FORMULA_KEY,
+        "\\frac{1}{2}bh".into(),
+    )
+    .unwrap();
+
+    let doc = layout(&s);
+    let mut results = Results::default();
+    results.search("面积公式", &doc, &s.plugins);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results.get(0).unwrap().id, node);
+    results.search("frac", &doc, &s.plugins);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results.get(0).unwrap().id, node);
+}
