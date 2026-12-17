@@ -190,7 +190,14 @@ pub(crate) fn activate(
     match item.action {
         Action::Create(id) => {
             let kind = KindId::from_u128(id);
-            let node = state.create_kind_at_window(kind, menu.world, window);
+            let group = menu
+                .node
+                .filter(|&node| pg_model::is_group_id(&state.document, node));
+            let node = if let Some(group) = group {
+                state.create_grouped_at_window(kind, menu.world, window, group)
+            } else {
+                state.create_kind_at_window(kind, menu.world, window)
+            };
             if state.document.nodes().contains(node) {
                 state.selection.select(node);
             }
