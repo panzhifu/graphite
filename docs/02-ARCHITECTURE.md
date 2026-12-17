@@ -104,6 +104,7 @@ graph TD
 | `abac` / `principal` | `Principal`（User / Agent / Service）、`Policy` / `PolicySet` / `Decision` |
 | `geometry` | `WorldBounds` / 父子世界坐标、环检测 |
 | `group` | 分组容器：`plan_group` / `plan_ungroup` / `fit_command`，复用 `parent/children` 与命令总线 |
+| `composite` | 复合笔记块：`CompositeBlocks` / `BlockKind` / `BlockId`，以版本化属性保存有序文本与公式块；块不是图节点 |
 | `style` | `NodeStyle` / `resolve_style`：属性中的可序列化节点样式与继承解析 |
 | `plugin` | `Plugin` trait、`PluginRegistry`、`RenderDescriptor`、`ToolDescriptor`、`NodeView` |
 | `component` | 组件 schema 与属性存储 |
@@ -209,8 +210,8 @@ GPUI 桌面应用入口，当前模块：
 | `pg-runtime` | `pg-model::CommandEngine` + `Document` |
 | `pg-render` | `pg-app` 内基于 `RenderDescriptor` 的绘制 |
 | `pg-camera` | `pg-geometry::Camera` |
-| `pg-i18n` | 暂无（后续重新评估） |
-| `pg-agent-core` | 计划重建，见 [09-AGENT_CORE.md](09-AGENT_CORE.md) |
+| `pg-i18n` | `pg-app::i18n`（TOML 多语言，当前 11 种） |
+| `pg-agent-core` | 已于同名 crate 重建，见 [09-AGENT_CORE.md](09-AGENT_CORE.md) |
 | `pg-editor`（计划中） | `pg-interaction` |
 
 ## 5. 数据结构原则
@@ -291,6 +292,8 @@ GPUI 渲染与真实交互需要手动在 Linux 桌面环境验证。
 | [08-EXTENSIBILITY.md](08-EXTENSIBILITY.md) | 节点类型、命令事件、插件路线 |
 | [04-API_PRINCIPLES.md](04-API_PRINCIPLES.md) | 公共 API 设计原则 |
 | [01-PLATFORM_DESIGN.md](01-PLATFORM_DESIGN.md) | 平台化总体方案 |
-| [09-AGENT_CORE.md](09-AGENT_CORE.md) | Agent 核心运行时（待重建） |
+| [09-AGENT_CORE.md](09-AGENT_CORE.md) | Agent 核心运行时（已实现） |
 | [11-AI_WORKFLOW.md](11-AI_WORKFLOW.md) | AI Agent 开发流程 |
+| [12-SQLITE_STORAGE.md](12-SQLITE_STORAGE.md) | SQLite 数据管理设计 |
 | [13-UPDATES.md](13-UPDATES.md) | 软件更新机制 |
+| [14-BRANCH_STRATEGY.md](14-BRANCH_STRATEGY.md) | 双分支并行开发策略与参考项目管理 |

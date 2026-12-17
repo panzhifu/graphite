@@ -2,14 +2,22 @@ use super::{Workspace, press_key, run};
 use gpui_kit::{
     AnyWindowHandle, AsyncApp, Entity, EntityInputHandler, Focusable, MouseButton, MouseDownEvent,
     MouseUpEvent, PlatformInput, component::input::InputState, point, px,
+use super::{AppState, Workspace, ui_test};
+use gpui_kit::{
+    AnyWindowHandle, AsyncApp, Entity, EntityInputHandler, Focusable, component::input::InputState,
+    point, px,
 };
 use pg_model::{KindId, Point2D};
 use std::{cell::RefCell, rc::Rc};
 
-#[test]
-#[ignore = "requires a Windows desktop and an isolated GRAPHITE_CONFIG_DIR"]
-fn find_keyboard_and_composition() {
-    run(exercise);
+fn setup(s: &mut AppState) {
+    for x in [1000., 2000.] {
+        let id = s.create_kind_at(
+            KindId::from_u128(crate::node_registry::RECT),
+            Point2D::from_f64(x, 0.),
+        );
+        s.set_node_text(id, "word 你好");
+    }
 }
 
 fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut AsyncApp) {
@@ -37,6 +45,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         })
     });
     let key = |cx: &mut AsyncApp, key| press_key(handle, cx, key);
+    let key = |cx: &mut AsyncApp, key| ui_test::key(handle, cx, key);
     let canvas_focused = |cx: &mut AsyncApp| {
         handle
             .update(cx, |_, window, cx| {
@@ -61,36 +70,15 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
     assert_eq!(selected(cx), Some(ids[0]));
 
     let click = |cx: &mut AsyncApp, index_from_right: f32| {
-        handle
-            .update(cx, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                let s = state.read(cx);
-                // Right inset + border, then padding and half a small button.
-                let offset = px(11.) + window.rem_size() * (1.25 + 1.75 * index_from_right);
-                let position = point(
-                    px(s.canvas_origin.0 + s.viewport.0) - offset,
-                    input.read(cx).input_bounds().center().y,
-                );
-                window.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                window.dispatch_event(
-                    PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
+        ui_test::click(handle, cx, |window, cx| {
+            let s = state.read(cx);
+            // Right inset + border, then padding and half a small button.
+            let offset = px(11.) + window.rem_size() * (1.25 + 1.75 * index_from_right);
+            point(
+                px(s.canvas_origin.0 + s.viewport.0) - offset,
+                input.read(cx).input_bounds().center().y,
+            )
+        });
     };
     click(cx, 1.);
     assert_eq!(selected(cx), Some(ids[1]));
@@ -147,4 +135,10 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         assert_eq!(s.document, before);
         assert!(!s.dirty);
     });
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and an isolated GRAPHITE_CONFIG_DIR"]
+fn find_keyboard_and_composition() {
+    ui_test::run(setup, exercise);
 }

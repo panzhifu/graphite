@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod collision;
 pub mod command;
 pub mod component;
+pub mod composite;
 pub mod conflict;
 pub mod crdt;
 pub mod data;
@@ -53,6 +54,10 @@ pub use clipboard::{
 pub use command::{AttributeTarget, Command, ReadSet, ResolvedCommand};
 pub use component::{
     AssetRef, AssetStore, ComponentId, ComponentSchema, ComponentStore, FieldDef, FieldType,
+};
+pub use composite::{
+    BLOCKS_KEY, BLOCKS_VERSION, BlockId, BlockKind, COMPOSITE_KIND, CompositeBlocks,
+    CompositeError, ContentBlock, blocks_of, is_composite,
 };
 pub use conflict::{CommitResult, Conflict};
 pub use data::{DataValue, PortValues};

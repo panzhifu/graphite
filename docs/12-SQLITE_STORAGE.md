@@ -1,8 +1,8 @@
 # [DOC-022] SQLite 数据管理设计
 
-> 当前桌面应用使用独立文件夹项目。用户选中的文件夹包含项目清单、相对路径的具名画布文件和资源。项目索引位于 `.graphite/project.db`，可由文件重新扫描生成。备份快照单独放在 `.graphite/recovery/`（可从画布顶栏预览摘要并另存为独立副本），工作区偏好放在 `.graphite/workspace.json`。以下集中式存储设计仍描述库中独立可用的另一种后端，桌面入口见 [项目工作区](05-CANVAS_API.md)。
+> 当前桌面应用使用独立文件夹项目：用户选中的文件夹包含项目清单、相对路径的具名画布文件和资源。备份快照单独放在 `.graphite/recovery/`（可从画布顶栏预览摘要并另存为独立副本），工作区偏好放在 `.graphite/workspace.json`。集中式 SQLite 后端已实现：`pg_app::AppState` 持有 `SqliteProjectStore`（`project_store` 字段）并以 `:memory:` 打开 DB 作为元数据索引，画布字节与素材仍留磁盘，文件夹工程经 `open_folder` / `create_folder_with_canvas` 兼容接入，重启后元数据由磁盘重建；DB 文件落盘（第 3 节）尚未启用。桌面入口见 [项目工作区](05-CANVAS_API.md)。
 
-> 状态：[设计中]
+> 状态：[已实现 + 设计中]
 > 适用范围：`pg-storage` 的项目 / 画布 / 素材元数据管理。
 > 相关文档：[DOC-011 文档索引](00-DOCUMENT_INDEX.md)、[DOC-020 架构设计](02-ARCHITECTURE.md)、[DOC-021 数据结构](03-DATA_STRUCTURES.md)、[DOC-040 扩展设计](08-EXTENSIBILITY.md)。
 
@@ -30,7 +30,7 @@
 - 用事务保证"项目 + 画布索引 + 素材索引"的一致性。
 - 保留对现有目录式工程的导入 / 导出兼容。
 
-本批**只产出设计**；不新增依赖、不修改 Rust 代码、不切换 `AppState`。实现属于后续批次。
+本节写作时为纯设计批次；后续批次已落地：`rusqlite`（bundled）依赖、`SqliteProjectStore`（schema v1 全表、CRUD、目录导入 / 导出、最近工程）、`AppState` 已切换持有 `SqliteProjectStore`。剩余工作见第 12 节。
 
 ## 2. 架构决策
 
@@ -72,7 +72,7 @@
 - `assets/<hash 前两位>/<hash>` 分桶避免单目录文件过多；hash 为小写十六进制 SHA-256，与 `AssetStore::put` 一致。
 - `.graphite` 文件仍带 `MAGIC + BINARY_VERSION + bincode payload`，读取时仍走 `DocumentSnapshot::from_binary` 的版本校验。
 
-## 4. 依赖选型（未来实施时）
+## 4. 依赖选型 [已实现]
 
 - 采用 `bundled` 构建：`rusqlite = { version = "0.40.2", features = ["bundled"] }`，使用 sqlite amalgamation 编译进产物，跨机器可复现（代价是编译 C）。
 - `libsqlite3-sys 0.38.2` 为 rusqlite 对应版本，本地 registry 已解包。
@@ -210,7 +210,7 @@ CREATE TABLE canvas_sync_cursors (
 );
 ```
 
-`SyncCursor` 按 `(lamport, actor)` 全序，两个字段都要存。当前 `SyncEngine` 只在内存中从事件日志推导游标，本表为未来持久化预留。
+`SyncCursor` 按 `(lamport, actor)` 全序，两个字段都要存。本表已随 schema v1 建立但尚未读写；`SyncEngine` 游标仍在内存中从事件日志推导，持久化待启用 [设计中]。
 
 ### 5.6 recent_projects
 
@@ -275,7 +275,9 @@ CREATE TABLE canvas_metadata (
 - `pending_edits`：`#[serde(skip)]`，只为运行时跨 crate 交接使用。
 - `spatial`：派生索引，加载时由 `DocumentSnapshot::into_document` 重建。
 
-## 7. API 设计（未来实现，伪签名）
+## 7. API 设计 [已实现]
+
+> 实现位于 `pg-storage::sqlite_store::SqliteProjectStore` 与 `sqlite_schema::open_and_migrate`（`SCHEMA_VERSION = 1`），并在伪签名基础上补充了 `import_directory_project` / `export_directory_project` / `create_folder_with_canvas` / `open_folder` 与最近工程读写。以下签名保留作设计对照。
 
 新增 `SqliteProjectStore`，保持与 `ProjectStore` 同构，便于 `AppState` 最小改动切换：
 
@@ -365,7 +367,9 @@ DB schema 版本与业务格式版本相互独立：
 - 错误约定：沿用 `Result<_, String>`；未来接入 `pg_error::AppError` 时统一映射 `StorageIoError` / `ProjectCorrupted`。
 - DB 文件损坏时不静默重建，提示用户从备份恢复。
 
-## 11. 测试策略（未来实施时）
+## 11. 测试策略 [已实现 + 设计中]
+
+> `sqlite_schema` / `sqlite_store` 已有 `:memory:` schema 迁移与 CRUD 单测；迁移链 fixture、事务回滚、素材去重等覆盖仍按本节补齐。
 
 - `rusqlite` 用 `:memory:` 连接跑 schema 与 CRUD 单测；用临时目录放画布 / 素材文件。
 - 覆盖：`create → add_canvas → save/load → remove_canvas`、manifest 顺序与 active 回退、素材 hash 去重与 MIME 区分、事务失败回滚（不留下半写入状态）。
@@ -381,9 +385,17 @@ DB schema 版本与业务格式版本相互独立：
 - 路径使用相对路径提升可移植性，但项目目录被手工移动后需重新定位 root。
 - 跨项目素材去重依赖 hash 全局唯一；MIME 差异要按 `(project, hash, mime)` 处理。
 
-建议实施顺序（后续批次）：
+实施状态（按原建议顺序核对代码后更新）：
 
-1. 增加 `rusqlite` workspace 依赖与 `SqliteProjectStore` 骨架，完成 schema 迁移与 CRUD 单测。
-2. 实现目录导入 / 导出与完整性校验工具。
-3. 引入工程切换 UI：最近工程列表从 `recent_projects` 表读取，接上 `open_project`。
-4. 最后把 `AppState` 从 `ProjectStore` 切到 `SqliteProjectStore`，并保留旧目录后端开关一段时间以便回退。
+1. [已实现] `rusqlite`（bundled）workspace 依赖与 `SqliteProjectStore`，schema 迁移（`open_and_migrate`，`SCHEMA_VERSION = 1`）与 CRUD 单测。
+2. [已实现] 目录导入 / 导出（`import_directory_project` / `export_directory_project`）；磁盘完整性校验工具仍属 [设计中]。
+3. [已实现] 工程切换 UI：最近工程列表读 `recent_projects` 表（`workspace/home_projects.rs`），首页项目与画布管理已接入。
+4. [已实现] `AppState` 持有 `SqliteProjectStore`（`project_store` 字段）；当前以 `:memory:` 打开，文件夹工程经 `open_folder` / `create_folder_with_canvas` 兼容接入。
+
+剩余工作 [设计中]：
+
+- DB 文件落盘：从 `:memory:` 切换到磁盘 DB（第 3 节位置），元数据跨会话持久化。
+- 错误类型统一：`SqliteProjectStore` 当前返回 `Result<_, String>`，应接入 `pg_error::AppError`（见第 10 节）。
+- `canvas_sync_cursors` 表已建，`SyncEngine` 游标持久化待启用。
+- 磁盘完整性校验（文件缺失 / 篡改报告损坏）。
+- 按第 11 节补齐测试覆盖（迁移链 fixture、事务回滚、素材去重）。

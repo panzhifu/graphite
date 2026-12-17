@@ -51,14 +51,21 @@
    - pstack 适配后的开发规范
    - skill / principle / playbook 使用方式
 
+10. `docs/14-BRANCH_STRATEGY.md`
+   - 双分支并行开发策略
+   - `main`（框架）与 `canvas-data-structure`（思维导图产品）的分工与同步规则
+   - 参考项目管理（`reference/` 目录检查与项目清单）
+
 按任务追加阅读：
 
 - 修改画布 API：`docs/05-CANVAS_API.md`
 - 修改数据结构或工程格式：`docs/03-DATA_STRUCTURES.md`
+- 修改 SQLite 存储或元数据索引：`docs/12-SQLITE_STORAGE.md`
 - 修改错误处理：`docs/06-ERROR_HANDLING.md`
 - 修改日志：`docs/07-LOGGING.md`
 - 新增节点类型、插件、Agent 工具：`docs/08-EXTENSIBILITY.md`
 - 判断文档中的实现状态：`docs/10-STATUS_CONVENTIONS.md`
+- 分支同步或管理参考项目：`docs/14-BRANCH_STRATEGY.md`
 
 ## 2. 已安装 Skills
 
@@ -203,11 +210,13 @@ cargo test --workspace
 | Agent 能力变化 | `docs/09-AGENT_CORE.md` |
 | 平台架构变化 | `docs/01-PLATFORM_DESIGN.md` |
 | 开发流程变化 | `docs/11-AI_WORKFLOW.md` |
+| SQLite 元数据或存储变化 | `docs/12-SQLITE_STORAGE.md` |
+| 分支策略或参考项目清单变化 | `docs/14-BRANCH_STRATEGY.md` |
 
 ## 8. 用户协作偏好
 
 - 使用中文沟通
 - 大方向先讨论，确认后再实现
 - 用户偏好直接推进，但涉及架构级改动要先给方案
-- 提交推送使用 jj 工作流
+- 提交推送使用 git，直接在 `main` 分支提交并推送
 - 不要频繁反问环境细节，优先查看仓库和文档

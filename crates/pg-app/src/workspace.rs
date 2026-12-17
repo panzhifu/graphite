@@ -10,6 +10,8 @@ mod recovery;
 mod settings;
 mod settings_about;
 mod settings_plugins;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) mod ui_test;
 mod updates;
 use gpui_kit::component::{
     ActiveTheme,

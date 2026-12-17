@@ -56,6 +56,10 @@ keys! {
     inspect_node;
     collapse_branch;
     expand_branch;
+    arrange_selection;
+    arrange_row;
+    arrange_column;
+    arrange_grid;
     save_all;
     save_copy;
 
@@ -268,6 +272,10 @@ keys! {
     recover_snapshot;
     snapshot_copy_hint;
     snapshot_missing;
+    snapshot_invalid;
+    snapshot_read_failed;
+    snapshot_save_failed;
+    snapshot_copy_refresh_failed;
     autosave_snapshots;
     zoom_sensitivity;
     snapshot_interval;

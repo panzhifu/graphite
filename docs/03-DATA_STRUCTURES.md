@@ -1,546 +1,295 @@
 # [DOC-021] 数据结构设计
 
-> 状态：[已废弃 →待按新内核重写]
-> **架构变更（`ebd8e28`）**：本文档写于旧架构时期，描述的 `NodeTypeId + payload` 模型、`f32` 几何类型、`pg-runtime` 运行时层均已删除或替换。当前真实结构见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md) 与各 crate 源码；下文所有 `[已实现]` 标签在重构后不再准确，仅作历史设计参考。
+> 状态：[已实现 + 设计中]
+> 适用范围：`pg-geometry` 几何基础、`pg-model` 文档内核（Loro 范式）、快照与同步的数据结构。
+> 相关文档：[DOC-020 架构](02-ARCHITECTURE.md)、[DOC-031 画布 API](05-CANVAS_API.md)、[DOC-040 扩展](08-EXTENSIBILITY.md)、[DOC-022 SQLite 存储](12-SQLITE_STORAGE.md)。
+> 本文档按 `ebd8e28` 之后的 Loro 范式内核重写，替代旧版 `NodeId(u64)` / `NodeTypeId(String) + payload` / `f32` 几何 / `Graph` / `pg-runtime` 描述。
 > 状态标签定义见 [10-STATUS_CONVENTIONS.md](10-STATUS_CONVENTIONS.md)。
-> **更新（Loro 范式）**：`pg-model` 现采用 OpLog（append-only 因果操作历史）/ DocState（可见状态投影）分离，配套 `VersionVector`、`Frontiers`、`UndoManager`（补偿 op）与 shallow snapshot。详见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md) 的 pg-model 模块表。
 
-## 0. 设计定位 [已实现 + 设计中]
+## 0. 设计定位 [已实现]
 
-Graphite 的数据结构分为三层（**已按 `ebd8e28` 更新**）：
+数据结构分为三层：
 
 ```text
 几何基础层
-  pg-geometry（定点数 Fixed、Point2D、Transform2D、Camera）
+  pg-geometry（定点数 Fixed、Point2D、Vector2D、Size2D、Rect、Transform2D、Camera）
 
 文档内核层
-  pg-model（Document、Command/Event/Transaction、ABAC、CRDT、索引、快照、同步）
+  pg-model（Document = DocState 投影 + OpLog 真源、Command / Event / Transaction、
+           ABAC、CRDT 文本、空间索引、快照、同步、UndoManager）
 
 应用状态层
-  pg-app（GPUI UI 状态：选择、拖拽、平移）
+  pg-app（GPUI UI 状态：选择、拖拽、平移、预览变换）
 ```
 
 原则：
 
-- 数据结构层不依赖 GPUI
-- 数据结构层不依赖文件系统
-- 数据结构层不依赖 UI 状态
-- 查询 API 只返回只读数据
+- 数据结构层不依赖 GPUI、文件系统、UI 状态
+- 查询 API 只返回只读数据，写操作走统一命令管线
 - 节点类型通过稳定 `KindId`（UUID）扩展
 - 节点内容通过组件 schema + 属性 + CRDT 文本表达
 - 所有数值使用定点数 `Fixed`，保证跨机器字节级复现
+- 可见状态是投影，历史真源是 OpLog（Loro 范式）
 
 ---
 
 # 1. pg-geometry [已实现]
 
-## 1.1 Point2D
+| 类型 | 模块 | 用途 |
+| --- | --- | --- |
+| `Point2D` / `Vector2D` / `Size2D` / `Rect` | `point` / `vector` / `size` / `rect` | 世界与屏幕坐标、位移增量、节点与视口尺寸 |
+| `Fixed`（`FIXED_SCALE`） | `fixed` | 定点数，替代浮点的确定性算术 |
+| `Transform2D` | `transform` | 节点位置 / 旋转 / 缩放；旋转在定点数域完成（sin/cos 的确定性整数近似） |
+| `Camera` | `camera` | 视口变换（缩放中心跟随指针） |
+| `collision` / `arrange` | 同名模块 | 碰撞检测与选区排列（横排 / 纵排 / 网格）几何 |
 
-```rust
-pub struct Point2D {
-    pub x: f32,
-    pub y: f32,
-}
-```
+关键约束：
 
-用途：
-
-- 世界坐标
-- 屏幕坐标
-- 节点位置
-- 矩形角点
-
-## 1.2 Vector2D
-
-```rust
-pub struct Vector2D {
-    pub x: f32,
-    pub y: f32,
-}
-```
-
-用途：
-
-- 位移
-- 速度
-- 拖拽增量
-- 相机平移量
-
-## 1.3 Size2D
-
-```rust
-pub struct Size2D {
-    pub width: f32,
-    pub height: f32,
-}
-```
-
-用途：
-
-- 节点尺寸
-- 视口尺寸
-- 矩形尺寸
-
-## 1.4 Rect
-
-```rust
-pub struct Rect {
-    pub origin: Point2D,
-    pub size: Size2D,
-}
-```
-
-约定：
-
-- `origin` 是左上角
-- `size` 非负
-- 边界判断使用闭区间
-- `from_min_max` 会规范化反序角点
+- 所有几何数值为定点数，重复执行跨机器字节级复现
+- `WorldBounds` 沿父链计算局部矩形并做定点旋转（`pg_model::geometry`）
 
 ---
 
-# 2. pg-model 当前实现 [已实现]
+# 2. ID 与 Revision [已实现]
 
-## 2.1 NodeId / EdgeId
+所有领域 ID 由 `pg_model::id` 的宏生成，包装 `Uuid`：
 
-```rust
-pub struct NodeId(u64);
-pub struct EdgeId(u64);
-```
+- `NodeId` / `EdgeId` / `DocumentId` / `ProjectId` / `ComponentId` 等均为 **UUID v7**（`Uuid::now_v7()`），带 `Copy` / `Eq` / `Hash` / `Ord` / `Display` / `parse`
+- **删除后不复用**
+- `ActorId`：同步参与者（本地 actor、远程 peer、Agent）
+- `Revision { lamport: u64, actor: ActorId }`：逻辑时钟 + actor 决胜，构成全序
+- `OpId { lamport, actor }`：因果 DAG 中一个操作的 ID（`frontier.rs`）
 
-特性：
-
-- `Copy`
-- `Eq`
-- `Hash`
-- `Ord`
-- `Display`
-- 单调递增
-- 删除后不复用
-
-## 2.2 NodeTypeId
+存储容器：
 
 ```rust
-pub struct NodeTypeId(String);
+pub struct Arena<T> { /* 按 typed UUID 键 */ }
 ```
 
-节点类型使用字符串 ID，不再使用封闭 enum。
+序列化时数组编码（JSON 对象键必须是字符串；tuple / 整数键需显式数组编码，`spatial.rs`、`sync.rs` 均按此处理）。
 
-内置常量：
+---
 
-```text
-node.text
-node.unknown
-```
-
-API：
+# 3. Document：投影与真源分离 [已实现]
 
 ```rust
-NodeTypeId::text()
-NodeTypeId::unknown()
-NodeTypeId::new(...)
-node_type.as_str()
-node_type.is_text()
-node_type.is_unknown()
+pub struct Document {
+    pub id: DocumentId,
+    pub schema_version: u32,
+    pub(crate) state: DocState,          // 可见状态；Document Deref 到它
+    pub(crate) oplog: OpLog,             // append-only 因果历史 —— 真源
+    pub(crate) event_log: EventLog,
+    pub(crate) principals: BTreeMap<u128, Principal>,   // ABAC
+    pub(crate) policies: PolicySet,
+    pub(crate) transaction_events: BTreeMap<u128, (usize, usize)>,
+    pub(crate) lamport: u64,
+    pub(crate) clock: u64,
+    pub(crate) local_actor: Option<ActorId>,
+    pub(crate) undo_manager: UndoManager,             // 本地撤销栈；远程 op 不入栈
+    pub(crate) pending_edits: Vec<CommittedEdit>,     // 待历史集成的提交队列
+    pub(crate) pending_remote: BTreeMap<EventId, PendingRemote>, // 因果依赖未到的远程事件
+}
 ```
 
-使用 owned `String` 的原因：
+要点：
 
-- 插件可以在运行时注册节点类型
-- 序列化后是普通字符串
-- 不要求修改核心 enum
+- `Document` deref 到 `DocState`，既有 `document.nodes()` / `.edges()` 调用点无需改动
+- **写入路径唯一**：追加 OpLog → 投影 DocState；事件日志只驱动撤销、协作与同步
+- 远程事件在其因果依赖到达前暂存于 `pending_remote`，到达后按依赖序应用
 
-## 2.3 Node
+---
+
+# 4. DocState：可见状态 [已实现]
+
+```rust
+pub struct DocState {
+    nodes: Arena<Node>,
+    edges: Arena<Edge>,
+    components: ComponentStore,
+    assets: AssetStore,
+    root_ids: Vec<NodeId>,
+    spatial: SpatialIndex,                     // rtree 派生索引
+    version: BTreeMap<u128, u64>,              // 每节点版本
+    text_buffers: BTreeMap<u128, TextBuffer>,  // CRDT 文本缓冲
+    state_version: u64,                        // 每次应用操作自增，廉价变更检测
+}
+```
+
+`DocState` 刻意不包含任何历史元数据（见 `doc_state.rs` 模块注释）。
+
+节点与边：
 
 ```rust
 pub struct Node {
-    pub id: NodeId,
-    pub kind: NodeTypeId,
-    pub position: Point2D,
-    pub size: Size2D,
-    pub title: String,
-    pub payload: serde_json::Value,
-    pub ports: Vec<Port>,
+    pub kind: KindId,
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,        // 分组容器结构
+    pub transform: Transform2D,
     pub flags: NodeFlags,
-    pub z_order: u32,
-}
-```
-
-所有节点统一为：
-
-```text
-稳定字段 + kind + payload
-```
-
-不再存在：
-
-```text
-NodeKind::Text
-node.text()
-node.set_text()
-Node::text_node()
-Node::text_node_with_size()
-```
-
-默认节点尺寸：
-
-```rust
-pub const DEFAULT_NODE_SIZE: Size2D = Size2D::new(160.0, 48.0);
-```
-
-## 2.4 TextPayload
-
-文本节点是内置节点类型，不再通过 `Node` 的特殊方法访问。
-
-```rust
-pub struct TextPayload {
-    pub text: String,
-}
-```
-
-API：
-
-```rust
-TextPayload::new(text)
-TextPayload::from_value(&value)
-TextPayload::from_node(&node)
-TextPayload::to_value()
-```
-
-文本节点结构：
-
-```json
-{
-  "kind": "node.text",
-  "payload": {
-    "text": "hello"
-  }
-}
-```
-
-## 2.5 PortId / Port
-
-```rust
-pub struct PortId(String);
-```
-
-默认端口：
-
-```text
-in
-out
-```
-
-```rust
-pub enum PortDirection {
-    Input,
-    Output,
+    pub attributes: Attributes,
+    pub revision: Revision,
+    pub size_adjust: SizeAdjust,      // Auto（随文本自适应）/ Manual；serde(default) 保证旧文档可载
 }
 
-pub enum PortDataType {
-    Any,
-    Text,
-    Number,
-    Boolean,
-    Asset,
-    Custom(String),
-}
-
-pub struct Port {
-    pub id: PortId,
-    pub name: String,
-    pub direction: PortDirection,
-    pub data_type: PortDataType,
-    pub side: ConnectionSide,
-}
-```
-
-## 2.6 NodeFlags
-
-```rust
-pub struct NodeFlags {
-    pub locked: bool,
-    pub hidden: bool,
-    pub deletable: bool,
-    pub resizable: bool,
-}
-```
-
-默认：
-
-```text
-locked: false
-hidden: false
-deletable: true
-resizable: true
-```
-
-## 2.7 ConnectionSide
-
-```rust
-pub enum ConnectionSide {
-    Left,
-    Right,
-    Top,
-    Bottom,
-    Auto,
-}
-```
-
-提供：
-
-- `opposite`
-- `for_vector`
-- `resolved`
-- `point_on`
-
-## 2.8 EdgeKind / EdgeStyle
-
-```rust
-pub enum EdgeKind {
-    Line,
-    Bezier { curvature: f32 },
-}
-```
-
-```rust
-pub struct EdgeStyle {
-    pub color: Option<String>,
-    pub width: f32,
-    pub dashed: bool,
-    pub arrow: bool,
-}
-```
-
-## 2.9 Edge
-
-```rust
 pub struct Edge {
-    pub id: EdgeId,
-    pub from: NodeId,
-    pub from_port: PortId,
-    pub to: NodeId,
-    pub to_port: PortId,
-    pub kind: EdgeKind,
-    pub from_side: ConnectionSide,
-    pub to_side: ConnectionSide,
-    pub style: EdgeStyle,
-    pub metadata: serde_json::Value,
+    pub kind: KindId,
+    pub source: NodeId,
+    pub target: NodeId,
+    pub flags: EdgeFlags,
+    pub attributes: Attributes,
+    pub revision: Revision,
 }
 ```
 
-默认端口：
+端口结构（`ports.rs`）：`Connection` / `Endpoint` / `Port` / `PortDirection` / `PortPair` / `PortSide`，支持四侧连接与方向切换。
+
+---
+
+# 5. OpLog 与因果元数据 [已实现]
+
+```rust
+pub struct OpEntry {
+    pub id: OpId,
+    pub deps: Frontiers,             // 创建时已存在的前沿（因果父）
+    pub payload: ResolvedCommand,
+}
+
+pub struct OpLog {
+    ops: Vec<OpEntry>,               // append-only
+    vv: VersionVector,
+}
+```
+
+- `VersionVector(BTreeMap<ActorId, u64>)`：每 actor 已见最高逻辑时钟，`observe` / `merge`（点态最大），用于增量同步时精确计算对端缺失的 op
+- `Frontier` / `Frontiers`：各 actor 最新 op 的集合；**多个并发 tip 可共存**，这是分支 / 合并与时间旅行的基础（`frontier.rs`）
+
+---
+
+# 6. 事件与撤销 [已实现]
+
+```rust
+pub struct Event {
+    pub id: EventId,
+    pub transaction: TransactionId,
+    pub sequence: u32,
+    pub revision: Revision,
+    pub actor: ActorId,
+    pub payload: ResolvedCommand,
+    pub inverse: InverseOp,          // 内部精确逆操作，不依赖插件重放
+    pub timestamp: u64,
+}
+
+pub struct Transaction {
+    pub id: TransactionId,
+    pub actor: ActorId,
+    pub commands: Vec<Command>,
+}
+```
+
+`EventLog { entries }` 为 append-only。
+
+`UndoManager`（Loro 风格，`undo_manager.rs`）：
+
+- 本地编辑与经用户审批的 Agent 编辑共享一个栈；远程回放永不入栈
+- 撤销 = **向 OpLog 追加补偿操作**，历史永不物理截断，撤销本身对协作者可观察
+- `UndoEntry { transaction, op_ids, inverses, custom_state }`，`custom_state` 由宿主捕获 UI 状态（光标 / 选区）
+
+---
+
+# 7. 命令引擎 [已实现]
+
+```rust
+pub struct CommandEngine {
+    document: Document,
+    plugins: PluginRegistry,
+}
+```
+
+UI、Agent、脚本编辑文档的唯一入口。每个事务的管线：
 
 ```text
-from_port = out
-to_port = in
+插件校验 → ABAC / 乐观锁校验 → 提交 → CommittedEdit 排队待宿主历史集成
 ```
 
-## 2.10 Graph
+错误：`EngineError::Plugin(ValidationError)` / `EngineError::Document(Conflict)`。
+
+---
+
+# 8. 快照与存储 [已实现]
 
 ```rust
-pub struct Graph {
-    nodes: HashMap<NodeId, Node>,
-    edges: HashMap<EdgeId, Edge>,
-    next_node_id: u64,
-    next_edge_id: u64,
+pub const MAGIC: &[u8; 8] = b"GRAPHITE";
+pub const BINARY_VERSION: u32 = 4;    // Loro 风格 OpLog 格式；旧版本拒绝加载
+```
+
+`DocumentSnapshot` 持有真源数据：`format_version`、`id`、`schema_version`、`nodes`、`edges`、`components`、`assets`、`event_log`、`root_ids`、`principals`、`policies`、`version`、`text_buffers`、`lamport`、`clock`、OpLog。
+
+约束：
+
+- 只存真源数据；派生数据（空间索引）**加载时重建**，快照不可能携带过期缓存
+- 版本 4 不兼容旧版文件，旧版直接拒绝并报错（不做运行时迁移）
+- shallow snapshot 只保留可见状态，用于快速恢复（测试覆盖）
+
+---
+
+# 9. 同步结构 [已实现 + 设计中]
+
+```rust
+pub struct SyncCursor { pub lamport: u64, pub actor: ActorId }   // 全序、确定
+
+pub struct ChangeSet {
+    pub origin: ActorId,
+    pub events: Vec<Event>,
+    pub deps: BTreeMap<OpId, Frontiers>,   // 线上保留真实因果 DAG
 }
 ```
 
-主要 API：
-
-```rust
-add_node(kind, position, size, payload)
-remove_node(id)
-add_edge(from, to, kind)
-add_edge_with_ports(...)
-set_node_payload(id, payload)
-set_node_position(id, position)
-resize_node(id, size)
-node_at(point)
-bounding_rect()
-```
+- `pg-storage::sync_engine`：`SyncEngine` + `CloudStore` trait + `InMemoryCloud` [已实现]，增量 / 冲突报告逻辑具备（`SyncReport`）
+- `canvas_sync_cursors` 表已随 schema v1 建立但未读写；游标持久化与真实云后端 [设计中]，见 [12-SQLITE_STORAGE.md](12-SQLITE_STORAGE.md) 第 12 节
+- 多人协同编辑明确为 [未来]（第一阶段非目标），OpLog / VersionVector 为其预留数据基础
 
 ---
 
-# 3. 当前不变量 [已实现]
+# 10. 扩展结构 [已实现]
 
-## 3.1 ID 不复用
+| 结构 | 说明 |
+| --- | --- |
+| `KindId`（UUID） | 稳定节点类型标识；配合 `ComponentSchema` / `FieldDef` / `FieldType` / `ComponentStore`（`component.rs`） |
+| `Attributes` / `AttrValue` | 节点属性（`attribute.rs`） |
+| `NodeStyle` | 节点样式，属性键 `graphite.style`（`style.rs`）；解析顺序：节点覆盖 → 容器继承 → 内置默认 |
+| `DataValue` / `PortValues` | 端口值（`data.rs`）；浮点数据用 `Fixed`，重复执行字节一致 |
+| `CompositeBlocks` / `ContentBlock` | 复合节点的有序内容块（`composite.rs`）；`BlockKind` 当前为 `Paragraph` / `Formula`，块清单与正文保存在 `graphite.composite.blocks` 的版本化 JSON 属性中，块不是 `Node`，不进入 `parent/children` 或 `BRANCH` 边集 |
+| `TextBuffer` / `CharId` / `TextOp` | CRDT 文本（`text.rs`） |
+| `OrSet<T>` | observed-remove 集合 CRDT（`crdt.rs`） |
+| `ClipboardPayload` | 剪贴板图载荷（`clipboard.rs`，带 `CLIPBOARD_KIND` / `CLIPBOARD_VERSION` / `copy_graph` / `paste_commands`） |
+| `Policy` / `PolicySet` / `Principal` | ABAC（`abac.rs` / `principal.rs`）；Agent 以 `PrincipalKind::Agent` 复用同一策略层 |
 
-`Graph` 维护单调递增 ID，删除节点或边不会回滚。
-
-## 3.2 Edge 必须引用存在的 Node
-
-`add_edge` 会检查 `from` 和 `to` 是否存在，不存在时返回：
-
-```rust
-GraphError::UnknownNode
-```
-
-不消耗 EdgeId。
-
-## 3.3 端口校验
-
-`add_edge_with_ports` 会检查端口：
-
-- 节点定义了端口：必须匹配其中一个
-- 节点没有端口：允许默认 `in` / `out`
-
-## 3.4 删除 Node 时删除关联 Edge
-
-避免悬空边。
-
-## 3.5 命中检测
-
-`Graph::node_at(point)`：
-
-- 使用世界坐标
-- 忽略 hidden 节点
-- 使用矩形命中
-- 优先 `z_order`
-- 再比较 `NodeId`
-
-## 3.6 包围盒
-
-`Graph::bounding_rect()`：
-
-- 忽略 hidden 节点
-- 使用所有可见节点的 `Rect`
-- 取最小 left/top 和最大 right/bottom
-
-用途：
-
-- `zoom_to_fit`
-- 导出范围
-- 多选区域
-- 小地图
+扩展点与渲染描述符详见 [08-EXTENSIBILITY.md](08-EXTENSIBILITY.md)。
 
 ---
 
-# 4. 工程存储结构 [已实现]
+# 11. 不变量 [已实现]
 
-当前版本：
-
-```rust
-pub const FORMAT_VERSION: u32 = 2;
-```
-
-旧版本文件不再在运行时迁移，直接拒绝并报错。
-
-```rust
-pub struct ProjectFile {
-    pub version: u32,
-    pub nodes: Vec<Node>,
-    pub edges: Vec<Edge>,
-    pub camera: CameraState,
-}
-```
-
-```rust
-pub struct ProjectData {
-    pub graph: Graph,
-    pub camera: CameraState,
-}
-```
-
-当前只接受：
-
-```text
-version = 2
-```
+1. **ID 稳定**：UUID v7，删除后不复用
+2. **边必须引用存在的节点**；删除节点级联删除子树与关联边（`remove_node_cascade`，测试覆盖）
+3. **端口属性校验**：写入经 `validate_port_attribute`
+4. **图数据层不依赖任何 UI 框架**
+5. **定点数确定性**：几何与浮点数据均用 `Fixed`，跨机器字节级复现
+6. **OpLog 只追加**：撤销 = 补偿 op，历史永不物理截断
+7. **快照只存真源**：派生数据加载时重建
+8. **远程 op 不进本地撤销栈**
+9. **复合块不是图节点**：`BlockId` 在节点内稳定且唯一；块顺序来自 `CompositeBlocks.blocks`，不依赖属性字符串排序或图父子关系
 
 ---
 
-# 5. 历史记录结构 [已实现]
+# 12. 测试覆盖 [已实现]
 
-```rust
-pub enum GraphChange {
-    AddNode { node: Node },
-    RemoveNode { node: Node, edges: Vec<Edge> },
-    MoveNode { id, from, to },
-    EditPayload { id, from, to, from_size, to_size },
-    AddEdge { edge },
-    RemoveEdge { edge },
-}
-```
+`pg-model/tests/document_test.rs`（15 个测试），覆盖：
 
-文本编辑被表达为 payload 修改：
-
-```text
-EditPayload
-  from = TextPayload::new("before").to_value()
-  to   = TextPayload::new("after").to_value()
-```
-
----
-
-# 6. 错误类型 [已实现]
-
-错误模型详见 [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md)。
-
-```rust
-pub enum GraphError {
-    UnknownNode(NodeId),
-    UnknownEdge(EdgeId),
-    UnknownNodeType(NodeTypeId),
-    UnknownPort(NodeId, PortId),
-}
-```
-
----
-
-# 7. 平台化待实现结构 [设计中]
-
-以下结构中，`pg-runtime`、`CanvasCommand`、`CanvasEvent`、`GraphSnapshot` 与 `CanvasApi` 属于**已删除的旧架构 [已废弃]**；对应能力现由 `pg-model::CommandEngine` / `Document` / `EventLog` 承担。其余仍为设计目标，详见 [08-EXTENSIBILITY.md](08-EXTENSIBILITY.md)。
-
-```text
-CanvasApi
-DocumentApi
-CommandApi
-QueryApi
-HistoryApi
-ViewportApi
-SelectionApi
-NodeTypeApi
-EventApi
-ValidationApi
-```
-
-以及：
-
-```text
-CanvasCommand
-CanvasEvent
-RuntimeSnapshot
-Document
-SelectionState
-InteractionState
-NodeTypeRegistry
-NodeRendererRegistry
-Plugin
-PluginManifest
-PluginContext
-PluginContribution
-```
-
----
-
-# 8. 测试覆盖 [已实现]
-
-当前测试覆盖：
-
-- NodeTypeId 序列化
-- TextPayload 往返
-- 节点 payload 更新
-- 节点 z_order 命中
-- hidden 节点不参与命中
-- 删除节点清理关联边
-- 边端口默认值
-- 未知节点错误
-- 端口校验
-- 历史 payload 修改撤销重做
-- 工程保存和读取
-- 不支持版本拒绝加载
+- 提交后撤销、级联删除、变换精确恢复、级联子树恢复
+- VersionVector 同步收敛 OpLog
+- shallow snapshot 保留可见状态
+- UndoManager 撤销重做与 custom state 恢复
 
 验证命令：
 
@@ -551,16 +300,13 @@ cargo test -p pg-history -p pg-storage
 
 ---
 
-# 9. 下一阶段 [第一阶段]
+# 13. 下一阶段 [第一阶段]
 
-下一阶段应实现：
+按依赖顺序：
 
 ```text
-1. CommandEngine 全量接入 pg-app
-2. Agent 工具（ResolvedCommand 封装）
-3. NodeType / 组件 schema 内置类型
-4. 事件订阅消费
-5. 只读查询 API 稳定化
+1. pg-app 写入完整切换 CommandEngine，UI 消费 EventLog 事件流（见 05-CANVAS_API.md §0 差距表）
+2. 只读查询 API 稳定化为公开契约
+3. CanvasApi 第一阶段最小集（需按 pg-model 现有类型重映射，见 05-CANVAS_API.md §13）
+4. 同步游标持久化与 SQLite DB 落盘（见 12-SQLITE_STORAGE.md §12 剩余工作）
 ```
-
-这些会把当前数据结构接入统一的命令入口和插件 API。

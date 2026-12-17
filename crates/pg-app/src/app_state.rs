@@ -5,7 +5,8 @@ use std::{path::PathBuf, sync::Arc};
 use pg_history::DocumentHistory;
 use pg_interaction::{Selection, ToolKind, ToolState, dispatch_action};
 use pg_model::{
-    ActorId, Camera, Command, Document, PluginRegistry, ProjectId, ProjectManifest, Transaction,
+    ActorId, Camera, Command, Document, PluginRegistry, ProjectId, ProjectManifest,
+    ResolvedCommand, Transaction,
 };
 use pg_plugin_host::{InstalledPlugin, PluginCatalog};
 use pg_storage::{FileSystemStore, SqliteProjectStore};
@@ -468,25 +469,59 @@ impl AppState {
         )
     }
 
+    /// Fit all nodes into the viewport: centre the camera on the content
+    /// bounding box and choose a scale that shows everything with a margin.
+    /// This is the recovery path for nodes panned out of view; it works for
+    /// any number of nodes, unlike hard clamping the camera or each node.
+    pub fn fit_to_content(&mut self) {
+        if self.document.nodes().is_empty() {
+            self.camera.center = pg_model::Point2D::from_f64(0.0, 0.0);
+            self.camera.set_scale(pg_model::Fixed::ONE);
+            return;
+        }
+        let margin = 40.0_f64;
+        let mut min_x = f64::MAX;
+        let mut min_y = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut max_y = f64::MIN;
+        for (_, node) in self.document.nodes().iter() {
+            let x = node.transform.position.x.to_f64();
+            let y = node.transform.position.y.to_f64();
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x + node.transform.size.width.to_f64());
+            max_y = max_y.max(y + node.transform.size.height.to_f64());
+        }
+        let content_w = (max_x - min_x + margin * 2.0).max(1.0);
+        let content_h = (max_y - min_y + margin * 2.0).max(1.0);
+        let scale_x = self.viewport.0 as f64 / content_w;
+        let scale_y = self.viewport.1 as f64 / content_h;
+        let scale = scale_x.min(scale_y).min(1.0); // never zoom past 100%
+        self.camera.set_scale(pg_model::Fixed::from_f64(scale));
+        self.camera.center =
+            pg_model::Point2D::from_f64((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+    }
+
     /// The single write path for canvas commands.
-    pub fn commit_commands(&mut self, commands: Vec<Command>) {
+    pub fn commit_commands(&mut self, mut commands: Vec<Command>) {
+        pg_model::group::append_fit_commands(&self.document, &mut commands);
+        self.commit_exact_commands(commands);
+    }
+
+    /// Record one undo unit without changing the set of affected nodes.
+    pub(crate) fn commit_exact_commands(&mut self, commands: Vec<Command>) {
         let Some(first) = commands.first() else {
             return;
         };
         self.cancel_drag();
-        let tx = first.transaction;
-        let mut commands = commands;
-        pg_model::group::append_fit_commands(&self.document, &mut commands);
-        if let Err(error) = self.record_transaction(Transaction::new(tx, self.actor, commands)) {
-            self.edit_error = Some(format!("{error:?}"));
-            log::warn!(target: "graphite", "commit rejected: {error:?}");
+        let tx = Transaction::new(first.transaction, self.actor, commands);
+        match self.history.record(&mut self.document, tx) {
+            Ok(()) => self.transaction_recorded(),
+            Err(error) => {
+                self.edit_error = Some(format!("{error:?}"));
+                log::warn!(target: "graphite", "commit rejected: {error:?}");
+            }
         }
-    }
-
-    fn record_transaction(&mut self, tx: Transaction) -> Result<(), pg_model::Conflict> {
-        self.history.record(&mut self.document, tx)?;
-        self.transaction_recorded();
-        Ok(())
     }
 
     pub(crate) fn transaction_recorded(&mut self) {
@@ -509,7 +544,7 @@ impl AppState {
     /// Replace a node's text via the CRDT path (single undo unit). This is the
     /// canonical text store; rendering projects it into the node view.
     pub fn set_node_text(&mut self, node: pg_model::NodeId, text: &str) {
-        use pg_model::{CharId, Command, EventId, ResolvedCommand, TextBuffer, TextOp};
+        use pg_model::{CharId, EventId, TextBuffer, TextOp};
         let (live, existing) = {
             let doc = &self.document;
             (
@@ -557,14 +592,18 @@ impl AppState {
     }
 
     /// Submit one resolved command as its own undo unit.
-    pub fn submit_payload(&mut self, payload: pg_model::ResolvedCommand) {
+    pub fn submit_payload(&mut self, payload: ResolvedCommand) {
         self.submit_payloads(vec![payload]);
     }
 
-    pub fn submit_payloads(&mut self, payloads: Vec<pg_model::ResolvedCommand>) {
-        use pg_model::{Command, EventId, Revision, TransactionId};
+    pub fn submit_payloads(&mut self, payloads: Vec<ResolvedCommand>) {
+        self.commit_commands(self.commands_for(payloads));
+    }
+
+    pub(crate) fn commands_for(&self, payloads: Vec<ResolvedCommand>) -> Vec<Command> {
+        use pg_model::{EventId, Revision, TransactionId};
         let tx = TransactionId::new();
-        let commands = payloads
+        payloads
             .into_iter()
             .enumerate()
             .map(|(i, p)| {
@@ -577,8 +616,7 @@ impl AppState {
                     p,
                 )
             })
-            .collect();
-        self.commit_commands(commands);
+            .collect()
     }
 
     /// Invoke a plugin-declared operation on a node through the command path.
@@ -588,7 +626,6 @@ impl AppState {
         operation: &str,
         payload: serde_json::Value,
     ) {
-        use pg_model::ResolvedCommand;
         match operation {
             "shape.set_label" => {
                 let label = payload
@@ -722,7 +759,7 @@ impl AppState {
             && self.selection.is_empty()
             && let Some(id) = self.wiring.selected
         {
-            self.submit_wires(vec![pg_model::ResolvedCommand::RemoveEdge { id }]);
+            self.submit_wires(vec![ResolvedCommand::RemoveEdge { id }]);
             return;
         }
         if action == pg_interaction::action_names::SELECT_ALL {

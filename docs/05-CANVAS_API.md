@@ -19,6 +19,13 @@
 - 后台按设置将有未保存修改的画布写入 `.graphite/recovery/`。顶栏「恢复快照」显示当前画布最新自动备份的时间、节点数量和大小。确认后在原目录另存为新画布，文件树定位到副本。原画布保持打开，未保存的修改不受影响。每个画布仅保留一份最新快照，后续自动备份会替换它。
 - 按 Space 打开节点创建面板，可按名称、别名或分类选择要创建的类型。右键空白画布也可快捷创建。双击空图片占位区域选择本地图片。「笔记」演示嵌套容器、折叠区域、选项卡和滚动区。布局定义见 [layout.rs](../crates/pg-app/src/node_ui/layout.rs)。
 
+### 恢复当前画布的快照
+
+- 暂无快照时，如果已启用自动备份，可保持含未保存修改的画布打开，等待下一次备份。
+- 快照损坏、版本不兼容或画布 ID 不匹配时，请改用其他可用的备份。快照读取失败时，检查项目文件夹的访问与读取权限，再重试。
+- 保存副本失败时，恢复窗口会保留预览和输入的名称。可换用可用名称，或检查项目文件夹写入权限和磁盘空间后重试。恢复过程保留原文件、现有同名文件、快照和未保存的编辑。
+- 如果副本已保存但文件树刷新失败，提示会给出副本路径。刷新项目文件树即可查看副本。
+
 ### 在当前画布中查找节点
 
 聚焦画布后，按 `Ctrl+F`（macOS 上也可按 `⌘F`）或从「编辑」菜单选择「在画布中查找」。可在设置中修改画布快捷键 `canvas.find`。焦点在其他编辑框时，快捷键留给该输入框。
@@ -70,8 +77,8 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 ### 画布缩放与界面语言 [已实现]
 
 - 滚轮向上放大、向下缩小。触控板的纵向滚动按位移量缩放，纯横向滚动保持当前比例。缩放中心跟随指针，坐标换算会扣除停靠面板的偏移。
-- 界面文案集中在 [assets/i18n](../crates/pg-app/assets/i18n) 下，每种语言一个 TOML 文件（`en.toml`、`zh-CN.toml`），键名与代码里的 `Messages` 字段一一对应。启动时按 `config.appearance.locale` 选择语言：`zh*` 走简体中文，其它回退英文；修改配置文件后重启生效。不再提供运行时语言切换按钮。
-- 语言文件由测试 `language_files_have_identical_complete_key_sets` 强制校验：两个文件的键集合必须与代码键清单 `i18n::keys::KEYS` 完全一致、且所有值非空，缺键 / 多键 / 空值都会让 `cargo test` 与 CI 失败；文件本身损坏时启动即报错。工程名、节点名、输入内容、连线标签、端口 ID 和数据类型始终按原始数据存储，不受界面文案影响。节点选项的显示文字与保存值分开处理。
+- 界面文案集中在 [assets/i18n](../crates/pg-app/assets/i18n) 下，每种语言一个 TOML 文件（共 11 种语言：`zh-CN.toml`、`zh-TW.toml`、`en.toml`、`ja-JP.toml`、`ko-KR.toml`、`es-ES.toml`、`de-DE.toml`、`fr-FR.toml`、`ru-RU.toml`、`tr-TR.toml`、`pt-BR.toml`），键名与代码里的 `Messages` 字段一一对应。启动时按 `config.appearance.locale` 选择语言，可在设置面板的语言下拉框中实时切换，选择立即生效并写回配置文件。
+- 语言文件由测试 `language_files_have_identical_complete_key_sets` 强制校验：所有语言文件的键集合必须与代码键清单 `i18n::keys::KEYS` 完全一致、且所有值非空，缺键 / 多键 / 空值都会让 `cargo test` 与 CI 失败；文件本身损坏时启动即报错。工程名、节点名、输入内容、连线标签、端口 ID 和数据类型始终按原始数据存储，不受界面文案影响。节点选项的显示文字与保存值分开处理。
 
 ### 分组容器、智能吸附与节点样式 [已实现]
 
@@ -79,6 +86,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 按 `Ctrl/Cmd+G` 分组，按 `Ctrl/Cmd+Shift+G` 取消分组。按 `Ctrl+Alt+G`（macOS 上为 `Cmd+Option+G`）切换网格。
 - 拖动节点时 `pg_interaction::snap_move` 比较移动集与其他节点的左/中/右、上/中/下边缘，在阈值内吸附并输出 `SnapGuide`，由画布叠加层绘制辅助线。`config.editor.smart_snap` 与 `snap_threshold_px` 控制开关和像素阈值。
 - 节点样式是 `Node.attributes["graphite.style"]` 中的序列化 `NodeStyle`（填充/边框/宽度/圆角/文字色/字号），经 `SetAttribute` 提交、可撤销并随工程保存。`resolve_style` 按节点 → 父容器 → kind 默认值合并；检查器提供色板、数值增减、复制/粘贴/重置。
+- 复合节点的内容块保存在 `Node.attributes["graphite.composite.blocks"]` 中。`pg_model::CompositeBlocks` 是版本化 JSON helper，`BlockKind` 当前包含 `Paragraph` 与 `Formula`。`write_to_attributes` 与 `command` 生成普通 `SetAttribute`，因此块编辑自动进入 OpLog、撤销历史、快照与插件可见的 `NodeView.attributes`。块是节点内部内容，没有 `NodeId`，不进入分组的 `parent/children`，也不进入思维导图的 `BRANCH` 边集。
 - 内置文本节点优先使用节点样式中的字号，未指定时使用本机的 `appearance.font_size`（默认 14 px）。修改默认字号会立即刷新各分栏的文本绘制、自动尺寸和连线布局，手动尺寸保持不变。此偏好保存在本机配置中，不写入工程。
 
 ### 整体移动思维导图分支 [已实现]

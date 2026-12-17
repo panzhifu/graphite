@@ -10,7 +10,7 @@ pub mod sync_engine;
 
 pub use asset_library::{AssetEntry, AssetKind, OrphanAsset};
 pub use project::{ASSET_DIR, CANVAS_DIR, MANIFEST_FILE, ProjectStore};
-pub use recovery::{AutosaveStore, PendingSnapshot, RecoveryEntry};
+pub use recovery::{AutosaveStore, PendingSnapshot, RecoveryEntry, RecoveryReadError};
 pub use sqlite_schema::{
     SCHEMA_VERSION, current_schema_version, migrate as migrate_sqlite,
     open_and_migrate as open_sqlite,
