@@ -225,6 +225,7 @@ mod tests {
                 ELLIPSE,
                 TEXT,
                 IMAGE,
+                COMPOSITE,
                 NOTE,
                 GROUP,
                 MEDIA_VIDEO,
@@ -261,6 +262,7 @@ mod tests {
         assert_eq!(GROUP, 6);
         assert_eq!(MEDIA_AUDIO, 7);
         assert_eq!(MEDIA_VIDEO, 8);
+        assert_eq!(COMPOSITE, 10);
     }
 
     #[test]

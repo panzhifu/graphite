@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn blank_menu_lists_all_creatable_kinds() {
         let menu = State::new((10., 20.), pg_model::Point2D::ORIGIN, None);
-        assert_eq!(menu.items.len(), 7);
+        assert_eq!(menu.items.len(), 8);
         let creates: Vec<_> = menu
             .items
             .iter()
@@ -319,6 +319,7 @@ mod tests {
                 crate::node_registry::ELLIPSE,
                 crate::node_registry::TEXT,
                 crate::node_registry::IMAGE,
+                crate::node_registry::COMPOSITE,
                 crate::node_registry::NOTE,
                 crate::node_registry::MEDIA_VIDEO,
                 crate::node_registry::MEDIA_AUDIO,
