@@ -258,6 +258,7 @@ pub struct ChangeSet {
 | `Attributes` / `AttrValue` | 节点属性（`attribute.rs`） |
 | `NodeStyle` | 节点样式，属性键 `graphite.style`（`style.rs`）；解析顺序：节点覆盖 → 容器继承 → 内置默认 |
 | `DataValue` / `PortValues` | 端口值（`data.rs`）；浮点数据用 `Fixed`，重复执行字节一致 |
+| `CompositeBlocks` / `ContentBlock` | 复合节点的有序内容块（`composite.rs`）；`BlockKind` 当前为 `Paragraph` / `Formula`，块清单与正文保存在 `graphite.composite.blocks` 的版本化 JSON 属性中，块不是 `Node`，不进入 `parent/children` 或 `BRANCH` 边集 |
 | `TextBuffer` / `CharId` / `TextOp` | CRDT 文本（`text.rs`） |
 | `OrSet<T>` | observed-remove 集合 CRDT（`crdt.rs`） |
 | `ClipboardPayload` | 剪贴板图载荷（`clipboard.rs`，带 `CLIPBOARD_KIND` / `CLIPBOARD_VERSION` / `copy_graph` / `paste_commands`） |
@@ -277,6 +278,7 @@ pub struct ChangeSet {
 6. **OpLog 只追加**：撤销 = 补偿 op，历史永不物理截断
 7. **快照只存真源**：派生数据加载时重建
 8. **远程 op 不进本地撤销栈**
+9. **复合块不是图节点**：`BlockId` 在节点内稳定且唯一；块顺序来自 `CompositeBlocks.blocks`，不依赖属性字符串排序或图父子关系
 
 ---
 

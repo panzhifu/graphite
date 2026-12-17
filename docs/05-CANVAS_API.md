@@ -86,6 +86,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 按 `Ctrl/Cmd+G` 分组，按 `Ctrl/Cmd+Shift+G` 取消分组。按 `Ctrl+Alt+G`（macOS 上为 `Cmd+Option+G`）切换网格。
 - 拖动节点时 `pg_interaction::snap_move` 比较移动集与其他节点的左/中/右、上/中/下边缘，在阈值内吸附并输出 `SnapGuide`，由画布叠加层绘制辅助线。`config.editor.smart_snap` 与 `snap_threshold_px` 控制开关和像素阈值。
 - 节点样式是 `Node.attributes["graphite.style"]` 中的序列化 `NodeStyle`（填充/边框/宽度/圆角/文字色/字号），经 `SetAttribute` 提交、可撤销并随工程保存。`resolve_style` 按节点 → 父容器 → kind 默认值合并；检查器提供色板、数值增减、复制/粘贴/重置。
+- 复合节点的内容块保存在 `Node.attributes["graphite.composite.blocks"]` 中。`pg_model::CompositeBlocks` 是版本化 JSON helper，`BlockKind` 当前包含 `Paragraph` 与 `Formula`。`write_to_attributes` 与 `command` 生成普通 `SetAttribute`，因此块编辑自动进入 OpLog、撤销历史、快照与插件可见的 `NodeView.attributes`。块是节点内部内容，没有 `NodeId`，不进入分组的 `parent/children`，也不进入思维导图的 `BRANCH` 边集。
 - 内置文本节点优先使用节点样式中的字号，未指定时使用本机的 `appearance.font_size`（默认 14 px）。修改默认字号会立即刷新各分栏的文本绘制、自动尺寸和连线布局，手动尺寸保持不变。此偏好保存在本机配置中，不写入工程。
 
 ### 在鼠标位置创建图形 [已实现]

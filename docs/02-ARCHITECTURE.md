@@ -104,6 +104,7 @@ graph TD
 | `abac` / `principal` | `Principal`（User / Agent / Service）、`Policy` / `PolicySet` / `Decision` |
 | `geometry` | `WorldBounds` / 父子世界坐标、环检测 |
 | `group` | 分组容器：`plan_group` / `plan_ungroup` / `fit_command`，复用 `parent/children` 与命令总线 |
+| `composite` | 复合笔记块：`CompositeBlocks` / `BlockKind` / `BlockId`，以版本化属性保存有序文本与公式块；块不是图节点 |
 | `style` | `NodeStyle` / `resolve_style`：属性中的可序列化节点样式与继承解析 |
 | `plugin` | `Plugin` trait、`PluginRegistry`、`RenderDescriptor`、`ToolDescriptor`、`NodeView` |
 | `component` | 组件 schema 与属性存储 |
