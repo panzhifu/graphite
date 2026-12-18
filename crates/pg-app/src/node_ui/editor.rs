@@ -8,10 +8,7 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, Context, Entity, FocusHandle, Focusable, TextAlign, Window,
-    component::{
-        Sizable, Size,
-        input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState},
-    },
+    component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState},
     div,
     prelude::*,
     px,
@@ -88,12 +85,17 @@ impl Editor {
             .map(|draft| draft.id)
     }
 
-    fn editor_style(&self, align: TextAlign) -> impl IntoElement {
+    fn editor_style(&self, align: TextAlign, font_size: f32, height: f32) -> impl IntoElement {
+        let font_size = px(font_size);
         Input::new(&self.input)
             .appearance(false)
             .bordered(false)
             .focus_bordered(false)
-            .with_size(Size::Size(px(16.)))
+            .text_size(font_size)
+            .line_height(font_size * 1.2)
+            .px(px(crate::canvas_view::TEXT_PADDING as f32))
+            .h(px(height))
+            .min_h(px(height))
             .text_align(align)
             .into_any_element()
     }
@@ -357,8 +359,10 @@ impl Editor {
                     .is_none()
                     .then(|| crate::i18n::ui().clipboard_empty.into());
                 self.state.update(cx, |s, ctx| {
-                    if let Some(image) = image {
-                        paste_image(s, id, &image);
+                    if let Some(image) = image
+                        && let Some(kind) = s.document.nodes().get(id).map(|node| node.kind)
+                    {
+                        super::paste_clipboard_image(s, id, &image, kind);
                     }
                     ctx.notify();
                 });
@@ -572,11 +576,14 @@ impl Editor {
                     Textarea::new(&self.textarea)
                         .appearance(false)
                         .bordered(false)
-                        .with_size(Size::Size(px(16.)))
+                        .text_size(px(16.))
+                        .line_height(px(19.2))
+                        .px(px(crate::canvas_view::TEXT_PADDING as f32))
                         .h(px(height))
                         .into_any_element()
                 } else {
-                    self.editor_style(TextAlign::Left).into_any_element()
+                    self.editor_style(TextAlign::Left, 16., height)
+                        .into_any_element()
                 })
                 .into_any_element(),
         )
@@ -592,44 +599,30 @@ impl Editor {
         cx: &Context<CanvasPanel>,
     ) -> Option<AnyElement> {
         let bounds = layout.spatial().bounds_of(id)?.rect;
+        let node = layout.nodes().get(id)?;
+        let style = pg_model::resolve_style_from_attributes(&node.attributes);
+        let scale = state.camera.scale.to_f32();
+        let font_size = state.font.resolve(&style) as f32 * scale;
+        let pad = crate::canvas_view::TEXT_PADDING as f32 * scale;
         let view = Size2D::from_f64(state.viewport.0 as f64, state.viewport.1 as f64);
         let p = state.camera.world_to_screen(bounds.origin, view);
-        let scale = state.camera.scale.to_f32();
         let width = (bounds.size.width.to_f64() * scale as f64).max(72.) as f32;
         let height = (bounds.size.height.to_f64() * scale as f64).max(32.) as f32;
         Some(
             div()
                 .absolute()
-                .left(px(p.x.to_f32()))
+                .left(px(p.x.to_f32() + pad))
                 .top(px(p.y.to_f32()))
-                .w(px(width))
+                .w(px((width - pad * 2.).max(1.)))
                 .h(px(height))
                 .occlude()
                 .capture_action(cx.listener(Self::cancel))
                 .on_key_down(|_, _, cx| cx.stop_propagation())
-                .child(self.editor_style(TextAlign::Center).into_any_element())
+                .child(
+                    self.editor_style(TextAlign::Center, font_size, height)
+                        .into_any_element(),
+                )
                 .into_any_element(),
         )
     }
-}
-
-pub(super) fn paste_image(state: &mut AppState, id: NodeId, image: &gpui_kit::Image) {
-    let Some(node) = state.document.nodes().get(id) else {
-        return;
-    };
-    if node.flags.contains(NodeFlags::LOCKED)
-        || panel(node.kind).is_none()
-        || image.bytes().is_empty()
-    {
-        return;
-    }
-    let asset = state
-        .document
-        .assets_mut()
-        .put(image.format().mime_type(), image.bytes());
-    let commands = vec![
-        property(id, "asset_hash", AttrValue::Str(asset.hash)),
-        property(id, "mime", AttrValue::Str(asset.mime)),
-    ];
-    apply(state, id, commands);
 }

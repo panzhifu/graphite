@@ -163,32 +163,9 @@ impl Render for CanvasPanel {
                 }
                 cx.notify();
             }))
-            .on_action(
-                cx.listener(|this, _: &actions::PasteClipboard, window, cx| {
-                    // An image on the clipboard goes into the selected
-                    // composite note; text and graph payloads keep the
-                    // normal paste path.
-                    let image = cx.read_from_clipboard().and_then(|item| {
-                        item.entries().iter().find_map(|e| match e {
-                            gpui_kit::ClipboardEntry::Image(img) => Some(img.clone()),
-                            _ => None,
-                        })
-                    });
-                    let handled = image.is_some_and(|image| {
-                        this.state
-                            .update(cx, |state, _| state.paste_clipboard_image(&image))
-                    });
-                    if !handled {
-                        let text = GpuiClipboard::new(window, cx).read_text();
-                        this.state.update(cx, |state, _| {
-                            if let Err(error) = state.paste_from_system(text) {
-                                log::warn!(target: "graphite", "paste failed: {error}");
-                            }
-                        });
-                    }
-                    cx.notify();
-                }),
-            )
+            .on_action(cx.listener(|this, _: &actions::PasteClipboard, _, cx| {
+                crate::canvas_view::paste_clipboard(this, cx);
+            }))
             .on_action(cx.listener(|this, _: &actions::DeleteSelection, _, cx| {
                 this.state.update(cx, |state, _| {
                     state.run_action(pg_interaction::action_names::DELETE)

@@ -124,7 +124,8 @@ fn preview_paste_is_one_edit_and_keeps_bytes_after_reload() {
         .write_to(&mut data, image::ImageFormat::Png)
         .unwrap();
     let img = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, data.into_inner());
-    editor::paste_image(&mut s, id, &img);
+    let kind = s.document.nodes().get(id).unwrap().kind;
+    crate::node_ui::paste_clipboard_image(&mut s, id, &img, kind);
     let hash = string(s.document.nodes().get(id).unwrap(), "asset_hash")
         .unwrap()
         .to_owned();

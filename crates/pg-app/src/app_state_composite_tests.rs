@@ -117,7 +117,7 @@ fn media_blocks_survive_project_reload() {
 }
 
 #[test]
-fn clipboard_image_pastes_into_selected_composite_only() {
+fn clipboard_image_pastes_into_selected_composite_or_image_node() {
     use pg_model::{BlockKind, KindId, Point2D};
 
     let mut state = test_state();
@@ -132,6 +132,34 @@ fn clipboard_image_pastes_into_selected_composite_only() {
     assert!(!state.paste_clipboard_image(&image));
     state.selection.select(plain);
     assert!(!state.paste_clipboard_image(&image));
+    let picture = state.create_kind_at(
+        KindId::from_u128(crate::node_registry::IMAGE),
+        Point2D::from_f64(700., 100.),
+    );
+    state.selection.select(picture);
+    assert!(state.paste_clipboard_image(&image));
+    let picture_node = state.document.nodes().get(picture).unwrap();
+    let hash = picture_node
+        .attributes
+        .get("asset_hash")
+        .and_then(|value| value.as_str())
+        .unwrap();
+    assert_eq!(
+        state.document.assets().get_by_hash(hash),
+        Some(image.bytes())
+    );
+    assert!(state.undo());
+    assert!(
+        state
+            .document
+            .nodes()
+            .get(picture)
+            .unwrap()
+            .attributes
+            .get("asset_hash")
+            .is_none()
+    );
+    assert!(state.redo());
     state.selection.select(composite);
     assert!(state.paste_clipboard_image(&image));
 

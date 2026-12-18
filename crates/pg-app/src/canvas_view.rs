@@ -184,6 +184,29 @@ impl CanvasPanel {
     }
 }
 
+pub(crate) fn paste_clipboard(panel: &mut CanvasPanel, cx: &mut gpui_kit::Context<CanvasPanel>) {
+    let image = cx.read_from_clipboard().and_then(|item| {
+        item.entries().iter().find_map(|entry| match entry {
+            gpui_kit::ClipboardEntry::Image(image) => Some(image.clone()),
+            _ => None,
+        })
+    });
+    let handled = image.is_some_and(|image| {
+        panel
+            .state
+            .update(cx, |state, _| state.paste_clipboard_image(&image))
+    });
+    if !handled {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        panel.state.update(cx, |state, _| {
+            if let Err(error) = state.paste_from_system(text) {
+                log::warn!(target: "graphite", "paste failed: {error}");
+            }
+        });
+    }
+    cx.notify();
+}
+
 /// Immutable paint-time snapshot of the shared [`AppState`], prepared in
 /// `render` and handed to the canvas paint closure.
 pub(crate) struct CanvasSnapshot {

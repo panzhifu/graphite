@@ -13,9 +13,12 @@ mod settings_plugins;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) mod ui_test;
 mod updates;
-use gpui_kit::component::{
-    ActiveTheme,
-    input::{InputEvent, InputState},
+use gpui_kit::{
+    ClipboardEntry,
+    component::{
+        ActiveTheme,
+        input::{InputEvent, InputState},
+    },
 };
 use operations::{Action, Dialog, Screen};
 use std::path::PathBuf;
@@ -401,12 +404,25 @@ impl Workspace {
                     }
                 }
                 pg_shortcuts::actions::PASTE => {
-                    let text = crate::clipboard_ui::GpuiClipboard::new(window, cx).read_text();
-                    self.state.update(cx, |state, _| {
-                        if let Err(error) = state.paste_from_system(text) {
-                            log::warn!(target: "graphite", "paste failed: {error}");
-                        }
+                    let clipboard = cx.read_from_clipboard();
+                    let image = clipboard.as_ref().and_then(|item| {
+                        item.entries().iter().find_map(|entry| match entry {
+                            ClipboardEntry::Image(image) => Some(image.clone()),
+                            _ => None,
+                        })
                     });
+                    let handled = image.is_some_and(|image| {
+                        self.state
+                            .update(cx, |state, _| state.paste_clipboard_image(&image))
+                    });
+                    if !handled {
+                        let text = clipboard.and_then(|item| item.text());
+                        self.state.update(cx, |state, _| {
+                            if let Err(error) = state.paste_from_system(text) {
+                                log::warn!(target: "graphite", "paste failed: {error}");
+                            }
+                        });
+                    }
                 }
                 other => self.state.update(cx, |state, scx| {
                     state.run_action(other);

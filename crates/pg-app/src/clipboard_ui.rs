@@ -7,7 +7,6 @@ use crate::app_state::AppState;
 
 /// Abstraction over the platform clipboard so AppState logic stays testable.
 pub trait SystemClipboard {
-    fn read_text(&self) -> Option<String>;
     fn write_text(&self, text: String);
 }
 
@@ -25,10 +24,6 @@ impl<'a> GpuiClipboard<'a> {
 }
 
 impl SystemClipboard for GpuiClipboard<'_> {
-    fn read_text(&self) -> Option<String> {
-        self.app.read_from_clipboard().and_then(|item| item.text())
-    }
-
     fn write_text(&self, text: String) {
         self.app.write_to_clipboard(ClipboardItem::new_string(text));
         let _ = self.window;
@@ -103,8 +98,9 @@ impl AppState {
         }
     }
 
-    /// Paste a clipboard image into the selected composite note. Returns
-    /// whether the image was consumed; other selections fall through to text paste.
+    /// Paste a clipboard image into the selected composite note or image node.
+    /// Returns whether the image was consumed; other selections fall through
+    /// to text paste.
     pub fn paste_clipboard_image(&mut self, image: &gpui_kit::Image) -> bool {
         if image.bytes().is_empty() {
             return false;
@@ -112,14 +108,21 @@ impl AppState {
         let Some(id) = self.selection.anchor() else {
             return false;
         };
-        let Some(node) = self.document.nodes().get(id) else {
+        let Some(kind) = self
+            .document
+            .nodes()
+            .get(id)
+            .map(|node| (!node.flags.contains(pg_model::NodeFlags::LOCKED), node.kind))
+        else {
             return false;
         };
-        if node.kind != pg_model::COMPOSITE_KIND || node.flags.contains(pg_model::NodeFlags::LOCKED)
+        if !kind.0
+            || kind.1 != pg_model::COMPOSITE_KIND
+                && kind.1 != pg_model::KindId::from_u128(crate::node_registry::IMAGE)
         {
             return false;
         }
-        crate::node_ui::paste_image_block(self, id, image);
+        crate::node_ui::paste_clipboard_image(self, id, image, kind.1);
         true
     }
 

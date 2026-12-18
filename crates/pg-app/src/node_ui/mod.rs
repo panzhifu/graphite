@@ -410,8 +410,13 @@ pub(crate) fn apply_media_asset(
     state.submit_payload(blocks.command(id));
 }
 
-/// Paste a clipboard image into the selected composite note.
-pub(crate) fn paste_image_block(state: &mut AppState, id: NodeId, image: &gpui_kit::Image) {
+/// Paste a clipboard image into the selected composite note or image node.
+pub(crate) fn paste_clipboard_image(
+    state: &mut AppState,
+    id: NodeId,
+    image: &gpui_kit::Image,
+    kind: pg_model::KindId,
+) {
     if image.bytes().is_empty() {
         return;
     }
@@ -419,7 +424,16 @@ pub(crate) fn paste_image_block(state: &mut AppState, id: NodeId, image: &gpui_k
         .document
         .assets_mut()
         .put(image.format().mime_type(), image.bytes());
-    apply_media_asset(state, id, BlockKind::Image, asset, MediaTarget::Append);
+    if kind == pg_model::COMPOSITE_KIND {
+        apply_media_asset(state, id, BlockKind::Image, asset, MediaTarget::Append);
+        return;
+    }
+    let commands = [
+        property(id, "asset_hash", AttrValue::Str(asset.hash)),
+        property(id, "mime", AttrValue::Str(asset.mime)),
+    ]
+    .to_vec();
+    apply(state, id, commands);
 }
 
 fn paste_button(r: Rect) -> Rect {
