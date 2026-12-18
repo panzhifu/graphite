@@ -2,6 +2,7 @@
 
 mod cancel;
 mod canvas_tools;
+mod context;
 mod deepseek;
 mod error;
 mod loop_engine;
@@ -21,6 +22,7 @@ pub use canvas_tools::{
     ConnectNodesTool, CreateNodeTool, DeleteNodeTool, EditTextTool, MoveNodeTool, QueryGraphTool,
     canvas_tool_registry, register_canvas_tools,
 };
+pub use context::{ContextBudget, compress_session};
 pub use deepseek::{DeepSeekAdapter, DeepSeekConfig};
 pub use error::{AgentError, AgentResult};
 pub use loop_engine::{

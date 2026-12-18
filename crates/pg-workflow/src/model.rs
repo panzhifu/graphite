@@ -19,6 +19,14 @@ impl RunId {
         Self(Uuid::from_u128(value))
     }
 
+    pub fn parse(value: &str) -> Result<Self, crate::error::WorkflowError> {
+        Uuid::parse_str(value)
+            .map(Self)
+            .map_err(|_| crate::error::WorkflowError::InvalidRequest {
+                reason: format!("invalid run id: {value}"),
+            })
+    }
+
     pub fn get(self) -> Uuid {
         self.0
     }
@@ -42,6 +50,7 @@ pub enum ExecutionStatus {
     Waiting,
     Completed,
     Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +176,10 @@ pub enum ExecutionEvent {
         run: RunId,
         steps: usize,
     },
+    RunCancelled {
+        run: RunId,
+        steps: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,7 +210,7 @@ impl ExecutionState {
     pub fn is_finished(&self) -> bool {
         matches!(
             self.status,
-            ExecutionStatus::Completed | ExecutionStatus::Failed
+            ExecutionStatus::Completed | ExecutionStatus::Failed | ExecutionStatus::Cancelled
         )
     }
 }

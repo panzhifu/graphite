@@ -109,7 +109,7 @@ flowchart TD
 - WASM 插件校验与渲染描述符
 - 版本化二进制工程读写与同步游标
 - 统一错误与日志基础设施
-- [Agent 面板](docs/09-AGENT_CORE.md) 支持离线指令和可选的 DeepSeek 联网对话、九个画布工具、逐次审批、历史恢复与子任务委派。
+- [Agent 面板](docs/09-AGENT_CORE.md) 支持离线指令、DeepSeek / OpenAI-compatible / Ollama 联网对话、九个画布工具、原生插件工具自动注册、上下文压缩、逐次审批、取消与任务状态、历史恢复与子任务委派；启用 `workflow` feature 后还可启动、观察、推进和取消工作流。
 
 下一步计划扩展 WASM 插件 ABI。
 

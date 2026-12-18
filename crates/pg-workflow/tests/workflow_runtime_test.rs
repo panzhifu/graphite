@@ -1,12 +1,14 @@
 use pg_model::{
-    Action, ActorId, AttrValue, Attributes, Command, Decision, Document, DocumentId, EdgeId,
-    EventId, KindId, NodeId, Policy, Principal, PrincipalKind, ResolvedCommand, Transaction,
-    TransactionId, Transform2D,
+    Action, ActorId, AttrValue, AttributeTarget, Attributes, Command, Decision, Document,
+    DocumentId, EdgeId, EventId, KindId, NodeId, Policy, Principal, PrincipalKind, ResolvedCommand,
+    Transaction, TransactionId, Transform2D,
 };
 use pg_workflow::{
     ExecutionBudget, ExecutionEvent, ExecutionRequest, ExecutionStatus, NodeExecutionContext,
-    NodeExecutor, NodeExecutorRegistry, NodeOutcome, StepOutcome, WORKFLOW_START_KIND,
-    WorkflowError, WorkflowRuntime,
+    NodeExecutor, NodeExecutorRegistry, NodeOutcome, StepOutcome, WORKFLOW_BRANCH_KEY,
+    WORKFLOW_CONDITION_KEY, WORKFLOW_CONDITION_KIND, WORKFLOW_END_KIND, WORKFLOW_FALSE_NEXT_KEY,
+    WORKFLOW_INFO_KIND, WORKFLOW_START_KIND, WORKFLOW_TRUE_NEXT_KEY, WorkflowError, WorkflowHost,
+    WorkflowRuntime,
 };
 use serde_json::{Value, json};
 
@@ -352,4 +354,230 @@ fn registry_rejects_duplicate_kind() {
     assert!(registry.executor_for(kind(STEP)).is_some());
     assert!(registry.executor_for(kind(END)).is_none());
     assert!(!registry.is_empty());
+}
+
+#[test]
+fn host_starts_statuses_and_cancels_runs() {
+    let document = document(&[(1, START)], &[]);
+    let host = WorkflowHost::default();
+    let run_id = host
+        .start(
+            &document,
+            ExecutionRequest {
+                entry: node(1, START),
+                initial_state: Value::Null,
+                budget: ExecutionBudget::default(),
+            },
+        )
+        .unwrap();
+    let id = run_id.to_string();
+
+    assert_eq!(host.status(&id).unwrap().status, ExecutionStatus::Running);
+    assert!(!host.events(&id, 0).unwrap().is_empty());
+
+    host.cancel(&id).unwrap();
+    let state = host.status(&id).unwrap();
+    assert_eq!(state.status, ExecutionStatus::Cancelled);
+    assert!(
+        state
+            .events
+            .iter()
+            .any(|event| matches!(event, ExecutionEvent::RunCancelled { .. }))
+    );
+}
+
+fn with_node_attrs(mut document: Document, attrs: &[(u128, &str, AttrValue)]) -> Document {
+    let actor = ActorId::from_u128(1);
+    let transaction_id = TransactionId::new();
+    let commands = attrs
+        .iter()
+        .map(|(id, key, value)| {
+            Command::new(
+                EventId::new(),
+                transaction_id,
+                actor,
+                document.revision_for(actor),
+                Vec::new(),
+                ResolvedCommand::SetAttribute {
+                    target: AttributeTarget::Node(node(*id, 0)),
+                    key: (*key).into(),
+                    value: value.clone(),
+                },
+            )
+        })
+        .collect();
+    document
+        .commit(Transaction::new(transaction_id, actor, commands))
+        .expect("attribute transaction commits");
+    document
+}
+
+fn with_edge_attrs(mut document: Document, attrs: &[(u128, &str, AttrValue)]) -> Document {
+    let actor = ActorId::from_u128(1);
+    let transaction_id = TransactionId::new();
+    let commands = attrs
+        .iter()
+        .map(|(id, key, value)| {
+            Command::new(
+                EventId::new(),
+                transaction_id,
+                actor,
+                document.revision_for(actor),
+                Vec::new(),
+                ResolvedCommand::SetAttribute {
+                    target: AttributeTarget::Edge(edge(*id)),
+                    key: (*key).into(),
+                    value: value.clone(),
+                },
+            )
+        })
+        .collect();
+    document
+        .commit(Transaction::new(transaction_id, actor, commands))
+        .expect("edge attribute transaction commits");
+    document
+}
+
+#[test]
+fn builtin_info_and_end_execute_a_workflow() {
+    let document = document(
+        &[(1, START), (2, WORKFLOW_INFO_KIND), (3, WORKFLOW_END_KIND)],
+        &[(10, 1, 2), (11, 2, 3)],
+    );
+    let host = WorkflowHost::default();
+    let id = host
+        .start(
+            &document,
+            ExecutionRequest {
+                entry: node(1, START),
+                initial_state: json!({"task": "demo"}),
+                budget: ExecutionBudget::default(),
+            },
+        )
+        .unwrap()
+        .to_string();
+    host.run_to_completion(&id).unwrap();
+
+    let state = host.status(&id).unwrap();
+    assert_eq!(state.status, ExecutionStatus::Completed);
+    assert!(state.completed.contains(&node(2, WORKFLOW_INFO_KIND)));
+    assert!(state.completed.contains(&node(3, WORKFLOW_END_KIND)));
+}
+
+#[test]
+fn condition_executor_branches_via_node_attributes() {
+    let document = document(
+        &[
+            (1, START),
+            (2, WORKFLOW_CONDITION_KIND),
+            (3, WORKFLOW_END_KIND),
+            (4, WORKFLOW_END_KIND),
+        ],
+        &[(10, 1, 2)],
+    );
+    let document = with_node_attrs(
+        document,
+        &[
+            (2, WORKFLOW_CONDITION_KEY, AttrValue::Str("flag".into())),
+            (
+                2,
+                WORKFLOW_TRUE_NEXT_KEY,
+                AttrValue::Str(node(3, 0).to_string()),
+            ),
+            (
+                2,
+                WORKFLOW_FALSE_NEXT_KEY,
+                AttrValue::Str(node(4, 0).to_string()),
+            ),
+        ],
+    );
+    let host = WorkflowHost::default();
+
+    let true_run = host
+        .start(
+            &document,
+            ExecutionRequest {
+                entry: node(1, START),
+                initial_state: json!({"flag": true}),
+                budget: ExecutionBudget::default(),
+            },
+        )
+        .unwrap()
+        .to_string();
+    host.run_to_completion(&true_run).unwrap();
+    let state = host.status(&true_run).unwrap();
+    assert!(state.completed.contains(&node(3, 0)));
+    assert!(!state.completed.contains(&node(4, 0)));
+
+    let false_run = host
+        .start(
+            &document,
+            ExecutionRequest {
+                entry: node(1, START),
+                initial_state: json!({"flag": false}),
+                budget: ExecutionBudget::default(),
+            },
+        )
+        .unwrap()
+        .to_string();
+    host.run_to_completion(&false_run).unwrap();
+    let state = host.status(&false_run).unwrap();
+    assert!(state.completed.contains(&node(4, 0)));
+    assert!(!state.completed.contains(&node(3, 0)));
+}
+
+#[test]
+fn condition_executor_branches_via_edge_markers() {
+    let document = document(
+        &[
+            (1, START),
+            (2, WORKFLOW_CONDITION_KIND),
+            (3, WORKFLOW_END_KIND),
+        ],
+        &[(10, 1, 2), (11, 2, 3)],
+    );
+    let document = with_node_attrs(
+        document,
+        &[(2, WORKFLOW_CONDITION_KEY, AttrValue::Str("flag".into()))],
+    );
+    let document = with_edge_attrs(
+        document,
+        &[(11, WORKFLOW_BRANCH_KEY, AttrValue::Str("false".into()))],
+    );
+    let host = WorkflowHost::default();
+    let id = host
+        .start(
+            &document,
+            ExecutionRequest {
+                entry: node(1, START),
+                initial_state: json!({"flag": false}),
+                budget: ExecutionBudget::default(),
+            },
+        )
+        .unwrap()
+        .to_string();
+    host.run_to_completion(&id).unwrap();
+    let state = host.status(&id).unwrap();
+    assert_eq!(state.status, ExecutionStatus::Completed);
+    assert!(state.completed.contains(&node(3, 0)));
+}
+
+#[test]
+fn host_cancel_all_cancels_only_active_runs() {
+    let document = document(&[(1, START)], &[]);
+    let host = WorkflowHost::default();
+    let id = host
+        .start(
+            &document,
+            ExecutionRequest {
+                entry: node(1, START),
+                initial_state: Value::Null,
+                budget: ExecutionBudget::default(),
+            },
+        )
+        .unwrap()
+        .to_string();
+    assert_eq!(host.cancel_all(), 1);
+    assert_eq!(host.status(&id).unwrap().status, ExecutionStatus::Cancelled);
+    assert_eq!(host.cancel_all(), 0);
 }

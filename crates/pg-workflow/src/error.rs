@@ -24,6 +24,12 @@ pub enum WorkflowError {
     #[error("workflow budget exceeded: {limit}")]
     BudgetExceeded { limit: usize },
 
+    #[error("workflow run not found: {run}")]
+    UnknownRun { run: super::model::RunId },
+
+    #[error("workflow run cancelled: {run}")]
+    Cancelled { run: super::model::RunId },
+
     #[error("run status {status:?} cannot execute a step")]
     RunNotRunnable {
         status: super::model::ExecutionStatus,
@@ -46,7 +52,9 @@ impl StructuredError for WorkflowError {
             | Self::KindAlreadyHandled { .. }
             | Self::InvalidRequest { .. }
             | Self::BudgetExceeded { .. }
+            | Self::UnknownRun { .. }
             | Self::RunNotRunnable { .. } => ErrorCode::InvalidArgument,
+            Self::Cancelled { .. } => ErrorCode::CommandRejected,
             Self::NodeFailed { .. } => ErrorCode::CommandRejected,
         }
     }
@@ -72,6 +80,12 @@ impl StructuredError for WorkflowError {
             }
             Self::BudgetExceeded { limit } => {
                 fields.insert("limit".into(), limit.to_string());
+            }
+            Self::UnknownRun { run } => {
+                fields.insert("run".into(), run.to_string());
+            }
+            Self::Cancelled { run } => {
+                fields.insert("run".into(), run.to_string());
             }
             Self::RunNotRunnable { status } => {
                 fields.insert("status".into(), format!("{status:?}"));

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::{
     cancel::CancellationToken,
+    context::{ContextBudget, compress_session},
     error::{AgentError, AgentResult},
     permission::{
         ApprovalResolver, PermissionDecision, PermissionMode, PermissionPolicy, ToolRisk,
@@ -127,6 +128,7 @@ pub struct AgentLoop {
     system_prompt: String,
     permission: PermissionPolicy,
     approval: Option<Box<dyn ApprovalResolver>>,
+    context_budget: ContextBudget,
 }
 
 impl AgentLoop {
@@ -138,6 +140,7 @@ impl AgentLoop {
             system_prompt: "You are a helpful assistant.".into(),
             permission: PermissionPolicy::new(PermissionMode::Yolo),
             approval: None,
+            context_budget: ContextBudget::default(),
         }
     }
 
@@ -153,6 +156,11 @@ impl AgentLoop {
 
     pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.system_prompt = prompt.into();
+        self
+    }
+
+    pub fn with_context_budget(mut self, budget: ContextBudget) -> Self {
+        self.context_budget = budget.normalized();
         self
     }
 
@@ -363,45 +371,8 @@ impl AgentLoop {
     }
 
     fn build_request(&self, session: &Session) -> ModelRequest {
-        let mut messages = vec![Message::System {
-            text: self.system_prompt.clone(),
-        }];
-
-        for event in session.events() {
-            match event {
-                SessionEvent::User { text } => messages.push(Message::User { text: text.clone() }),
-                SessionEvent::Assistant { text } => {
-                    messages.push(Message::Assistant { text: text.clone() })
-                }
-                SessionEvent::ToolResult {
-                    call_id,
-                    name,
-                    output,
-                    ok,
-                } => messages.push(Message::ToolResult {
-                    call_id: call_id.clone(),
-                    name: name.clone(),
-                    output: output.clone(),
-                    ok: *ok,
-                }),
-                SessionEvent::System { text } => {
-                    messages.push(Message::System { text: text.clone() })
-                }
-                SessionEvent::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                } => messages.push(Message::ToolCall {
-                    id: id.clone(),
-                    name: name.clone(),
-                    arguments: arguments.clone(),
-                }),
-                SessionEvent::TurnEnd { .. } => {}
-            }
-        }
-
         ModelRequest {
-            messages,
+            messages: compress_session(session, self.context_budget, &self.system_prompt),
             tools: self.tools.specs(),
         }
     }

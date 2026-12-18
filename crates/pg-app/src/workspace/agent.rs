@@ -1,5 +1,9 @@
 mod controls;
 mod runtime;
+#[cfg(feature = "workflow")]
+mod workflow_executors;
+#[cfg(feature = "workflow")]
+mod workflow_tools;
 
 use super::{AppState, Workspace};
 use gpui_kit::{
@@ -20,8 +24,12 @@ use pg_agent_core::{
     SessionId, SessionStore,
 };
 use pg_model::DocumentId;
+#[cfg(feature = "workflow")]
+use pg_workflow::WorkflowHost;
 use runtime::Event;
 use std::sync::mpsc;
+#[cfg(feature = "workflow")]
+use std::sync::{Arc, Mutex};
 
 /// Credential key for an AI provider. DeepSeek keeps its legacy key so saved
 /// secrets survive the provider expansion.
@@ -72,6 +80,10 @@ pub(super) struct Panel {
     approval: Option<mpsc::Sender<bool>>,
     task_state: AgentTaskState,
     cancel: CancellationToken,
+    #[cfg(feature = "workflow")]
+    workflow_host: Arc<WorkflowHost>,
+    #[cfg(feature = "workflow")]
+    workflow_services: Arc<Mutex<workflow_executors::WorkflowServices>>,
 }
 
 impl Panel {
@@ -109,6 +121,16 @@ impl Workspace {
             })
             .detach();
             input.focus_handle(cx).focus(window, cx);
+            #[cfg(feature = "workflow")]
+            let (workflow_host, workflow_services) =
+                match workflow_executors::create_workflow_host() {
+                    Ok(host) => host,
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
             self.agent = Some(Panel {
                 target: self.state.clone(),
                 document: self.state.read(cx).document.id,
@@ -126,6 +148,10 @@ impl Workspace {
                 approval: None,
                 task_state: AgentTaskState::Idle,
                 cancel: CancellationToken::default(),
+                #[cfg(feature = "workflow")]
+                workflow_host,
+                #[cfg(feature = "workflow")]
+                workflow_services,
             });
             self.restore_agent(None, cx);
         }
@@ -169,7 +195,14 @@ impl Workspace {
             delegate: std::mem::take(&mut panel.delegate),
             permission_mode: self.config.ai.permission_mode.clone(),
             max_steps: self.config.ai.max_steps,
+            context_max_events: self.config.ai.context_max_events,
+            context_max_chars: self.config.ai.context_max_chars,
+            context_keep_recent: self.config.ai.context_keep_recent,
             plugin_tools,
+            #[cfg(feature = "workflow")]
+            workflow_host: Some(panel.workflow_host.clone()),
+            #[cfg(feature = "workflow")]
+            workflow_services: Some(panel.workflow_services.clone()),
         };
         panel.lines.push(format!(
             "你 · {}{input}",
@@ -262,6 +295,9 @@ impl Workspace {
                 }
             }
             Event::Stream(AgentStreamEvent::TurnEnd(_)) => (),
+            Event::Stream(AgentStreamEvent::WorkflowEvent { run_id, event }) => {
+                panel.lines.push(format!("工作流 · {run_id} · {event}"));
+            }
             Event::Ask(reply) => {
                 panel.approval = Some(reply);
                 panel.task_state = AgentTaskState::WaitingApproval;
@@ -307,6 +343,8 @@ impl Workspace {
             if let Some(reply) = panel.approval.take() {
                 let _ = reply.send(false);
             }
+            #[cfg(feature = "workflow")]
+            panel.workflow_host.cancel_all();
             panel.lines.push("已请求取消当前任务".into());
             panel.task_state = AgentTaskState::Cancelling;
             panel.scroll.scroll_to_bottom();

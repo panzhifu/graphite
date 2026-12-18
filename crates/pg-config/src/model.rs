@@ -46,6 +46,24 @@ pub struct AiConfig {
     /// Stable id: `ask`, `trust`, `readonly`, `deny`, `yolo`.
     pub permission_mode: String,
     pub max_steps: usize,
+    #[serde(default = "default_context_max_events")]
+    pub context_max_events: usize,
+    #[serde(default = "default_context_max_chars")]
+    pub context_max_chars: usize,
+    #[serde(default = "default_context_keep_recent")]
+    pub context_keep_recent: usize,
+}
+
+fn default_context_max_events() -> usize {
+    64
+}
+
+fn default_context_max_chars() -> usize {
+    24_000
+}
+
+fn default_context_keep_recent() -> usize {
+    12
 }
 
 impl Default for AiConfig {
@@ -70,6 +88,9 @@ impl AiConfig {
             base_url: base_url.to_owned(),
             permission_mode: current.permission_mode,
             max_steps: current.max_steps,
+            context_max_events: current.context_max_events,
+            context_max_chars: current.context_max_chars,
+            context_keep_recent: current.context_keep_recent,
         }
     }
 
@@ -80,6 +101,9 @@ impl AiConfig {
             base_url: "https://api.deepseek.com".into(),
             permission_mode: "ask".into(),
             max_steps: 8,
+            context_max_events: default_context_max_events(),
+            context_max_chars: default_context_max_chars(),
+            context_keep_recent: default_context_keep_recent(),
         }
     }
 }
@@ -424,6 +448,9 @@ mod tests {
         assert_eq!(config.ai.model, "deepseek-v4-flash");
         assert_eq!(config.ai.permission_mode, "ask");
         assert_eq!(config.ai.max_steps, 8);
+        assert_eq!(config.ai.context_max_events, 64);
+        assert_eq!(config.ai.context_max_chars, 24_000);
+        assert_eq!(config.ai.context_keep_recent, 12);
         assert!(config.editor.grid_visible);
         assert!(!config.sync.enabled);
         assert!(
@@ -486,6 +513,9 @@ mod tests {
         assert!(config.editor.autosave_enabled);
         assert_eq!(config.editor.collision_strategy, "push");
         assert_eq!(config.ai.base_url, "https://api.deepseek.com");
+        assert_eq!(config.ai.context_max_events, 64);
+        assert_eq!(config.ai.context_max_chars, 24_000);
+        assert_eq!(config.ai.context_keep_recent, 12);
         assert_eq!(config.version, CONFIG_VERSION);
     }
 

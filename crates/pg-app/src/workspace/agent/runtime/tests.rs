@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_state::tests::test_state;
-use pg_agent_core::{CancellationToken, SessionId};
+use pg_agent_core::{CancellationToken, PluginTool, SessionId, ToolRegistry};
 use pg_model::{KindId, NodeId};
 
 fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
@@ -242,8 +242,9 @@ fn denied_calls_do_not_reach_canvas_or_return_graph() {
 #[test]
 fn invalid_arguments_and_disconnected_ui_are_recoverable() {
     let mut state = test_state();
-    assert!(response("canvas.create_node {", Point2D::ORIGIN, &[]).is_err());
-    assert!(response("canvas.unknown {}", Point2D::ORIGIN, &[]).is_err());
+    let registry = canvas_tool_registry();
+    assert!(response("canvas.create_node {", Point2D::ORIGIN, &registry).is_err());
+    assert!(response("canvas.unknown {}", Point2D::ORIGIN, &registry).is_err());
     assert!(!turn(&mut state, "canvas.create_node {}", true).0);
     let (events, rx) = async_channel::bounded(8);
     drop(rx);
@@ -503,16 +504,39 @@ fn port_refuses_writes_after_cancel() {
 #[test]
 fn offline_response_recognizes_plugin_tools() {
     let tool = fake_plugin_tool();
+    let mut registry = ToolRegistry::new();
+    registry.register(PluginTool::new(tool));
     let response = response(
         "plugin.test-plugin.echo {\"text\":\"hi\"}",
         Point2D::ORIGIN,
-        &[tool],
+        &registry,
     )
     .unwrap();
     let call = response.actions.first().unwrap();
     match call {
         pg_agent_core::ModelAction::ToolCall { name, .. } => {
             assert_eq!(name, "plugin.test-plugin.echo");
+        }
+        other => panic!("expected tool call, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "workflow")]
+#[test]
+fn offline_response_recognizes_workflow_tools() {
+    let host = std::sync::Arc::new(pg_workflow::WorkflowHost::default());
+    let (events, _rx) = async_channel::bounded(8);
+    let mut registry = ToolRegistry::new();
+    crate::workspace::agent::workflow_tools::register_workflow_tools(&mut registry, host, events);
+    let response = response(
+        "workflow.status {\"run_id\":\"00000000-0000-0000-0000-000000000001\"}",
+        Point2D::ORIGIN,
+        &registry,
+    )
+    .unwrap();
+    match response.actions.first().unwrap() {
+        pg_agent_core::ModelAction::ToolCall { name, .. } => {
+            assert_eq!(name, "workflow.status");
         }
         other => panic!("expected tool call, got {other:?}"),
     }

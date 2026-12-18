@@ -22,4 +22,8 @@ pub enum AgentStreamEvent {
         arguments: serde_json::Value,
     },
     TurnEnd(TurnEndReason),
+    WorkflowEvent {
+        run_id: String,
+        event: serde_json::Value,
+    },
 }

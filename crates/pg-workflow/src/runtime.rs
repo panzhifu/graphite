@@ -1,4 +1,5 @@
 use crate::{
+    cancellation::WorkflowCancellation,
     error::WorkflowError,
     executor::{NodeExecutionContext, NodeExecutorRegistry},
     model::{
@@ -78,11 +79,22 @@ impl WorkflowRuntime {
     }
 
     pub fn step(&self, session: &mut WorkflowSession) -> Result<StepOutcome, WorkflowError> {
+        self.step_with_cancel(session, &WorkflowCancellation::default())
+    }
+
+    pub fn step_with_cancel(
+        &self,
+        session: &mut WorkflowSession,
+        cancel: &WorkflowCancellation,
+    ) -> Result<StepOutcome, WorkflowError> {
         let WorkflowSession { run, plan } = session;
+        if cancel.is_cancelled() {
+            return cancel_run(run);
+        }
         match run.status {
             Status::Running => {}
             Status::Waiting => run.status = Status::Running,
-            Status::Completed | Status::Failed => {
+            Status::Completed | Status::Failed | Status::Cancelled => {
                 return Err(WorkflowError::RunNotRunnable { status: run.status });
             }
         }
@@ -97,6 +109,9 @@ impl WorkflowRuntime {
         let mut next_frontier = Vec::new();
 
         for node_id in current {
+            if cancel.is_cancelled() {
+                return cancel_run(run);
+            }
             if run.steps >= run.budget.max_steps() {
                 run.status = ExecutionStatus::Failed;
                 return Err(WorkflowError::BudgetExceeded {
@@ -253,10 +268,22 @@ impl WorkflowRuntime {
     }
 
     pub fn run_to_completion(&self, session: &mut WorkflowSession) -> Result<(), WorkflowError> {
+        self.run_to_completion_with_cancel(session, &WorkflowCancellation::default())
+            .map(|_| ())
+    }
+
+    pub fn run_to_completion_with_cancel(
+        &self,
+        session: &mut WorkflowSession,
+        cancel: &WorkflowCancellation,
+    ) -> Result<StepOutcome, WorkflowError> {
         loop {
-            match self.step(session)? {
+            if cancel.is_cancelled() {
+                return cancel_run(&mut session.run);
+            }
+            match self.step_with_cancel(session, cancel)? {
                 StepOutcome::Advanced => continue,
-                StepOutcome::Waiting | StepOutcome::Completed => return Ok(()),
+                outcome @ (StepOutcome::Waiting | StepOutcome::Completed) => return Ok(outcome),
             }
         }
     }
@@ -271,6 +298,25 @@ fn push_event(run: &mut ExecutionState, event: ExecutionEvent) -> Result<(), Wor
     }
     run.events.push(event);
     Ok(())
+}
+
+pub(crate) fn push_cancelled_event(run: &mut ExecutionState) -> Result<(), WorkflowError> {
+    push_event(
+        run,
+        ExecutionEvent::RunCancelled {
+            run: run.id,
+            steps: run.steps,
+        },
+    )
+}
+
+fn cancel_run(run: &mut ExecutionState) -> Result<StepOutcome, WorkflowError> {
+    if run.status != Status::Cancelled {
+        run.status = Status::Cancelled;
+        run.current.clear();
+        push_cancelled_event(run)?;
+    }
+    Err(WorkflowError::Cancelled { run: run.id })
 }
 
 fn complete_run(run: &mut ExecutionState) -> Result<(), WorkflowError> {

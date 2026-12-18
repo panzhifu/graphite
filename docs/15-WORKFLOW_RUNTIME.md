@@ -155,6 +155,38 @@ pub enum NodeOutcome {
 | `Finish` | 整个运行结束 |
 | `Fail` | 当前运行失败 |
 
+### 3.1 内置执行器
+
+`NodeExecutorRegistry::with_builtins()` 注册以下纯逻辑执行器：
+
+| 执行器 | Kind 常量 | 行为 |
+| --- | --- | --- |
+| `StartExecutor` | `WORKFLOW_START_KIND` | 从入口节点沿出边继续 |
+| `InfoExecutor` | `WORKFLOW_INFO_KIND` | 说明节点，沿出边继续；无出边则完成 |
+| `ConditionExecutor` | `WORKFLOW_CONDITION_KIND` | 根据状态字段选择 `true` / `false` 分支 |
+| `EndExecutor` | `WORKFLOW_END_KIND` | 以当前 state 结束运行 |
+
+条件节点约定：
+
+- `graphite.workflow.condition_key`：读取 `variables` 或 `state` 的键名，缺省为 `"condition"`；
+- `graphite.workflow.true_next` / `graphite.workflow.false_next`：目标节点 UUID 字符串；
+- 若没有显式目标，则选出边上 `graphite.workflow.branch = "true" | "false"` 的目标；
+- 若仍没有匹配且只有一条出边，则使用该出边；
+- 否则返回 `InvalidRequest`。
+
+LLM / Tool / Subgraph 执行器需要宿主服务注入，不放在 `pg-workflow` 的内置纯执行器里。
+
+### 3.2 宿主注入执行器
+
+在 `pg-app --features workflow` 下，`WorkflowServices` 为以下执行器提供当前 turn 的模型、工具注册表、文档快照、事件通道与取消令牌：
+
+| 执行器 | Kind 常量 | 依赖服务 | 行为 |
+| --- | --- | --- | --- |
+| `LlmStepExecutor` | `WORKFLOW_LLM_STEP_KIND` | `ModelAdapter` | 读取 `graphite.workflow.prompt`，调用当前 Provider，输出到 `graphite.workflow.output_key` |
+| `ToolExecutor` | `WORKFLOW_TOOL_KIND` | `ToolRegistry` + `CanvasPort` | 读取 `graphite.workflow.tool` 与可选 `graphite.workflow.arguments`，经审批后执行工具并写入输出键 |
+
+这些执行器注册进同一个 `NodeExecutorRegistry`，因此 `WorkflowRuntime` 不需要知道 GPUI、Provider 或 UI 事件通道。插件 Agent 工具 `plugin.<plugin_id>.<operation>` 可通过 `workflow.tool` 调用。`SubgraphExecutor` 仍是下一步。
+
 ---
 
 ## 4. Runtime API
@@ -234,7 +266,22 @@ Failed --step--> reject
 
 ---
 
-## 7. 后续集成约束
+## 7. Agent 联动 [可选]
+
+`pg-app --features workflow` 启用后，Agent 可通过以下工具操作运行时：
+
+| 工具 | 作用 |
+| --- | --- |
+| `workflow.start` | 从当前 `Document` 入口节点创建运行 |
+| `workflow.status` | 查询 `ExecutionState` |
+| `workflow.events` | 按 `since` 读取增量事件 |
+| `workflow.step` | 推进一步并推送事件 |
+| `workflow.run` | 运行到完成或取消 |
+| `workflow.cancel` | 取消指定运行 |
+
+`WorkflowHost` 是运行态唯一 owner。Agent 工具不直接持有 `WorkflowSession` 可变引用；事件经 `AgentStreamEvent::WorkflowEvent` 推送到 UI。Agent 面板取消任务时会调用 `WorkflowHost::cancel_all()`。
+
+## 8. 后续集成约束
 
 1. LLM / Tool 执行器必须声明能力与权限。
 2. 执行器不得直接访问 `AppState`、GPUI 或 `Document` 可变引用。
