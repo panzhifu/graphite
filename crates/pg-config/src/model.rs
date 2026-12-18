@@ -299,6 +299,12 @@ pub struct UpdateConfig {
     pub manifest_url: String,
     /// Check once at startup.
     pub auto_check: bool,
+    /// Download an available update in the background after checking.
+    #[serde(default)]
+    pub auto_download: bool,
+    /// Install a verified update silently after downloading.
+    #[serde(default)]
+    pub auto_install: bool,
     /// Base64 Ed25519 public key used to verify downloaded assets.
     pub public_key: String,
 }
@@ -309,7 +315,22 @@ impl Default for UpdateConfig {
         Self {
             manifest_url: default_update_manifest_url(&target),
             auto_check: false,
+            auto_download: false,
+            auto_install: false,
             public_key: DEFAULT_UPDATE_PUBLIC_KEY.to_string(),
+        }
+    }
+}
+
+impl UpdateConfig {
+    /// Enforce the update policy invariants at the configuration boundary.
+    /// Installing requires downloading, and downloading requires checking.
+    pub fn normalize(&mut self) {
+        if self.auto_install {
+            self.auto_download = true;
+        }
+        if self.auto_download {
+            self.auto_check = true;
         }
     }
 }

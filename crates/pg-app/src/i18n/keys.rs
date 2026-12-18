@@ -360,6 +360,9 @@ keys! {
 
     // --- About & updates ---
     settings_about;
+    about_app_group;
+    about_updates_group;
+    about_updates_hint;
     about_version;
     about_platform;
     update_check;
@@ -373,7 +376,14 @@ keys! {
     update_ready;
     update_installing;
     update_error;
-    update_notes;
+    update_auto_check;
+    update_auto_check_hint;
+    update_auto_download;
+    update_auto_download_hint;
+    update_auto_install;
+    update_auto_install_hint;
+    update_status;
+    update_release_notes;
     update_not_configured;
     update_no_download;
 

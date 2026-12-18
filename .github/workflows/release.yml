@@ -55,13 +55,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release -p pg-app --target ${{ matrix.target }}
+        run: |
+          cargo build --release -p pg-app --target ${{ matrix.target }}
+          cargo build --release -p pg-updater --bin graphite-updater-apply --target ${{ matrix.target }}
 
       - name: Package asset
         shell: bash
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/pg-app${{ matrix.ext }}" "dist/${{ matrix.asset }}${{ matrix.ext }}"
+          cp "target/${{ matrix.target }}/release/graphite-updater-apply${{ matrix.ext }}" "dist/graphite-updater-apply${{ matrix.ext }}"
 
       - name: Build signing tool
         run: cargo build -p pg-updater --features sign --bin pg-updater-sign
@@ -77,7 +80,8 @@ jobs:
           cargo run -p pg-updater --features sign --bin pg-updater-sign -- manifest \
             "${{ github.ref_name }}" dist/notes.md "dist/${{ matrix.target_key }}" \
             "$PUBLISH_BASE_URL" "$UPDATER_PRIVATE_KEY" \
-            "dist/${{ matrix.asset }}${{ matrix.ext }}@${{ matrix.target_key }}"
+            "dist/${{ matrix.asset }}${{ matrix.ext }}@${{ matrix.target_key }}" \
+            --helper "dist/graphite-updater-apply${{ matrix.ext }}@${{ matrix.target_key }}"
           mv "dist/${{ matrix.target_key }}/latest.json" "dist/latest-${{ matrix.target_key }}.json"
 
       - name: Upload release assets
@@ -86,4 +90,5 @@ jobs:
           overwrite: true
           files: |
             dist/${{ matrix.asset }}${{ matrix.ext }}
+            dist/graphite-updater-apply${{ matrix.ext }}
             dist/latest-${{ matrix.target_key }}.json

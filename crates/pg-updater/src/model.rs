@@ -29,6 +29,21 @@ pub struct ReleaseAsset {
     pub signature: String,
 }
 
+/// How the host should install an available update.
+///
+/// `Open` preserves the legacy behavior: open the downloaded asset with the
+/// OS shell. `SelfReplace` carries a signed helper that replaces the running
+/// executable after the host exits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallPlan {
+    #[default]
+    Open,
+    SelfReplace {
+        updater: ReleaseAsset,
+    },
+}
+
 /// A published update manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateManifest {
@@ -46,6 +61,9 @@ pub struct UpdateManifest {
     /// Assets keyed by `<os>-<arch>` (e.g. `windows-x86_64`).
     #[serde(default)]
     pub platforms: BTreeMap<String, ReleaseAsset>,
+    /// Installation strategy. Missing means legacy shell-open behavior.
+    #[serde(default)]
+    pub install: InstallPlan,
 }
 
 fn default_schema_version() -> u32 {
@@ -104,6 +122,20 @@ mod tests {
         assert_eq!(manifest.schema_version, MANIFEST_SCHEMA_VERSION);
         assert_eq!(manifest.asset_for("windows-x86_64").unwrap().sha256, "abc");
         assert!(manifest.asset_for("linux-x86_64").is_none());
+        assert_eq!(manifest.install, InstallPlan::Open);
+    }
+
+    #[test]
+    fn manifest_self_replace_install_plan_parses() {
+        let json = r#"{
+            "version":"0.2.0",
+            "platforms":{"windows-x86_64":{"url":"https://example.test/a.exe","sha256":"abc"}},
+            "install":{"kind":"self_replace","updater":{"url":"https://example.test/u.exe","sha256":"def"}}
+        }"#;
+        let manifest = UpdateManifest::from_json(json.as_bytes()).unwrap();
+        assert!(
+            matches!(manifest.install, InstallPlan::SelfReplace { updater } if updater.sha256 == "def")
+        );
     }
 
     #[test]

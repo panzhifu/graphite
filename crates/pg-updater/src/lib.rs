@@ -13,8 +13,8 @@ mod transport;
 
 pub use cache::{CacheError, CachedUpdate, fetch_and_verify, verified_cached};
 pub use model::{
-    MANIFEST_SCHEMA_VERSION, ReleaseAsset, UpdateManifest, is_newer, signature_statement,
-    target_key,
+    InstallPlan, MANIFEST_SCHEMA_VERSION, ReleaseAsset, UpdateManifest, is_newer,
+    signature_statement, target_key,
 };
 pub use signature::{VerifyError, sha256_hex, verify_hash, verify_signature};
 pub use transport::{
@@ -30,6 +30,7 @@ pub enum UpdateCheck {
         version: String,
         notes: String,
         asset: ReleaseAsset,
+        install: Box<InstallPlan>,
     },
     /// The published version is not newer than the running one.
     UpToDate,
@@ -53,5 +54,6 @@ pub fn check_for_update(
         version: manifest.version,
         notes: manifest.notes,
         asset,
+        install: Box::new(manifest.install),
     })
 }

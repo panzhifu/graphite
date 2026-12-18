@@ -63,7 +63,7 @@ impl ConfigStore for FileConfigStore {
             .map_err(|error| AppError::new(ErrorCode::ConfigReadFailed, error.to_string()))?;
         let text = String::from_utf8(bytes)
             .map_err(|error| AppError::new(ErrorCode::ConfigParseFailed, error.to_string()))?;
-        let config: AppConfig = serde_json::from_str(&text)
+        let mut config: AppConfig = serde_json::from_str(&text)
             .map_err(|error| AppError::new(ErrorCode::ConfigParseFailed, error.to_string()))?;
         if config.version != CONFIG_VERSION {
             return Err(AppError::new(
@@ -74,6 +74,7 @@ impl ConfigStore for FileConfigStore {
                 ),
             ));
         }
+        config.update.normalize();
         Ok(config)
     }
 
@@ -103,6 +104,7 @@ where
 {
     let mut config = store.load()?;
     change(&mut config);
+    config.update.normalize();
     store.save(&config)?;
     Ok(config)
 }
@@ -125,6 +127,36 @@ mod tests {
         let updated = update(&store, |config| config.appearance.theme = "light".into()).unwrap();
         assert_eq!(updated.appearance.theme, "light");
         assert_eq!(store.load().unwrap().appearance.theme, "light");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_policy_is_normalized_at_the_boundary() {
+        let root = std::env::temp_dir().join(format!(
+            "graphite-config-update-policy-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"version":1,"update":{"auto_install":true}}"#,
+        )
+        .unwrap();
+        let store = FileConfigStore::new(&root);
+        let loaded = store.load().unwrap();
+        assert!(loaded.update.auto_install);
+        assert!(loaded.update.auto_download);
+        assert!(loaded.update.auto_check);
+
+        let updated = update(&store, |config| {
+            config.update.auto_install = false;
+            config.update.auto_download = false;
+        })
+        .unwrap();
+        assert!(!updated.update.auto_download);
+        assert!(!updated.update.auto_install);
+        assert!(updated.update.auto_check);
         let _ = std::fs::remove_dir_all(&root);
     }
 

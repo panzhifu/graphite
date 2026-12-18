@@ -57,6 +57,7 @@ git checkout main
 | 项目 | GitHub 地址 | 借鉴方向 |
 | --- | --- | --- |
 | Argus | <https://github.com/Ray-lea/Argus> | GPUI Kit 应用实践：多语言 i18n、主题切换、更新机制（DOC-023 的对齐来源） |
+| Magpie | <https://github.com/Blinue/Magpie> | Windows GUI 自动更新：签名清单、后台下载、helper 等待退出后替换并重启 |
 | project-graph | <https://github.com/graphif/project-graph> | 节点图思维工具（Pixi.js 无限画布）：节点生长交互、扩展系统、`.prg` 文件格式，思维导图产品的直接参考 |
 
 克隆命令（本地缺失时执行）：
@@ -64,6 +65,7 @@ git checkout main
 ```bash
 mkdir -p reference
 git clone https://github.com/Ray-lea/Argus reference/Argus
+git clone https://github.com/Blinue/Magpie reference/Magpie
 git clone https://github.com/graphif/project-graph reference/project-graph
 ```
 

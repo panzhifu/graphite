@@ -41,6 +41,7 @@ fn signed_release_is_verified_and_cache_reuse_works() {
         notes: "release notes".into(),
         pub_date: String::new(),
         platforms: [("windows-x86_64".to_string(), asset.clone())].into(),
+        install: Default::default(),
     };
     let json = serde_json::to_vec(&manifest).unwrap();
     let parsed = UpdateManifest::from_json(&json).unwrap();

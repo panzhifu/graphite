@@ -23,5 +23,9 @@ name = "pg-updater-sign"
 path = "src/bin/sign.rs"
 required-features = ["sign"]
 
+[[bin]]
+name = "graphite-updater-apply"
+path = "src/bin/apply_update.rs"
+
 [dev-dependencies]
 tempfile = "3"
