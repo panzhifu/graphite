@@ -68,9 +68,12 @@ impl State {
     /// Pick the item list for the targeted node: branch folding, composite
     /// media inserts, or the plain node actions.
     pub fn with_node_actions(mut self, document: &Document) -> Self {
-        let composite = self
-            .node
-            .is_some_and(|id| document.nodes().get(id).is_some_and(|n| n.kind == pg_model::COMPOSITE_KIND));
+        let composite = self.node.is_some_and(|id| {
+            document
+                .nodes()
+                .get(id)
+                .is_some_and(|n| n.kind == pg_model::COMPOSITE_KIND)
+        });
         self.items = match self
             .node
             .and_then(|id| mindmap::branch_collapsed(document, id))
@@ -223,9 +226,9 @@ pub(crate) fn label(item: Item) -> String {
         Action::Create(id) => {
             crate::node_registry::NodeKindRegistry::kind_name(KindId::from_u128(id)).to_owned()
         }
-        Action::InsertMedia(BlockKind::Image) => ui.insert_image.to_owned(),
-        Action::InsertMedia(BlockKind::Video) => ui.insert_video.to_owned(),
-        Action::InsertMedia(BlockKind::Audio) => ui.insert_audio.to_owned(),
+        Action::InsertMedia(BlockKind::Image) => ui.paste_image.to_owned(),
+        Action::InsertMedia(BlockKind::Video) => ui.video.to_owned(),
+        Action::InsertMedia(BlockKind::Audio) => ui.audio.to_owned(),
         Action::InsertMedia(_) => String::new(),
         Action::Duplicate => ui.duplicate_node.to_owned(),
         Action::Delete => ui.delete.to_owned(),
@@ -475,7 +478,7 @@ mod tests {
             });
         }
         let menu = |document: &Document, id| {
-            State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_branch_action(document)
+            State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_node_actions(document)
         };
         let leaf_center = state
             .document

@@ -202,27 +202,17 @@ impl CanvasPanel {
             cx.update(|cx| {
                 state.update(cx, |s, ctx| {
                     if s.document.id != doc
-                        || !s
-                            .document
-                            .nodes()
-                            .get(node)
-                            .is_some_and(|n| {
-                                n.kind == pg_model::COMPOSITE_KIND
-                                    && !n.flags.contains(NodeFlags::LOCKED)
-                            })
+                        || !s.document.nodes().get(node).is_some_and(|n| {
+                            n.kind == pg_model::COMPOSITE_KIND
+                                && !n.flags.contains(NodeFlags::LOCKED)
+                        })
                     {
                         return;
                     }
                     match picked {
                         Ok((mime, bytes)) => {
                             let asset = s.document.assets_mut().put(mime, &bytes);
-                            crate::node_ui::apply_media_asset(
-                                s,
-                                node,
-                                kind.block(),
-                                asset,
-                                target,
-                            );
+                            crate::node_ui::apply_media_asset(s, node, kind.block(), asset, target);
                             s.selection.select(node);
                         }
                         Err(err) => s.edit_error = Some(err),

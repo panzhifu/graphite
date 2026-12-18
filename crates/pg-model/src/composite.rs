@@ -525,10 +525,7 @@ mod tests {
         assert_eq!(blocks.version, BLOCKS_VERSION);
         assert_eq!(blocks.media().count(), 3);
         assert_eq!(
-            blocks
-                .media()
-                .map(|block| block.kind)
-                .collect::<Vec<_>>(),
+            blocks.media().map(|block| block.kind).collect::<Vec<_>>(),
             [BlockKind::Image, BlockKind::Video, BlockKind::Audio]
         );
 
@@ -536,7 +533,12 @@ mod tests {
         assert_eq!(parsed, blocks);
         assert_eq!(parsed.block(image).unwrap().asset, Some(asset("deadbeef")));
         assert_eq!(
-            parsed.block(video).unwrap().asset.as_ref().map(|a| a.mime.as_str()),
+            parsed
+                .block(video)
+                .unwrap()
+                .asset
+                .as_ref()
+                .map(|a| a.mime.as_str()),
             Some("video/mp4")
         );
         assert!(parsed.block(audio).unwrap().kind.is_media());
@@ -590,13 +592,21 @@ mod tests {
         let code = blocks.append_code("fn main() {}");
         assert_eq!(blocks.version, BLOCKS_VERSION);
         blocks
-            .set_block_asset(image, AssetRef {
-                hash: "second".into(),
-                mime: "image/webp".into(),
-            })
+            .set_block_asset(
+                image,
+                AssetRef {
+                    hash: "second".into(),
+                    mime: "image/webp".into(),
+                },
+            )
             .unwrap();
         assert_eq!(
-            blocks.block(image).unwrap().asset.as_ref().map(|a| a.hash.as_str()),
+            blocks
+                .block(image)
+                .unwrap()
+                .asset
+                .as_ref()
+                .map(|a| a.hash.as_str()),
             Some("second")
         );
         assert_eq!(blocks.block(code).unwrap().text, "fn main() {}");

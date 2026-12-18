@@ -11,7 +11,7 @@ pub(crate) const TEXT_PADDING: f64 = 10.0;
 const MIN_NODE_SIZE: (f64, f64) = (40.0, 28.0);
 
 #[derive(Default)]
-pub(super) struct LayoutCache {
+pub(crate) struct LayoutCache {
     text_metrics: BTreeMap<(String, i32), (f64, f64)>,
     derived: Option<DerivedLayout>,
 }

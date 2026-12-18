@@ -21,7 +21,7 @@ use pg_model::{Document, DocumentId, NodeId};
 use results::Results;
 use std::sync::Arc;
 
-pub(super) struct Find {
+pub(crate) struct Find {
     input: Entity<InputState>,
     document: DocumentId,
     results: Results,

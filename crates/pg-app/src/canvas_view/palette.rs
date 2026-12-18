@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use pg_model::{DocumentId, KindId, Point2D};
 
-pub(super) struct Palette {
+pub(crate) struct Palette {
     input: Entity<InputState>,
     at: (f32, f32),
     world: Point2D,

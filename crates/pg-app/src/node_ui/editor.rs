@@ -388,7 +388,7 @@ impl Editor {
                 self.menu = Some((id, key));
                 (id, vec![])
             }
-            Hit::Media(id, _) => (id, vec![]),
+            Hit::Media(id) => (id, vec![]),
             Hit::RemoveMedia(id, block) => {
                 let Some(node) = layout.nodes().get(id) else {
                     return false;

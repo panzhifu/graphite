@@ -389,7 +389,7 @@ enum Hit {
     Edit(NodeId, &'static str),
     Choose(NodeId, &'static str),
     /// A media tile of a composite note (double-click replaces its bytes).
-    Media(NodeId, BlockId),
+    Media(NodeId),
     /// The remove button on a media tile.
     RemoveMedia(NodeId, BlockId),
     Submit(NodeId, Vec<Cmd>),
@@ -516,7 +516,7 @@ fn hit_cell(
             if media_remove(bounds, index).contains(local) {
                 Some(Hit::RemoveMedia(id, block.id))
             } else {
-                Some(Hit::Media(id, block.id))
+                Some(Hit::Media(id))
             }
         }
         Row::Text { key, .. } => Some(Hit::Edit(id, key)),
@@ -564,9 +564,7 @@ pub(crate) fn media_at(
     let spec = panel(node.kind)?;
     let origin = doc.spatial().bounds_of(id)?.rect.origin;
     let local = Point2D::ORIGIN + origin.vector_to(at);
-    let Some(blocks) = pg_model::blocks_of(node) else {
-        return None;
-    };
+    let blocks = pg_model::blocks_of(node)?;
     for cell in spec.cells(id, node.transform.size, view) {
         if let Row::MediaStrip = cell.row
             && cell.clip.contains(local)
