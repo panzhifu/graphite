@@ -628,3 +628,28 @@ fn tabs_section_scroll_and_nested_edits_share_one_geometry() {
     assert!(spec.owns("note.body"));
     assert!(!spec.owns("note.list"));
 }
+
+#[test]
+fn composite_media_tile_hit_keeps_block_identity() {
+    let mut s = test_state();
+    let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(300., 200.));
+    let asset = s.document.assets_mut().put("image/png", b"media");
+    let mut blocks = pg_model::CompositeBlocks::with_defaults();
+    let block = blocks.append_image(asset);
+    s.submit_payload(blocks.command(id));
+    let doc = layout(&s);
+    let node = doc.nodes().get(id).unwrap();
+    let view = View::default();
+    let cell = panel(pg_model::COMPOSITE_KIND)
+        .unwrap()
+        .cells(id, node.transform.size, &view)
+        .into_iter()
+        .find(|cell| matches!(cell.row, Row::MediaStrip))
+        .expect("composite media strip");
+    let at = world(&s, id, media_tile(cell.bounds, 0));
+    assert_eq!(
+        media_at(&doc, at, &view),
+        Some((id, block, pg_model::BlockKind::Image))
+    );
+    assert!(matches!(hit(&doc, at, None), Some(Hit::Media(target)) if target == id));
+}
