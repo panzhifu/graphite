@@ -5,7 +5,7 @@
 //! conflict with the existing right-drag wire slicing gesture.
 
 use gpui_kit::{App, Bounds, Pixels, Window, component::ActiveTheme, fill, point, px, size};
-use pg_model::{Document, KindId, NodeFlags, NodeId, ResolvedCommand, mindmap};
+use pg_model::{BlockKind, Document, KindId, NodeFlags, NodeId, ResolvedCommand, mindmap};
 
 /// Screen-pixel size of one menu row.
 const ROW_H: f32 = 28.;
@@ -38,6 +38,8 @@ pub(crate) struct Press {
 pub(crate) enum Action {
     /// Quick-create a registered kind at the remembered world position.
     Create(u128),
+    /// Append an image / video / audio block to a composite note.
+    InsertMedia(BlockKind),
     Duplicate,
     Delete,
     Inspect,
@@ -63,13 +65,21 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub fn with_branch_action(mut self, document: &Document) -> Self {
+    /// Pick the item list for the targeted node: branch folding, composite
+    /// media inserts, or the plain node actions.
+    pub fn with_node_actions(mut self, document: &Document) -> Self {
+        let composite = self
+            .node
+            .is_some_and(|id| document.nodes().get(id).is_some_and(|n| n.kind == pg_model::COMPOSITE_KIND));
         self.items = match self
             .node
             .and_then(|id| mindmap::branch_collapsed(document, id))
         {
+            Some(false) if composite => COMPOSITE_EXPAND_ITEMS,
+            Some(true) if composite => COMPOSITE_COLLAPSE_ITEMS,
             Some(false) => COLLAPSE_ITEMS,
             Some(true) => EXPAND_ITEMS,
+            None if composite => COMPOSITE_ITEMS,
             None => self.items,
         };
         self
@@ -150,6 +160,54 @@ const fn branch_items(collapsed: bool) -> [Item; 4] {
 }
 const COLLAPSE_ITEMS: &[Item] = &branch_items(true);
 const EXPAND_ITEMS: &[Item] = &branch_items(false);
+
+const INSERT_ITEMS: [Item; 3] = [
+    Item {
+        action: Action::InsertMedia(BlockKind::Image),
+    },
+    Item {
+        action: Action::InsertMedia(BlockKind::Video),
+    },
+    Item {
+        action: Action::InsertMedia(BlockKind::Audio),
+    },
+];
+const COMPOSITE_ITEMS: &[Item] = &[
+    INSERT_ITEMS[0],
+    INSERT_ITEMS[1],
+    INSERT_ITEMS[2],
+    Item {
+        action: Action::Duplicate,
+    },
+    Item {
+        action: Action::Delete,
+    },
+    Item {
+        action: Action::Inspect,
+    },
+];
+const fn composite_branch_items(collapsed: bool) -> [Item; 7] {
+    [
+        INSERT_ITEMS[0],
+        INSERT_ITEMS[1],
+        INSERT_ITEMS[2],
+        Item {
+            action: Action::SetBranchCollapsed(collapsed),
+        },
+        Item {
+            action: Action::Duplicate,
+        },
+        Item {
+            action: Action::Delete,
+        },
+        Item {
+            action: Action::Inspect,
+        },
+    ]
+}
+const COMPOSITE_COLLAPSE_ITEMS: &[Item] = &composite_branch_items(true);
+const COMPOSITE_EXPAND_ITEMS: &[Item] = &composite_branch_items(false);
+
 static BLANK_ITEMS: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| {
     crate::node_registry::NodeKindRegistry::creatable()
         .map(|entry| Item {
@@ -165,6 +223,10 @@ pub(crate) fn label(item: Item) -> String {
         Action::Create(id) => {
             crate::node_registry::NodeKindRegistry::kind_name(KindId::from_u128(id)).to_owned()
         }
+        Action::InsertMedia(BlockKind::Image) => ui.insert_image.to_owned(),
+        Action::InsertMedia(BlockKind::Video) => ui.insert_video.to_owned(),
+        Action::InsertMedia(BlockKind::Audio) => ui.insert_audio.to_owned(),
+        Action::InsertMedia(_) => String::new(),
         Action::Duplicate => ui.duplicate_node.to_owned(),
         Action::Delete => ui.delete.to_owned(),
         Action::Inspect => ui.inspect_node.to_owned(),
@@ -235,6 +297,8 @@ pub(crate) fn activate(
                 state.selection.select(node);
             }
         }
+        // Handled by the canvas before this call: it owns the file picker.
+        Action::InsertMedia(_) => {}
         Action::SetBranchCollapsed(collapsed) => {
             if let Some(id) = menu.node {
                 set_branch_collapsed(state, id, collapsed);

@@ -21,13 +21,31 @@ pub use sync_engine::{CloudStore, InMemoryCloud, SyncEngine, SyncReport};
 
 /// Read an image selected through the desktop file picker.
 pub fn read_image(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    read_asset(path, AssetKind::Image, "image")
+}
+
+/// Read a video selected through the desktop file picker.
+pub fn read_video(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    read_asset(path, AssetKind::Video, "video")
+}
+
+/// Read an audio file selected through the desktop file picker.
+pub fn read_audio(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    read_asset(path, AssetKind::Audio, "audio")
+}
+
+fn read_asset(
+    path: &std::path::Path,
+    kind: AssetKind,
+    label: &str,
+) -> Result<(String, Vec<u8>), String> {
     let mime = sqlite_store::folder::assets::mime(path);
-    if AssetKind::from_mime(mime) != AssetKind::Image {
-        return Err("Unsupported image format".into());
+    if AssetKind::from_mime(mime) != kind {
+        return Err(format!("Unsupported {label} format"));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if bytes.is_empty() {
-        return Err("Empty image file".into());
+        return Err(format!("Empty {label} file"));
     }
     Ok((mime.to_owned(), bytes))
 }

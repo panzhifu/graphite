@@ -18,6 +18,7 @@ use std::{sync::Arc, time::Instant};
 use crate::{
     actions,
     app_state::AppState,
+    canvas_view::image::MediaKind,
     clipboard_ui::{GpuiClipboard, SystemClipboard},
 };
 use gpui_kit::{
@@ -130,6 +131,26 @@ impl CanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let crate::context_menu::Action::InsertMedia(kind) = item.action
+            && let Some(menu) = self.context_menu
+            && let Some(node) = menu.node
+            && self.state.read(cx).document.is_node_visible(node)
+        {
+            self.context_menu = None;
+            self.pick_media_file(
+                node,
+                match kind {
+                    pg_model::BlockKind::Image => MediaKind::Image,
+                    pg_model::BlockKind::Video => MediaKind::Video,
+                    _ => MediaKind::Audio,
+                },
+                crate::node_ui::MediaTarget::Append,
+                cx,
+            );
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+            return true;
+        }
         let menu = match self.context_menu.take() {
             Some(menu) => menu,
             None => return false,
@@ -365,12 +386,27 @@ impl Render for CanvasPanel {
             }))
             .on_action(
                 cx.listener(|this, _: &actions::PasteClipboard, window, cx| {
-                    let text = GpuiClipboard::new(window, cx).read_text();
-                    this.state.update(cx, |state, _| {
-                        if let Err(error) = state.paste_from_system(text) {
-                            log::warn!(target: "graphite", "paste failed: {error}");
-                        }
+                    // An image on the clipboard goes into the selected
+                    // composite note; text and graph payloads keep the
+                    // normal paste path.
+                    let image = cx.read_from_clipboard().and_then(|item| {
+                        item.entries().iter().find_map(|e| match e {
+                            gpui_kit::ClipboardEntry::Image(img) => Some(img.clone()),
+                            _ => None,
+                        })
                     });
+                    let handled = image.is_some_and(|image| {
+                        this.state
+                            .update(cx, |state, _| state.paste_clipboard_image(&image))
+                    });
+                    if !handled {
+                        let text = GpuiClipboard::new(window, cx).read_text();
+                        this.state.update(cx, |state, _| {
+                            if let Err(error) = state.paste_from_system(text) {
+                                log::warn!(target: "graphite", "paste failed: {error}");
+                            }
+                        });
+                    }
                     cx.notify();
                 }),
             )
@@ -450,7 +486,7 @@ impl Render for CanvasPanel {
                         );
                         this.context_menu = Some(
                             crate::context_menu::State::new(at, press.world, press.node)
-                                .with_branch_action(&this.state.read(cx).document)
+                                .with_node_actions(&this.state.read(cx).document)
                                 .fit(this.state.read(cx).viewport),
                         );
                     }
@@ -514,7 +550,7 @@ impl Render for CanvasPanel {
                         .is_some();
                     if !over_port
                         && event.click_count == 2
-                        && this.attach_image(&layout, position, cx)
+                        && this.attach_media(&layout, position, cx)
                     {
                         return;
                     }

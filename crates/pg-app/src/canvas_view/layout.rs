@@ -95,9 +95,10 @@ pub(crate) fn auto_size(
     node: &pg_model::Node,
     measure: &mut impl FnMut(&str, i32) -> (f64, f64),
 ) -> pg_model::Size2D {
-    if let Some(spec) = crate::node_ui::panel(node.kind) {
-        return node
-            .port_layout_size(spec.size(node.flags.contains(pg_model::NodeFlags::COLLAPSED)));
+    // Panel nodes (including the composite media strip) share one sizing
+    // path with the manual-resize branch.
+    if let Some(size) = crate::node_ui::size_for(node) {
+        return node.port_layout_size(size);
     }
     let mut text = doc.text_of(id);
     if text.is_empty() {
