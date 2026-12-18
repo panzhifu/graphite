@@ -1,4 +1,4 @@
-use super::{CODE_KEY, FORMULA_KEY, MIN_SCALE, Row, cell_text, panel, rect, string};
+use super::{FORMULA_KEY, MIN_SCALE, Row, cell_text, panel, rect, string};
 use crate::canvas_view::CanvasSnapshot;
 use gpui_kit::{
     App, Bounds, ContentMask, Hsla, Pixels, SharedString, TextAlign, TextRun, Window,
@@ -406,18 +406,61 @@ pub(crate) fn paint(
                             TextAlign::Center,
                         );
                     }
-                    Row::MediaStrip => {
+                    Row::BlockStrip => {
                         let doc = &s.document;
-                        let media: Vec<_> = pg_model::blocks_of(node)
-                            .map(|blocks| blocks.media().cloned().collect())
+                        let blocks: Vec<_> = pg_model::blocks_of(node)
+                            .map(|blocks| {
+                                blocks
+                                    .blocks
+                                    .iter()
+                                    .filter(|block| {
+                                        block.kind == pg_model::BlockKind::Code
+                                            || block.kind.is_media()
+                                    })
+                                    .cloned()
+                                    .collect()
+                            })
                             .unwrap_or_default();
-                        for (index, block) in media.iter().enumerate() {
-                            let tile = super::media_tile(r, index);
-                            let missing = block.asset.as_ref().is_some_and(|asset| {
-                                doc.assets().get_by_hash(&asset.hash).is_none()
-                            });
+                        for (index, block) in blocks.iter().enumerate() {
+                            let tile = super::block_tile(r, index);
                             match block.kind {
+                                pg_model::BlockKind::Code => {
+                                    p.block(
+                                        tile,
+                                        bg.blend(ink.alpha(if dark { 0.12 } else { 0.05 })),
+                                        7.,
+                                    );
+                                    if block.text.is_empty() {
+                                        p.text(
+                                            rect(
+                                                tile.min().x.to_f64() + 10.,
+                                                tile.min().y.to_f64() + 4.,
+                                                tile.size.width.to_f64() - 36.,
+                                                tile.size.height.to_f64() - 8.,
+                                            ),
+                                            "输入代码…",
+                                            12.,
+                                            muted,
+                                            TextAlign::Left,
+                                        );
+                                    } else {
+                                        p.paragraph(
+                                            rect(
+                                                tile.min().x.to_f64() + 10.,
+                                                tile.min().y.to_f64() + 6.,
+                                                tile.size.width.to_f64() - 36.,
+                                                tile.size.height.to_f64() - 12.,
+                                            ),
+                                            &block.text,
+                                            3,
+                                            ink,
+                                        );
+                                    }
+                                }
                                 pg_model::BlockKind::Image => {
+                                    let missing = block.asset.as_ref().is_some_and(|asset| {
+                                        doc.assets().get_by_hash(&asset.hash).is_none()
+                                    });
                                     let asset = block.asset.as_ref().filter(|_| !missing);
                                     let image = asset.and_then(|asset| {
                                         crate::node_paint::asset_image(
@@ -452,6 +495,9 @@ pub(crate) fn paint(
                                     }
                                 }
                                 kind => {
+                                    let missing = block.asset.as_ref().is_some_and(|asset| {
+                                        doc.assets().get_by_hash(&asset.hash).is_none()
+                                    });
                                     p.block(
                                         tile,
                                         if missing {
@@ -474,7 +520,7 @@ pub(crate) fn paint(
                                     );
                                 }
                             }
-                            let button = super::media_remove(r, index);
+                            let button = super::tile_remove(r, index);
                             p.block(button, gpui_kit::black().alpha(0.55), 5.);
                             p.text(button, "×", 13., gpui_kit::white(), TextAlign::Center);
                         }
@@ -486,17 +532,7 @@ pub(crate) fn paint(
                     } => {
                         let cell = cell_text(node, key);
                         let text = (!cell.is_empty()).then_some(cell.as_str());
-                        // Code keeps its own darker well so source reads
-                        // differently from prose and formula.
-                        p.block(
-                            r,
-                            if key == CODE_KEY {
-                                bg.blend(ink.alpha(if dark { 0.12 } else { 0.05 }))
-                            } else {
-                                well
-                            },
-                            6.,
-                        );
+                        p.block(r, well, 6.);
                         let color = if text.is_some() { ink } else { muted };
                         let value = text.unwrap_or_else(|| super::note::label(placeholder));
                         let formula = if key == FORMULA_KEY && text.is_some() {

@@ -644,12 +644,61 @@ fn composite_media_tile_hit_keeps_block_identity() {
         .unwrap()
         .cells(id, node.transform.size, &view)
         .into_iter()
-        .find(|cell| matches!(cell.row, Row::MediaStrip))
+        .find(|cell| matches!(cell.row, Row::BlockStrip))
         .expect("composite media strip");
-    let at = world(&s, id, media_tile(cell.bounds, 0));
+    let at = world(&s, id, block_tile(cell.bounds, 0));
     assert_eq!(
         media_at(&doc, at, &view),
         Some((id, block, pg_model::BlockKind::Image))
     );
     assert!(matches!(hit(&doc, at, None), Some(Hit::Media(target)) if target == id));
+}
+
+#[test]
+fn composite_code_tile_edits_independently_and_removes() {
+    let mut s = test_state();
+    let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(300., 200.));
+    let mut initial = pg_model::CompositeBlocks::with_defaults();
+    initial.append_video(s.document.assets_mut().put("video/mp4", b"clip"));
+    s.submit_payload(initial.command(id));
+    let first = crate::node_ui::insert_code_block(&mut s, id).unwrap();
+    let second = crate::node_ui::insert_code_block(&mut s, id).unwrap();
+    set_block_text(&mut s, id, first, "first".into()).unwrap();
+    set_block_text(&mut s, id, second, "second".into()).unwrap();
+    let doc = layout(&s);
+    let node = doc.nodes().get(id).unwrap();
+    let view = View::default();
+    let cell = panel(pg_model::COMPOSITE_KIND)
+        .unwrap()
+        .cells(id, node.transform.size, &view)
+        .into_iter()
+        .find(|cell| matches!(cell.row, Row::BlockStrip))
+        .expect("composite block strip");
+    let media_at_point = world(&s, id, block_tile(cell.bounds, 0));
+    let first_at = world(&s, id, block_tile(cell.bounds, 1));
+    let second_at = world(&s, id, block_tile(cell.bounds, 2));
+    assert!(matches!(hit(&doc, media_at_point, None), Some(Hit::Media(target)) if target == id));
+    assert!(
+        matches!(hit(&doc, first_at, None), Some(Hit::EditBlock(target, block)) if target == id && block == first)
+    );
+    assert!(
+        matches!(hit(&doc, second_at, None), Some(Hit::EditBlock(target, block)) if target == id && block == second)
+    );
+    let remove_at = world(&s, id, tile_remove(cell.bounds, 1));
+    let Some(Hit::RemoveBlock(target, removed)) = hit(&doc, remove_at, None) else {
+        panic!("expected a block remove button")
+    };
+    assert_eq!(target, id);
+    assert_eq!(removed, first);
+    assert_eq!(
+        media_at(&doc, world(&s, id, tile_remove(cell.bounds, 0)), &view),
+        None
+    );
+    let mut blocks = pg_model::blocks_of(node).unwrap();
+    blocks.remove(removed).unwrap();
+    apply(&mut s, id, vec![blocks.command(id)]);
+    let blocks = pg_model::blocks_of(s.document.nodes().get(id).unwrap()).unwrap();
+    assert_eq!(blocks.blocks.len(), 4);
+    assert!(blocks.block(first).is_none());
+    assert_eq!(blocks.block(second).unwrap().text, "second");
 }

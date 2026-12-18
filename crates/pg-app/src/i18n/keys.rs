@@ -96,6 +96,10 @@ keys! {
     no_resources;
     create_video;
     create_audio;
+    insert_code;
+    insert_image;
+    insert_video;
+    insert_audio;
     category_basic;
     category_media;
     category_story;

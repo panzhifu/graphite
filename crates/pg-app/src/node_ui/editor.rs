@@ -1,6 +1,6 @@
 use super::{
-    Hit, MIN_SCALE, Menu, Row, View, apply, cell_text, hit_in, number, panel, property,
-    set_cell_text, string,
+    BlockId, Hit, MIN_SCALE, Menu, Row, View, apply, cell_text, hit_in, number, panel, property,
+    set_block_text, set_cell_text, string,
 };
 use crate::{
     app_state::{AppState, CreateKind},
@@ -21,6 +21,8 @@ struct Draft {
     id: NodeId,
     key: &'static str,
     row: Row,
+    /// Code tiles identify a block instead of a fixed panel field.
+    block: Option<BlockId>,
     /// Direct shape drafts commit to the CRDT text buffer.
     direct: bool,
 }
@@ -194,6 +196,10 @@ impl Editor {
                 }
                 ctx.notify();
                 None
+            } else if let Some(block) = d.block {
+                let error = set_block_text(s, d.id, block, value.to_string()).err();
+                ctx.notify();
+                error
             } else if s
                 .document
                 .nodes()
@@ -246,6 +252,7 @@ impl Editor {
                     id,
                     key,
                     row,
+                    block: None,
                     direct: false,
                 };
                 self.draft = Some(d);
@@ -280,6 +287,7 @@ impl Editor {
                 placeholder: "",
                 lines: 1,
             },
+            block: None,
             direct: true,
         });
         self.input.update(cx, |input, ctx| {
@@ -345,6 +353,39 @@ impl Editor {
                 cx.notify();
                 return true;
             }
+            Hit::EditBlock(id, block) => {
+                let Some(node) = layout.nodes().get(id) else {
+                    return false;
+                };
+                let Some(text) = pg_model::blocks_of(node)
+                    .and_then(|blocks| blocks.block(block).map(|b| b.text.clone()))
+                else {
+                    return false;
+                };
+                let row = Row::Text {
+                    key: "composite.code",
+                    placeholder: "输入代码…",
+                    lines: 3,
+                };
+                let d = Draft {
+                    doc: layout.id,
+                    id,
+                    key: "composite.code",
+                    row,
+                    block: Some(block),
+                    direct: false,
+                };
+                self.draft = Some(d);
+                self.state.update(cx, |s, ctx| {
+                    apply(s, id, vec![]);
+                    ctx.notify();
+                });
+                self.textarea
+                    .update(cx, |input, ctx| input.set_value(text, window, ctx));
+                self.textarea.focus_handle(cx).focus(window, cx);
+                cx.notify();
+                return true;
+            }
             Hit::Edit(id, key) => {
                 let Some(node) = layout.nodes().get(id) else {
                     return false;
@@ -362,6 +403,7 @@ impl Editor {
                     id,
                     key,
                     row,
+                    block: None,
                     direct: false,
                 };
                 self.draft = Some(d);
@@ -389,7 +431,7 @@ impl Editor {
                 (id, vec![])
             }
             Hit::Media(id) => (id, vec![]),
-            Hit::RemoveMedia(id, block) => {
+            Hit::RemoveBlock(id, block) => {
                 let Some(node) = layout.nodes().get(id) else {
                     return false;
                 };
@@ -472,12 +514,16 @@ impl Editor {
         if draft.direct {
             return self.direct_overlay(layout, id, state, cx);
         }
-        let spec = panel(node.kind)?;
-        let cell = spec
-            .cells(id, node.transform.size, &self.view)
-            .into_iter()
-            .find(|c| c.row.key() == Some(key))?;
-        let r = cell.bounds;
+        let r = if let Some(block) = draft.block {
+            super::block_tile_rect(layout, id, block, &self.view)?
+        } else {
+            let spec = panel(node.kind)?;
+            let cell = spec
+                .cells(id, node.transform.size, &self.view)
+                .into_iter()
+                .find(|c| c.row.key() == Some(key))?;
+            cell.bounds
+        };
         let numeric = matches!(draft.row, Row::Number(_));
         let r = if numeric { number::parts(r).input } else { r };
         let origin = layout.spatial().bounds_of(id)?.rect.origin;

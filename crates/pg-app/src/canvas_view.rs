@@ -124,22 +124,32 @@ impl CanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let crate::context_menu::Action::InsertMedia(kind) = item.action
+        if let crate::context_menu::Action::InsertBlock(kind) = item.action
             && let Some(menu) = self.context_menu
             && let Some(node) = menu.node
             && self.state.read(cx).document.is_node_visible(node)
         {
             self.context_menu = None;
-            self.pick_media_file(
-                node,
-                match kind {
-                    pg_model::BlockKind::Image => MediaKind::Image,
-                    pg_model::BlockKind::Video => MediaKind::Video,
-                    _ => MediaKind::Audio,
-                },
-                crate::node_ui::MediaTarget::Append,
-                cx,
-            );
+            match kind {
+                pg_model::BlockKind::Code => {
+                    self.state.update(cx, |state, _| {
+                        if crate::node_ui::insert_code_block(state, node).is_some() {
+                            state.selection.select(node);
+                        }
+                    });
+                }
+                pg_model::BlockKind::Image
+                | pg_model::BlockKind::Video
+                | pg_model::BlockKind::Audio => {
+                    let media = match kind {
+                        pg_model::BlockKind::Image => MediaKind::Image,
+                        pg_model::BlockKind::Video => MediaKind::Video,
+                        _ => MediaKind::Audio,
+                    };
+                    self.pick_media_file(node, media, crate::node_ui::MediaTarget::Append, cx);
+                }
+                _ => return false,
+            }
             self.focus_handle.focus(window, cx);
             cx.notify();
             return true;

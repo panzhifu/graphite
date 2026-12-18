@@ -138,7 +138,7 @@ impl Row {
                 }
             }
             Self::Preview { .. } => 96.,
-            Self::MediaStrip => 96.,
+            Self::BlockStrip => 96.,
             Self::Number(_) => 108.,
             Self::Text { .. } => 64.,
             Self::Toggle { .. } => 72.,
@@ -310,9 +310,9 @@ impl Layout<'_> {
                 natural: height,
                 flexible: true,
             },
-            // `size_for` adds the media height for composite nodes; the
-            // strip absorbs exactly that room as the only flexible row.
-            Row::MediaStrip => Height {
+            // `size_for` adds the block-strip height for composite nodes;
+            // the strip absorbs exactly that room as the only flexible row.
+            Row::BlockStrip => Height {
                 min: 0.,
                 natural: 0.,
                 flexible: true,

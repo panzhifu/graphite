@@ -186,6 +186,7 @@ fn cached_results_follow_visibility_undo_and_canvas_changes() {
 fn searches_composite_block_text_and_formula_source() {
     let mut s = test_state();
     let node = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(0., 100.));
+    s.submit_payload(pg_model::CompositeBlocks::with_defaults().command(node));
     crate::node_ui::set_cell_text(
         &mut s,
         node,

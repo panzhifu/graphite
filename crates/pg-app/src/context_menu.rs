@@ -38,8 +38,8 @@ pub(crate) struct Press {
 pub(crate) enum Action {
     /// Quick-create a registered kind at the remembered world position.
     Create(u128),
-    /// Append an image / video / audio block to a composite note.
-    InsertMedia(BlockKind),
+    /// Add code text or insert an image / video / audio block into a composite note.
+    InsertBlock(BlockKind),
     Duplicate,
     Delete,
     Inspect,
@@ -164,21 +164,25 @@ const fn branch_items(collapsed: bool) -> [Item; 4] {
 const COLLAPSE_ITEMS: &[Item] = &branch_items(true);
 const EXPAND_ITEMS: &[Item] = &branch_items(false);
 
-const INSERT_ITEMS: [Item; 3] = [
+const INSERT_ITEMS: [Item; 4] = [
     Item {
-        action: Action::InsertMedia(BlockKind::Image),
+        action: Action::InsertBlock(BlockKind::Code),
     },
     Item {
-        action: Action::InsertMedia(BlockKind::Video),
+        action: Action::InsertBlock(BlockKind::Image),
     },
     Item {
-        action: Action::InsertMedia(BlockKind::Audio),
+        action: Action::InsertBlock(BlockKind::Video),
+    },
+    Item {
+        action: Action::InsertBlock(BlockKind::Audio),
     },
 ];
 const COMPOSITE_ITEMS: &[Item] = &[
     INSERT_ITEMS[0],
     INSERT_ITEMS[1],
     INSERT_ITEMS[2],
+    INSERT_ITEMS[3],
     Item {
         action: Action::Duplicate,
     },
@@ -189,11 +193,12 @@ const COMPOSITE_ITEMS: &[Item] = &[
         action: Action::Inspect,
     },
 ];
-const fn composite_branch_items(collapsed: bool) -> [Item; 7] {
+const fn composite_branch_items(collapsed: bool) -> [Item; 8] {
     [
         INSERT_ITEMS[0],
         INSERT_ITEMS[1],
         INSERT_ITEMS[2],
+        INSERT_ITEMS[3],
         Item {
             action: Action::SetBranchCollapsed(collapsed),
         },
@@ -226,10 +231,11 @@ pub(crate) fn label(item: Item) -> String {
         Action::Create(id) => {
             crate::node_registry::NodeKindRegistry::kind_name(KindId::from_u128(id)).to_owned()
         }
-        Action::InsertMedia(BlockKind::Image) => ui.paste_image.to_owned(),
-        Action::InsertMedia(BlockKind::Video) => ui.video.to_owned(),
-        Action::InsertMedia(BlockKind::Audio) => ui.audio.to_owned(),
-        Action::InsertMedia(_) => String::new(),
+        Action::InsertBlock(BlockKind::Code) => ui.insert_code.to_owned(),
+        Action::InsertBlock(BlockKind::Image) => ui.insert_image.to_owned(),
+        Action::InsertBlock(BlockKind::Video) => ui.insert_video.to_owned(),
+        Action::InsertBlock(BlockKind::Audio) => ui.insert_audio.to_owned(),
+        Action::InsertBlock(_) => String::new(),
         Action::Duplicate => ui.duplicate_node.to_owned(),
         Action::Delete => ui.delete.to_owned(),
         Action::Inspect => ui.inspect_node.to_owned(),
@@ -301,7 +307,7 @@ pub(crate) fn activate(
             }
         }
         // Handled by the canvas before this call: it owns the file picker.
-        Action::InsertMedia(_) => {}
+        Action::InsertBlock(_) => {}
         Action::SetBranchCollapsed(collapsed) => {
             if let Some(id) = menu.node {
                 set_branch_collapsed(state, id, collapsed);
@@ -440,6 +446,49 @@ mod tests {
         assert!(menu.hit(20., 20.).is_none());
         assert!(menu.hit(200., 26.).is_none());
         assert!(menu.hit(20., 110.).is_none());
+    }
+
+    #[test]
+    fn composite_menu_offers_code_and_all_media_blocks() {
+        use pg_model::{KindId, Point2D};
+
+        let mut state = crate::app_state::tests::test_state();
+        let id = state.create_kind_at(
+            KindId::from_u128(crate::node_registry::COMPOSITE),
+            Point2D::ORIGIN,
+        );
+        let menu =
+            State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_node_actions(&state.document);
+        let inserts: Vec<_> = menu
+            .items
+            .iter()
+            .filter_map(|item| match item.action {
+                Action::InsertBlock(kind) => Some(kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            inserts,
+            [
+                BlockKind::Code,
+                BlockKind::Image,
+                BlockKind::Video,
+                BlockKind::Audio,
+            ]
+        );
+        for kind in [
+            BlockKind::Code,
+            BlockKind::Image,
+            BlockKind::Video,
+            BlockKind::Audio,
+        ] {
+            assert!(
+                !label(Item {
+                    action: Action::InsertBlock(kind)
+                })
+                .is_empty()
+            );
+        }
     }
 
     #[test]

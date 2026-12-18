@@ -3,7 +3,7 @@ mod composite;
 mod editor;
 mod layout;
 mod note;
-pub(crate) use composite::{CODE_KEY, FORMULA_KEY, PARAGRAPH_KEY, composite_panel};
+pub(crate) use composite::{FORMULA_KEY, composite_panel};
 pub(crate) use layout::View;
 use layout::{Cell, Length};
 pub(crate) use note::{NOTE, note_panel};
@@ -70,10 +70,10 @@ pub(crate) enum Row {
         placeholder: &'static str,
         lines: usize,
     },
-    /// One tile per image / video / audio block of a composite node. The
-    /// row itself is flexible; `size_for` adds the media height so the
-    /// layout gives the strip exactly the tiles' worth of room.
-    MediaStrip,
+    /// One tile per code / image / video / audio block of a composite node.
+    /// The row itself is flexible; `size_for` adds the tile height so the
+    /// layout gives the strip exactly the blocks' worth of room.
+    BlockStrip,
     Number(Number),
     Choice {
         key: &'static str,
@@ -132,7 +132,7 @@ pub(crate) fn minimum(node: &Node) -> Size2D {
     let size = panel(node.kind).map_or_else(|| Size2D::from_f64(32., 32.), Panel::minimum);
     let mut size = node.port_layout_size(size);
     if node.kind == pg_model::COMPOSITE_KIND {
-        size.height = size.height + pg_model::Fixed::from_f64(media_height(node));
+        size.height = size.height + pg_model::Fixed::from_f64(block_strip_height(node));
     }
     size
 }
@@ -148,16 +148,17 @@ pub(crate) fn manual_size(node: &Node, requested: Size2D) -> Size2D {
 pub(crate) fn size_for(node: &Node) -> Option<Size2D> {
     let spec = panel(node.kind)?;
     let folded = node.flags.contains(NodeFlags::COLLAPSED);
-    let mut size = if node.size_adjust == pg_model::SizeAdjust::Manual {
+    let size = if folded {
+        Size2D::from_f64(node.transform.size.width.to_f64(), HEADER)
+    } else if node.size_adjust == pg_model::SizeAdjust::Manual {
         manual_size(node, node.transform.size)
     } else {
-        spec.size(false)
+        let mut size = spec.size(false);
+        if node.kind == pg_model::COMPOSITE_KIND {
+            size.height = size.height + pg_model::Fixed::from_f64(block_strip_height(node));
+        }
+        size
     };
-    if folded {
-        size.height = pg_model::Fixed::from_f64(HEADER);
-    } else if node.kind == pg_model::COMPOSITE_KIND {
-        size.height = size.height + pg_model::Fixed::from_f64(media_height(node));
-    }
     Some(node.port_layout_size(size))
 }
 
@@ -169,38 +170,49 @@ fn property(id: NodeId, key: &str, value: AttrValue) -> Cmd {
     }
 }
 
-/// Height of one media tile in the composite media strip, in world units.
-pub(super) const MEDIA_TILE: f64 = 72.;
+/// Height of one code / media tile in a composite block strip, in world units.
+pub(super) const BLOCK_TILE: f64 = 72.;
 
-fn media_stride() -> f64 {
-    MEDIA_TILE + GAP
+fn tile_stride() -> f64 {
+    BLOCK_TILE + GAP
 }
 
-/// Extra height a composite node needs for its media strip.
-pub(crate) fn media_height(node: &Node) -> f64 {
-    let count = pg_model::blocks_of(node)
-        .map(|blocks| blocks.media().count())
-        .unwrap_or(0);
+/// Code and media blocks in list order; paragraph / formula use fixed cells.
+fn block_tiles(node: &Node) -> Vec<pg_model::ContentBlock> {
+    pg_model::blocks_of(node)
+        .map(|blocks| {
+            blocks
+                .blocks
+                .into_iter()
+                .filter(|block| block.kind == BlockKind::Code || block.kind.is_media())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Extra height a composite node needs for its code / media tile strip.
+pub(crate) fn block_strip_height(node: &Node) -> f64 {
+    let count = block_tiles(node).len();
     if count == 0 {
         0.
     } else {
-        count as f64 * MEDIA_TILE + (count - 1) as f64 * GAP
+        count as f64 * BLOCK_TILE + (count - 1) as f64 * GAP
     }
 }
 
-/// The `index`-th media tile inside a strip cell.
-pub(super) fn media_tile(strip: Rect, index: usize) -> Rect {
+/// The `index`-th tile inside a block strip cell.
+pub(super) fn block_tile(strip: Rect, index: usize) -> Rect {
     rect(
         strip.origin.x.to_f64(),
-        strip.origin.y.to_f64() + index as f64 * media_stride(),
+        strip.origin.y.to_f64() + index as f64 * tile_stride(),
         strip.size.width.to_f64(),
-        MEDIA_TILE,
+        BLOCK_TILE,
     )
 }
 
-/// The remove button of the `index`-th media tile.
-pub(super) fn media_remove(strip: Rect, index: usize) -> Rect {
-    let tile = media_tile(strip, index);
+/// The remove button of the `index`-th tile.
+pub(super) fn tile_remove(strip: Rect, index: usize) -> Rect {
+    let tile = block_tile(strip, index);
     rect(
         tile.max().x.to_f64() - 26.,
         tile.min().y.to_f64() + 6.,
@@ -209,8 +221,8 @@ pub(super) fn media_remove(strip: Rect, index: usize) -> Rect {
     )
 }
 
-fn media_tile_at(strip: Rect, at: Point2D) -> Option<usize> {
-    let first = media_tile(strip, 0);
+fn tile_at(strip: Rect, at: Point2D) -> Option<usize> {
+    let first = block_tile(strip, 0);
     if at.x < first.min().x || at.x > first.max().x {
         return None;
     }
@@ -218,8 +230,26 @@ fn media_tile_at(strip: Rect, at: Point2D) -> Option<usize> {
     if offset < 0. {
         return None;
     }
-    let index = (offset / media_stride()) as usize;
-    media_tile(strip, index).contains(at).then_some(index)
+    let index = (offset / tile_stride()) as usize;
+    block_tile(strip, index).contains(at).then_some(index)
+}
+
+/// Screen-local rectangle of a code block's tile, for the text editor overlay.
+pub(crate) fn block_tile_rect(
+    doc: &Document,
+    id: NodeId,
+    block: BlockId,
+    view: &View,
+) -> Option<Rect> {
+    let node = doc.nodes().get(id)?;
+    let spec = panel(node.kind)?;
+    let strip = spec
+        .cells(id, node.transform.size, view)
+        .into_iter()
+        .find(|cell| matches!(cell.row, Row::BlockStrip))?
+        .bounds;
+    let index = block_tiles(node).iter().position(|tile| tile.id == block)?;
+    Some(block_tile(strip, index))
 }
 
 fn string<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
@@ -228,6 +258,9 @@ fn string<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
 
 /// Text shown in a composite node cell. Composite blocks are stored as one
 /// versioned attribute, so the fixed cells are projections of that list.
+#[cfg(test)]
+pub(crate) const PARAGRAPH_KEY: &str = composite::PARAGRAPH_KEY;
+
 pub(crate) fn cell_text(node: &Node, key: &str) -> String {
     if node.kind != pg_model::COMPOSITE_KIND {
         return string(node, key).unwrap_or_default().to_owned();
@@ -247,12 +280,11 @@ pub(crate) fn cell_text(node: &Node, key: &str) -> String {
 fn composite_block_kind(key: &str) -> BlockKind {
     match key {
         composite::FORMULA_KEY => BlockKind::Formula,
-        composite::CODE_KEY => BlockKind::Code,
         _ => BlockKind::Paragraph,
     }
 }
 
-/// Write one composite cell back into the block attribute in a single command.
+/// Write one fixed composite cell back into the block attribute in one command.
 pub(crate) fn set_cell_text(
     state: &mut AppState,
     id: NodeId,
@@ -265,17 +297,12 @@ pub(crate) fn set_cell_text(
     if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
         return editor::commit_value(state, id, key, value);
     }
-    if !matches!(
-        key,
-        composite::PARAGRAPH_KEY | composite::FORMULA_KEY | composite::CODE_KEY
-    ) {
+    if !matches!(key, composite::PARAGRAPH_KEY | composite::FORMULA_KEY) {
         return Ok(());
     }
-    if key == composite::CODE_KEY {
-        return set_code_text(state, id, value);
-    }
-    let mut blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes)
-        .unwrap_or_else(pg_model::CompositeBlocks::with_defaults);
+    let Some(mut blocks) = pg_model::blocks_of(node) else {
+        return Ok(());
+    };
     let block_kind = composite_block_kind(key);
     let Some(block) = blocks
         .blocks
@@ -292,31 +319,46 @@ pub(crate) fn set_cell_text(
     Ok(())
 }
 
-/// The code cell creates its block lazily so fresh topics stay compact.
-fn set_code_text(state: &mut AppState, id: NodeId, value: String) -> Result<(), String> {
+/// Write one code block back into the block attribute in one command.
+pub(crate) fn set_block_text(
+    state: &mut AppState,
+    id: NodeId,
+    block: BlockId,
+    value: String,
+) -> Result<(), String> {
     let Some(node) = state.document.nodes().get(id) else {
         return Ok(());
     };
-    let mut blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes)
-        .unwrap_or_else(pg_model::CompositeBlocks::with_defaults);
-    let existing = blocks
-        .blocks
-        .iter_mut()
-        .find(|block| block.kind == BlockKind::Code);
-    match existing {
-        Some(block) => {
-            if block.text == value {
-                return Ok(());
-            }
-            block.text = value;
-        }
-        None if value.is_empty() => return Ok(()),
-        None => {
-            blocks.append_code(value);
-        }
+    if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
+        return Ok(());
     }
+    let Some(mut blocks) = pg_model::blocks_of(node) else {
+        return Ok(());
+    };
+    let target = match blocks.block(block) {
+        Some(block) if block.kind == BlockKind::Code => block,
+        _ => return Ok(()),
+    };
+    if target.text == value {
+        return Ok(());
+    }
+    blocks
+        .set_block_text(block, value)
+        .map_err(|err| format!("{err:?}"))?;
     state.submit_payload(blocks.command(id));
     Ok(())
+}
+
+/// Append an empty code block to a composite note in one undoable command.
+pub(crate) fn insert_code_block(state: &mut AppState, id: NodeId) -> Option<BlockId> {
+    let node = state.document.nodes().get(id)?;
+    if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
+        return None;
+    }
+    let mut blocks = pg_model::blocks_of(node)?;
+    let block = blocks.append_code("");
+    state.submit_payload(blocks.command(id));
+    Some(block)
 }
 
 /// How a picked media file lands in a composite note.
@@ -343,8 +385,9 @@ pub(crate) fn apply_media_asset(
     if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
         return;
     }
-    let mut blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes)
-        .unwrap_or_else(pg_model::CompositeBlocks::with_defaults);
+    let Some(mut blocks) = pg_model::blocks_of(node) else {
+        return;
+    };
     match target {
         MediaTarget::Append => match kind {
             BlockKind::Image => {
@@ -388,10 +431,12 @@ enum Hit {
     Slide(SliderDrag),
     Edit(NodeId, &'static str),
     Choose(NodeId, &'static str),
-    /// A media tile of a composite note (double-click replaces its bytes).
+    /// A code tile of a composite note.
+    EditBlock(NodeId, BlockId),
+    /// A media tile (double-click replaces its bytes).
     Media(NodeId),
-    /// The remove button on a media tile.
-    RemoveMedia(NodeId, BlockId),
+    /// The remove button on a code or media tile.
+    RemoveBlock(NodeId, BlockId),
     Submit(NodeId, Vec<Cmd>),
     View(NodeId, &'static str, usize),
     Dismiss,
@@ -509,12 +554,13 @@ fn hit_cell(
         Row::Preview { .. } => paste_button(bounds)
             .contains(local)
             .then_some(Hit::Paste(id)),
-        Row::MediaStrip => {
-            let index = media_tile_at(bounds, local)?;
-            let blocks = pg_model::blocks_of(node)?;
-            let block = blocks.media().nth(index)?;
-            if media_remove(bounds, index).contains(local) {
-                Some(Hit::RemoveMedia(id, block.id))
+        Row::BlockStrip => {
+            let index = tile_at(bounds, local)?;
+            let block = block_tiles(node).get(index)?.clone();
+            if tile_remove(bounds, index).contains(local) {
+                Some(Hit::RemoveBlock(id, block.id))
+            } else if block.kind == BlockKind::Code {
+                Some(Hit::EditBlock(id, block.id))
             } else {
                 Some(Hit::Media(id))
             }
@@ -564,12 +610,14 @@ pub(crate) fn media_at(
     let spec = panel(node.kind)?;
     let origin = doc.spatial().bounds_of(id)?.rect.origin;
     let local = Point2D::ORIGIN + origin.vector_to(at);
-    let blocks = pg_model::blocks_of(node)?;
+    let tiles = block_tiles(node);
     for cell in spec.cells(id, node.transform.size, view) {
-        if let Row::MediaStrip = cell.row
+        if let Row::BlockStrip = cell.row
             && cell.clip.contains(local)
-            && let Some(index) = media_tile_at(cell.bounds, local)
-            && let Some(block) = blocks.media().nth(index)
+            && let Some(index) = tile_at(cell.bounds, local)
+            && !tile_remove(cell.bounds, index).contains(local)
+            && let Some(block) = tiles.get(index)
+            && block.kind.is_media()
         {
             return Some((id, block.id, block.kind));
         }

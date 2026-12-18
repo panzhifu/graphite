@@ -68,11 +68,61 @@ fn png_image() -> gpui_kit::Image {
 }
 
 #[test]
+fn media_blocks_survive_project_reload() {
+    use pg_model::{BlockKind, Point2D};
+
+    let mut state = test_state();
+    state.create_project("媒体块测试").unwrap();
+    let root = state.create_kind_at(
+        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        Point2D::ORIGIN,
+    );
+    let node = state
+        .create_child_node(root, pg_model::COMPOSITE_KIND)
+        .unwrap();
+    for (mime, bytes, kind) in [
+        ("image/png", b"image".as_slice(), BlockKind::Image),
+        ("video/mp4", b"video".as_slice(), BlockKind::Video),
+        ("audio/mpeg", b"audio".as_slice(), BlockKind::Audio),
+    ] {
+        let asset = state.document.assets_mut().put(mime, bytes);
+        let mut blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+        match kind {
+            BlockKind::Image => {
+                blocks.append_image(asset);
+            }
+            BlockKind::Video => {
+                blocks.append_video(asset);
+            }
+            BlockKind::Audio => {
+                blocks.append_audio(asset);
+            }
+            _ => unreachable!(),
+        }
+        state.submit_payload(blocks.command(node));
+    }
+
+    state.save();
+    state.open_project(state.project_id.unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    let media: Vec<_> = blocks.media().map(|block| block.kind).collect();
+    assert_eq!(
+        media,
+        [BlockKind::Image, BlockKind::Video, BlockKind::Audio]
+    );
+    for block in blocks.media() {
+        let asset = block.asset.as_ref().unwrap();
+        assert!(state.document.assets().get_by_hash(&asset.hash).is_some());
+    }
+}
+
+#[test]
 fn clipboard_image_pastes_into_selected_composite_only() {
     use pg_model::{BlockKind, KindId, Point2D};
 
     let mut state = test_state();
     let composite = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(100., 100.));
+    state.submit_payload(pg_model::CompositeBlocks::with_defaults().command(composite));
     let plain = state.create_kind_at(
         KindId::from_u128(crate::node_registry::RECT),
         Point2D::from_f64(400., 100.),
@@ -90,5 +140,81 @@ fn clipboard_image_pastes_into_selected_composite_only() {
     assert_eq!(
         blocks.media().map(|block| block.kind).collect::<Vec<_>>(),
         [BlockKind::Image]
+    );
+}
+
+#[test]
+fn code_block_insertion_is_one_undo_step_and_exposed_to_search() {
+    use pg_model::{BlockKind, Point2D};
+
+    let mut state = test_state();
+    let root = state.create_kind_at(
+        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        Point2D::ORIGIN,
+    );
+    let node = state
+        .create_child_node(root, pg_model::COMPOSITE_KIND)
+        .unwrap();
+    let block = crate::node_ui::insert_code_block(&mut state, node).unwrap();
+    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    assert_eq!(blocks.version, pg_model::BLOCKS_VERSION);
+    assert_eq!(
+        blocks
+            .blocks
+            .iter()
+            .filter(|b| b.kind == BlockKind::Code)
+            .count(),
+        1
+    );
+    assert_eq!(blocks.blocks.len(), 3);
+    let source = "fn main() { println!(\"hi\"); }";
+    crate::node_ui::set_block_text(&mut state, node, block, source.into()).unwrap();
+    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    assert_eq!(blocks.block(block).unwrap().text, source);
+    assert!(blocks.searchable_text().contains(source));
+
+    assert!(state.undo());
+    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    assert_eq!(blocks.blocks.len(), 3);
+    assert_eq!(blocks.block(block).unwrap().text, "");
+    assert!(state.undo());
+    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    assert_eq!(blocks.blocks.len(), 2);
+    assert_eq!(blocks.version, 1);
+    assert!(blocks.block(block).is_none());
+}
+
+#[test]
+fn empty_code_text_is_a_no_op_not_a_ghost_undo_step() {
+    use pg_model::{BlockKind, Point2D};
+
+    let mut state = test_state();
+    let root = state.create_kind_at(
+        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        Point2D::ORIGIN,
+    );
+    let node = state
+        .create_child_node(root, pg_model::COMPOSITE_KIND)
+        .unwrap();
+    let block = crate::node_ui::insert_code_block(&mut state, node).unwrap();
+    let after_insert = state.document.lamport();
+    crate::node_ui::set_block_text(&mut state, node, block, String::new()).unwrap();
+    assert_eq!(state.document.lamport(), after_insert);
+    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    assert_eq!(blocks.block(block).unwrap().text, "");
+
+    crate::node_ui::set_block_text(&mut state, node, block, "fn main() {}".into()).unwrap();
+    let after_edit = state.document.lamport();
+    assert!(after_edit > after_insert);
+    assert!(state.undo());
+    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    assert_eq!(blocks.block(block).unwrap().text, "");
+    assert_eq!(
+        blocks
+            .blocks
+            .iter()
+            .filter(|b| b.kind == BlockKind::Code)
+            .count(),
+        1
     );
 }

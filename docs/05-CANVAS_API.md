@@ -86,7 +86,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 按 `Ctrl/Cmd+G` 分组，按 `Ctrl/Cmd+Shift+G` 取消分组。按 `Ctrl+Alt+G`（macOS 上为 `Cmd+Option+G`）切换网格。
 - 拖动节点时 `pg_interaction::snap_move` 比较移动集与其他节点的左/中/右、上/中/下边缘，在阈值内吸附并输出 `SnapGuide`，由画布叠加层绘制辅助线。`config.editor.smart_snap` 与 `snap_threshold_px` 控制开关和像素阈值。
 - 节点样式是 `Node.attributes["graphite.style"]` 中的序列化 `NodeStyle`（填充/边框/宽度/圆角/文字色/字号），经 `SetAttribute` 提交、可撤销并随工程保存。`resolve_style` 按节点 → 父容器 → kind 默认值合并；检查器提供色板、数值增减、复制/粘贴/重置。
-- 复合节点的内容块保存在 `Node.attributes["graphite.composite.blocks"]` 中。`pg_model::CompositeBlocks` 是版本化 JSON helper，`BlockKind` 当前包含 `Paragraph` 与 `Formula`。`write_to_attributes` 与 `command` 生成普通 `SetAttribute`，因此块编辑自动进入 OpLog、撤销历史、快照与插件可见的 `NodeView.attributes`。块是节点内部内容，没有 `NodeId`，不进入分组的 `parent/children`，也不进入思维导图的 `BRANCH` 边集。
+- 复合节点的内容块保存在 `Node.attributes["graphite.composite.blocks"]` 中。`pg_model::CompositeBlocks` 是版本化 JSON helper，`BlockKind` 包含 `Paragraph`、`Formula`、`Code`、`Image`、`Video`、`Audio`；版本 1 为纯文本块，新增代码或媒体块时升级到版本 2。媒体块只持有 `AssetRef`，字节保存在文档 `AssetStore` 中，通过普通 `AssetStore::put` 和工程资源文件随文档持久化。`write_to_attributes` 与 `command` 生成普通 `SetAttribute`，因此块编辑自动进入 OpLog、撤销历史、快照与插件可见的 `NodeView.attributes`。块是节点内部内容，没有 `NodeId`，不进入分组的 `parent/children`，也不进入思维导图的 `BRANCH` 边集。
 - 内置文本节点优先使用节点样式中的字号，未指定时使用本机的 `appearance.font_size`（默认 14 px）。修改默认字号会立即刷新各分栏的文本绘制、自动尺寸和连线布局，手动尺寸保持不变。此偏好保存在本机配置中，不写入工程。
 
 ### 整体移动思维导图分支 [已实现]
@@ -107,7 +107,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 
 ### 复合笔记主题与数学公式 [已实现]
 
-`Tab` 和 `\` 创建的思维导图主题是复合节点，默认包含一个段落块和一个公式块。点击对应单元格编辑，段落保存普通文字，公式保存 LaTeX 源文本，例如 `\frac{a}{b}`。每次提交生成一个 `SetAttribute`，一次撤销只恢复对应块的修改。画布查找可分别命中段落正文和公式源码，结果定位到所属主题。
+`Tab` 和 `\` 创建的思维导图主题是复合节点，默认包含一个段落块和一个公式块。点击对应单元格编辑，段落保存普通文字，公式保存 LaTeX 源文本，例如 `\frac{a}{b}`。右键主题可选择插入代码、图片、视频或音频块；代码块点击后直接编辑，媒体块双击替换素材、点击 × 删除，图片也支持从系统剪贴板粘贴。每次提交生成一个 `SetAttribute`，一次撤销只恢复对应块的修改。画布查找覆盖所有块正文，包括代码源和多块内容，结果定位到所属主题。
 
 公式单元格使用 `ratex-gpui` 渲染；渲染结果按源文本、字号和设备像素比缓存，解析失败时显示原始 LaTeX。公式源保留在文档属性中，应用重启后仍可重建渲染。块不是图节点，折叠、整树整理、子树拖动和分组关系仍按各自原有语义处理。
 

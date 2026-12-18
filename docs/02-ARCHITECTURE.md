@@ -104,7 +104,7 @@ graph TD
 | `abac` / `principal` | `Principal`（User / Agent / Service）、`Policy` / `PolicySet` / `Decision` |
 | `geometry` | `WorldBounds` / 父子世界坐标、环检测 |
 | `group` | 分组容器：`plan_group` / `plan_ungroup` / `fit_command`，复用 `parent/children` 与命令总线 |
-| `composite` | 复合笔记块：`CompositeBlocks` / `BlockKind` / `BlockId`，以版本化属性保存有序文本与公式块；块不是图节点 |
+| `composite` | 复合笔记块：`CompositeBlocks` / `BlockKind` / `BlockId`，以版本化属性保存有序段落、公式、代码和图片 / 视频 / 音频块；媒体字节存于 `AssetStore`，块不是图节点 |
 | `style` | `NodeStyle` / `resolve_style`：属性中的可序列化节点样式与继承解析 |
 | `plugin` | `Plugin` trait、`PluginRegistry`、`RenderDescriptor`、`ToolDescriptor`、`NodeView` |
 | `component` | 组件 schema 与属性存储 |
@@ -269,7 +269,7 @@ GPUI 桌面应用入口，当前模块：
 
 分支折叠用独立的 `NodeFlags::BRANCH_COLLAPSED` 位，经 `SetNodeFlag` 写入文档历史。模型从专用 `BRANCH` 边推导后代可见性，渲染、命中、连线和导航复用该结果。隐藏后代的空间边界仍保留，供整支拖动与整树整理使用。
 
-思维导图主题使用复合节点：新建主题时同时写入一个段落块和一个公式块，内容保存在 `graphite.composite.blocks` 版本化属性中。段落块保存普通笔记正文，公式块保存 LaTeX 源文本。块是节点内部内容，不是图节点，不进入 `BRANCH` 边集或分组 `parent/children`。公式渲染由 `pg-app` 调用 `ratex-gpui` 完成，并按源文本、字号和 DPR 缓存；解析失败时显示原始源码。`pg-model` 不依赖公式、GPUI 或字体库。
+思维导图主题使用复合节点：新建主题时同时写入一个段落块和一个公式块，内容保存在 `graphite.composite.blocks` 版本化属性中。段落块保存普通笔记正文，公式块保存 LaTeX 源文本；右键主题可继续插入代码、图片、视频或音频块，代码块可点击编辑，媒体块可双击替换、点击删除。块是节点内部内容，不是图节点，不进入 `BRANCH` 边集或分组 `parent/children`。版本 1 仅含段落 / 公式，加入代码或媒体后升级为版本 2；媒体块只持有 `AssetRef`，字节存于文档 `AssetStore`。公式渲染由 `pg-app` 调用 `ratex-gpui` 完成，并按源文本、字号和 DPR 缓存；解析失败时显示原始源码。`pg-model` 不依赖公式、GPUI 或字体库。
 
 ## 7. 验证策略
 
