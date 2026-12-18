@@ -7,13 +7,16 @@
 use super::runtime::{self, Event, Port};
 use async_channel::Sender;
 use pg_agent_core::{
-    CancellationToken, Message, ModelAdapter, ModelRequest, ToolContext, ToolRegistry,
+    AgentStreamEvent, CancellationToken, Message, ModelAdapter, ModelRequest, ToolContext,
+    ToolRegistry,
 };
-use pg_model::{AttrValue, Attributes, Document};
+use pg_model::{AttrValue, Attributes, Document, NodeId};
 use pg_workflow::{
-    NodeExecutionContext, NodeExecutor, NodeExecutorRegistry, NodeOutcome, WORKFLOW_ARGUMENTS_KEY,
-    WORKFLOW_LLM_STEP_KIND, WORKFLOW_OUTPUT_KEY, WORKFLOW_PROMPT_KEY, WORKFLOW_TOOL_KIND,
-    WORKFLOW_TOOL_NAME_KEY, WorkflowError, WorkflowHost, WorkflowRuntime,
+    ExecutionBudget, ExecutionRequest, NodeExecutionContext, NodeExecutor, NodeExecutorRegistry,
+    NodeOutcome, WORKFLOW_ARGUMENTS_KEY, WORKFLOW_ENTRY_KEY, WORKFLOW_LLM_STEP_KIND,
+    WORKFLOW_MAX_DEPTH_KEY, WORKFLOW_OUTPUT_KEY, WORKFLOW_PROMPT_KEY, WORKFLOW_SUBGRAPH_KIND,
+    WORKFLOW_TOOL_KIND, WORKFLOW_TOOL_NAME_KEY, WorkflowCancellation, WorkflowError, WorkflowHost,
+    WorkflowRuntime,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, mpsc};
@@ -74,15 +77,23 @@ pub(super) fn configure_services(
 pub(super) fn create_workflow_host()
 -> Result<(Arc<WorkflowHost>, Arc<Mutex<WorkflowServices>>), WorkflowError> {
     let services = Arc::new(Mutex::new(WorkflowServices::default()));
-    let mut registry = NodeExecutorRegistry::new();
+    let runtime = build_runtime(services.clone(), 0)?;
+    Ok((Arc::new(WorkflowHost::new(runtime)), services))
+}
+
+fn build_runtime(
+    services: Arc<Mutex<WorkflowServices>>,
+    depth: usize,
+) -> Result<WorkflowRuntime, WorkflowError> {
+    let mut registry = NodeExecutorRegistry::with_builtins();
     registry.register(Box::new(LlmStepExecutor {
         services: services.clone(),
     }))?;
     registry.register(Box::new(ToolExecutor {
         services: services.clone(),
     }))?;
-    let runtime = WorkflowRuntime::with_executors(registry);
-    Ok((Arc::new(WorkflowHost::new(runtime)), services))
+    registry.register(Box::new(SubgraphExecutor { services, depth }))?;
+    Ok(WorkflowRuntime::with_executors(registry))
 }
 
 struct LlmStepExecutor {
@@ -232,6 +243,136 @@ impl NodeExecutor for ToolExecutor {
     }
 }
 
+struct SubgraphExecutor {
+    services: Arc<Mutex<WorkflowServices>>,
+    depth: usize,
+}
+
+impl NodeExecutor for SubgraphExecutor {
+    fn id(&self) -> &str {
+        "workflow.subgraph"
+    }
+
+    fn kinds(&self) -> Vec<pg_model::KindId> {
+        vec![pg_model::KindId::from_u128(WORKFLOW_SUBGRAPH_KIND)]
+    }
+
+    fn execute(&self, ctx: &mut NodeExecutionContext<'_>) -> Result<NodeOutcome, WorkflowError> {
+        let (document, events, cancel) = {
+            let guard = self.services.lock().map_err(|_| lock_error())?;
+            (
+                guard.document.clone(),
+                guard.events.clone(),
+                guard.cancel.clone().unwrap_or_default(),
+            )
+        };
+        let Some(document) = document else {
+            return Ok(NodeOutcome::Fail {
+                code: "HOST_NOT_CONFIGURED".into(),
+                message: "workflow.subgraph requires a document snapshot".into(),
+            });
+        };
+        let max_depth = attr_int(&ctx.node.attributes, WORKFLOW_MAX_DEPTH_KEY)
+            .unwrap_or(4)
+            .max(1) as usize;
+        if self.depth >= max_depth {
+            return Ok(NodeOutcome::Fail {
+                code: "SUBGRAPH_DEPTH_EXCEEDED".into(),
+                message: format!(
+                    "subgraph depth {} exceeds limit {max_depth}",
+                    self.depth + 1
+                ),
+            });
+        }
+        let entry = subgraph_entry(ctx)?;
+        if cancel.is_cancelled() {
+            return Ok(NodeOutcome::Fail {
+                code: "CANCELLED".into(),
+                message: "workflow was cancelled".into(),
+            });
+        }
+
+        let runtime = build_runtime(self.services.clone(), self.depth + 1)?;
+        let mut session = match runtime.start(
+            &document,
+            ExecutionRequest {
+                entry,
+                initial_state: ctx.state.clone(),
+                budget: ExecutionBudget::default(),
+            },
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                return Ok(NodeOutcome::Fail {
+                    code: "SUBGRAPH_START_FAILED".into(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let wf_cancel = WorkflowCancellation::default();
+        if cancel.is_cancelled() {
+            wf_cancel.cancel();
+        }
+        let outcome = runtime.run_to_completion_with_cancel(&mut session, &wf_cancel);
+        if let Some(events) = events {
+            for event in &session.run.events {
+                if let Ok(value) = serde_json::to_value(event) {
+                    let _ = events.send_blocking(Event::Stream(AgentStreamEvent::WorkflowEvent {
+                        run_id: session.run.id.to_string(),
+                        event: value,
+                    }));
+                }
+            }
+        }
+        match outcome {
+            Ok(_) | Err(WorkflowError::Cancelled { .. }) if cancel.is_cancelled() => {
+                return Ok(NodeOutcome::Fail {
+                    code: "CANCELLED".into(),
+                    message: "workflow was cancelled".into(),
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                return Ok(NodeOutcome::Fail {
+                    code: "SUBGRAPH_FAILED".into(),
+                    message: error.to_string(),
+                });
+            }
+        }
+
+        let output = session.run.state.clone();
+        for (key, value) in session.run.variables {
+            ctx.variables.insert(key, value);
+        }
+        if let (Value::Object(parent), Value::Object(child)) = (&mut *ctx.state, &output) {
+            for (key, value) in child {
+                parent.insert(key.clone(), value.clone());
+            }
+        }
+        store_output(ctx, output.clone());
+        Ok(forward(ctx, output))
+    }
+}
+
+fn subgraph_entry(ctx: &NodeExecutionContext<'_>) -> Result<NodeId, WorkflowError> {
+    if let Some(raw) = attr_str(&ctx.node.attributes, WORKFLOW_ENTRY_KEY) {
+        return NodeId::parse(&raw).map_err(|_| WorkflowError::InvalidRequest {
+            reason: format!("invalid subgraph entry node id: {raw}"),
+        });
+    }
+    ctx.node
+        .children
+        .first()
+        .copied()
+        .ok_or_else(|| WorkflowError::InvalidRequest {
+            reason: "subgraph node has no entry attribute or child".into(),
+        })
+}
+
+fn attr_int(attributes: &Attributes, key: &str) -> Option<i64> {
+    attributes.get(key).and_then(AttrValue::as_int)
+}
+
 fn approve(
     events: &Sender<Event>,
     name: &str,
@@ -293,9 +434,14 @@ fn lock_error() -> WorkflowError {
 mod tests {
     use super::*;
     use pg_agent_core::{Message, MockModelAdapter, ModelResponse, Tool, ToolResult, ToolSpec};
-    use pg_model::NodeId;
+    use pg_model::{
+        Action, ActorId, AttrValue, Command, Decision, DocumentId, EdgeId, EventId, KindId, NodeId,
+        Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, Transform2D,
+    };
     use pg_workflow::{
-        WORKFLOW_OUTPUT_KEY, WORKFLOW_PROMPT_KEY, WORKFLOW_TOOL_NAME_KEY, WorkflowNode,
+        WORKFLOW_END_KIND, WORKFLOW_ENTRY_KEY, WORKFLOW_INFO_KIND, WORKFLOW_MAX_DEPTH_KEY,
+        WORKFLOW_OUTPUT_KEY, WORKFLOW_PROMPT_KEY, WORKFLOW_START_KIND, WORKFLOW_SUBGRAPH_KIND,
+        WORKFLOW_TOOL_NAME_KEY, WorkflowNode,
     };
     use serde_json::json;
 
@@ -404,6 +550,148 @@ mod tests {
         assert!(
             matches!(outcome, NodeOutcome::Fail { code, .. } if code == "MODEL_NOT_CONFIGURED")
         );
+    }
+
+    fn document_with_workflow() -> Document {
+        let actor = ActorId::from_u128(1);
+        let mut document = Document::new(DocumentId::from_u128(900));
+        let mut principal = Principal::new(actor, PrincipalKind::Agent);
+        principal
+            .attributes
+            .insert("role", AttrValue::Str("editor".into()));
+        document.register_principal(principal);
+        document.policies_mut().add(Policy {
+            id: "allow".into(),
+            effect: Decision::Allow,
+            resource: Attributes::new(),
+            actor: Attributes::new(),
+            actions: vec![Action::Create, Action::Write],
+        });
+        let tx = TransactionId::new();
+        let specs = [
+            (1u128, WORKFLOW_START_KIND),
+            (2, WORKFLOW_INFO_KIND),
+            (3, WORKFLOW_END_KIND),
+        ];
+        let mut commands = Vec::new();
+        for (id, kind) in specs {
+            commands.push(Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                document.revision_for(actor),
+                Vec::new(),
+                ResolvedCommand::AddNode {
+                    id: NodeId::from_u128(id),
+                    kind: KindId::from_u128(kind),
+                    parent: None,
+                    position: 0,
+                    transform: Transform2D::at(0.0, 0.0, 10.0, 10.0),
+                },
+            ));
+        }
+        for (id, source, target) in [(10u128, 1u128, 2u128), (11, 2, 3)] {
+            commands.push(Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                document.revision_for(actor),
+                Vec::new(),
+                ResolvedCommand::AddEdge {
+                    id: EdgeId::from_u128(id),
+                    kind: KindId::from_u128(1),
+                    source: NodeId::from_u128(source),
+                    target: NodeId::from_u128(target),
+                },
+            ));
+        }
+        document
+            .commit(Transaction::new(tx, actor, commands))
+            .expect("workflow document commits");
+        document
+    }
+
+    #[test]
+    fn subgraph_executor_runs_child_plan_and_merges_output() {
+        let (events, _rx) = async_channel::bounded(16);
+        let services = Arc::new(Mutex::new(WorkflowServices {
+            document: Some(document_with_workflow()),
+            events: Some(events),
+            approval_required: false,
+            ..WorkflowServices::default()
+        }));
+        let mut attrs = Attributes::new();
+        attrs.insert(
+            WORKFLOW_ENTRY_KEY,
+            AttrValue::Str(NodeId::from_u128(1).to_string()),
+        );
+        attrs.insert(WORKFLOW_OUTPUT_KEY, AttrValue::Str("sub_out".into()));
+        let mut node = node(9, WORKFLOW_SUBGRAPH_KIND, attrs);
+        node.children.push(NodeId::from_u128(1));
+        let mut state = json!({"seed": "x"});
+        let mut variables = std::collections::BTreeMap::new();
+        let mut ctx = NodeExecutionContext {
+            run_id: pg_workflow::RunId::new(),
+            node: &node,
+            state: &mut state,
+            variables: &mut variables,
+        };
+        let outcome = SubgraphExecutor { services, depth: 0 }
+            .execute(&mut ctx)
+            .unwrap();
+        assert!(matches!(outcome, NodeOutcome::Finish { .. }));
+        assert_eq!(state["seed"], json!("x"));
+        assert!(state.get("sub_out").is_some());
+    }
+
+    #[test]
+    fn subgraph_executor_enforces_depth_limit() {
+        let services = Arc::new(Mutex::new(WorkflowServices {
+            document: Some(document_with_workflow()),
+            ..WorkflowServices::default()
+        }));
+        let mut attrs = Attributes::new();
+        attrs.insert(
+            WORKFLOW_ENTRY_KEY,
+            AttrValue::Str(NodeId::from_u128(1).to_string()),
+        );
+        attrs.insert(WORKFLOW_MAX_DEPTH_KEY, AttrValue::Int(2));
+        let node = node(9, WORKFLOW_SUBGRAPH_KIND, attrs);
+        let mut state = json!({});
+        let mut variables = std::collections::BTreeMap::new();
+        let mut ctx = NodeExecutionContext {
+            run_id: pg_workflow::RunId::new(),
+            node: &node,
+            state: &mut state,
+            variables: &mut variables,
+        };
+        let outcome = SubgraphExecutor { services, depth: 2 }
+            .execute(&mut ctx)
+            .unwrap();
+        assert!(
+            matches!(outcome, NodeOutcome::Fail { code, .. } if code == "SUBGRAPH_DEPTH_EXCEEDED")
+        );
+    }
+
+    #[test]
+    fn subgraph_executor_requires_entry_or_child() {
+        let services = Arc::new(Mutex::new(WorkflowServices {
+            document: Some(document_with_workflow()),
+            ..WorkflowServices::default()
+        }));
+        let node = node(9, WORKFLOW_SUBGRAPH_KIND, Attributes::new());
+        let mut state = json!({});
+        let mut variables = std::collections::BTreeMap::new();
+        let mut ctx = NodeExecutionContext {
+            run_id: pg_workflow::RunId::new(),
+            node: &node,
+            state: &mut state,
+            variables: &mut variables,
+        };
+        let error = SubgraphExecutor { services, depth: 0 }
+            .execute(&mut ctx)
+            .unwrap_err();
+        assert!(matches!(error, WorkflowError::InvalidRequest { .. }));
     }
 
     #[allow(dead_code)]

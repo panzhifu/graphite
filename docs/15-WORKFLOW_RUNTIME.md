@@ -184,8 +184,15 @@ LLM / Tool / Subgraph 执行器需要宿主服务注入，不放在 `pg-workflow
 | --- | --- | --- | --- |
 | `LlmStepExecutor` | `WORKFLOW_LLM_STEP_KIND` | `ModelAdapter` | 读取 `graphite.workflow.prompt`，调用当前 Provider，输出到 `graphite.workflow.output_key` |
 | `ToolExecutor` | `WORKFLOW_TOOL_KIND` | `ToolRegistry` + `CanvasPort` | 读取 `graphite.workflow.tool` 与可选 `graphite.workflow.arguments`，经审批后执行工具并写入输出键 |
+| `SubgraphExecutor` | `WORKFLOW_SUBGRAPH_KIND` | `Document` + 嵌套 runtime | 从 `graphite.workflow.entry` 或子节点入口执行嵌套工作流，合并 state/variables 并转发事件 |
 
-这些执行器注册进同一个 `NodeExecutorRegistry`，因此 `WorkflowRuntime` 不需要知道 GPUI、Provider 或 UI 事件通道。插件 Agent 工具 `plugin.<plugin_id>.<operation>` 可通过 `workflow.tool` 调用。`SubgraphExecutor` 仍是下一步。
+这些执行器注册进同一个 `NodeExecutorRegistry`，因此 `WorkflowRuntime` 不需要知道 GPUI、Provider 或 UI 事件通道。插件 Agent 工具 `plugin.<plugin_id>.<operation>` 可通过 `workflow.tool` 调用。
+
+子图节点约定：
+
+- `graphite.workflow.entry`：子图入口节点 UUID 字符串；缺省使用第一个 `children` 节点；
+- `graphite.workflow.max_depth`：最大嵌套深度，缺省 4；
+- `graphite.workflow.output_key`：子图最终 state 写回父运行的键名。
 
 ---
 

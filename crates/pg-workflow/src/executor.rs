@@ -14,6 +14,7 @@ pub const WORKFLOW_CONDITION_KIND: u128 = 0x9E3A_0000_0000_0000_0000_0000_0000_0
 pub const WORKFLOW_END_KIND: u128 = 0x9E3A_0000_0000_0000_0000_0000_0000_0012;
 pub const WORKFLOW_LLM_STEP_KIND: u128 = 0x9E3A_0000_0000_0000_0000_0000_0000_0020;
 pub const WORKFLOW_TOOL_KIND: u128 = 0x9E3A_0000_0000_0000_0000_0000_0000_0021;
+pub const WORKFLOW_SUBGRAPH_KIND: u128 = 0x9E3A_0000_0000_0000_0000_0000_0000_0022;
 
 pub const WORKFLOW_CONDITION_KEY: &str = "graphite.workflow.condition_key";
 pub const WORKFLOW_TRUE_NEXT_KEY: &str = "graphite.workflow.true_next";
@@ -23,6 +24,8 @@ pub const WORKFLOW_PROMPT_KEY: &str = "graphite.workflow.prompt";
 pub const WORKFLOW_TOOL_NAME_KEY: &str = "graphite.workflow.tool";
 pub const WORKFLOW_ARGUMENTS_KEY: &str = "graphite.workflow.arguments";
 pub const WORKFLOW_OUTPUT_KEY: &str = "graphite.workflow.output_key";
+pub const WORKFLOW_ENTRY_KEY: &str = "graphite.workflow.entry";
+pub const WORKFLOW_MAX_DEPTH_KEY: &str = "graphite.workflow.max_depth";
 
 pub struct NodeExecutionContext<'a> {
     pub run_id: crate::model::RunId,

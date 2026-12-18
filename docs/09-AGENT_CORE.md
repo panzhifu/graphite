@@ -217,7 +217,7 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 
 启用 `pg-app --features workflow` 后，Agent 可注册 `workflow.start/status/events/step/run/cancel`。`WorkflowHost` 是运行态唯一 owner，持有 `WorkflowSession` 与取消令牌；Agent 工具只通过它读取状态和事件，不接触内部可变引用。工作流事件通过 `AgentStreamEvent::WorkflowEvent` 推送到 UI。
 
-宿主注入执行器包括 `workflow.llm_step` 与 `workflow.tool`：前者复用当前 Provider，后者复用 `ToolRegistry` 与原生插件 Agent 工具，并沿用审批与取消边界。
+宿主注入执行器包括 `workflow.llm_step`、`workflow.tool` 与 `workflow.subgraph`：分别复用当前 Provider、`ToolRegistry` / 原生插件 Agent 工具和嵌套 `ExecutionPlan`，并沿用审批、事件与取消边界。
 
 ## 10. 后续范围
 
