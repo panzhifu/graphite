@@ -15,10 +15,25 @@ pub(crate) const GROUP: u128 = pg_model::GROUP_KIND.get().as_u128();
 pub(crate) const MEDIA_AUDIO: u128 = 7;
 pub(crate) const MEDIA_VIDEO: u128 = 8;
 
+#[cfg(feature = "workflow")]
+pub(crate) const WORKFLOW_START: u128 = pg_workflow::WORKFLOW_START_KIND;
+#[cfg(feature = "workflow")]
+pub(crate) const WORKFLOW_INFO: u128 = pg_workflow::WORKFLOW_INFO_KIND;
+#[cfg(feature = "workflow")]
+pub(crate) const WORKFLOW_CONDITION: u128 = pg_workflow::WORKFLOW_CONDITION_KIND;
+#[cfg(feature = "workflow")]
+pub(crate) const WORKFLOW_END: u128 = pg_workflow::WORKFLOW_END_KIND;
+#[cfg(feature = "workflow")]
+pub(crate) const WORKFLOW_LLM_STEP: u128 = pg_workflow::WORKFLOW_LLM_STEP_KIND;
+#[cfg(feature = "workflow")]
+pub(crate) const WORKFLOW_TOOL: u128 = pg_workflow::WORKFLOW_TOOL_KIND;
+#[cfg(feature = "workflow")]
+pub(crate) const WORKFLOW_SUBGRAPH: u128 = pg_workflow::WORKFLOW_SUBGRAPH_KIND;
+
 pub(crate) const NOTE: u128 = crate::node_ui::NOTE;
 pub(crate) const COMPOSITE: u128 = pg_model::COMPOSITE_KIND.get().as_u128();
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Body {
     Rectangle,
     Ellipse,
@@ -29,6 +44,8 @@ pub(crate) enum Body {
     Group,
     Card,
     Composite,
+    #[cfg(feature = "workflow")]
+    Workflow,
 }
 
 type PortDefaults = (&'static str, &'static str, &'static str, Option<[u8; 3]>);
@@ -44,11 +61,13 @@ pub(crate) struct NodeKindEntry {
     ports: Option<PortDefaults>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Category {
     Basic,
     Media,
     Story,
+    #[cfg(feature = "workflow")]
+    Workflow,
 }
 impl Category {
     pub fn label(self) -> &'static str {
@@ -56,6 +75,8 @@ impl Category {
             Self::Basic => crate::i18n::ui().category_basic,
             Self::Media => crate::i18n::ui().category_media,
             Self::Story => crate::i18n::ui().category_story,
+            #[cfg(feature = "workflow")]
+            Self::Workflow => "工作流",
         }
     }
 }
@@ -185,6 +206,76 @@ const ENTRIES: &[NodeKindEntry] = {
             ports: Some(("*", "audio", "音频", Some([120, 200, 140]))),
             ..BASIC
         },
+        #[cfg(feature = "workflow")]
+        NodeKindEntry {
+            id: WORKFLOW_START,
+            name: || "工作流开始",
+            body: Body::Workflow,
+            category: Workflow,
+            aliases: "workflow start 工作流开始",
+            ports: Some(("*", "*", "", None)),
+            ..BASIC
+        },
+        #[cfg(feature = "workflow")]
+        NodeKindEntry {
+            id: WORKFLOW_INFO,
+            name: || "说明",
+            body: Body::Workflow,
+            category: Workflow,
+            aliases: "workflow info 说明",
+            ports: Some(("*", "*", "", None)),
+            ..BASIC
+        },
+        #[cfg(feature = "workflow")]
+        NodeKindEntry {
+            id: WORKFLOW_CONDITION,
+            name: || "条件分支",
+            body: Body::Workflow,
+            category: Workflow,
+            aliases: "workflow condition branch 条件分支",
+            ports: Some(("*", "*", "", None)),
+            ..BASIC
+        },
+        #[cfg(feature = "workflow")]
+        NodeKindEntry {
+            id: WORKFLOW_END,
+            name: || "结束",
+            body: Body::Workflow,
+            category: Workflow,
+            aliases: "workflow end 结束",
+            ports: Some(("*", "*", "", None)),
+            ..BASIC
+        },
+        #[cfg(feature = "workflow")]
+        NodeKindEntry {
+            id: WORKFLOW_LLM_STEP,
+            name: || "LLM 步骤",
+            body: Body::Workflow,
+            category: Workflow,
+            aliases: "workflow llm step prompt 大模型 步骤",
+            ports: Some(("*", "text", "文本", Some([66, 149, 240]))),
+            ..BASIC
+        },
+        #[cfg(feature = "workflow")]
+        NodeKindEntry {
+            id: WORKFLOW_TOOL,
+            name: || "工具调用",
+            body: Body::Workflow,
+            category: Workflow,
+            aliases: "workflow tool 工具调用",
+            ports: Some(("*", "*", "", None)),
+            ..BASIC
+        },
+        #[cfg(feature = "workflow")]
+        NodeKindEntry {
+            id: WORKFLOW_SUBGRAPH,
+            name: || "子流程",
+            body: Body::Workflow,
+            category: Workflow,
+            aliases: "workflow subgraph 子流程 子图",
+            ports: Some(("*", "*", "", None)),
+            ..BASIC
+        },
     ]
 };
 
@@ -218,20 +309,38 @@ mod tests {
     #[test]
     fn all_builtin_kinds_are_registered_once() {
         let ids: Vec<_> = NodeKindRegistry::all().map(|entry| entry.id).collect();
-        assert_eq!(
-            ids,
-            [
-                RECT,
-                ELLIPSE,
-                TEXT,
-                IMAGE,
-                COMPOSITE,
-                NOTE,
-                GROUP,
-                MEDIA_VIDEO,
-                MEDIA_AUDIO
-            ]
-        );
+        #[cfg(not(feature = "workflow"))]
+        let expected = vec![
+            RECT,
+            ELLIPSE,
+            TEXT,
+            IMAGE,
+            COMPOSITE,
+            NOTE,
+            GROUP,
+            MEDIA_VIDEO,
+            MEDIA_AUDIO,
+        ];
+        #[cfg(feature = "workflow")]
+        let expected = vec![
+            RECT,
+            ELLIPSE,
+            TEXT,
+            IMAGE,
+            COMPOSITE,
+            NOTE,
+            GROUP,
+            MEDIA_VIDEO,
+            MEDIA_AUDIO,
+            WORKFLOW_START,
+            WORKFLOW_INFO,
+            WORKFLOW_CONDITION,
+            WORKFLOW_END,
+            WORKFLOW_LLM_STEP,
+            WORKFLOW_TOOL,
+            WORKFLOW_SUBGRAPH,
+        ];
+        assert_eq!(ids, expected);
         let mut unique = ids.clone();
         unique.sort_unstable();
         unique.dedup();
@@ -250,6 +359,34 @@ mod tests {
         let entry = NodeKindRegistry::entry(pg_model::COMPOSITE_KIND).unwrap();
         assert!(matches!(entry.body, Body::Composite));
         assert_eq!(entry.ports().unwrap(), Vec::new());
+    }
+
+    #[cfg(feature = "workflow")]
+    #[test]
+    fn workflow_kinds_are_registered_when_feature_enabled() {
+        for id in [
+            WORKFLOW_START,
+            WORKFLOW_INFO,
+            WORKFLOW_CONDITION,
+            WORKFLOW_END,
+            WORKFLOW_LLM_STEP,
+            WORKFLOW_TOOL,
+            WORKFLOW_SUBGRAPH,
+        ] {
+            let entry = NodeKindRegistry::entry(KindId::from_u128(id)).unwrap();
+            assert_eq!(entry.body, Body::Workflow);
+            assert_eq!(entry.category, Category::Workflow);
+            assert_eq!(entry.ports().unwrap().len(), 8);
+        }
+    }
+
+    #[cfg(not(feature = "workflow"))]
+    #[test]
+    fn workflow_kinds_are_absent_without_feature() {
+        assert!(
+            NodeKindRegistry::entry(KindId::from_u128(0x9E3A_0000_0000_0000_0000_0000_0000_0001))
+                .is_none()
+        );
     }
 
     #[test]

@@ -18,6 +18,12 @@ use gpui_kit::{
     px,
 };
 use pg_model::{AttrValue, AttributeTarget, ComponentId, FieldType, NodeFlags, NodeId, SizeAdjust};
+#[cfg(feature = "workflow")]
+use pg_workflow::{
+    WORKFLOW_ARGUMENTS_KEY, WORKFLOW_CONDITION_KEY, WORKFLOW_ENTRY_KEY, WORKFLOW_FALSE_NEXT_KEY,
+    WORKFLOW_MAX_DEPTH_KEY, WORKFLOW_OUTPUT_KEY, WORKFLOW_PROMPT_KEY, WORKFLOW_TOOL_NAME_KEY,
+    WORKFLOW_TRUE_NEXT_KEY,
+};
 
 /// Which value the shared quick-edit input writes on Enter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,10 +162,15 @@ impl InspectorPanel {
                 }
             }
             EditTarget::Attribute(id, key) => self.state.update(cx, |state, _| {
+                let attr_value = if key == "graphite.workflow.max_depth" {
+                    AttrValue::Int(value.trim().parse().unwrap_or(4))
+                } else {
+                    AttrValue::Str(value)
+                };
                 state.submit_payload(pg_model::ResolvedCommand::SetAttribute {
                     target: AttributeTarget::Node(id),
                     key,
-                    value: AttrValue::Str(value),
+                    value: attr_value,
                 });
             }),
             EditTarget::Component(id, component, key, field_type) => {
@@ -471,6 +482,19 @@ fn node_section(
         ));
     }
 
+    #[cfg(feature = "workflow")]
+    for (key, default) in workflow_attribute_defaults(node.kind) {
+        if node.attributes.get(key).is_none() {
+            rows = rows.child(edit_row(
+                panel,
+                key,
+                default.into(),
+                EditTarget::Attribute(id, key.into()),
+                cx,
+            ));
+        }
+    }
+
     rows = rows.child(port_section(panel, state, id, &node, cx));
     let flags = node.flags;
     let state = state.clone();
@@ -735,4 +759,32 @@ fn port_section(
         );
     }
     rows.child(buttons)
+}
+
+#[cfg(feature = "workflow")]
+fn workflow_attribute_defaults(kind: pg_model::KindId) -> Vec<(&'static str, &'static str)> {
+    use crate::node_registry::{
+        WORKFLOW_CONDITION, WORKFLOW_END, WORKFLOW_INFO, WORKFLOW_LLM_STEP, WORKFLOW_START,
+        WORKFLOW_SUBGRAPH, WORKFLOW_TOOL,
+    };
+    match kind.get().as_u128() {
+        WORKFLOW_LLM_STEP => vec![(WORKFLOW_PROMPT_KEY, ""), (WORKFLOW_OUTPUT_KEY, "")],
+        WORKFLOW_TOOL => vec![
+            (WORKFLOW_TOOL_NAME_KEY, ""),
+            (WORKFLOW_ARGUMENTS_KEY, "{}"),
+            (WORKFLOW_OUTPUT_KEY, ""),
+        ],
+        WORKFLOW_CONDITION => vec![
+            (WORKFLOW_CONDITION_KEY, "condition"),
+            (WORKFLOW_TRUE_NEXT_KEY, ""),
+            (WORKFLOW_FALSE_NEXT_KEY, ""),
+        ],
+        WORKFLOW_SUBGRAPH => vec![
+            (WORKFLOW_ENTRY_KEY, ""),
+            (WORKFLOW_MAX_DEPTH_KEY, "4"),
+            (WORKFLOW_OUTPUT_KEY, ""),
+        ],
+        WORKFLOW_START | WORKFLOW_INFO | WORKFLOW_END => vec![(WORKFLOW_OUTPUT_KEY, "")],
+        _ => Vec::new(),
+    }
 }

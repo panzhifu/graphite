@@ -194,6 +194,22 @@ LLM / Tool / Subgraph 执行器需要宿主服务注入，不放在 `pg-workflow
 - `graphite.workflow.max_depth`：最大嵌套深度，缺省 4；
 - `graphite.workflow.output_key`：子图最终 state 写回父运行的键名。
 
+### 3.3 画布节点注册 [可选]
+
+启用 `pg-app --features workflow` 后，`node_registry` 会注册 7 个工作流节点类型：
+
+| 节点 | Kind 常量 | 菜单名称 |
+| --- | --- | --- |
+| 开始 | `WORKFLOW_START_KIND` | 工作流开始 |
+| 说明 | `WORKFLOW_INFO_KIND` | 说明 |
+| 条件 | `WORKFLOW_CONDITION_KIND` | 条件分支 |
+| 结束 | `WORKFLOW_END_KIND` | 结束 |
+| LLM 步骤 | `WORKFLOW_LLM_STEP_KIND` | LLM 步骤 |
+| 工具调用 | `WORKFLOW_TOOL_KIND` | 工具调用 |
+| 子流程 | `WORKFLOW_SUBGRAPH_KIND` | 子流程 |
+
+这些节点只在工作流 feature 下出现；默认思维导图构建不引入它们。属性通过通用属性面板设置，使用上文 `graphite.workflow.*` 键名。
+
 ---
 
 ## 4. Runtime API
