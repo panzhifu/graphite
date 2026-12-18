@@ -80,7 +80,8 @@ pub(super) fn paint_canvas(
                 node.descriptor,
                 pg_model::RenderDescriptor::Rect { .. }
                     | pg_model::RenderDescriptor::Ellipse { .. }
-            ) && let Some(shape) = snapshot.document.nodes().get(node.id)
+            ) && snapshot.editing_node != Some(node.id)
+                && let Some(shape) = snapshot.document.nodes().get(node.id)
             {
                 let text = crate::node_paint::shape_text(&snapshot.document, node.id, shape);
                 if !text.is_empty() {

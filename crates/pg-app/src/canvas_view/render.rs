@@ -47,6 +47,7 @@ impl Render for CanvasPanel {
             creation: crate::creation::preview(state),
             context_menu: self.context_menu,
             context_menu_hovered: menu_hovered,
+            editing_node: self.editor.editing_node(),
             handles,
             slider: state.slider,
             card_menu: self.editor.menu,

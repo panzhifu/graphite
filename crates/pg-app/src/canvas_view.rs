@@ -191,6 +191,7 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) card_view: crate::node_ui::View,
     pub(crate) context_menu: Option<crate::context_menu::State>,
     pub(crate) context_menu_hovered: Option<crate::context_menu::Item>,
+    pub(crate) editing_node: Option<NodeId>,
     pub(crate) camera: Camera,
     font: crate::seed::CanvasFont,
     pub(crate) plugins: Arc<PluginRegistry>,

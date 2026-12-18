@@ -7,8 +7,11 @@ use crate::{
     canvas_view::CanvasPanel,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, Window,
-    component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState},
+    AnyElement, Context, Entity, FocusHandle, Focusable, TextAlign, Window,
+    component::{
+        Sizable, Size,
+        input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState},
+    },
     div,
     prelude::*,
     px,
@@ -76,6 +79,23 @@ impl Editor {
     /// Whether a text draft is currently active in this editor.
     pub(crate) fn is_editing(&self) -> bool {
         self.draft.is_some()
+    }
+
+    /// Node whose original canvas text is currently hidden by an editor.
+    pub(crate) fn editing_node(&self) -> Option<NodeId> {
+        self.draft
+            .filter(|draft| draft.direct)
+            .map(|draft| draft.id)
+    }
+
+    fn editor_style(&self, align: TextAlign) -> impl IntoElement {
+        Input::new(&self.input)
+            .appearance(false)
+            .bordered(false)
+            .focus_bordered(false)
+            .with_size(Size::Size(px(16.)))
+            .text_align(align)
+            .into_any_element()
     }
 
     pub(crate) fn new(
@@ -550,10 +570,13 @@ impl Editor {
                 .on_key_down(|_, _, cx| cx.stop_propagation())
                 .child(if draft.multiline() {
                     Textarea::new(&self.textarea)
+                        .appearance(false)
+                        .bordered(false)
+                        .with_size(Size::Size(px(16.)))
                         .h(px(height))
                         .into_any_element()
                 } else {
-                    Input::new(&self.input).into_any_element()
+                    self.editor_style(TextAlign::Left).into_any_element()
                 })
                 .into_any_element(),
         )
@@ -581,12 +604,10 @@ impl Editor {
                 .top(px(p.y.to_f32()))
                 .w(px(width))
                 .h(px(height))
-                .flex()
-                .items_center()
                 .occlude()
                 .capture_action(cx.listener(Self::cancel))
                 .on_key_down(|_, _, cx| cx.stop_propagation())
-                .child(Input::new(&self.input).into_any_element())
+                .child(self.editor_style(TextAlign::Center).into_any_element())
                 .into_any_element(),
         )
     }
