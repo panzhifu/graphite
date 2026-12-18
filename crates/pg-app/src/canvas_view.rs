@@ -35,17 +35,17 @@ use pg_model::{Camera, Document, NodeId, PluginRegistry};
 /// The canvas owns focus and transient editor widgets. Document edits go through AppState.
 pub struct CanvasPanel {
     empty_click: crate::creation::EmptyClick,
-    pub(crate) find: Option<find::Find>,
-    pub(crate) palette: Option<palette::Palette>,
+    find: Option<find::Find>,
+    palette: Option<palette::Palette>,
     pub(crate) editor: crate::node_ui::Editor,
     /// Right-click menu state and the press that may become one.
-    pub(crate) context_menu: Option<crate::context_menu::State>,
-    pub(crate) right_press: Option<crate::context_menu::Press>,
-    pub(crate) state: gpui_kit::Entity<AppState>,
-    pub(crate) focus_handle: FocusHandle,
+    context_menu: Option<crate::context_menu::State>,
+    right_press: Option<crate::context_menu::Press>,
+    state: gpui_kit::Entity<AppState>,
+    focus_handle: FocusHandle,
     /// Dropping this would stop the blur listener that releases held pan keys.
     _blur_subscription: Subscription,
-    pub(crate) layout: layout::LayoutCache,
+    layout: layout::LayoutCache,
 }
 
 impl CanvasPanel {

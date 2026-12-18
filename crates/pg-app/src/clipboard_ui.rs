@@ -103,6 +103,26 @@ impl AppState {
         }
     }
 
+    /// Paste a clipboard image into the selected composite note. Returns
+    /// whether the image was consumed; other selections fall through to text paste.
+    pub fn paste_clipboard_image(&mut self, image: &gpui_kit::Image) -> bool {
+        if image.bytes().is_empty() {
+            return false;
+        }
+        let Some(id) = self.selection.anchor() else {
+            return false;
+        };
+        let Some(node) = self.document.nodes().get(id) else {
+            return false;
+        };
+        if node.kind != pg_model::COMPOSITE_KIND || node.flags.contains(pg_model::NodeFlags::LOCKED)
+        {
+            return false;
+        }
+        crate::node_ui::paste_image_block(self, id, image);
+        true
+    }
+
     /// Paste from a system clipboard: prefer internal payload, then parse JSON,
     /// then fall back to plain text.
     pub fn paste_from_system(&mut self, text: Option<String>) -> Result<(), ClipboardError> {

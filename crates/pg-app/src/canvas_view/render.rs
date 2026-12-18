@@ -174,13 +174,8 @@ impl Render for CanvasPanel {
                         })
                     });
                     let handled = image.is_some_and(|image| {
-                        let target = this.state.read(cx).selection.anchor();
-                        if let Some(id) = target {
-                            this.state.update(cx, |state, _| {
-                                crate::node_ui::paste_image_block(state, id, &image);
-                            });
-                        }
-                        target.is_some()
+                        this.state
+                            .update(cx, |state, _| state.paste_clipboard_image(&image))
                     });
                     if !handled {
                         let text = GpuiClipboard::new(window, cx).read_text();
