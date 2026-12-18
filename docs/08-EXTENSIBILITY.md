@@ -183,6 +183,14 @@ canvas.query_graph
 canvas.save_project
 ```
 
+插件贡献的 `NodeOperationDescriptor` 会自动派生 Agent 工具：
+
+```text
+plugin.<plugin_id>.<operation>
+```
+
+`PluginRegistry::agent_tools()` 汇总描述符，`pg_agent_core::register_plugin_tools` 注册到 `ToolRegistry`。插件工具参数包含 `id` 与 `payload`，执行时转成 `ResolvedCommand::Custom`，仍经 `CommandEngine` 和 ABAC 校验。
+
 规则：
 
 - 工具参数使用 JSON schema 描述。

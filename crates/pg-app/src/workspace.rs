@@ -9,16 +9,15 @@ mod panes;
 mod recovery;
 mod settings;
 mod settings_about;
+mod settings_ai;
 mod settings_plugins;
+mod shortcuts;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) mod ui_test;
 mod updates;
-use gpui_kit::{
-    ClipboardEntry,
-    component::{
-        ActiveTheme,
-        input::{InputEvent, InputState},
-    },
+use gpui_kit::component::{
+    ActiveTheme,
+    input::{InputEvent, InputState},
 };
 use operations::{Action, Dialog, Screen};
 use std::path::PathBuf;
@@ -27,7 +26,6 @@ use crate::{
     actions,
     app_state::{AppState, CreateKind},
     canvas_view::CanvasPanel,
-    clipboard_ui::SystemClipboard,
     panels::{inspector::InspectorPanel, outline::OutlinePanel, resources::ResourcesPanel},
     shell,
 };
@@ -42,11 +40,9 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use pg_shortcuts::{Chord, ContextId, KeyCode, KeyCombo, Keymap, contexts};
-
-const CHORD_TIMEOUT: Duration = Duration::from_secs(1);
+use pg_shortcuts::{KeyCombo, Keymap};
 
 /// One split pane: its own live document state and canvas view. `Workspace.state`
 /// and `Workspace.canvas` always mirror the focused pane, so existing panels and
@@ -69,6 +65,9 @@ pub struct Workspace {
     pub(super) form: Option<Dialog>,
     pub(super) fields: [Entity<InputState>; 2],
     pub(super) search: Entity<InputState>,
+    ai_model: Entity<InputState>,
+    ai_base_url: Entity<InputState>,
+    ai_api_key: Entity<InputState>,
     pub(super) screen: Screen,
     pub(super) config: pg_config::AppConfig,
     pub(super) error: Option<String>,
@@ -288,6 +287,8 @@ impl Workspace {
         });
         cx.subscribe(&canvas_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
+        let (ai_model, ai_base_url, ai_api_key) = Self::ai_inputs(config, window, cx);
+
         let workspace = Self {
             home_canvases: Default::default(),
             home_projects: Default::default(),
@@ -305,6 +306,9 @@ impl Workspace {
             form: None,
             fields,
             search,
+            ai_model,
+            ai_base_url,
+            ai_api_key,
             screen: Screen::Home,
             error: None,
             info: None,
@@ -328,114 +332,6 @@ impl Workspace {
             cx.defer_in(window, |w, _, cx| w.check_updates(cx));
         }
         workspace
-    }
-
-    fn dispatch_shortcut(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(combo) = shortcut_combo(&event.keystroke) else {
-            self.pending_chord = None;
-            return;
-        };
-        let context = ContextId::new(contexts::CANVAS);
-        let now = Instant::now();
-        let mut chord = if let Some((first, started)) = self.pending_chord.take() {
-            if now.duration_since(started) < CHORD_TIMEOUT {
-                Chord(vec![first, combo])
-            } else {
-                Chord::single(combo)
-            }
-        } else {
-            Chord::single(combo)
-        };
-
-        let mut action = self.keymap.action_for(&chord, &context).cloned();
-        // A failed chord must not swallow its second key; re-parse it fresh,
-        // mirroring pg_shortcuts::Resolver.
-        if action.is_none() && chord.0.len() == 2 {
-            chord = Chord::single(chord.0[1]);
-            action = self.keymap.action_for(&chord, &context).cloned();
-        }
-        if let Some(action) = action {
-            self.pending_chord = None;
-            use pg_shortcuts::actions as keys;
-            match action.as_str() {
-                keys::OPEN_PROJECT => self.choose(operations::Pick::Open, window, cx),
-                keys::NEW_PROJECT => self.dialog(Dialog::Project, window, cx),
-                _ if self.state.read(cx).show_welcome => return,
-                keys::NEW_CANVAS => self.dialog(Dialog::Canvas, window, cx),
-                _ if self.state.read(cx).tabs.is_empty() => return,
-                keys::FIND => {
-                    if self.menu.is_none() && self.tab_menu.is_none() {
-                        window.dispatch_action(Box::new(actions::FindNodes), cx);
-                    }
-                }
-                keys::CLOSE_TAB => self.request(
-                    Action::Close(vec![self.state.read(cx).active_tab]),
-                    window,
-                    cx,
-                ),
-                keys::SAVE_ALL => self.save_all(cx),
-                keys::SAVE_AS => {
-                    self.dialog(Dialog::Copy(self.state.read(cx).document.id), window, cx)
-                }
-                keys::SAVE => self.save_current(cx),
-                pg_shortcuts::actions::COPY => {
-                    let json = self.state.update(cx, |state, _| {
-                        state
-                            .copy_selection()
-                            .and_then(|payload| payload.to_system_json().ok())
-                    });
-                    if let Some(json) = json {
-                        crate::clipboard_ui::GpuiClipboard::new(window, cx).write_text(json);
-                    }
-                }
-                pg_shortcuts::actions::CUT => {
-                    let json = self.state.update(cx, |state, _| {
-                        state
-                            .cut_selection()
-                            .and_then(|payload| payload.to_system_json().ok())
-                    });
-                    if let Some(json) = json {
-                        crate::clipboard_ui::GpuiClipboard::new(window, cx).write_text(json);
-                    }
-                }
-                pg_shortcuts::actions::PASTE => {
-                    let clipboard = cx.read_from_clipboard();
-                    let image = clipboard.as_ref().and_then(|item| {
-                        item.entries().iter().find_map(|entry| match entry {
-                            ClipboardEntry::Image(image) => Some(image.clone()),
-                            _ => None,
-                        })
-                    });
-                    let handled = image.is_some_and(|image| {
-                        self.state
-                            .update(cx, |state, _| state.paste_clipboard_image(&image))
-                    });
-                    if !handled {
-                        let text = clipboard.and_then(|item| item.text());
-                        self.state.update(cx, |state, _| {
-                            if let Err(error) = state.paste_from_system(text) {
-                                log::warn!(target: "graphite", "paste failed: {error}");
-                            }
-                        });
-                    }
-                }
-                other => self.state.update(cx, |state, scx| {
-                    state.run_action(other);
-                    scx.notify();
-                }),
-            }
-            cx.notify();
-            return;
-        }
-
-        if chord.0.len() == 1 && self.keymap.has_longer_prefix(&chord, &context) {
-            self.pending_chord = Some((combo, now));
-        }
     }
 
     pub(crate) fn toggle_dock(
@@ -704,83 +600,4 @@ impl Render for Workspace {
             .children(modal)
             .children(notice)
     }
-}
-
-fn shortcut_combo(keystroke: &gpui_kit::Keystroke) -> Option<KeyCombo> {
-    use KeyCode::*;
-    let key = match keystroke.key.as_str() {
-        "a" | "A" => A,
-        "b" | "B" => B,
-        "c" | "C" => C,
-        "d" | "D" => D,
-        "e" | "E" => E,
-        "f" | "F" => F,
-        "g" | "G" => G,
-        "h" | "H" => H,
-        "i" | "I" => I,
-        "j" | "J" => J,
-        "k" | "K" => K,
-        "l" | "L" => L,
-        "m" | "M" => M,
-        "n" | "N" => N,
-        "o" | "O" => O,
-        "p" | "P" => P,
-        "q" | "Q" => Q,
-        "r" | "R" => R,
-        "s" | "S" => S,
-        "t" | "T" => T,
-        "u" | "U" => U,
-        "v" | "V" => V,
-        "w" | "W" => W,
-        "x" | "X" => X,
-        "y" | "Y" => Y,
-        "z" | "Z" => Z,
-        "0" => Digit0,
-        "1" => Digit1,
-        "2" => Digit2,
-        "3" => Digit3,
-        "4" => Digit4,
-        "5" => Digit5,
-        "6" => Digit6,
-        "7" => Digit7,
-        "8" => Digit8,
-        "9" => Digit9,
-        "enter" => Enter,
-        "escape" => Escape,
-        "space" => Space,
-        "tab" => Tab,
-        "backspace" => Backspace,
-        "delete" => Delete,
-        "arrowup" => ArrowUp,
-        "arrowdown" => ArrowDown,
-        "arrowleft" => ArrowLeft,
-        "arrowright" => ArrowRight,
-        "f1" => F1,
-        "f2" => F2,
-        "f3" => F3,
-        "f4" => F4,
-        "f5" => F5,
-        "f6" => F6,
-        "f7" => F7,
-        "f8" => F8,
-        "f9" => F9,
-        "f10" => F10,
-        "f11" => F11,
-        "f12" => F12,
-        _ => return None,
-    };
-    let mut bits = pg_shortcuts::Modifiers::NONE;
-    if keystroke.modifiers.control {
-        bits = bits.union(pg_shortcuts::Modifiers::CTRL);
-    }
-    if keystroke.modifiers.shift {
-        bits = bits.union(pg_shortcuts::Modifiers::SHIFT);
-    }
-    if keystroke.modifiers.alt {
-        bits = bits.union(pg_shortcuts::Modifiers::ALT);
-    }
-    if keystroke.modifiers.platform {
-        bits = bits.union(pg_shortcuts::Modifiers::SUPER);
-    }
-    Some(KeyCombo::new(bits, key))
 }

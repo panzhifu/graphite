@@ -82,8 +82,8 @@ pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
 pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
 pub use oplog::{OpEntry, OpLog};
 pub use plugin::{
-    Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke, ToolDescriptor,
-    ValidationError,
+    AgentToolDescriptor, Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke,
+    ToolDescriptor, ValidationError,
 };
 pub use principal::{Action, Principal, PrincipalKind};
 pub use project::{PROJECT_FORMAT_VERSION, ProjectManifest};

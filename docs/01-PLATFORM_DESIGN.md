@@ -529,8 +529,12 @@ write recovery/<project>/<canvas>.graphite (原子写 + sync_all)
     "snapToGrid": false,
     "collisionStrategy": "push"
   },
-  "agent": {
-    "model": "deepseek-chat"
+  "ai": {
+    "provider": "deepseek",
+    "model": "deepseek-v4-flash",
+    "base_url": "https://api.deepseek.com",
+    "permission_mode": "ask",
+    "max_steps": 8
   },
   "plugins": {
     "outline": {
@@ -540,6 +544,8 @@ write recovery/<project>/<canvas>.graphite (原子写 + sync_all)
   }
 }
 ```
+
+> API Key 不写入 `config.json`。设置页中的 AI 密钥按 provider 隔离保存到系统凭据管理器，Agent 面板复用同一凭据。稳定 provider 名为 `deepseek`、`openai-compatible`、`ollama`；切换 provider 时由 `AiConfig::default_for_provider` 提供默认模型与地址。
 
 ### 12.3 插件配置 API
 

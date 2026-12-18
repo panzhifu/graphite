@@ -1,19 +1,17 @@
 use super::*;
 
-const KEY: &str = "graphite://agent/deepseek";
-const MODEL: &str = "deepseek-v4-flash";
-
 impl Panel {
     pub(super) fn store(&self) -> SessionStore {
         SessionStore::new(
             pg_config::FileConfigStore::default_directory()
                 .join("agent-sessions")
                 .join(self.document.to_string())
-                .join(if self.config.is_some() {
-                    "deepseek"
-                } else {
-                    "offline"
-                }),
+                .join(
+                    self.config
+                        .as_ref()
+                        .map(|config| config.provider.clone())
+                        .unwrap_or_else(|| "offline".into()),
+                ),
         )
     }
 
@@ -46,7 +44,7 @@ impl Workspace {
     pub(super) fn restore_agent(&mut self, id: Option<SessionId>, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.agent else { return };
         let store = panel.store();
-        panel.running = true;
+        panel.task_state = AgentTaskState::Running;
         panel.delegate = false;
         panel.lines.clear();
         panel.task = Some(cx.spawn(async move |weak, cx| {
@@ -64,7 +62,7 @@ impl Workspace {
                 .await;
             let _ = weak.update(cx, |w, cx| {
                 let Some(panel) = &mut w.agent else { return };
-                panel.running = false;
+                panel.task_state = AgentTaskState::Idle;
                 panel.history.clear();
                 panel.session = Session::new(SessionId::generate());
                 match restored.and_then(|(ids, res)| {
@@ -132,10 +130,12 @@ impl Workspace {
                             .label("API 设置")
                             .on_click(cx.listener(|w, _, window, cx| {
                                 if let Some(p) = &mut w.agent {
+                                    let provider = w.config.ai.provider.clone();
+                                    let placeholder = format!("{provider} API Key");
                                     let key = cx.new(|cx| {
                                         InputState::new(window, cx)
                                             .masked(true)
-                                            .placeholder("DeepSeek API Key")
+                                            .placeholder(placeholder)
                                     });
                                     key.focus_handle(cx).focus(window, cx);
                                     p.settings = Some(key);
@@ -189,14 +189,16 @@ impl Workspace {
                     cx.notify();
                 }
             }));
+        let provider = self.config.ai.provider.clone();
+        let needs_key = provider != pg_config::AI_PROVIDER_OLLAMA;
         v_flex().absolute().top(px(48.)).right_2().w(px(420.)).occlude()
             .bg(cx.theme().background).border_1().border_color(cx.theme().border)
             .rounded_lg().shadow_lg().p_3().gap_3().text_sm()
             .on_key_down(|_,_,cx|cx.stop_propagation())
-            .child(format!("DeepSeek · {MODEL}"))
-            .child("密钥保存在系统凭据管理器。联网发送时，当前联网会话及审批通过的工具结果会发给 DeepSeek，可能产生费用。")
+            .child(format!("{} · {}", provider, self.config.ai.model))
+            .child(format!("密钥保存在系统凭据管理器。联网发送时，当前联网会话及审批通过的工具结果会发给 {provider}，可能产生费用。"))
             .child("会话明文保存在本机，按画布和模式分开。")
-            .child(Input::new(key))
+            .when(needs_key, |v| v.child(Input::new(key)))
             .child(h_flex().gap_2().child(save).child(use_saved))
             .child(h_flex().gap_2().child(delete).when(panel.config.is_some(),|v|v.child(offline)).child(back))
             .into_any_element()
@@ -205,11 +207,18 @@ impl Workspace {
     fn agent_mode(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.agent else { return };
         panel.settings = None;
-        panel.config = key.map(|key| {
-            let mut config = DeepSeekConfig::new(key);
-            config.model = MODEL.into();
-            config
-        });
+        let provider = self.config.ai.provider.clone();
+        let needs_key = provider != pg_config::AI_PROVIDER_OLLAMA;
+        panel.config = if provider == "offline" {
+            None
+        } else {
+            Some(ModelProviderConfig {
+                provider,
+                api_key: if needs_key { key } else { None },
+                base_url: self.config.ai.base_url.clone(),
+                model: self.config.ai.model.clone(),
+            })
+        };
         self.restore_agent(None, cx);
     }
 
@@ -218,6 +227,8 @@ impl Workspace {
         let Some(field) = panel.settings.take() else {
             return;
         };
+        let provider = self.config.ai.provider.clone();
+        let credential_key = ai_credential_key(&provider);
         let job = match action {
             KeyAction::Save => {
                 let value = field.read(cx).value().trim().to_string();
@@ -226,7 +237,7 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                let task = cx.write_credentials(KEY, "DeepSeek", value.as_bytes());
+                let task = cx.write_credentials(&credential_key, &provider, value.as_bytes());
                 cx.background_executor().spawn(async move {
                     task.await
                         .map(|_| Some(value))
@@ -234,7 +245,7 @@ impl Workspace {
                 })
             }
             KeyAction::Use => {
-                let task = cx.read_credentials(KEY);
+                let task = cx.read_credentials(&credential_key);
                 cx.background_executor().spawn(async move {
                     task.await
                         .map_err(|_| "系统凭据读取失败")?
@@ -245,13 +256,13 @@ impl Workspace {
                 })
             }
             KeyAction::Delete => {
-                let task = cx.delete_credentials(KEY);
+                let task = cx.delete_credentials(&credential_key);
                 cx.background_executor().spawn(async move {
                     task.await.map(|_| None).map_err(|_| "系统凭据删除失败")
                 })
             }
         };
-        panel.running = true;
+        panel.task_state = AgentTaskState::Running;
         panel.task = Some(cx.spawn(async move |weak, cx| {
             let result = job.await;
             let _ = weak.update(cx, |w, cx| match result {

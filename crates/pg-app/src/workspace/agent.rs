@@ -16,11 +16,44 @@ use gpui_kit::{
     px,
 };
 use pg_agent_core::{
-    AgentStreamEvent, DeepSeekConfig, Session, SessionEvent, SessionId, SessionStore,
+    AgentError, AgentStreamEvent, CancellationToken, ModelProviderConfig, Session, SessionEvent,
+    SessionId, SessionStore,
 };
 use pg_model::DocumentId;
 use runtime::Event;
 use std::sync::mpsc;
+
+/// Credential key for an AI provider. DeepSeek keeps its legacy key so saved
+/// secrets survive the provider expansion.
+pub(crate) fn ai_credential_key(provider: &str) -> String {
+    match provider {
+        pg_config::AI_PROVIDER_DEEPSEEK => "graphite://agent/deepseek".into(),
+        other => format!("graphite://agent/{other}"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AgentTaskState {
+    Idle,
+    Running,
+    WaitingApproval,
+    Cancelling,
+}
+
+impl AgentTaskState {
+    fn is_active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+fn status_text(state: AgentTaskState) -> &'static str {
+    match state {
+        AgentTaskState::Idle => "空闲",
+        AgentTaskState::Running => "执行中",
+        AgentTaskState::WaitingApproval => "等待审批",
+        AgentTaskState::Cancelling => "正在取消",
+    }
+}
 
 pub(super) struct Panel {
     target: Entity<AppState>,
@@ -31,13 +64,14 @@ pub(super) struct Panel {
     scroll: ScrollHandle,
     session: Session,
     history: Vec<SessionId>,
-    config: Option<DeepSeekConfig>,
+    config: Option<ModelProviderConfig>,
     settings: Option<Entity<InputState>>,
     delegate: bool,
     streaming: bool,
     task: Option<Task<()>>,
     approval: Option<mpsc::Sender<bool>>,
-    running: bool,
+    task_state: AgentTaskState,
+    cancel: CancellationToken,
 }
 
 impl Panel {
@@ -51,14 +85,20 @@ impl Panel {
 
     fn finish(&mut self, message: String) {
         self.lines.push(message);
-        self.running = false;
+        self.task_state = AgentTaskState::Idle;
         self.approval = None;
     }
 }
 
 impl Workspace {
     pub(crate) fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agent.take().is_some() {
+        if let Some(panel) = self.agent.take() {
+            if panel.task_state.is_active() {
+                panel.cancel.cancel();
+                if let Some(reply) = panel.approval {
+                    let _ = reply.send(false);
+                }
+            }
             self.canvas_focus_handle(cx).focus(window, cx);
         } else {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("例如：新建 项目计划"));
@@ -84,7 +124,8 @@ impl Workspace {
                 streaming: false,
                 task: None,
                 approval: None,
-                running: false,
+                task_state: AgentTaskState::Idle,
+                cancel: CancellationToken::default(),
             });
             self.restore_agent(None, cx);
         }
@@ -96,8 +137,13 @@ impl Workspace {
             .agent
             .as_ref()
             .is_some_and(|p| !p.matches(&self.state, cx))
+            && let Some(panel) = self.agent.take()
+            && panel.task_state.is_active()
         {
-            self.agent = None;
+            panel.cancel.cancel();
+            if let Some(reply) = panel.approval {
+                let _ = reply.send(false);
+            }
         }
     }
 
@@ -107,19 +153,23 @@ impl Workspace {
             return;
         };
         let input = panel.input.read(cx).value().trim().to_owned();
-        if panel.running || panel.settings.is_some() || input.is_empty() {
+        if panel.task_state.is_active() || panel.settings.is_some() || input.is_empty() {
             return;
         }
         let state = self.state.read(cx);
         let snapshot = state.document.clone();
         panel.version = snapshot.change_count();
         let center = state.camera.center;
+        let plugin_tools = state.plugins.agent_tools();
         panel
             .input
             .update(cx, |field, cx| field.set_value("", window, cx));
         let turn = runtime::Turn {
             config: panel.config.clone(),
             delegate: std::mem::take(&mut panel.delegate),
+            permission_mode: self.config.ai.permission_mode.clone(),
+            max_steps: self.config.ai.max_steps,
+            plugin_tools,
         };
         panel.lines.push(format!(
             "你 · {}{input}",
@@ -133,14 +183,16 @@ impl Workspace {
         panel.streaming = false;
         let mut session = panel.session.clone();
         let store = panel.store();
-        panel.running = true;
+        panel.cancel = CancellationToken::default();
+        let cancel = panel.cancel.clone();
+        panel.task_state = AgentTaskState::Running;
         cx.notify();
         let (tx, rx) = async_channel::bounded(8);
         if let Err(error) = std::thread::Builder::new()
             .name("canvas-agent".into())
             .spawn(move || {
                 let start = session.len();
-                let result = turn.run(input, snapshot, center, &tx, &mut session);
+                let result = turn.run(input, snapshot, center, &tx, &mut session, &cancel);
                 if tx.is_closed() {
                     return;
                 }
@@ -210,7 +262,10 @@ impl Workspace {
                 }
             }
             Event::Stream(AgentStreamEvent::TurnEnd(_)) => (),
-            Event::Ask(reply) => panel.approval = Some(reply),
+            Event::Ask(reply) => {
+                panel.approval = Some(reply);
+                panel.task_state = AgentTaskState::WaitingApproval;
+            }
             Event::Apply(edit, reply) => {
                 let result = self.state.update(cx, |state, cx| {
                     let result = edit.apply(state, panel.version).map(|_| {
@@ -231,6 +286,7 @@ impl Workspace {
                 panel.replay();
                 panel.finish(match result {
                     Ok(()) => "本轮结束".into(),
+                    Err(AgentError::Cancelled) => "已取消".into(),
                     Err(error) => format!("执行失败 · {error}"),
                 });
                 if let Some(message) = warning {
@@ -239,7 +295,23 @@ impl Workspace {
             }
         }
         panel.scroll.scroll_to_bottom();
-        panel.running
+        panel.task_state.is_active()
+    }
+
+    fn cancel_agent(&mut self, cx: &mut Context<Self>) {
+        self.check_agent_target(cx);
+        if let Some(panel) = &mut self.agent
+            && panel.task_state.is_active()
+        {
+            panel.cancel.cancel();
+            if let Some(reply) = panel.approval.take() {
+                let _ = reply.send(false);
+            }
+            panel.lines.push("已请求取消当前任务".into());
+            panel.task_state = AgentTaskState::Cancelling;
+            panel.scroll.scroll_to_bottom();
+            cx.notify();
+        }
     }
 
     fn resolve_agent(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -262,6 +334,9 @@ impl Workspace {
                 }
                 .into(),
             );
+            if panel.task_state == AgentTaskState::WaitingApproval {
+                panel.task_state = AgentTaskState::Running;
+            }
             cx.notify();
         }
     }
@@ -285,8 +360,8 @@ impl Workspace {
                         .label("允许本次调用")
                         .on_click(cx.listener(|w, _, _, cx| w.resolve_agent(true, cx))),
                 );
-        } else if panel.running {
-            controls = controls.child("正在执行…");
+        } else if panel.task_state.is_active() {
+            controls = controls.child(format!("状态 · {}", status_text(panel.task_state)));
         } else {
             controls = controls
                 .child(div().flex_1().child(Input::new(&panel.input)))
@@ -296,6 +371,13 @@ impl Workspace {
                         .label("发送")
                         .on_click(cx.listener(|w, _, window, cx| w.send_agent(window, cx))),
                 );
+        }
+        if panel.task_state.is_active() {
+            controls = controls.child(
+                Button::new("cancel-agent")
+                    .label("取消")
+                    .on_click(cx.listener(|w, _, _, cx| w.cancel_agent(cx))),
+            );
         }
         Some(
             v_flex()
@@ -317,15 +399,15 @@ impl Workspace {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(if panel.config.is_some() {
-                            "Agent · DeepSeek"
+                        .child(if let Some(config) = &panel.config {
+                            format!("Agent · {}", config.provider)
                         } else {
-                            "Agent · 本地离线"
+                            "Agent · 本地离线".into()
                         })
                         .child(
                             Button::new("close-agent")
                                 .ghost()
-                                .label(if panel.running {
+                                .label(if panel.task_state.is_active() {
                                     "取消并关闭"
                                 } else {
                                     "关闭"
@@ -335,16 +417,18 @@ impl Workspace {
                                 ),
                         ),
                 )
-                .when(!panel.running, |v| v.child(self.agent_controls(panel, cx)))
+                .when(!panel.task_state.is_active(), |v| {
+                    v.child(self.agent_controls(panel, cx))
+                })
                 .child(
                     div()
                         .text_color(cx.theme().muted_foreground)
                         .child(if panel.delegate {
-                            "子 Agent 将独立执行下一条任务，结果返回本会话"
-                        } else if panel.config.is_some() {
-                            "本会话与批准的工具结果将发送至 DeepSeek"
+                            "子 Agent 将独立执行下一条任务，结果返回本会话".to_string()
+                        } else if let Some(config) = &panel.config {
+                            format!("本会话与批准的工具结果将发送至 {}", config.provider)
                         } else {
-                            "查询 · 新建 文字 · 撤销 · canvas.工具名 JSON"
+                            "查询 · 新建 文字 · 撤销 · canvas.工具名 JSON".to_string()
                         }),
                 )
                 .child(

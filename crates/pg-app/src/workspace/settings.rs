@@ -30,6 +30,7 @@ impl Workspace {
                 self.general_page(&weak),
                 self.view_page(&weak),
                 self.editing_page(&weak),
+                self.ai_page(&weak),
                 self.plugin_page(&weak, cx),
                 self.about_page(&weak),
             ])
@@ -427,7 +428,7 @@ fn write_toggle(w: &mut Workspace, key: ToggleSetting, value: bool) {
     }
 }
 
-fn dropdown_item(
+pub(super) fn dropdown_item(
     label: &'static str,
     weak: &WeakEntity<Workspace>,
     read: impl Fn(&Workspace) -> SharedString + 'static,

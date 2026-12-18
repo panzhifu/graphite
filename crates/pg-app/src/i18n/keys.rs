@@ -337,6 +337,27 @@ keys! {
     plugin_capability_not_enforced;
     language;
 
+    // --- AI settings ---
+    settings_ai;
+    ai_provider;
+    ai_provider_deepseek;
+    ai_provider_openai_compatible;
+    ai_provider_ollama;
+    ai_model;
+    ai_base_url;
+    ai_api_key;
+    ai_permission;
+    ai_max_steps;
+    ai_key_hint;
+    ai_save_settings;
+    ai_save_key;
+    ai_delete_key;
+    ai_permission_ask;
+    ai_permission_trust;
+    ai_permission_readonly;
+    ai_permission_deny;
+    ai_permission_yolo;
+
     // --- About & updates ---
     settings_about;
     about_version;

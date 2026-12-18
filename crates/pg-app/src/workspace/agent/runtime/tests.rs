@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_state::tests::test_state;
-use pg_agent_core::SessionId;
+use pg_agent_core::{CancellationToken, SessionId};
 use pg_model::{KindId, NodeId};
 
 fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
@@ -11,7 +11,14 @@ fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
     let worker = std::thread::spawn(move || {
         let mut session = Session::new(SessionId::generate());
         Turn::default()
-            .run(input, snapshot, Point2D::ORIGIN, &events, &mut session)
+            .run(
+                input,
+                snapshot,
+                Point2D::ORIGIN,
+                &events,
+                &mut session,
+                &CancellationToken::default(),
+            )
             .unwrap();
         session
     });
@@ -235,8 +242,8 @@ fn denied_calls_do_not_reach_canvas_or_return_graph() {
 #[test]
 fn invalid_arguments_and_disconnected_ui_are_recoverable() {
     let mut state = test_state();
-    assert!(response("canvas.create_node {", Point2D::ORIGIN).is_err());
-    assert!(response("canvas.unknown {}", Point2D::ORIGIN).is_err());
+    assert!(response("canvas.create_node {", Point2D::ORIGIN, &[]).is_err());
+    assert!(response("canvas.unknown {}", Point2D::ORIGIN, &[]).is_err());
     assert!(!turn(&mut state, "canvas.create_node {}", true).0);
     let (events, rx) = async_channel::bounded(8);
     drop(rx);
@@ -247,7 +254,8 @@ fn invalid_arguments_and_disconnected_ui_are_recoverable() {
                 state.document,
                 Point2D::ORIGIN,
                 &events,
-                &mut Session::new(SessionId::generate())
+                &mut Session::new(SessionId::generate()),
+                &CancellationToken::default(),
             )
             .is_err()
     );
@@ -292,8 +300,12 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut config = DeepSeekConfig::new("local-test-only");
-    config.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let config = ModelProviderConfig {
+        provider: pg_config::AI_PROVIDER_DEEPSEEK.into(),
+        api_key: Some("local-test-only".into()),
+        base_url: format!("http://{}", listener.local_addr().unwrap()),
+        model: "deepseek-v4-flash".into(),
+    };
     let server = std::thread::spawn(move || {
         let mut bodies = vec![];
         for step in 0..5 {
@@ -345,6 +357,7 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
             Turn {
                 config: Some(config.clone()),
                 delegate,
+                ..Turn::default()
             }
             .run(
                 input.into(),
@@ -352,6 +365,7 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
                 Point2D::ORIGIN,
                 &events,
                 &mut session,
+                &CancellationToken::default(),
             )
             .unwrap();
         }
@@ -402,6 +416,7 @@ fn denied_child_edit_is_reported_without_mutating_canvas() {
         Turn {
             delegate: true,
             config: None,
+            ..Turn::default()
         }
         .run(
             "新建 任务".into(),
@@ -409,6 +424,7 @@ fn denied_child_edit_is_reported_without_mutating_canvas() {
             Point2D::ORIGIN,
             &events,
             &mut parent,
+            &CancellationToken::default(),
         )
         .unwrap();
         parent
@@ -431,4 +447,103 @@ fn denied_child_edit_is_reported_without_mutating_canvas() {
             |e| matches!(e,SessionEvent::Assistant{text} if text.contains("permission denied"))
         )
     );
+}
+
+fn fake_plugin_tool() -> AgentToolDescriptor {
+    AgentToolDescriptor {
+        plugin_id: "test-plugin".into(),
+        id: "plugin.test-plugin.echo".into(),
+        label: "Echo".into(),
+        description: "Echo test".into(),
+        parameters: json!({"type": "object"}),
+        kind: None,
+        operation: "echo".into(),
+        risk: "read".into(),
+    }
+}
+
+#[test]
+fn cancelled_token_rejects_turn_before_work() {
+    let state = test_state();
+    let (events, _rx) = async_channel::bounded(8);
+    let token = CancellationToken::default();
+    token.cancel();
+    let result = Turn::default().run(
+        "新建 不应执行".into(),
+        state.document,
+        Point2D::ORIGIN,
+        &events,
+        &mut Session::new(SessionId::generate()),
+        &token,
+    );
+    assert!(matches!(result, Err(AgentError::Cancelled)));
+}
+
+#[test]
+fn port_refuses_writes_after_cancel() {
+    let (events, _rx) = async_channel::bounded(8);
+    let token = CancellationToken::default();
+    let mut port = Port {
+        snapshot: test_state().document,
+        events,
+        cancel: token.clone(),
+    };
+    token.cancel();
+    assert!(
+        port.submit(Transaction::new(
+            pg_model::TransactionId::new(),
+            agent_id(),
+            vec![],
+        ))
+        .is_err()
+    );
+    assert!(port.undo_last().is_err());
+}
+
+#[test]
+fn offline_response_recognizes_plugin_tools() {
+    let tool = fake_plugin_tool();
+    let response = response(
+        "plugin.test-plugin.echo {\"text\":\"hi\"}",
+        Point2D::ORIGIN,
+        &[tool],
+    )
+    .unwrap();
+    let call = response.actions.first().unwrap();
+    match call {
+        pg_agent_core::ModelAction::ToolCall { name, .. } => {
+            assert_eq!(name, "plugin.test-plugin.echo");
+        }
+        other => panic!("expected tool call, got {other:?}"),
+    }
+}
+
+#[test]
+fn turn_registers_plugin_tools_without_error() {
+    let state = test_state();
+    let (events, rx) = async_channel::bounded(8);
+    let token = CancellationToken::default();
+    let worker = std::thread::spawn(move || {
+        let mut session = Session::new(SessionId::generate());
+        Turn {
+            plugin_tools: vec![fake_plugin_tool()],
+            ..Turn::default()
+        }
+        .run(
+            "查询".into(),
+            state.document,
+            Point2D::ORIGIN,
+            &events,
+            &mut session,
+            &token,
+        )
+        .unwrap();
+        session
+    });
+    while let Ok(event) = rx.recv_blocking() {
+        if let Event::Ask(reply) = event {
+            reply.send(true).unwrap();
+        }
+    }
+    worker.join().unwrap();
 }

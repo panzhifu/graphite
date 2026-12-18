@@ -42,6 +42,9 @@ pub enum AgentError {
 
     #[error("delegation depth limit exceeded: {0}")]
     DelegationLimitExceeded(usize),
+
+    #[error("task cancelled")]
+    Cancelled,
 }
 
 pub type AgentResult<T> = Result<T, AgentError>;
@@ -53,7 +56,7 @@ impl StructuredError for AgentError {
             Self::Stream(_) => ErrorCode::AgentStreamError,
             Self::MissingApiKey => ErrorCode::PermissionDenied,
             Self::UnknownTool(_) | Self::InvalidArguments(_) => ErrorCode::InvalidArgument,
-            Self::ToolFailed { .. } | Self::Port(_) => ErrorCode::CommandRejected,
+            Self::ToolFailed { .. } | Self::Port(_) | Self::Cancelled => ErrorCode::CommandRejected,
             Self::MaxStepsExceeded(_)
             | Self::InvalidEvent(_)
             | Self::Io(_)

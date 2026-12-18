@@ -4705,6 +4705,7 @@ dependencies = [
  "pg-storage",
  "pg-updater",
  "pg-wasm",
+ "pg-workflow",
  "ratex-gpui",
  "resvg",
  "serde_json",
@@ -4844,6 +4845,18 @@ dependencies = [
  "serde",
  "wasmi",
  "wat",
+]
+
+[[package]]
+name = "pg-workflow"
+version = "0.1.1"
+dependencies = [
+ "pg-error",
+ "pg-model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

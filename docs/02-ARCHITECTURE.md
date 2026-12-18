@@ -55,6 +55,8 @@ graph TD
     pg_model --> pg_history[pg-history]
     pg_model --> pg_wasm[pg-wasm]
     pg_model --> pg_plugin_host[pg-plugin-host]
+    pg_model --> pg_workflow[pg-workflow]
+    pg_error --> pg_workflow
     pg_wasm --> pg_plugin_host
     pg_error --> pg_shortcuts[pg-shortcuts]
     pg_error --> pg_config[pg-config]
@@ -72,6 +74,7 @@ graph TD
 - `pg-model` 只依赖 `pg-geometry` 与 `pg-error`
 - `pg-app` 是唯一组合所有 crates 的地方，也是唯一依赖 GPUI 的 crate
 - `pg-storage`、`pg-history`、`pg-shortcuts`、`pg-wasm`、`pg-plugin-host` 是 `pg-app` 的正式依赖；插件管理走 `pg-plugin-host`
+- `pg-workflow` 只读 `pg-model` 图快照，运行态由自身拥有，不依赖 GPUI，也不直接写 `Document`
 
 ## 4. 各 Crate 职责
 
@@ -182,11 +185,12 @@ graph TD
 
 ### 4.11 pg-updater [已实现]
 
-半自动软件更新的纯逻辑层，不依赖 GPUI：
+半自动/自动软件更新的纯逻辑层，不依赖 GPUI：
 
-- `UpdateManifest` / `ReleaseAsset`：版本化更新清单与平台资产数据形状
+- `UpdateManifest` / `ReleaseAsset` / `InstallPlan`：版本化更新清单与平台资产数据形状
 - `check_for_update`：语义化版本比较，选择当前 `OS-ARCH` 资产
 - `fetch_and_verify`：HTTPS 流式下载到 `.partial`，SHA-256 + Ed25519(`version|sha256`) 验签后原子落盘
+- `graphite-updater-apply`：已签名 helper，等待主程序退出后替换 exe 并重启
 - `pg-updater-sign`（`sign` feature）：密钥生成与发布清单签名工具，CI 使用
 
 详见 [13-UPDATES.md](13-UPDATES.md)。
@@ -201,7 +205,28 @@ GPUI 桌面应用入口，当前模块：
 
 当前 UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令，经 `DocumentHistory::record` 提交并进入全局撤销栈。撤销和重做快捷键可通过 `keymap.json` 配置。经用户审批的 `canvas.undo` 也会撤销最近一次本地编辑。宿主消费 `CommandEngine` 的提交通知时只执行历史容量限制。
 
-### 4.13 已删除的旧 crate [已废弃]
+### 4.13 pg-workflow [已实现：最小内核，可选 feature]
+
+图工作流运行时，见 [15-WORKFLOW_RUNTIME.md](15-WORKFLOW_RUNTIME.md)。
+
+`pg-workflow` 不是思维导图开发的前置依赖。`pg-app` 默认 feature 为空；只有启用 `workflow` feature 时才引入该 crate。二次开发也可以直接依赖 `pg-workflow`，不经过 `pg-app`。
+
+当前实现：
+
+- `ExecutionPlan::from_document`：从 `Document` 生成只读执行计划
+- `WorkflowRuntime`：启动、单步推进、运行到完成
+- `NodeExecutorRegistry` / `NodeExecutor`：节点执行器扩展点
+- `ExecutionState` / `ExecutionEvent`：运行状态与可观察事件
+- 内置 `workflow.start` 执行器
+
+约束：
+
+- 不依赖 GPUI
+- 不写 `Document`
+- 不调用 `CommandEngine`
+- 结果需要落盘或回写画布时，由宿主另行提交命令
+
+### 4.14 已删除的旧 crate [已废弃]
 
 以下 crate 在 `ebd8e28` 重构中删除，文档中如再出现请以本表为准：
 

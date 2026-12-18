@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 
 pub const CONFIG_VERSION: u32 = 1;
 
+/// Supported AI providers.
+pub const AI_PROVIDER_DEEPSEEK: &str = "deepseek";
+pub const AI_PROVIDER_OPENAI_COMPATIBLE: &str = "openai-compatible";
+pub const AI_PROVIDER_OLLAMA: &str = "ollama";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_version")]
@@ -26,6 +31,57 @@ pub struct AppConfig {
     pub workspace: WorkspacePreferences,
     #[serde(default)]
     pub plugins: PluginConfig,
+    #[serde(default)]
+    pub ai: AiConfig,
+}
+
+/// Non-secret AI provider settings. API keys are stored in the system
+/// credential manager, never in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub provider: String,
+    pub model: String,
+    pub base_url: String,
+    /// Stable id: `ask`, `trust`, `readonly`, `deny`, `yolo`.
+    pub permission_mode: String,
+    pub max_steps: usize,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self::default_for_provider(AI_PROVIDER_DEEPSEEK)
+    }
+}
+
+impl AiConfig {
+    /// Sensible defaults when switching to `provider`. Permission and step
+    /// settings are preserved; only provider-specific fields are replaced.
+    pub fn default_for_provider(provider: &str) -> Self {
+        let current = Self::default_values();
+        let (model, base_url) = match provider {
+            AI_PROVIDER_OPENAI_COMPATIBLE => ("gpt-4o-mini", "https://api.openai.com/v1"),
+            AI_PROVIDER_OLLAMA => ("llama3.1", "http://localhost:11434/v1"),
+            _ => (current.model.as_str(), current.base_url.as_str()),
+        };
+        Self {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            base_url: base_url.to_owned(),
+            permission_mode: current.permission_mode,
+            max_steps: current.max_steps,
+        }
+    }
+
+    fn default_values() -> Self {
+        Self {
+            provider: AI_PROVIDER_DEEPSEEK.into(),
+            model: "deepseek-v4-flash".into(),
+            base_url: "https://api.deepseek.com".into(),
+            permission_mode: "ask".into(),
+            max_steps: 8,
+        }
+    }
 }
 
 /// Plugin enable flags mirrored from the plugin catalog's `plugins.json`.
@@ -68,6 +124,7 @@ impl Default for AppConfig {
             recent_projects: Vec::new(),
             workspace: Default::default(),
             plugins: Default::default(),
+            ai: AiConfig::default(),
         }
     }
 }
@@ -342,6 +399,10 @@ mod tests {
         assert_eq!(config.log.level, "Info");
         assert_eq!(config.appearance.font_size, 14);
         assert_eq!(config.appearance.theme_variant, "Default");
+        assert_eq!(config.ai.provider, "deepseek");
+        assert_eq!(config.ai.model, "deepseek-v4-flash");
+        assert_eq!(config.ai.permission_mode, "ask");
+        assert_eq!(config.ai.max_steps, 8);
         assert!(config.editor.grid_visible);
         assert!(!config.sync.enabled);
         assert!(
@@ -365,6 +426,35 @@ mod tests {
     }
 
     #[test]
+    fn provider_defaults_are_reasonable() {
+        let openai = AiConfig::default_for_provider(AI_PROVIDER_OPENAI_COMPATIBLE);
+        assert_eq!(openai.provider, AI_PROVIDER_OPENAI_COMPATIBLE);
+        assert_eq!(openai.base_url, "https://api.openai.com/v1");
+        assert_eq!(openai.model, "gpt-4o-mini");
+
+        let ollama = AiConfig::default_for_provider(AI_PROVIDER_OLLAMA);
+        assert_eq!(ollama.provider, AI_PROVIDER_OLLAMA);
+        assert_eq!(ollama.base_url, "http://localhost:11434/v1");
+        assert_eq!(ollama.model, "llama3.1");
+
+        let deepseek = AiConfig::default_for_provider(AI_PROVIDER_DEEPSEEK);
+        assert_eq!(deepseek, AiConfig::default());
+
+        let custom = AiConfig {
+            permission_mode: "yolo".into(),
+            max_steps: 32,
+            ..AiConfig::default()
+        };
+        let switched = AiConfig {
+            permission_mode: custom.permission_mode.clone(),
+            max_steps: custom.max_steps,
+            ..AiConfig::default_for_provider(AI_PROVIDER_OLLAMA)
+        };
+        assert_eq!(switched.permission_mode, "yolo");
+        assert_eq!(switched.max_steps, 32);
+    }
+
+    #[test]
     fn missing_fields_use_defaults() {
         let config: AppConfig =
             serde_json::from_str(r#"{"appearance":{"theme":"light"}}"#).unwrap();
@@ -374,6 +464,7 @@ mod tests {
         assert_eq!(config.editor.autosave_interval_secs, 30);
         assert!(config.editor.autosave_enabled);
         assert_eq!(config.editor.collision_strategy, "push");
+        assert_eq!(config.ai.base_url, "https://api.deepseek.com");
         assert_eq!(config.version, CONFIG_VERSION);
     }
 

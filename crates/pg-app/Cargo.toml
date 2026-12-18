@@ -3,6 +3,11 @@ name = "pg-app"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+# Optional graph execution engine. Mind-map builds do not need it.
+workflow = ["dep:pg-workflow"]
+
 [dependencies]
 pg-agent-core = { path = "../pg-agent-core" }
 async-channel = "2"
@@ -18,6 +23,7 @@ pg-storage.workspace = true
 pg-wasm.workspace = true
 pg-plugin-host.workspace = true
 pg-updater.workspace = true
+pg-workflow = { workspace = true, optional = true }
 serde_json.workspace = true
 log.workspace = true
 toml.workspace = true

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    cancel::CancellationToken,
     error::{AgentError, AgentResult},
     permission::{
         ApprovalResolver, PermissionDecision, PermissionMode, PermissionPolicy, ToolRisk,
@@ -96,6 +97,19 @@ pub trait ModelAdapter: Send + Sync {
         on_event(ModelStreamEvent::Done(response.clone()))?;
         Ok(response)
     }
+
+    /// Streaming call that observes a cancellation token.
+    ///
+    /// Adapters that can stop mid-stream override this. The default keeps the
+    /// previous behaviour for adapters that cannot be interrupted.
+    fn complete_stream_with_cancel(
+        &self,
+        request: &ModelRequest,
+        on_event: &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
+        _cancellation: &CancellationToken,
+    ) -> AgentResult<ModelResponse> {
+        self.complete_stream(request, on_event)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +117,7 @@ pub trait ModelAdapter: Send + Sync {
 pub enum TurnEndReason {
     Completed,
     MaxSteps,
+    Cancelled,
 }
 
 pub struct AgentLoop {
@@ -159,7 +174,13 @@ impl AgentLoop {
         input: impl Into<String>,
         ctx: &mut ToolContext<'_>,
     ) -> AgentResult<TurnEndReason> {
-        self.run_turn_with_events(session, input, ctx, None)
+        self.run_turn_stream_with_cancel(
+            session,
+            input,
+            ctx,
+            &mut |_| Ok(()),
+            &CancellationToken::default(),
+        )
     }
 
     pub fn run_turn_stream(
@@ -169,59 +190,101 @@ impl AgentLoop {
         ctx: &mut ToolContext<'_>,
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<TurnEndReason> {
-        self.run_turn_with_events(session, input, ctx, Some(on_event))
+        self.run_turn_stream_with_cancel(
+            session,
+            input,
+            ctx,
+            on_event,
+            &CancellationToken::default(),
+        )
     }
 
-    fn run_turn_with_events(
+    pub fn run_turn_stream_with_cancel(
         &self,
         session: &mut Session,
         input: impl Into<String>,
         ctx: &mut ToolContext<'_>,
-        mut on_event: Option<&mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>>,
+        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
     ) -> AgentResult<TurnEndReason> {
+        if cancellation.is_cancelled() {
+            return self.cancel_turn(session, on_event);
+        }
+
         session.append(SessionEvent::User { text: input.into() });
 
         for _ in 0..self.max_steps {
+            if cancellation.is_cancelled() {
+                return self.cancel_turn(session, on_event);
+            }
+
             let request = self.build_request(session);
-            let response = if let Some(callback) = on_event.as_mut() {
-                self.model.complete_stream(&request, &mut |event| {
+            let response = match self.model.complete_stream_with_cancel(
+                &request,
+                &mut |event| {
                     match event {
                         ModelStreamEvent::TextDelta(delta) => {
-                            callback(AgentStreamEvent::TextDelta(delta))?;
+                            on_event(AgentStreamEvent::TextDelta(delta))?;
                         }
                         ModelStreamEvent::ToolCallDelta(_) | ModelStreamEvent::Done(_) => {}
                     }
                     Ok(())
-                })?
-            } else {
-                self.model.complete(&request)?
+                },
+                cancellation,
+            ) {
+                Ok(response) => response,
+                Err(AgentError::Cancelled) => return self.cancel_turn(session, on_event),
+                Err(error) => return Err(error),
             };
 
-            let used_tool = self.apply_response(session, response, ctx, &mut on_event)?;
+            if cancellation.is_cancelled() {
+                return self.cancel_turn(session, on_event);
+            }
+
+            let used_tool = match self.apply_response_with_cancel(
+                session,
+                response,
+                ctx,
+                on_event,
+                cancellation,
+            ) {
+                Ok(used) => used,
+                Err(AgentError::Cancelled) => return self.cancel_turn(session, on_event),
+                Err(error) => return Err(error),
+            };
+
             if !used_tool {
                 let reason = TurnEndReason::Completed;
                 append_turn_end(session, &reason);
-                if let Some(callback) = on_event.as_mut() {
-                    callback(AgentStreamEvent::TurnEnd(reason.clone()))?;
-                }
+                on_event(AgentStreamEvent::TurnEnd(reason.clone()))?;
                 return Ok(reason);
             }
         }
 
         let reason = TurnEndReason::MaxSteps;
         append_turn_end(session, &reason);
-        if let Some(callback) = on_event.as_mut() {
-            callback(AgentStreamEvent::TurnEnd(reason.clone()))?;
-        }
+        on_event(AgentStreamEvent::TurnEnd(reason.clone()))?;
         Ok(reason)
     }
 
-    fn apply_response(
+    fn cancel_turn(
+        &self,
+        session: &mut Session,
+        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
+    ) -> AgentResult<TurnEndReason> {
+        let reason = TurnEndReason::Cancelled;
+        append_turn_end(session, &reason);
+        on_event(AgentStreamEvent::TurnEnd(reason))?;
+        Err(AgentError::Cancelled)
+    }
+
+    fn apply_response_with_cancel(
         &self,
         session: &mut Session,
         response: ModelResponse,
         ctx: &mut ToolContext<'_>,
-        on_event: &mut Option<&mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>>,
+        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
     ) -> AgentResult<bool> {
         let mut used_tool = false;
 
@@ -232,12 +295,10 @@ impl AgentLoop {
                 }
                 ModelAction::ToolCall { name, arguments } => {
                     used_tool = true;
-                    if let Some(callback) = on_event.as_mut() {
-                        callback(AgentStreamEvent::ToolCall {
-                            name: name.clone(),
-                            arguments: arguments.clone(),
-                        })?;
-                    }
+                    on_event(AgentStreamEvent::ToolCall {
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    })?;
 
                     let call_id = ToolCallId::generate();
                     session.append(SessionEvent::ToolCall {
@@ -268,6 +329,10 @@ impl AgentLoop {
                         continue;
                     }
 
+                    if cancellation.is_cancelled() {
+                        return Err(AgentError::Cancelled);
+                    }
+
                     match self.tools.execute(&name, ctx, &arguments) {
                         Ok(output) => {
                             session.append(SessionEvent::ToolResult {
@@ -285,6 +350,10 @@ impl AgentLoop {
                                 ok: false,
                             });
                         }
+                    }
+
+                    if cancellation.is_cancelled() {
+                        return Err(AgentError::Cancelled);
                     }
                 }
             }
@@ -342,6 +411,7 @@ fn append_turn_end(session: &mut Session, reason: &TurnEndReason) {
     let text = match reason {
         TurnEndReason::Completed => "completed",
         TurnEndReason::MaxSteps => "max_steps",
+        TurnEndReason::Cancelled => "cancelled",
     };
     session.append(SessionEvent::TurnEnd {
         reason: text.to_string(),
@@ -447,6 +517,65 @@ mod tests {
         assert!(session.events().any(|event| matches!(
             event,
             SessionEvent::Assistant { text } if text == "done"
+        )));
+    }
+
+    struct CancelOnCallAdapter {
+        token: CancellationToken,
+    }
+
+    impl ModelAdapter for CancelOnCallAdapter {
+        fn name(&self) -> &str {
+            "cancel-on-call"
+        }
+
+        fn complete(&self, _: &ModelRequest) -> AgentResult<ModelResponse> {
+            self.token.cancel();
+            Ok(ModelResponse::text("ignored"))
+        }
+    }
+
+    #[test]
+    fn cancelled_before_start_appends_turn_end() {
+        let model = MockModelAdapter::new();
+        model.push_response(ModelResponse::text("unused"));
+        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
+        let (mut engine, actor) = test_engine();
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let mut session = Session::new(SessionId::new("s1"));
+        let token = CancellationToken::default();
+        token.cancel();
+
+        let error = loop_engine
+            .run_turn_stream_with_cancel(&mut session, "hi", &mut ctx, &mut |_| Ok(()), &token)
+            .unwrap_err();
+
+        assert!(matches!(error, AgentError::Cancelled));
+        assert!(session.events().any(|event| matches!(
+            event,
+            SessionEvent::TurnEnd { reason } if reason == "cancelled"
+        )));
+    }
+
+    #[test]
+    fn cancelled_after_model_call_appends_turn_end() {
+        let token = CancellationToken::default();
+        let model = CancelOnCallAdapter {
+            token: token.clone(),
+        };
+        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
+        let (mut engine, actor) = test_engine();
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let mut session = Session::new(SessionId::new("s1"));
+
+        let error = loop_engine
+            .run_turn_stream_with_cancel(&mut session, "hi", &mut ctx, &mut |_| Ok(()), &token)
+            .unwrap_err();
+
+        assert!(matches!(error, AgentError::Cancelled));
+        assert!(session.events().any(|event| matches!(
+            event,
+            SessionEvent::TurnEnd { reason } if reason == "cancelled"
         )));
     }
 

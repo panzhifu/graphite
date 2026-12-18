@@ -7,6 +7,7 @@
 //! across the guest boundary.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     Action, ActorId, Attributes, ComponentSchema, KindId, NodeId, NodeOperationDescriptor,
@@ -80,6 +81,29 @@ pub struct ToolDescriptor {
     pub handles: Vec<String>,
 }
 
+/// Agent-visible plugin tool descriptor.
+///
+/// Plugins can override `Plugin::agent_tools` to expose custom tools. The
+/// default implementation derives one tool from every declared node operation,
+/// so existing operation plugins become Agent-callable without extra code.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentToolDescriptor {
+    pub plugin_id: String,
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub parameters: Value,
+    pub kind: Option<KindId>,
+    pub operation: String,
+    /// Stable risk id consumed by `pg-agent-core`: `read`, `write`, `network`, `shell`.
+    #[serde(default = "default_agent_tool_risk")]
+    pub risk: String,
+}
+
+fn default_agent_tool_risk() -> String {
+    "write".into()
+}
+
 /// Read-only projection of a node handed to plugins. It intentionally omits
 /// parent links, revisions and version counters: those are host concerns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +170,36 @@ pub trait Plugin: Send + Sync {
     fn tool(&self, _kind: KindId) -> Option<ToolDescriptor> {
         None
     }
+
+    /// Tools exposed to the Agent. Defaults to one tool per declared node
+    /// operation, using stable IDs of the form `plugin.<plugin_id>.<operation>`.
+    fn agent_tools(&self) -> Vec<AgentToolDescriptor> {
+        let plugin_id = self.id().to_string();
+        self.operations()
+            .into_iter()
+            .map(|operation| {
+                let id = format!("plugin.{}.{}", plugin_id, operation.id);
+                let parameters = serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "node uuid"},
+                        "payload": operation.parameters
+                    },
+                    "required": ["id"]
+                });
+                AgentToolDescriptor {
+                    plugin_id: plugin_id.clone(),
+                    id,
+                    label: operation.label.clone(),
+                    description: operation.label,
+                    parameters,
+                    kind: operation.kind,
+                    operation: operation.id,
+                    risk: default_agent_tool_risk(),
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -202,6 +256,14 @@ impl PluginRegistry {
 
     pub fn tool(&self, kind: KindId) -> Option<ToolDescriptor> {
         self.plugins.iter().find_map(|plugin| plugin.tool(kind))
+    }
+
+    /// Agent-visible tools declared by all registered plugins.
+    pub fn agent_tools(&self) -> Vec<AgentToolDescriptor> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.agent_tools())
+            .collect()
     }
 
     pub fn component_schemas(&self) -> Vec<ComponentSchema> {

@@ -40,10 +40,10 @@ impl DeepSeekConfig {
     }
 }
 
-fn wire_name(name: &str) -> String {
+pub(crate) fn wire_name(name: &str) -> String {
     name.replacen("canvas.", "canvas__", 1)
 }
-fn local_name(name: &str) -> String {
+pub(crate) fn local_name(name: &str) -> String {
     name.replacen("canvas__", "canvas.", 1)
 }
 
