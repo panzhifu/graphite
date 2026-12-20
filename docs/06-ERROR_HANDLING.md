@@ -69,7 +69,7 @@ pub enum Conflict { /* 版本冲突、ABAC 拒绝等 */ }
 
 ### 3.3 Agent 错误
 
-旧 `pg-agent-core::AgentError` 已随 crate 删除。重建时按 `StructuredError` 模式新增（`AGENT_HTTP_ERROR` / `AGENT_STREAM_ERROR` 等码见第 6 节 [设计中]）。
+`pg-agent-core::AgentError` 已随 crate 恢复实现，错误码见第 6 节。
 
 ### 3.4 当前差距
 
@@ -137,7 +137,7 @@ pub struct AppError {
 pg-model       Conflict / EngineError / ValidationError
 pg-storage     String（待升级为结构化错误）
 pg-config      String（经 pg-error 结构化）
-pg-agent-core  AgentError（重建中）
+pg-agent-core  AgentError（已实现）
                   ↓ 跨公共边界
               AppError（code + severity + source）
                   ↓
@@ -174,7 +174,7 @@ pg-agent-core  AgentError（重建中）
 | `INVALID_ARGUMENT` | 参数无效 |
 | `INTERNAL` | 内部错误（Fatal） |
 
-以下为 Agent 重建时计划新增 [设计中]：
+以下为 Agent 错误码 [已实现]：
 
 | 错误码 | 含义 |
 | --- | --- |

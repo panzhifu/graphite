@@ -16,6 +16,7 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 - 相机平移、缩放（滚轮以指针为中心）
 - 节点选中、拖拽移动、框选、删除
 - 单选思维导图主题，按住 `Ctrl`（macOS 用 `Cmd`）用左键拖动它和全部子主题，按 `Esc` 取消
+- 思维导图主题：`Tab` 新建子主题、`\` 新建同级主题、`Enter` 编辑、方向键导航，按 `Alt+Shift+F` 一键向右整理当前分支
 - 思维导图主题使用复合笔记：段落与 LaTeX 公式保存在同一节点，公式按源文本缓存渲染，可查找和撤销
 - 框选或按住 `Shift` 点选多个节点后，在画布左上角的「整理选区」工具栏选择「横排」「纵排」或「网格」
 - `Ctrl+F` 在当前画布按文字、名称或类型查找节点，按 `↑` / `↓` 循环定位，按 `Enter` 确认或 `Esc` 退出
@@ -40,7 +41,7 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 ### 平台与扩展
 
 - 开放节点模型：`KindId` + 组件 schema + 属性
-- `CommandEngine`：UI / Agent / 脚本统一写入入口
+- `CommandEngine` 提供统一写入入口（UI 真实写路径仍在接入中）
 - `pg-wasm`：wasmi 插件运行时（validate / render / schemas ABI）
 - 统一配置（`config.json`）与文件日志（脱敏、轮转）
 
@@ -75,8 +76,11 @@ python -I scripts/check_file_lines.py
 | `pg-geometry` | 定点数几何原语、相机、变换 |
 | `pg-model` | 文档内核：命令/事件/事务、ABAC、CRDT、空间索引、快照、同步 |
 | `pg-history` | 基于 `undo` crate 的全局撤销历史 |
-| `pg-storage` | `.graphite` 二进制持久化与云同步引擎 |
+| `pg-storage` | `.graphite` 二进制持久化、SQLite 工程元数据与云同步引擎 |
 | `pg-wasm` | wasmi 插件运行时 |
+| `pg-updater` | 更新清单解析、下载、SHA-256 / Ed25519 校验 |
+| `pg-workflow` | 图工作流执行引擎最小内核 |
+| `pg-agent-core` | Agent 核心运行时 |
 | `pg-interaction` | 选择、工具状态机、动作到命令的映射 |
 | `pg-shortcuts` | 快捷键 keymap 与解析 |
 | `pg-error` | 统一错误码与结构化错误 |
@@ -84,34 +88,34 @@ python -I scripts/check_file_lines.py
 | `pg-config` | 应用配置（JSON）读写 |
 | `pg-app` | GPUI 应用装配层 |
 
-核心边界：
+核心边界目标（`CommandEngine` 在 UI 真实写路径中的接入仍在进行中）：
 
 ```mermaid
 flowchart TD
     UI[UI / Agent / Plugin] --> CMD[Transaction / ResolvedCommand]
-    CMD --> ENG[CommandEngine]
-    ENG --> PLUGIN[Plugin 校验]
-    ENG --> ABAC[ABAC 权限]
-    ENG --> DOC[Document]
-    DOC --> EVT[EventLog / InverseOp]
-    EVT --> HIST[pg-history 撤销]
+    CMD --> PATH[当前路径：AppState::commit_commands]
+    PATH --> HIST[pg-history 撤销]
+    CMD -.目标路径.-> ENG[CommandEngine]
+    ENG -.-> PLUGIN[Plugin 校验]
+    ENG -.-> ABAC[ABAC 权限]
+    ENG -.-> DOC[Document]
 ```
 
-`CommandEngine` 是二次开发的推荐写入入口：外部调用者提交 `Transaction`，经过插件校验与 ABAC 检查后落到 `Document`，事件日志与逆操作同时驱动撤销、同步与插件监听。不直接绕过引擎修改文档。
+`CommandEngine` 是二次开发的推荐写入入口：外部调用者提交 `Transaction`，经过插件校验与 ABAC 检查后落到 `Document`，事件日志与逆操作同时驱动撤销、同步与插件监听。当前 `pg-app` 真实写路径尚未完全切换到该引擎，详见 `docs/08-EXTENSIBILITY.md`。
 
 ## 二次开发路线
 
 当前已经提供：
 
 - `KindId + 组件 schema + 属性` 的开放节点模型
-- `CommandEngine` 统一写入、`Document` 只读查询与事件日志
+- `CommandEngine` 提供统一写入入口（UI 真实写路径接入进行中）、`Document` 只读查询与事件日志
 - ABAC 权限（Agent 作为一等 `Principal` 参与授权）
 - WASM 插件校验与渲染描述符
 - 版本化二进制工程读写与同步游标
 - 统一错误与日志基础设施
 - [Agent 面板](docs/09-AGENT_CORE.md) 支持离线指令、DeepSeek / OpenAI-compatible / Ollama 联网对话、九个画布工具、原生插件工具自动注册、上下文压缩、逐次审批、取消与任务状态、历史恢复与子任务委派；启用 `workflow` feature 后还可启动、观察、推进和取消工作流。
 
-下一步计划扩展 WASM 插件 ABI。
+WASM 插件 ABI 已提供 validate / render / schemas，后续按需求扩展。
 
 ## 文档索引
 

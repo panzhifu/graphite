@@ -1,6 +1,6 @@
 # [DOC-060] 图工作流运行时 [已实现：最小内核]
 
-> 状态：最小内核已实现，编辑器与 Agent 集成尚未接入。
+> 状态：最小内核已实现；Agent 工具集成与 LLM / 工具 / 子图执行器已接入，编辑器侧运行面板仍待实现。
 > 相关文档：[02-ARCHITECTURE.md](02-ARCHITECTURE.md)、[03-DATA_STRUCTURES.md](03-DATA_STRUCTURES.md)、[04-API_PRINCIPLES.md](04-API_PRINCIPLES.md)。
 
 ## 1. 定位
@@ -277,9 +277,6 @@ Failed --step--> reject
 
 未实现：
 
-- LLM 节点执行器
-- Agent 工具节点执行器
-- 子图执行器
 - 检查点持久化
 - 并发节点执行
 - UI 运行面板
