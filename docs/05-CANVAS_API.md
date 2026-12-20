@@ -89,6 +89,10 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 复合节点的内容块保存在 `Node.attributes["graphite.composite.blocks"]` 中。`pg_model::CompositeBlocks` 是版本化 JSON helper，`BlockKind` 包含 `Paragraph`、`Formula`、`Code`、`Image`、`Video`、`Audio`；版本 1 为纯文本块，新增代码或媒体块时升级到版本 2。媒体块只持有 `AssetRef`，字节保存在文档 `AssetStore` 中，通过普通 `AssetStore::put` 和工程资源文件随文档持久化。`write_to_attributes` 与 `command` 生成普通 `SetAttribute`，因此块编辑自动进入 OpLog、撤销历史、快照与插件可见的 `NodeView.attributes`。块是节点内部内容，没有 `NodeId`，不进入分组的 `parent/children`，也不进入思维导图的 `BRANCH` 边集。
 - 内置文本节点优先使用节点样式中的字号，未指定时使用本机的 `appearance.font_size`（默认 14 px）。修改默认字号会立即刷新各分栏的文本绘制、自动尺寸和连线布局，手动尺寸保持不变。此偏好保存在本机配置中，不写入工程。
 
+### 思维导图键盘流 [已实现]
+
+单选可见主题后：`Tab` 新建子主题，`\` 新建同级主题，`Enter` 开始编辑，方向键在分支内导航。`Alt+Shift+F` 从当前主题整理其子树（按实测尺寸向右排布）；编辑框、查找框、创建面板或右键菜单打开时不接管这些按键。一次新建、整理或编辑提交对应一次撤销。
+
 ### 整体移动思维导图分支 [已实现]
 
 使用选择工具，先单击一个主题，再按住 `Ctrl`（macOS 用 `Cmd`），从该主题按下左键并拖动。起拖后可以松开修饰键。直接用左键拖动仍执行普通移动。

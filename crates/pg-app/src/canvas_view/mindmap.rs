@@ -33,6 +33,9 @@ impl Action {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let held = event.is_held;
+        if modifiers == Modifiers::shift() {
+            return (!held && key == "tab").then_some(Self::Sibling);
+        }
         if modifiers.modified() {
             return (!held
                 && modifiers == (Modifiers::alt() | Modifiers::shift())
@@ -43,10 +46,10 @@ impl Action {
             "tab" if !held => Self::Child,
             "\\" if !held => Self::Sibling,
             "enter" if !held => Self::Edit,
-            "left" => Self::Move(Direction::Left),
-            "right" => Self::Move(Direction::Right),
-            "up" => Self::Move(Direction::Up),
-            "down" => Self::Move(Direction::Down),
+            "left" if !modifiers.shift => Self::Move(Direction::Left),
+            "right" if !modifiers.shift => Self::Move(Direction::Right),
+            "up" if !modifiers.shift => Self::Move(Direction::Up),
+            "down" if !modifiers.shift => Self::Move(Direction::Down),
             _ => return None,
         })
     }
@@ -264,6 +267,13 @@ mod tests {
             assert!(Action::from_event(&key_event(key, Modifiers::none(), true), false).is_none());
         }
         assert!(Action::from_event(&key_event("right", Modifiers::none(), true), false).is_some());
+        assert!(
+            Action::from_event(&key_event("right", Modifiers::shift(), false), false).is_none()
+        );
+        assert!(matches!(
+            Action::from_event(&key_event("tab", Modifiers::shift(), false), false),
+            Some(Action::Sibling)
+        ));
     }
 
     #[test]

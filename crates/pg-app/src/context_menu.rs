@@ -384,7 +384,6 @@ mod tests {
     #[test]
     fn blank_menu_lists_all_creatable_kinds() {
         let menu = State::new((10., 20.), pg_model::Point2D::ORIGIN, None);
-        assert_eq!(menu.items.len(), 8);
         let creates: Vec<_> = menu
             .items
             .iter()
@@ -393,19 +392,39 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            creates,
-            [
-                crate::node_registry::RECT,
-                crate::node_registry::ELLIPSE,
-                crate::node_registry::TEXT,
-                crate::node_registry::IMAGE,
-                crate::node_registry::COMPOSITE,
-                crate::node_registry::NOTE,
-                crate::node_registry::MEDIA_VIDEO,
-                crate::node_registry::MEDIA_AUDIO,
-            ]
-        );
+        let expected: Vec<_> = [
+            crate::node_registry::RECT,
+            crate::node_registry::ELLIPSE,
+            crate::node_registry::TEXT,
+            crate::node_registry::IMAGE,
+            crate::node_registry::COMPOSITE,
+            crate::node_registry::NOTE,
+            crate::node_registry::MEDIA_VIDEO,
+            crate::node_registry::MEDIA_AUDIO,
+        ]
+        .into_iter()
+        .chain({
+            #[cfg(feature = "workflow")]
+            {
+                [
+                    crate::node_registry::WORKFLOW_START,
+                    crate::node_registry::WORKFLOW_INFO,
+                    crate::node_registry::WORKFLOW_CONDITION,
+                    crate::node_registry::WORKFLOW_END,
+                    crate::node_registry::WORKFLOW_LLM_STEP,
+                    crate::node_registry::WORKFLOW_TOOL,
+                    crate::node_registry::WORKFLOW_SUBGRAPH,
+                ]
+                .into_iter()
+            }
+            #[cfg(not(feature = "workflow"))]
+            {
+                std::iter::empty()
+            }
+        })
+        .collect();
+        assert_eq!(menu.items.len(), expected.len());
+        assert_eq!(creates, expected);
     }
 
     #[test]
