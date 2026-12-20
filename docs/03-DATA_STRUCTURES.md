@@ -161,7 +161,7 @@ pub struct OpLog {
 ```
 
 - `VersionVector(BTreeMap<ActorId, u64>)`：每 actor 已见最高逻辑时钟，`observe` / `merge`（点态最大），用于增量同步时精确计算对端缺失的 op
-- `Frontier` / `Frontiers`：各 actor 最新 op 的集合；**多个并发 tip 可共存**，这是分支 / 合并与时间旅行的基础（`frontier.rs`）
+- `Frontier` / `Frontiers`：因果 DAG 的真尖端集合（不被其他已知 op 因果覆盖的 op）；`advance` 按新 op 的 `deps` 移除被取代的父尖端，**多个并发 tip 可共存**，这是分支 / 合并与时间旅行的基础（`frontier.rs`）
 
 ---
 

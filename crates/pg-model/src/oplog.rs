@@ -46,7 +46,7 @@ impl OpLog {
     /// Append an operation and advance the version vector / frontiers.
     pub fn append(&mut self, op: OpEntry) {
         self.vv.observe(op.id.to_revision());
-        self.frontiers.insert(op.id);
+        self.frontiers.advance(op.id, op.deps.iter());
         self.ops.push(op);
     }
 
@@ -72,7 +72,7 @@ impl OpLog {
 
     /// True if all causal parents of `op` are known locally.
     pub fn ready(&self, op: &OpEntry) -> bool {
-        op.deps.iter().all(|dep| self.frontiers.contains(dep))
+        op.deps.iter().all(|dep| self.contains(dep))
     }
 
     /// Operations not yet observed by `vv`, in deterministic order.
@@ -87,6 +87,49 @@ impl OpLog {
         result
     }
 
+    /// Reorder the log by the same deterministic `(lamport, actor)` order used
+    /// by the event log. Called after merging remote events so every peer ends
+    /// up with byte-identical histories.
+    pub(crate) fn sort_global(&mut self) {
+        self.ops.sort_by_key(|op| op.id);
+        self.vv = VersionVector::new();
+        for op in &self.ops {
+            self.vv.observe(op.id.to_revision());
+        }
+        self.recompute_frontiers();
+    }
+
+    /// Rebuild the tip set from the dependency graph: an op is a tip unless
+    /// another known op names it as a causal ancestor.
+    pub(crate) fn recompute_frontiers(&mut self) {
+        use std::collections::BTreeMap;
+        let index: BTreeMap<OpId, usize> = self
+            .ops
+            .iter()
+            .enumerate()
+            .map(|(position, op)| (op.id, position))
+            .collect();
+        let mut covered = std::collections::BTreeSet::new();
+        let mut stack = Vec::new();
+        for op in &self.ops {
+            stack.extend(op.deps.iter());
+            while let Some(id) = stack.pop() {
+                if !covered.insert(id) {
+                    continue;
+                }
+                if let Some(&position) = index.get(&id) {
+                    stack.extend(self.ops[position].deps.iter());
+                }
+            }
+        }
+        self.frontiers = Frontiers::from_ids(
+            self.ops
+                .iter()
+                .map(|op| op.id)
+                .filter(|id| !covered.contains(id)),
+        );
+    }
+
     /// Create a shallow clone: drop history before `frontiers`, keeping only
     /// ops that are at or after the cut. The caller is expected to persist the
     /// projected DocState as the shallow root alongside this log.
@@ -98,17 +141,17 @@ impl OpLog {
             .cloned()
             .collect();
         let mut vv = VersionVector::new();
-        let mut tips = Frontiers::new();
         for op in &keep {
             vv.observe(op.id.to_revision());
-            tips.insert(op.id);
         }
-        Self {
+        let mut snapshot = Self {
             ops: keep,
             vv,
-            frontiers: tips,
+            frontiers: Frontiers::new(),
             shallow_since: Some(frontiers.clone()),
-        }
+        };
+        snapshot.recompute_frontiers();
+        snapshot
     }
 }
 
@@ -149,7 +192,36 @@ mod tests {
         assert_eq!(log.version_vector().get(a), 2);
         assert!(!log.frontiers().is_tip(op1.id));
         assert!(log.frontiers().is_tip(op2.id));
-        assert!(log.frontiers().contains(op1.id)); // causally covered by op2
+        assert!(!log.frontiers().contains(op1.id)); // causally covered by op2
+    }
+
+    #[test]
+    fn sort_global_recomputes_concurrent_dag_tips() {
+        let (a, b, c) = (actor(1), actor(2), actor(3));
+        let root = add_op(1, a, Frontiers::new(), 1);
+        let left = add_op(2, b, Frontiers::from_ids([root.id]), 2);
+        let right = add_op(2, c, Frontiers::from_ids([root.id]), 3);
+        let merge = add_op(3, a, Frontiers::from_ids([left.id, right.id]), 4);
+
+        let mut log = OpLog::new();
+        // Append out of topological order; sort_global must rebuild the same
+        // true tips from the dependency graph.
+        log.append(merge.clone());
+        log.append(left.clone());
+        log.append(right.clone());
+        log.append(root.clone());
+        log.sort_global();
+
+        assert_eq!(log.frontiers().len(), 1);
+        assert!(log.frontiers().is_tip(merge.id));
+
+        let mut branch = OpLog::new();
+        branch.append(root);
+        branch.append(left.clone());
+        branch.append(right.clone());
+        assert_eq!(branch.frontiers().len(), 2);
+        assert!(branch.frontiers().is_tip(left.id));
+        assert!(branch.frontiers().is_tip(right.id));
     }
 
     #[test]

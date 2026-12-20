@@ -212,7 +212,10 @@ impl Document {
                     // represented locally; the event is still recorded so the
                     // change is idempotent on future exchanges.
                     Err(crate::Conflict::Invalid { reason })
-                        if reason == "duplicate node" || reason == "invalid edge endpoints" =>
+                        if reason == "duplicate node"
+                            || reason == "invalid edge endpoints"
+                            || reason == "invalid or cyclic mind map branch"
+                            || reason == "mind map topic already has a parent" =>
                     {
                         crate::InverseOp::None
                     }
@@ -248,6 +251,9 @@ impl Document {
         }
         if applied > 0 {
             self.sort_event_log_global();
+            let mut oplog = self.oplog().clone();
+            oplog.sort_global();
+            self.set_oplog(oplog);
         }
         Ok(applied)
     }
@@ -279,10 +285,10 @@ mod tests {
         Transform2D,
     };
 
-    fn peer(id: u128) -> Document {
-        let actor = ActorId::from_u128(id);
+    fn peer(actor_id: u128) -> Document {
+        let actor = ActorId::from_u128(actor_id);
         let mut doc = Document::new(DocumentId::from_u128(100));
-        for peer_id in [1u128, 2] {
+        for peer_id in [1u128, 2, 3] {
             let peer_actor = ActorId::from_u128(peer_id);
             let mut principal = Principal::new(peer_actor, PrincipalKind::Agent);
             principal
@@ -363,6 +369,33 @@ mod tests {
         assert_eq!(target.nodes().len(), 1);
     }
 
+    fn add_set_parent(
+        doc: &mut Document,
+        actor: ActorId,
+        lamport: u64,
+        id: u128,
+        parent: Option<u128>,
+    ) {
+        let tx = TransactionId::from_u128(id + 2000);
+        doc.commit(Transaction::new(
+            tx,
+            actor,
+            vec![Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(lamport, actor),
+                vec![],
+                ResolvedCommand::SetParent {
+                    id: crate::NodeId::from_u128(id),
+                    parent: parent.map(crate::NodeId::from_u128),
+                    position: 0,
+                },
+            )],
+        ))
+        .unwrap();
+    }
+
     fn chain() -> [ChangeSet; 3] {
         let mut source = peer(1);
         let actor = source.local_actor();
@@ -424,6 +457,166 @@ mod tests {
             downstream.changes_since(None).deps,
             relay.changes_since(None).deps
         );
+    }
+
+    fn apply_batches_in_any_order(batches: &[ChangeSet], indices: &[usize]) -> Document {
+        let mut target = peer(99);
+        for &index in indices {
+            target.apply_changes(&wire(&batches[index])).unwrap();
+        }
+        target
+    }
+
+    fn replay_until_stable(target: &mut Document, batches: &[ChangeSet]) {
+        for _ in 0..batches.len() {
+            for batch in batches {
+                target.apply_changes(&wire(batch)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn apply_changes_converges_under_reordering_duplicates_and_partition_replay() {
+        let [first, second, third] = chain();
+        let batches = [first, second, third];
+        let orders: [[usize; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+
+        let expected = apply_batches_in_any_order(&batches, &orders[0]);
+        let expected_snapshot = expected.snapshot();
+        for order in orders {
+            let mut target = apply_batches_in_any_order(&batches, &order);
+            replay_until_stable(&mut target, &batches);
+            assert_eq!(target.snapshot(), expected_snapshot);
+            assert_eq!(target.nodes(), expected.nodes());
+            assert_eq!(target.event_log(), expected.event_log());
+            assert_eq!(target.version_vector(), expected.version_vector());
+            assert_eq!(target.frontiers(), expected.frontiers());
+            assert_eq!(target.oplog().ops().len(), 3);
+        }
+    }
+
+    #[test]
+    fn concurrent_three_replica_merge_converges_after_exchange() {
+        let a_id = ActorId::from_u128(1);
+        let b_id = ActorId::from_u128(2);
+        let c_id = ActorId::from_u128(3);
+        let mut a = peer(1);
+        let mut b = peer(2);
+        let mut c = peer(3);
+        add(&mut a, a_id, 1, 1, 10.0);
+        add(&mut b, b_id, 1, 2, 20.0);
+        add(&mut c, c_id, 1, 3, 30.0);
+
+        let changes = [
+            a.changes_since(None),
+            b.changes_since(None),
+            c.changes_since(None),
+        ];
+        a.apply_changes(&wire(&changes[1])).unwrap();
+        a.apply_changes(&wire(&changes[2])).unwrap();
+        b.apply_changes(&wire(&changes[2])).unwrap();
+        b.apply_changes(&wire(&changes[0])).unwrap();
+        c.apply_changes(&wire(&changes[0])).unwrap();
+        c.apply_changes(&wire(&changes[1])).unwrap();
+        replay_until_stable(&mut a, &changes);
+        replay_until_stable(&mut b, &changes);
+        replay_until_stable(&mut c, &changes);
+
+        let expected_snapshot = a.snapshot();
+        for replica in [&b, &c] {
+            assert_eq!(replica.snapshot(), expected_snapshot);
+            assert_eq!(replica.nodes(), a.nodes());
+            assert_eq!(replica.event_log(), a.event_log());
+            assert_eq!(replica.version_vector(), a.version_vector());
+            assert_eq!(replica.frontiers(), a.frontiers());
+        }
+    }
+
+    #[test]
+    fn concurrent_cyclic_move_is_recorded_without_corrupting_the_tree() {
+        let a_id = ActorId::from_u128(1);
+        let b_id = ActorId::from_u128(2);
+        let mut a = peer(1);
+        let mut b = peer(2);
+        add(&mut a, a_id, 1, 1, 10.0);
+        add(&mut a, a_id, 2, 2, 20.0);
+        let base = a.changes_since(None);
+        b.apply_changes(&base).unwrap();
+
+        add_set_parent(&mut a, a_id, 3, 1, Some(2));
+        add_set_parent(&mut b, b_id, 3, 2, Some(1));
+
+        let changes_b = b.changes_since(Some(SyncCursor::new(Revision::new(2, a_id))));
+        assert_eq!(a.apply_changes(&changes_b).unwrap(), 1);
+        let node_a = a.nodes().get(crate::NodeId::from_u128(1)).unwrap();
+        let node_b = a.nodes().get(crate::NodeId::from_u128(2)).unwrap();
+        assert_eq!(node_a.parent, Some(crate::NodeId::from_u128(2)));
+        assert_ne!(node_b.parent, Some(crate::NodeId::from_u128(1)));
+        assert!(
+            a.oplog()
+                .contains(OpId::from_revision(Revision::new(3, b_id)))
+        );
+        assert_eq!(a.event_log().entries().len(), 4);
+    }
+
+    fn add_branch(
+        doc: &mut Document,
+        actor: ActorId,
+        lamport: u64,
+        id: u128,
+        source: u128,
+        target: u128,
+    ) {
+        let tx = TransactionId::from_u128(id + 3000);
+        doc.commit(Transaction::new(
+            tx,
+            actor,
+            vec![Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(lamport, actor),
+                vec![],
+                ResolvedCommand::AddEdge {
+                    id: crate::EdgeId::from_u128(id),
+                    kind: crate::mindmap::BRANCH,
+                    source: crate::NodeId::from_u128(source),
+                    target: crate::NodeId::from_u128(target),
+                },
+            )],
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn concurrent_cyclic_branch_is_recorded_without_corrupting_the_tree() {
+        let a_id = ActorId::from_u128(1);
+        let b_id = ActorId::from_u128(2);
+        let mut a = peer(1);
+        let mut b = peer(2);
+        add(&mut a, a_id, 1, 1, 10.0);
+        add(&mut a, a_id, 2, 2, 20.0);
+        let base = a.changes_since(None);
+        b.apply_changes(&base).unwrap();
+
+        add_branch(&mut a, a_id, 3, 11, 1, 2);
+        add_branch(&mut b, b_id, 3, 12, 2, 1);
+
+        let changes_b = b.changes_since(Some(SyncCursor::new(Revision::new(2, a_id))));
+        assert_eq!(a.apply_changes(&changes_b).unwrap(), 1);
+        assert_eq!(a.edges().iter().count(), 1);
+        assert!(
+            a.oplog()
+                .contains(OpId::from_revision(Revision::new(3, b_id)))
+        );
+        assert_eq!(a.event_log().entries().len(), 4);
     }
 
     #[test]

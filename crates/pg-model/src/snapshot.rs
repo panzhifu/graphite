@@ -93,6 +93,7 @@ impl DocumentSnapshot {
         doc.set_text_buffers(self.text_buffers.into_iter().collect());
         doc.set_clocks(self.lamport, self.clock);
         doc.set_oplog(self.oplog);
+        doc.oplog.recompute_frontiers();
         doc.rebuild_spatial();
         doc.rebuild_transaction_index();
         Ok(doc)

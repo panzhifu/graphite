@@ -316,9 +316,10 @@ impl Document {
                 if let Some(parent) = parent
                     && would_cycle(*parent, *id, &self.nodes)
                 {
-                    return Err(Conflict::Invalid {
-                        reason: "cycle detected".into(),
-                    });
+                    // A cycle can be produced by a concurrent remote move.
+                    // Applying it would corrupt the tree, so record the op for
+                    // causal convergence but leave the current parent intact.
+                    return Ok(InverseOp::None);
                 }
                 let node = self
                     .nodes

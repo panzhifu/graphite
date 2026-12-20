@@ -33,8 +33,9 @@ impl OpId {
     }
 }
 
-/// The set of current causal tips. Only the highest lamport per actor is kept
-/// after a merge, so this stays compact even after long histories.
+/// The set of current causal tips (the maximal ops of the DAG). Concurrent
+/// branches keep their own tip; an op stops being a tip once another op depends
+/// on it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frontiers(BTreeSet<OpId>);
 
@@ -51,24 +52,29 @@ impl Frontiers {
         f
     }
 
-    /// Insert an op id, dropping any older tip from the same actor.
+    /// Add a tip without any causal information. Use [`Self::advance`] when the
+    /// op's causal parents are known so replaced tips are dropped.
     pub fn insert(&mut self, id: OpId) {
-        self.0.retain(|existing| existing.actor != id.actor);
         self.0.insert(id);
     }
 
-    /// Union with another frontier, keeping only the highest tip per actor.
-    pub fn merge(&mut self, other: &Self) {
-        for &id in &other.0 {
-            self.insert(id);
+    /// Record a newly observed op: it becomes a tip and each parent it names
+    /// stops being a tip. Tips from concurrent branches are preserved.
+    pub fn advance(&mut self, id: OpId, parents: impl IntoIterator<Item = OpId>) {
+        for parent in parents {
+            self.0.remove(&parent);
         }
+        self.0.insert(id);
     }
 
-    /// True if `id` is causally covered by a tip (used for dependency checks).
+    /// Union with another frontier.
+    pub fn merge(&mut self, other: &Self) {
+        self.0.extend(other.0.iter().copied());
+    }
+
+    /// True if `id` is exactly one of the current tips.
     pub fn contains(&self, id: OpId) -> bool {
-        self.0
-            .iter()
-            .any(|tip| tip.actor == id.actor && tip.lamport >= id.lamport)
+        self.0.contains(&id)
     }
 
     /// True if `id` is exactly one of the current tips (no descendant yet).
@@ -114,14 +120,21 @@ mod tests {
     }
 
     #[test]
-    fn insert_keeps_only_latest_per_actor() {
+    fn advance_drops_causal_parents_and_keeps_concurrent_tips() {
         let mut f = Frontiers::new();
-        f.insert(op(2, 1));
-        f.insert(op(5, 1));
-        f.insert(op(3, 2));
+        f.advance(op(1, 1), []);
+        assert_eq!(f.len(), 1);
+        // Concurrent branch: a second actor depends on the same root.
+        f.advance(op(2, 2), [op(1, 1)]);
+        assert_eq!(f.len(), 1);
+        f.advance(op(2, 3), [op(1, 1)]);
         assert_eq!(f.len(), 2);
-        assert!(f.contains(op(4, 1)));
-        assert!(!f.contains(op(6, 1)));
+        assert!(f.is_tip(op(2, 2)) && f.is_tip(op(2, 3)));
+        // A merge op depending on both branches replaces both tips.
+        f.advance(op(3, 1), [op(2, 2), op(2, 3)]);
+        assert_eq!(f.len(), 1);
+        assert!(f.is_tip(op(3, 1)));
+        assert!(!f.contains(op(2, 2)));
     }
 
     #[test]
