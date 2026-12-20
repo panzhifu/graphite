@@ -34,7 +34,7 @@ impl AppState {
     /// Copy the current selection (plus descendants) into the internal clipboard.
     pub fn copy_selection(&mut self) -> Option<ClipboardPayload> {
         let ids: Vec<NodeId> = self.selection.ids().collect();
-        let payload = pg_model::copy_graph(&self.document, &ids).ok()?;
+        let payload = pg_model::copy_graph(&self.engine, &ids).ok()?;
         self.internal_clipboard = Some(payload.clone());
         Some(payload)
     }
@@ -44,7 +44,7 @@ impl AppState {
         let payload = self.copy_selection()?;
         let ids: Vec<NodeId> = self.selection.ids().collect();
         let commands = pg_model::delete_commands(
-            &self.document,
+            &self.engine,
             &ids,
             self.actor,
             pg_model::TransactionId::new(),
@@ -65,7 +65,7 @@ impl AppState {
             transaction: pg_model::TransactionId::new(),
         };
         let mut sequence = 0u64;
-        let plan = pg_model::paste_commands(payload, &self.document, &params, &mut sequence)?;
+        let plan = pg_model::paste_commands(payload, &self.engine, &params, &mut sequence)?;
         if plan.skipped_components > 0 {
             log::warn!(
                 target: "graphite",
@@ -92,7 +92,7 @@ impl AppState {
             pg_model::Transform2D::at(center.x.to_f64() - 80., center.y.to_f64() - 20., 160., 40.),
             Some(text),
         );
-        if self.document.nodes().contains(id) {
+        if self.engine.nodes().contains(id) {
             self.wiring.selected = None;
             self.selection.select(id);
         }
@@ -109,7 +109,7 @@ impl AppState {
             return false;
         };
         let Some(kind) = self
-            .document
+            .engine
             .nodes()
             .get(id)
             .map(|node| (!node.flags.contains(pg_model::NodeFlags::LOCKED), node.kind))

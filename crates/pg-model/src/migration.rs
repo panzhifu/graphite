@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use pg_error::{AppError, AppResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 
 use crate::{Attributes, ComponentId, ComponentStore};
@@ -16,7 +17,7 @@ pub struct Migration {
 pub struct MigrationFn {
     pub from_version: u32,
     pub to_version: u32,
-    pub apply: fn(&Attributes) -> Result<Attributes, String>,
+    pub apply: fn(&Attributes) -> AppResult<Attributes>,
 }
 
 /// Registry of migration functions supplied by the host / plugins.
@@ -43,7 +44,7 @@ impl MigrationRegistry {
         from_version: u32,
         target_version: u32,
         values: &Attributes,
-    ) -> Result<Attributes, String> {
+    ) -> AppResult<Attributes> {
         if from_version == target_version {
             return Ok(values.clone());
         }
@@ -63,15 +64,23 @@ impl MigrationRegistry {
                     current_version = step.to_version;
                 }
                 _ => {
-                    return Err(format!(
-                        "no migration from version {current_version} for component {component:?}"
-                    ));
+                    return Err(AppError::new(
+                        ErrorCode::ProjectVersionUnsupported,
+                        format!(
+                            "no migration from version {current_version} for component {component:?}"
+                        ),
+                    )
+                    .with_field("component", format!("{component:?}"))
+                    .with_field("from_version", current_version.to_string())
+                    .with_field("target_version", target_version.to_string()));
                 }
             }
         }
-        Err(format!(
-            "migration chain too long or cyclic for component {component:?}"
-        ))
+        Err(AppError::new(
+            ErrorCode::ProjectVersionUnsupported,
+            format!("migration chain too long or cyclic for component {component:?}"),
+        )
+        .with_field("component", format!("{component:?}")))
     }
 
     /// Upgrade every stored value of a component to the schema version
@@ -81,7 +90,7 @@ impl MigrationRegistry {
         &self,
         store: &mut ComponentStore,
         versions: &BTreeMap<(u128, u128), u32>,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         let targets: Vec<(u128, u128, u32, u32)> = versions
             .iter()
             .filter_map(|((node, component), from)| {
@@ -97,7 +106,13 @@ impl MigrationRegistry {
             let old = store
                 .get(crate::NodeId::from_u128(node), component_id)
                 .cloned()
-                .ok_or("missing component value during migration")?;
+                .ok_or_else(|| {
+                    AppError::new(
+                        ErrorCode::ProjectCorrupted,
+                        "missing component value during migration",
+                    )
+                    .with_field("component", format!("{component_id:?}"))
+                })?;
             let upgraded = self.migrate(component_id, from, target, &old)?;
             store.set(crate::NodeId::from_u128(node), component_id, upgraded)?;
         }
@@ -111,7 +126,7 @@ mod tests {
     use crate::{AttrValue, ComponentId, FieldDef, FieldType, KindId, NodeId};
     use std::collections::BTreeMap;
 
-    fn add_text_field(values: &Attributes) -> Result<Attributes, String> {
+    fn add_text_field(values: &Attributes) -> AppResult<Attributes> {
         let mut result = values.clone();
         if result.get("text").is_none() {
             result.insert("text", AttrValue::Str(String::new()));
@@ -119,7 +134,7 @@ mod tests {
         Ok(result)
     }
 
-    fn upgrade_text(values: &Attributes) -> Result<Attributes, String> {
+    fn upgrade_text(values: &Attributes) -> AppResult<Attributes> {
         let mut result = values.clone();
         if let Some(old) = result.remove("text") {
             let text = old.as_str().unwrap_or("").to_string();

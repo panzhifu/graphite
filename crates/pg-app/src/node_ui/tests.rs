@@ -15,7 +15,7 @@ fn layout(s: &AppState) -> Document {
     })
 }
 fn world(s: &AppState, id: NodeId, r: Rect) -> Point2D {
-    s.document.nodes().get(id).unwrap().transform.position + Point2D::ORIGIN.vector_to(r.center())
+    s.engine.nodes().get(id).unwrap().transform.position + Point2D::ORIGIN.vector_to(r.center())
 }
 fn note() -> &'static Panel {
     panel(KindId::from_u128(NOTE)).unwrap()
@@ -54,7 +54,7 @@ fn submit(s: &mut AppState, id: NodeId, r: Rect, menu: Menu) {
     submit_view(s, id, r, menu, &View::default());
 }
 fn plan_cell(id: NodeId, s: &AppState, key: &str) -> (Number, Rect) {
-    let node = s.document.nodes().get(id).unwrap();
+    let node = s.engine.nodes().get(id).unwrap();
     let view = plan_view(id);
     note()
         .cells(id, node.transform.size, &view)
@@ -74,7 +74,7 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     assert_eq!(bounds.size, note().size(false));
     let tree = pg_model::build_render_tree_for_camera(
         &doc,
-        &s.plugins,
+        s.plugins(),
         &s.camera,
         Size2D::from_f64(800., 600.),
     );
@@ -95,7 +95,7 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     submit(&mut s, id, note().fold(bounds.size.width.to_f64()), None);
     let folded = layout(&s);
     assert_eq!(
-        s.document.spatial().bounds_of(id),
+        s.engine.spatial().bounds_of(id),
         folded.spatial().bounds_of(id)
     );
     assert_eq!(
@@ -124,19 +124,19 @@ fn preview_paste_is_one_edit_and_keeps_bytes_after_reload() {
         .write_to(&mut data, image::ImageFormat::Png)
         .unwrap();
     let img = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, data.into_inner());
-    let kind = s.document.nodes().get(id).unwrap().kind;
+    let kind = s.engine.nodes().get(id).unwrap().kind;
     crate::node_ui::paste_clipboard_image(&mut s, id, &img, kind);
-    let hash = string(s.document.nodes().get(id).unwrap(), "asset_hash")
+    let hash = string(s.engine.nodes().get(id).unwrap(), "asset_hash")
         .unwrap()
         .to_owned();
     assert!(s.undo());
-    assert!(string(s.document.nodes().get(id).unwrap(), "asset_hash").is_none());
+    assert!(string(s.engine.nodes().get(id).unwrap(), "asset_hash").is_none());
     assert!(s.redo());
     s.save();
     s.open_project(s.project_id.unwrap()).unwrap();
-    assert_eq!(s.document.assets().get_by_hash(&hash), Some(img.bytes()));
+    assert_eq!(s.engine.assets().get_by_hash(&hash), Some(img.bytes()));
     assert_eq!(
-        string(s.document.nodes().get(id).unwrap(), "asset_hash"),
+        string(s.engine.nodes().get(id).unwrap(), "asset_hash"),
         Some(hash.as_str())
     );
 }
@@ -145,10 +145,10 @@ fn preview_paste_is_one_edit_and_keeps_bytes_after_reload() {
 fn scaled_controls_follow_pan_drag_and_do_not_overlap_new_cards() {
     let (mut s, id) = setup();
     let other = s.create_kind_at(KindId::from_u128(NOTE), Point2D::from_f64(900., 500.));
-    let a = s.document.spatial().bounds_of(id).unwrap().rect;
-    let b = s.document.spatial().bounds_of(other).unwrap().rect;
+    let a = s.engine.spatial().bounds_of(id).unwrap().rect;
+    let b = s.engine.spatial().bounds_of(other).unwrap().rect;
     assert!(!a.intersects(b));
-    let mut t = s.document.nodes().get(id).unwrap().transform;
+    let mut t = s.engine.nodes().get(id).unwrap().transform;
     t.position = t.position + Vector2D::from_f64(60., -75.);
     s.preview_transforms.insert(id, t);
     let doc = layout(&s);
@@ -251,7 +251,7 @@ fn horizontal_and_nested_groups_share_a_band_without_overlap() {
 #[test]
 fn numeric_fields_reject_invalid_values_and_respect_step_limits() {
     let (mut s, id) = setup();
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     let view = plan_view(id);
     for (key, invalid) in [
         ("note.progress", "-1"),
@@ -271,19 +271,19 @@ fn numeric_fields_reject_invalid_values_and_respect_step_limits() {
     let (progress, progress_rect) = plan_cell(id, &s, "note.progress");
     let parts = number::parts(progress_rect);
     submit_view(&mut s, id, parts.minus, None, &view);
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
     assert!(matches!(
         hit_view(&layout(&s), world(&s, id, parts.input), None, &view),
         Some(Hit::Edit(_, "note.progress"))
     ));
     submit_view(&mut s, id, parts.plus, None, &view);
-    assert_eq!(progress.read(s.document.nodes().get(id).unwrap()), 5);
+    assert_eq!(progress.read(s.engine.nodes().get(id).unwrap()), 5);
     let (hours, hours_rect) = plan_cell(id, &s, "note.hours");
     editor::commit_value(&mut s, id, hours.key, "29".into()).unwrap();
     submit_view(&mut s, id, number::parts(hours_rect).plus, None, &view);
-    assert_eq!(hours.read(s.document.nodes().get(id).unwrap()), 30);
+    assert_eq!(hours.read(s.engine.nodes().get(id).unwrap()), 30);
     assert!(s.undo());
-    assert_eq!(hours.read(s.document.nodes().get(id).unwrap()), 29);
+    assert_eq!(hours.read(s.engine.nodes().get(id).unwrap()), 29);
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn slider_previews_without_committing_then_undoes_in_one_step() {
     };
     let left = middle + Vector2D::from_f64(-500., 0.);
     let right = middle + Vector2D::from_f64(500., 0.);
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     s.slider = Some(drag);
     assert!(s.move_slider(left));
     assert_eq!(s.slider.unwrap().value, 0);
@@ -305,19 +305,19 @@ fn slider_previews_without_committing_then_undoes_in_one_step() {
     assert_eq!(s.slider.unwrap().value, 100);
     s.cancel_drag();
     assert!(!s.release_slider(right));
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
     s.slider = Some(drag);
     for x in -100..100 {
         assert!(s.move_slider(middle + Vector2D::from_f64(f64::from(x), 0.)));
     }
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
     assert!(s.release_slider(right));
     assert!(s.slider.is_none());
-    assert_eq!(number.read(s.document.nodes().get(id).unwrap()), 100);
+    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 100);
     assert!(s.undo());
-    assert_eq!(number.read(s.document.nodes().get(id).unwrap()), 0);
+    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 0);
     assert!(s.redo());
-    assert_eq!(number.read(s.document.nodes().get(id).unwrap()), 100);
+    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 100);
 }
 
 #[test]
@@ -333,10 +333,10 @@ fn decimal_steps_are_exact_for_negative_and_fractional_values() {
         slider: false,
     };
     for value in (-125..=125).step_by(25) {
-        assert_eq!(n.parse(&n.format(value)), Ok(value));
+        assert_eq!(n.parse(&n.format(value)).unwrap(), value);
     }
-    assert_eq!(n.parse("-.50"), Ok(-50));
-    assert_eq!(n.parse(" +1.2500 "), Ok(125));
+    assert_eq!(n.parse("-.50").unwrap(), -50);
+    assert_eq!(n.parse(" +1.2500 ").unwrap(), 125);
     assert!(n.parse("0.26").is_err());
     assert!(n.parse(".").is_err());
     assert!(n.parse("1e0").is_err());
@@ -383,7 +383,7 @@ fn resize_reflows_controls_and_preserves_manual_size_across_fold() {
     );
     submit(&mut s, id, spec.fold(size.width.to_f64()), None);
     assert_eq!(layout(&s).nodes().get(id).unwrap().transform.size, size);
-    let min = minimum(s.document.nodes().get(id).unwrap());
+    let min = minimum(s.engine.nodes().get(id).unwrap());
     s.begin_resize(&layout(&s), id, Handle::SE, end);
     s.finish_resize(end + Vector2D::from_f64(-900., -900.), false, false);
     assert_eq!(layout(&s).nodes().get(id).unwrap().transform.size, min);
@@ -424,7 +424,7 @@ fn grouped_numbers_stay_within_bands_and_both_decrement_buttons_are_reachable() 
         }],
     };
     let (s, id) = setup();
-    let n = s.document.nodes().get(id).unwrap();
+    let n = s.engine.nodes().get(id).unwrap();
     for w in [SPEC.minimum().width.to_f64(), 288., 520.] {
         let size = Size2D::from_f64(w, SPEC.size(false).height.to_f64());
         let cells = SPEC.cells(id, size, &View::default());
@@ -437,7 +437,7 @@ fn grouped_numbers_stay_within_bands_and_both_decrement_buttons_are_reachable() 
             }
             assert!(matches!(
                 hit_cell(
-                    &s.document,
+                    &s.engine,
                     id,
                     n,
                     parts.minus.center(),
@@ -448,7 +448,7 @@ fn grouped_numbers_stay_within_bands_and_both_decrement_buttons_are_reachable() 
             ));
             assert!(matches!(
                 hit_cell(
-                    &s.document,
+                    &s.engine,
                     id,
                     n,
                     parts.input.center(),
@@ -584,7 +584,7 @@ fn tabs_section_scroll_and_nested_edits_share_one_geometry() {
     };
     apply(&mut s, id, commands);
     assert_eq!(
-        s.document
+        s.engine
             .nodes()
             .get(id)
             .unwrap()
@@ -622,7 +622,7 @@ fn tabs_section_scroll_and_nested_edits_share_one_geometry() {
     assert!(!view.scroll(spec, id, size, Point2D::ORIGIN, 30.));
     editor::commit_value(&mut s, id, "note.item6", "OK".into()).unwrap();
     assert_eq!(
-        string(s.document.nodes().get(id).unwrap(), "note.item6"),
+        string(s.engine.nodes().get(id).unwrap(), "note.item6"),
         Some("OK")
     );
     assert!(spec.owns("note.item6"));
@@ -634,7 +634,7 @@ fn tabs_section_scroll_and_nested_edits_share_one_geometry() {
 fn composite_media_tile_hit_keeps_block_identity() {
     let mut s = test_state();
     let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(300., 200.));
-    let asset = s.document.assets_mut().put("image/png", b"media");
+    let asset = s.engine.put_asset("image/png", b"media");
     let mut blocks = pg_model::CompositeBlocks::with_defaults();
     let block = blocks.append_image(asset);
     s.submit_payload(blocks.command(id));
@@ -660,7 +660,7 @@ fn composite_code_tile_edits_independently_and_removes() {
     let mut s = test_state();
     let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(300., 200.));
     let mut initial = pg_model::CompositeBlocks::with_defaults();
-    initial.append_video(s.document.assets_mut().put("video/mp4", b"clip"));
+    initial.append_video(s.engine.put_asset("video/mp4", b"clip"));
     s.submit_payload(initial.command(id));
     let first = crate::node_ui::insert_code_block(&mut s, id).unwrap();
     let second = crate::node_ui::insert_code_block(&mut s, id).unwrap();
@@ -698,7 +698,7 @@ fn composite_code_tile_edits_independently_and_removes() {
     let mut blocks = pg_model::blocks_of(node).unwrap();
     blocks.remove(removed).unwrap();
     apply(&mut s, id, vec![blocks.command(id)]);
-    let blocks = pg_model::blocks_of(s.document.nodes().get(id).unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(s.engine.nodes().get(id).unwrap()).unwrap();
     assert_eq!(blocks.blocks.len(), 4);
     assert!(blocks.block(first).is_none());
     assert_eq!(blocks.block(second).unwrap().text, "second");

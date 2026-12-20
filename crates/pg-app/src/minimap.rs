@@ -81,22 +81,22 @@ struct Overview {
 impl Overview {
     fn new(state: &AppState, screen: Bounds<Pixels>, view: Rect) -> Self {
         let nodes: Vec<_> = state
-            .document
+            .engine
             .nodes()
             .iter()
             .filter_map(|(key, _)| {
                 let id = NodeId::from_u128(*key);
-                if state.document.is_branch_hidden(id) {
+                if state.engine.is_branch_hidden(id) {
                     return None;
                 }
-                state.document.spatial().bounds_of(id).map(|b| b.rect)
+                state.engine.spatial().bounds_of(id).map(|b| b.rect)
             })
             .collect();
         let content = nodes.iter().copied().fold(view, Rect::union);
         let margin = (content.size.width.to_f64() * 0.05).max(20.);
         let world = content.inflate(Fixed::from_f64(margin));
         Self {
-            document: state.document.id,
+            document: state.engine.document().id,
             map: Projection { screen, world },
             nodes,
         }
@@ -123,7 +123,7 @@ impl Navigation {
         // would turn a constant mouse speed into an accelerating drag.
         if self.drag.is_some()
             && let Some(frame) = &self.overview
-            && frame.document == state.document.id
+            && frame.document == state.engine.document().id
             && frame.map.screen == bounds
         {
             return (Rc::clone(frame), view);
@@ -136,7 +136,7 @@ impl Navigation {
 
     fn press(&mut self, state: &AppState, p: Point<Pixels>) -> Option<Point2D> {
         let frame = self.overview.as_ref()?;
-        if frame.document != state.document.id {
+        if frame.document != state.engine.document().id {
             return None;
         }
         let target = frame.map.world_point(p);
@@ -192,7 +192,7 @@ fn track_pointer(nav: &Entity<Navigation>, state: &Entity<AppState>, window: &mu
             window.refresh();
             return;
         }
-        let doc = moving.read(cx).document.id;
+        let doc = moving.read(cx).engine.document().id;
         let target = motion.update(cx, |nav, _| nav.track(doc, e.position, false));
         pan(&moving, target, cx);
         cx.stop_propagation();
@@ -203,7 +203,7 @@ fn track_pointer(nav: &Entity<Navigation>, state: &Entity<AppState>, window: &mu
         if !phase.capture() || e.button != MouseButton::Left || release.read(cx).drag.is_none() {
             return;
         }
-        let doc = releasing.read(cx).document.id;
+        let doc = releasing.read(cx).engine.document().id;
         let target = release.update(cx, |nav, _| nav.track(doc, e.position, true));
         pan(&releasing, target, cx);
         window.refresh();
@@ -313,9 +313,12 @@ mod tests {
         );
         assert_eq!(expected.y, state.camera.center.y);
         assert_eq!(nav.press(&state, p), None);
-        assert_eq!(nav.track(state.document.id, pos(472., 139.), false), None);
         assert_eq!(
-            nav.track(state.document.id, pos(472., 139.), true),
+            nav.track(state.engine.document().id, pos(472., 139.), false),
+            None
+        );
+        assert_eq!(
+            nav.track(state.engine.document().id, pos(472., 139.), true),
             Some(expected)
         );
         assert!(nav.drag.is_none());
@@ -331,7 +334,7 @@ mod tests {
         assert_eq!(nav.press(&state, p), None);
         for dx in [10., 20., 30., 40., 0.] {
             let next = pos(p.x.as_f32() + dx, p.y.as_f32());
-            let center = nav.track(state.document.id, next, false).unwrap();
+            let center = nav.track(state.engine.document().id, next, false).unwrap();
             let delta = frame
                 .map
                 .world_point(p)
@@ -342,9 +345,9 @@ mod tests {
             assert!(Rc::ptr_eq(&frame, &current));
             assert_eq!(view.center(), center);
         }
-        assert_eq!(nav.track(state.document.id, p, true), Some(start));
+        assert_eq!(nav.track(state.engine.document().id, p, true), Some(start));
         assert!(
-            nav.track(state.document.id, pos(552., 140.), false)
+            nav.track(state.engine.document().id, pos(552., 140.), false)
                 .is_none()
         );
     }
@@ -360,11 +363,11 @@ mod tests {
         assert_eq!(state.camera.center, frame.map.world_point(p));
         let next = pos(576., 165.);
         assert_eq!(
-            nav.track(state.document.id, next, false),
+            nav.track(state.engine.document().id, next, false),
             Some(frame.map.world_point(next))
         );
         assert_eq!(
-            nav.track(state.document.id, pos(900., 400.), true),
+            nav.track(state.engine.document().id, pos(900., 400.), true),
             Some(frame.map.world.max())
         );
         assert!(nav.drag.is_none());
@@ -382,7 +385,7 @@ mod tests {
         nav.press(&state, pos(550., 145.));
         state.new_tab();
         assert!(
-            nav.track(state.document.id, pos(560., 155.), true)
+            nav.track(state.engine.document().id, pos(560., 155.), true)
                 .is_none()
         );
         assert!(nav.drag.is_none());

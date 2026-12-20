@@ -104,9 +104,9 @@ impl CanvasPanel {
     }
 
     fn finish_tool_drag(state: &mut AppState, world: pg_model::Point2D) {
-        let mut sequence = state.document.lamport();
+        let mut sequence = state.engine.lamport();
         let outcome = state.tool.pointer_up(
-            &state.document,
+            &state.engine,
             &mut state.selection,
             world,
             state.actor,
@@ -127,7 +127,7 @@ impl CanvasPanel {
         if let crate::context_menu::Action::InsertBlock(kind) = item.action
             && let Some(menu) = self.context_menu
             && let Some(node) = menu.node
-            && self.state.read(cx).document.is_node_visible(node)
+            && self.state.read(cx).engine.is_node_visible(node)
         {
             self.context_menu = None;
             match kind {

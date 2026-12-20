@@ -165,7 +165,7 @@ pub(super) fn floating_status_bar(
     let (nodes, selected, zoom_percent, cursor) = {
         let app = state.read(cx);
         (
-            app.document.nodes().len(),
+            app.engine.nodes().len(),
             app.selection.ids().count(),
             (app.camera.scale.to_f64() * 100.0).round() as i64,
             (

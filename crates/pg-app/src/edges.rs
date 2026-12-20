@@ -28,7 +28,7 @@ impl AppState {
         }
         self.submit_payloads(commands);
         for id in self.selection.to_vec() {
-            if !self.document.nodes().contains(id) {
+            if !self.engine.nodes().contains(id) {
                 self.selection.remove(id);
             }
         }
@@ -68,7 +68,7 @@ impl AppState {
             _ => None,
         });
         self.submit_payloads(payloads);
-        self.wiring.selected = select.filter(|id| self.document.edges().contains(*id));
+        self.wiring.selected = select.filter(|id| self.engine.edges().contains(*id));
     }
 }
 

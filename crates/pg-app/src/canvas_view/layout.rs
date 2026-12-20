@@ -28,8 +28,8 @@ struct DerivedLayout {
 
 impl DerivedLayout {
     fn matches(&self, state: &AppState) -> bool {
-        self.layout.id == state.document.id
-            && self.layout.state_version() == state.document.state_version()
+        self.layout.id == state.engine.document().id
+            && self.layout.state_version() == state.engine.state_version()
             && self.language == crate::i18n::current()
             && self.font_size == state.font.size()
             && self.scale == state.camera.scale
@@ -129,8 +129,8 @@ pub(crate) fn canvas_layout(
     state: &AppState,
     mut measure: impl FnMut(&str, i32) -> (f64, f64),
 ) -> Document {
-    let mut layout = state.document.clone();
-    for (key, node) in state.document.nodes().iter() {
+    let mut layout = state.engine.document().clone();
+    for (key, node) in state.engine.nodes().iter() {
         let id = NodeId::from_u128(*key);
         let mut t = state
             .preview_transforms
@@ -142,7 +142,7 @@ pub(crate) fn canvas_layout(
         {
             t.size = match node.size_adjust {
                 pg_model::SizeAdjust::Auto => {
-                    auto_size(&state.font, &state.document, id, node, &mut measure)
+                    auto_size(&state.font, &state.engine, id, node, &mut measure)
                 }
                 pg_model::SizeAdjust::Manual => crate::node_ui::size_for(node)
                     .unwrap_or_else(|| crate::node_ui::manual_size(node, t.size)),
@@ -167,8 +167,8 @@ mod tests {
         let mut layout = |state: &AppState| cache.get(state, |_, _| (0., 18.));
         let (first, _) = layout(&state);
         state.new_tab();
-        assert_eq!(first.change_count(), state.document.change_count());
-        assert_eq!(layout(&state).0.id, state.document.id);
+        assert_eq!(first.change_count(), state.engine.change_count());
+        assert_eq!(layout(&state).0.id, state.engine.document().id);
 
         let id = state.create_kind_at(
             KindId::from_u128(crate::node_registry::RECT),
@@ -210,12 +210,12 @@ mod tests {
         let mut cache = LayoutCache::default();
         let measure = |_: &str, size: i32| (f64::from(size) * 5., f64::from(size));
         let (before, wires) = cache.get(&pane, measure);
-        let version = state.document.state_version();
+        let version = state.engine.state_version();
         state.configure_appearance(24);
-        assert_eq!(version, state.document.state_version());
+        assert_eq!(version, state.engine.state_version());
         let (after, new_wires) = cache.get(&pane, measure);
         assert!(!Arc::ptr_eq(&wires, &new_wires));
-        let tree = pg_model::build_render_tree(&after, &pane.plugins);
+        let tree = pg_model::build_render_tree(&after, pane.plugins());
         for (id, expected) in [(plain, 24), (styled, 20)] {
             assert!(
                 matches!(tree.get(id).unwrap().descriptor, RenderDescriptor::Text { size, .. } if size == expected)

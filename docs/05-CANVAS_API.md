@@ -39,7 +39,7 @@
 
 > **架构变更（`ebd8e28`）**：旧 `pg-runtime`（`CanvasApi` / `CommandBus` / `CanvasEvent` / `GraphSnapshot`）已删除。本节以下内容描述旧架构，`[设计中]` 的目标 API 仅作未来参考；当前真实路径以本节更新后的说明为准，类型细节见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md)。
 
-`pg-app` 的真实写入路径：
+`pg-app` 的真实写入路径（`AppState.engine: CommandEngine` 独占文档与插件注册表）：
 
 ```text
 UI 操作（指针 / 快捷键）
@@ -48,7 +48,7 @@ pg-interaction（ToolState / dispatch_action）产出 ResolvedCommand
   ↓
 Transaction
   ↓
-Document::commit（或 CommandEngine::submit：插件校验 → ABAC → 提交）
+CommandEngine::submit / submit_silent（插件校验 → ABAC / 乐观锁 → 提交）
   ↓
 EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 ```
@@ -56,7 +56,8 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 当前能力：
 
 - `Document` 唯一拥有节点 arena、边、事件日志、ABAC 策略与空间索引
-- `CommandEngine` 是设计上的唯一写入入口（插件校验 + ABAC + 提交）；`pg-app` 当前仍直接 `Document::commit`，接入 `CommandEngine` 是下一步
+- `CommandEngine` 是唯一写入入口：UI 经 `AppState::commit_commands` → `engine.submit_silent`；Agent 审批写经 `engine.submit_approved_agent_silent`；整体替换（切标签 / 导入 / 重置）走显式 `engine.replace_document`
+- `AppState` 不再持有独立的 `document` / `plugins` 字段；读取经 `CommandEngine` 的 `Deref<Target=Document>` 与 `plugins()` 访问器
 - 逆操作随提交产生，`pg-history` 据此实现全局撤销
 - 只读查询通过 `Document::query_*` / `text_of` / 渲染树
 - UI 状态（选择、拖拽、平移）留在 `pg-interaction::Selection` / `ToolState`
@@ -65,7 +66,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 
 | 目标能力 | 当前状态 |
 | --- | --- |
-| UI 唯一经 `CommandEngine` 写入 | 画布写入经 `DocumentHistory::record`（内含 `commit_collecting`）；`CommandEngine` 写入经待接入队列汇入历史 |
+| UI 唯一经 `CommandEngine` 写入 | ✅ 已接入：`commit_exact_commands` → `engine.submit_silent`；Agent → `submit_approved_agent_silent` |
 | 命令自动驱动历史 | `DocumentHistory` 已实现，撤销/重做由可配置快捷键驱动，事件日志保持一致 |
 | 事件订阅 | `EventLog` 已实现，UI 尚未消费事件流 |
 | 插件 / Agent 统一 API | `CommandEngine` + `Plugin` 已提供基础，Agent 工具已接入命令引擎 |

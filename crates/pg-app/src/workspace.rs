@@ -70,7 +70,7 @@ pub struct Workspace {
     ai_api_key: Entity<InputState>,
     pub(super) screen: Screen,
     pub(super) config: pg_config::AppConfig,
-    pub(super) error: Option<String>,
+    pub(super) error: Option<crate::ui_error::UiError>,
     pub(super) info: Option<String>,
     pub(super) remember_parent: bool,
     pub(super) resizing: bool,
@@ -134,7 +134,7 @@ impl Workspace {
                 let mut s = state
                     .read(cx)
                     .fork_for_pane(pg_model::ActorId::from_u128(i as u128 + 1));
-                s.document = tab.document.clone();
+                s.engine.replace_document(tab.document.clone());
                 s.history = tab.history.clone();
                 s.selection = tab.selection.clone();
                 s.camera = tab.camera.clone();
@@ -553,7 +553,7 @@ impl Render for Workspace {
                             s.camera.center
                         };
                         let id = s.create_kind_at_window(kind, center, window);
-                        if s.document.nodes().contains(id) {
+                        if s.engine.nodes().contains(id) {
                             s.selection.select(id);
                         }
                         ctx.notify();
@@ -574,7 +574,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| this.save_all(cx)))
             .on_action(cx.listener(|this, _: &actions::SaveCopy, window, cx| {
                 if !this.state.read(cx).show_welcome && !this.state.read(cx).tabs.is_empty() {
-                    this.dialog(Dialog::Copy(this.state.read(cx).document.id), window, cx);
+                    this.dialog(
+                        Dialog::Copy(this.state.read(cx).engine.document().id),
+                        window,
+                        cx,
+                    );
                 }
             }))
             .on_action(cx.listener(|this, _: &actions::SaveDocument, _, cx| this.save_current(cx)))

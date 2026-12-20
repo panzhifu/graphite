@@ -120,7 +120,7 @@ fn requested_canvas_overrides_restored_tab_and_failure_keeps_dirty_source() {
         state
             .attach_folder_at(opened, manifest, restore, Some((target.id, &target.path)))
             .unwrap();
-        assert_eq!(state.document.id, target.id);
+        assert_eq!(state.engine.document().id, target.id);
         assert_eq!(state.catalog.selected, target.path);
         assert_eq!(state.tabs.len(), if restore { 2 } else { 1 });
     }
@@ -143,5 +143,5 @@ fn requested_canvas_overrides_restored_tab_and_failure_keeps_dirty_source() {
             .is_err()
     );
     assert!(state.dirty);
-    assert_eq!(state.document.id, target.id);
+    assert_eq!(state.engine.document().id, target.id);
 }

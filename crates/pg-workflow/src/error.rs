@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pg_error::{ErrorCode, StructuredError};
+use pg_error::{AppError, ErrorCode, StructuredError};
 use pg_model::{KindId, NodeId};
 use thiserror::Error;
 
@@ -101,5 +101,11 @@ impl StructuredError for WorkflowError {
             }
         }
         fields
+    }
+}
+
+impl From<WorkflowError> for AppError {
+    fn from(error: WorkflowError) -> Self {
+        AppError::from_structured(error)
     }
 }

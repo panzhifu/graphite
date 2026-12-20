@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pg_error::ErrorCode;
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_geometry::{Point2D, Rect, Vector2D};
 use serde::{Deserialize, Serialize};
 
@@ -105,8 +105,10 @@ impl From<ClipboardError> for pg_error::AppError {
 }
 
 impl ClipboardPayload {
-    pub fn to_system_json(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|error| error.to_string())
+    pub fn to_system_json(&self) -> AppResult<String> {
+        serde_json::to_string(self).map_err(|error| {
+            AppError::operation_failed("failed to serialize clipboard payload").with_source(error)
+        })
     }
 
     /// Parse an external JSON string. Unknown extra fields are tolerated for

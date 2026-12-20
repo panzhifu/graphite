@@ -4,7 +4,7 @@
 //! system credential manager so the settings file never contains a secret.
 
 use super::{Workspace, settings::dropdown_item};
-use crate::{i18n::ui, workspace::agent::ai_credential_key};
+use crate::{i18n::ui, ui_error::UiError, workspace::agent::ai_credential_key};
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled, WeakEntity,
     Window,
@@ -18,6 +18,7 @@ use gpui_kit::{
 use pg_config::{
     AI_PROVIDER_DEEPSEEK, AI_PROVIDER_OLLAMA, AI_PROVIDER_OPENAI_COMPATIBLE, AiConfig,
 };
+use pg_error::ErrorCode;
 use std::sync::{Arc, Mutex};
 
 impl Workspace {
@@ -188,7 +189,7 @@ impl Workspace {
         let model = self.ai_model.read(cx).value().trim().to_string();
         let base_url = self.ai_base_url.read(cx).value().trim().to_string();
         if model.is_empty() || base_url.is_empty() {
-            self.error = Some("模型与 API 地址不能为空".into());
+            self.error = Some(UiError::local(ErrorCode::RequiredInput));
             cx.notify();
             return;
         }
@@ -202,7 +203,7 @@ impl Workspace {
     fn save_ai_key(&mut self, cx: &mut Context<Self>) {
         let value = self.ai_api_key.read(cx).value().trim().to_string();
         if value.is_empty() || !value.bytes().all(|c| c.is_ascii_graphic()) {
-            self.error = Some("请输入有效的 API Key".into());
+            self.error = Some(UiError::local(ErrorCode::InvalidCredential));
             cx.notify();
             return;
         }
@@ -219,7 +220,7 @@ impl Workspace {
             }
             Err(_) => {
                 let _ = weak.update(cx, |w, cx| {
-                    w.error = Some("系统凭据保存失败".into());
+                    w.error = Some(UiError::local(ErrorCode::CredentialFailed));
                     cx.notify();
                 });
             }
@@ -242,7 +243,7 @@ impl Workspace {
             }
             Err(_) => {
                 let _ = weak.update(cx, |w, cx| {
-                    w.error = Some("系统凭据删除失败".into());
+                    w.error = Some(UiError::local(ErrorCode::CredentialFailed));
                     cx.notify();
                 });
             }

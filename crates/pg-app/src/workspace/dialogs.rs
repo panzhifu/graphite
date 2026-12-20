@@ -102,7 +102,11 @@ impl Workspace {
     }
 
     pub(crate) fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = self.error.as_ref().or(self.info.as_ref())?;
+        let text = self
+            .error
+            .as_ref()
+            .map(crate::ui_error::UiError::message)
+            .or_else(|| self.info.clone())?;
         let color = if self.error.is_some() {
             cx.theme().danger
         } else {

@@ -4810,6 +4810,7 @@ version = "0.1.1"
 dependencies = [
  "bincode",
  "log",
+ "pg-error",
  "pg-model",
  "rusqlite",
  "rustix",
@@ -4825,6 +4826,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "hex",
+ "pg-error",
  "rand_core 0.6.4",
  "semver",
  "serde",
@@ -4841,6 +4843,7 @@ version = "0.1.1"
 dependencies = [
  "bincode",
  "log",
+ "pg-error",
  "pg-model",
  "serde",
  "wasmi",

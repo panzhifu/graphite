@@ -1,3 +1,4 @@
+use pg_error::{AppError, AppResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -72,12 +73,17 @@ impl DocumentSnapshot {
         }
     }
 
-    pub fn into_document(self) -> Result<Document, String> {
+    pub fn into_document(self) -> AppResult<Document> {
         if self.format_version != Self::FORMAT_VERSION {
-            return Err(format!(
-                "unsupported snapshot format version {}",
-                self.format_version
-            ));
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!(
+                    "unsupported snapshot format version {}",
+                    self.format_version
+                ),
+            )
+            .with_field("format_version", self.format_version.to_string())
+            .with_field("expected_version", Self::FORMAT_VERSION.to_string()));
         }
         let mut doc = Document::new(self.id);
         doc.schema_version = self.schema_version;
@@ -100,8 +106,10 @@ impl DocumentSnapshot {
     }
 
     /// Serialize to a `.graphite` binary container: magic + version + bincode payload.
-    pub fn to_binary(&self) -> Result<Vec<u8>, String> {
-        let payload = bincode::serialize(self).map_err(|error| error.to_string())?;
+    pub fn to_binary(&self) -> AppResult<Vec<u8>> {
+        let payload = bincode::serialize(self).map_err(|error| {
+            AppError::operation_failed("failed to serialize snapshot").with_source(error)
+        })?;
         let mut bytes = Vec::with_capacity(MAGIC.len() + 4 + payload.len());
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&BINARY_VERSION.to_le_bytes());
@@ -109,13 +117,19 @@ impl DocumentSnapshot {
         Ok(bytes)
     }
 
-    pub fn from_binary(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_binary(bytes: &[u8]) -> AppResult<Self> {
         const HEADER: usize = MAGIC.len() + 4;
         if bytes.len() < HEADER {
-            return Err("binary document is shorter than its header".into());
+            return Err(AppError::new(
+                ErrorCode::ProjectCorrupted,
+                "binary document is shorter than its header",
+            ));
         }
         if &bytes[..MAGIC.len()] != MAGIC {
-            return Err("not a graphite binary document".into());
+            return Err(AppError::new(
+                ErrorCode::ProjectCorrupted,
+                "not a graphite binary document",
+            ));
         }
         let version = u32::from_le_bytes([
             bytes[MAGIC.len()],
@@ -125,18 +139,27 @@ impl DocumentSnapshot {
         ]);
         let payload = &bytes[HEADER..];
         match version {
-            BINARY_VERSION => bincode::deserialize(payload).map_err(|e| e.to_string()),
-            _ => Err(format!(
-                "unsupported binary document version {version}; expected {BINARY_VERSION}"
-            )),
+            BINARY_VERSION => bincode::deserialize(payload).map_err(|error| {
+                AppError::new(
+                    ErrorCode::ProjectCorrupted,
+                    "failed to decode binary document",
+                )
+                .with_source(error)
+            }),
+            _ => Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!("unsupported binary document version {version}; expected {BINARY_VERSION}"),
+            )
+            .with_field("version", version.to_string())
+            .with_field("expected_version", BINARY_VERSION.to_string())),
         }
     }
 
-    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+    pub fn to_bytes(&self) -> AppResult<Vec<u8>> {
         self.to_binary()
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8]) -> AppResult<Self> {
         Self::from_binary(bytes)
     }
 }
@@ -146,19 +169,19 @@ impl Document {
         DocumentSnapshot::from_document(self)
     }
 
-    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+    pub fn to_bytes(&self) -> AppResult<Vec<u8>> {
         self.snapshot().to_bytes()
     }
 
-    pub fn to_binary(&self) -> Result<Vec<u8>, String> {
+    pub fn to_binary(&self) -> AppResult<Vec<u8>> {
         self.snapshot().to_binary()
     }
 
-    pub fn from_binary(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_binary(bytes: &[u8]) -> AppResult<Self> {
         DocumentSnapshot::from_binary(bytes)?.into_document()
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8]) -> AppResult<Self> {
         DocumentSnapshot::from_bytes(bytes)?.into_document()
     }
 
@@ -256,12 +279,18 @@ mod tests {
         let version_offset = crate::MAGIC.len();
         bytes[version_offset..version_offset + 4].copy_from_slice(&1u32.to_le_bytes());
         let error = Document::from_binary(&bytes).unwrap_err();
-        assert!(error.contains("unsupported binary document version"));
+        assert_eq!(error.code, ErrorCode::ProjectVersionUnsupported);
+        assert!(
+            error
+                .message
+                .contains("unsupported binary document version")
+        );
     }
 
     #[test]
     fn binary_rejects_truncated_header() {
         let error = Document::from_binary(b"GR").unwrap_err();
-        assert!(error.contains("shorter than its header"));
+        assert_eq!(error.code, ErrorCode::ProjectCorrupted);
+        assert!(error.message.contains("shorter than its header"));
     }
 }

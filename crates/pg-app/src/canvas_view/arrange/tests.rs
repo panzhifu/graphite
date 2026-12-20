@@ -50,7 +50,7 @@ fn marquee_then_arrange_is_one_undo_unit_even_after_repeating() {
         state.tool.pointer_move(end);
         assert_eq!(
             state.tool.pointer_up(
-                &state.document,
+                &state.engine,
                 &mut state.selection,
                 end,
                 state.actor,
@@ -62,12 +62,12 @@ fn marquee_then_arrange_is_one_undo_unit_even_after_repeating() {
         let selection = state.selection.clone();
         assert_eq!(selection.len(), 3);
         assert!(!selection.contains(outside));
-        assert!(selection.can_arrange(&state.document, state.actor));
-        let before = state.document.clone();
+        assert!(selection.can_arrange(&state.engine, state.actor));
+        let before = state.engine.document().clone();
         let camera = state.camera.clone();
         state.dirty = false;
         state.arrange_selection(&layout(&state), mode);
-        let after = state.document.clone();
+        let after = state.engine.document().clone();
         for (id, (x, y)) in [(a, (-80., -50.)), (b, second), (c, third)] {
             assert_eq!(bounds(&after, id).origin, Point2D::from_f64(x, y));
         }
@@ -80,12 +80,12 @@ fn marquee_then_arrange_is_one_undo_unit_even_after_repeating() {
 
         state.dirty = false;
         state.arrange_selection(&layout(&state), mode);
-        assert_eq!(state.document, after);
+        assert_eq!(state.engine.document(), &after);
         assert!(!state.dirty);
         state.run_action(action_names::UNDO);
-        assert_eq!(state.document.nodes(), before.nodes());
+        assert_eq!(state.engine.nodes(), before.nodes());
         state.run_action(action_names::REDO);
-        assert_eq!(state.document.nodes(), after.nodes());
+        assert_eq!(state.engine.nodes(), after.nodes());
     }
 }
 
@@ -103,11 +103,11 @@ fn selected_group_moves_once_and_includes_protruding_measured_children() {
     state.run_action(action_names::GROUP);
     let group = state.selection.anchor().unwrap();
     state.selection.add(text);
-    assert!(!state.selection.can_arrange(&state.document, state.actor));
+    assert!(!state.selection.can_arrange(&state.engine, state.actor));
     state.selection.add(first);
     state.selection.add(last);
 
-    let before = state.document.clone();
+    let before = state.engine.document().clone();
     state.arrange_selection(&layout(&state), Arrangement::Row);
     let measured = layout(&state);
     assert_eq!(
@@ -122,17 +122,14 @@ fn selected_group_moves_once_and_includes_protruding_measured_children() {
         bounds(&measured, last).origin.x,
         bounds(&measured, text).max().x + Fixed::from_f64(24.)
     );
-    assert_eq!(state.document.nodes().get(text), before.nodes().get(text));
-    assert_eq!(state.document.version_of(text), before.version_of(text));
-    assert_eq!(
-        state.document.version_of(group),
-        before.version_of(group) + 1
-    );
-    let changes = state.document.change_count();
+    assert_eq!(state.engine.nodes().get(text), before.nodes().get(text));
+    assert_eq!(state.engine.version_of(text), before.version_of(text));
+    assert_eq!(state.engine.version_of(group), before.version_of(group) + 1);
+    let changes = state.engine.change_count();
     state.arrange_selection(&measured, Arrangement::Row);
-    assert_eq!(state.document.change_count(), changes);
+    assert_eq!(state.engine.change_count(), changes);
     assert!(state.undo());
-    assert_eq!(state.document.nodes(), before.nodes());
+    assert_eq!(state.engine.nodes(), before.nodes());
 }
 
 #[test]
@@ -145,19 +142,19 @@ fn arranging_a_member_leaves_its_unselected_parent_and_sibling_untouched() {
     state.run_action(action_names::GROUP);
     let group = state.selection.anchor().unwrap();
     state.selection.set([a, other]);
-    let before = state.document.clone();
+    let before = state.engine.document().clone();
     state.arrange_selection(&layout(&state), Arrangement::Column);
     assert_eq!(
-        bounds(&state.document, a).origin,
+        bounds(&state.engine, a).origin,
         Point2D::from_f64(-180., -26.)
     );
     for id in [group, b, other] {
-        assert_eq!(state.document.version_of(id), before.version_of(id));
-        assert_eq!(state.document.nodes().get(id), before.nodes().get(id));
+        assert_eq!(state.engine.version_of(id), before.version_of(id));
+        assert_eq!(state.engine.nodes().get(id), before.nodes().get(id));
     }
-    assert_eq!(state.document.change_count(), before.change_count() + 1);
+    assert_eq!(state.engine.change_count(), before.change_count() + 1);
     assert!(state.undo());
-    assert_eq!(state.document.nodes(), before.nodes());
+    assert_eq!(state.engine.nodes(), before.nodes());
 }
 
 #[test]
@@ -172,11 +169,11 @@ fn an_inaccessible_group_protects_its_members_even_when_only_the_member_is_selec
         state.selection.set([child, other]);
         let stale = layout(&state);
         flag(&mut state, group, restriction);
-        let before = state.document.clone();
-        assert!(!state.selection.can_arrange(&state.document, state.actor));
+        let before = state.engine.document().clone();
+        assert!(!state.selection.can_arrange(&state.engine, state.actor));
         state.arrange_selection(&stale, Arrangement::Row);
         state.arrange_selection(&layout(&state), Arrangement::Row);
-        assert_eq!(state.document, before);
+        assert_eq!(state.engine.document(), &before);
     }
 }
 
@@ -189,10 +186,10 @@ fn a_collapsed_panel_reserves_only_its_displayed_height() {
     state.selection.set([shape, note]);
     let measured = layout(&state);
     let shown = bounds(&measured, note);
-    assert!(shown.size.height < bounds(&state.document, note).size.height);
+    assert!(shown.size.height < bounds(&state.engine, note).size.height);
     state.arrange_selection(&measured, Arrangement::Column);
     assert_eq!(
-        bounds(&state.document, shape).origin,
+        bounds(&state.engine, shape).origin,
         Point2D::new(shown.origin.x, shown.max().y + Fixed::from_f64(24.))
     );
 }
@@ -207,13 +204,13 @@ fn measured_text_drives_spacing_without_overwriting_authored_size() {
     );
     let shape = add(&mut state, 320., 90.);
     state.selection.set([shape, text]);
-    let original = state.document.nodes().get(text).unwrap().transform;
+    let original = state.engine.nodes().get(text).unwrap().transform;
     state.arrange_selection(&layout(&state), Arrangement::Row);
     let doc = layout(&state);
     assert_eq!(bounds(&doc, text).origin, Point2D::from_f64(10., 40.));
     assert_eq!(bounds(&doc, shape).origin, Point2D::from_f64(454., 40.));
     assert_eq!(
-        state.document.nodes().get(text).unwrap().transform.size,
+        state.engine.nodes().get(text).unwrap().transform.size,
         original.size
     );
 }
@@ -235,7 +232,7 @@ fn locked_hidden_denied_missing_and_unrendered_nodes_neither_move_nor_take_space
         key: "read_only".into(),
         value: AttrValue::Bool(true),
     });
-    state.document.policies_mut().add(Policy {
+    state.engine.policies_mut().add(Policy {
         id: "read-only".into(),
         effect: Decision::Deny,
         actor: Default::default(),
@@ -247,24 +244,24 @@ fn locked_hidden_denied_missing_and_unrendered_nodes_neither_move_nor_take_space
     state
         .selection
         .set([locked, hidden, denied, NodeId::new(), a]);
-    assert!(!state.selection.can_arrange(&state.document, state.actor));
+    assert!(!state.selection.can_arrange(&state.engine, state.actor));
     state.selection.add(unknown);
     state.dirty = false;
-    let before = state.document.clone();
+    let before = state.engine.document().clone();
     state.arrange_selection(&layout(&state), Arrangement::Grid);
-    assert_eq!(state.document, before);
+    assert_eq!(state.engine.document(), &before);
     assert!(!state.dirty);
 
     state.selection.add(b);
-    assert!(!state.selection.can_arrange(&state.document, ActorId::new()));
+    assert!(!state.selection.can_arrange(&state.engine, ActorId::new()));
     state.arrange_selection(&layout(&state), Arrangement::Row);
     assert_eq!(
-        bounds(&state.document, b).origin,
+        bounds(&state.engine, b).origin,
         Point2D::from_f64(104., -50.)
     );
     for id in [locked, hidden, denied, unknown, neighbor, a] {
-        assert_eq!(state.document.version_of(id), before.version_of(id));
-        assert_eq!(state.document.nodes().get(id), before.nodes().get(id));
+        assert_eq!(state.engine.version_of(id), before.version_of(id));
+        assert_eq!(state.engine.nodes().get(id), before.nodes().get(id));
     }
     assert!(state.edit_error.is_none());
 }

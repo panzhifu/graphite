@@ -41,7 +41,7 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 ### 平台与扩展
 
 - 开放节点模型：`KindId` + 组件 schema + 属性
-- `CommandEngine` 提供统一写入入口（UI 真实写路径仍在接入中）
+- `CommandEngine` 提供统一写入入口（UI / Agent / 脚本均经此提交）
 - `pg-wasm`：wasmi 插件运行时（validate / render / schemas ABI）
 - 统一配置（`config.json`）与文件日志（脱敏、轮转）
 
@@ -88,27 +88,26 @@ python -I scripts/check_file_lines.py
 | `pg-config` | 应用配置（JSON）读写 |
 | `pg-app` | GPUI 应用装配层 |
 
-核心边界目标（`CommandEngine` 在 UI 真实写路径中的接入仍在进行中）：
+核心边界目标（`CommandEngine` 已接入 `pg-app` 真实写路径）：
 
 ```mermaid
 flowchart TD
     UI[UI / Agent / Plugin] --> CMD[Transaction / ResolvedCommand]
-    CMD --> PATH[当前路径：AppState::commit_commands]
-    PATH --> HIST[pg-history 撤销]
-    CMD -.目标路径.-> ENG[CommandEngine]
-    ENG -.-> PLUGIN[Plugin 校验]
-    ENG -.-> ABAC[ABAC 权限]
-    ENG -.-> DOC[Document]
+    CMD --> ENG[CommandEngine]
+    ENG --> PLUGIN[Plugin 校验]
+    ENG --> ABAC[ABAC 权限]
+    ENG --> DOC[Document]
+    DOC --> HIST[pg-history 撤销]
 ```
 
-`CommandEngine` 是二次开发的推荐写入入口：外部调用者提交 `Transaction`，经过插件校验与 ABAC 检查后落到 `Document`，事件日志与逆操作同时驱动撤销、同步与插件监听。当前 `pg-app` 真实写路径尚未完全切换到该引擎，详见 `docs/08-EXTENSIBILITY.md`。
+`CommandEngine` 是二次开发的推荐写入入口：外部调用者提交 `Transaction`，经过插件校验与 ABAC 检查后落到 `Document`，事件日志与逆操作同时驱动撤销、同步与插件监听。`pg-app` 的 `AppState` 独占一个 `CommandEngine`（文档与插件注册表均由它持有），UI 经 `commit_commands` → `submit_silent`，Agent 审批写经 `submit_approved_agent_silent`，整体替换走显式 `replace_document`。详见 `docs/05-CANVAS_API.md`。
 
 ## 二次开发路线
 
 当前已经提供：
 
 - `KindId + 组件 schema + 属性` 的开放节点模型
-- `CommandEngine` 提供统一写入入口（UI 真实写路径接入进行中）、`Document` 只读查询与事件日志
+- `CommandEngine` 提供统一写入入口（UI / Agent 真实写路径已接入）、`Document` 只读查询与事件日志
 - ABAC 权限（Agent 作为一等 `Principal` 参与授权）
 - WASM 插件校验与渲染描述符
 - 版本化二进制工程读写与同步游标

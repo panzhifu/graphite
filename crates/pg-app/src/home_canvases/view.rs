@@ -67,7 +67,7 @@ impl Workspace {
                     div()
                         .text_sm()
                         .text_color(cx.theme().danger)
-                        .child(error.clone()),
+                        .child(error.message()),
                 )
                 .into_any_element();
         }

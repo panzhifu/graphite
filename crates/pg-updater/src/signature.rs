@@ -6,6 +6,7 @@ use crate::model::signature_statement;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -20,6 +21,42 @@ pub enum VerifyError {
     InvalidSignature,
     #[error("signature does not match this release")]
     BadSignature,
+}
+
+impl pg_error::StructuredError for VerifyError {
+    fn code(&self) -> pg_error::ErrorCode {
+        pg_error::ErrorCode::UpdateFailed
+    }
+
+    fn fields(&self) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        match self {
+            Self::HashMismatch { expected, actual } => {
+                fields.insert("kind".into(), "hash_mismatch".into());
+                fields.insert("expected".into(), expected.clone());
+                fields.insert("actual".into(), actual.clone());
+            }
+            Self::InvalidHash => {
+                fields.insert("kind".into(), "invalid_hash".into());
+            }
+            Self::InvalidPublicKey => {
+                fields.insert("kind".into(), "invalid_public_key".into());
+            }
+            Self::InvalidSignature => {
+                fields.insert("kind".into(), "invalid_signature".into());
+            }
+            Self::BadSignature => {
+                fields.insert("kind".into(), "bad_signature".into());
+            }
+        }
+        fields
+    }
+}
+
+impl From<VerifyError> for pg_error::AppError {
+    fn from(error: VerifyError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
 }
 
 /// Lowercase hex SHA-256 of `bytes`.

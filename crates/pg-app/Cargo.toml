@@ -21,6 +21,7 @@ pg-history.workspace = true
 pg-shortcuts.workspace = true
 pg-storage.workspace = true
 pg-wasm.workspace = true
+pg-error.workspace = true
 pg-plugin-host.workspace = true
 pg-updater.workspace = true
 pg-workflow = { workspace = true, optional = true }
@@ -36,5 +37,4 @@ resvg = "0.49"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
-pg-error.workspace = true
 bincode.workspace = true

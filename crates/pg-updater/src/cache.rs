@@ -7,6 +7,7 @@ use crate::{
     signature::{VerifyError, verify_hash, verify_signature},
     transport::{DownloadProgress, download},
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -18,6 +19,40 @@ pub enum CacheError {
     Verify(#[from] VerifyError),
     #[error("filesystem error: {0}")]
     Io(String),
+}
+
+impl pg_error::StructuredError for CacheError {
+    fn code(&self) -> pg_error::ErrorCode {
+        pg_error::ErrorCode::UpdateFailed
+    }
+
+    fn fields(&self) -> BTreeMap<String, String> {
+        match self {
+            Self::Download(message) => {
+                let mut fields = BTreeMap::new();
+                fields.insert("kind".into(), "download".into());
+                fields.insert("message".into(), message.clone());
+                fields
+            }
+            Self::Verify(error) => {
+                let mut fields = pg_error::StructuredError::fields(error);
+                fields.insert("kind".into(), "verify".into());
+                fields
+            }
+            Self::Io(message) => {
+                let mut fields = BTreeMap::new();
+                fields.insert("kind".into(), "io".into());
+                fields.insert("message".into(), message.clone());
+                fields
+            }
+        }
+    }
+}
+
+impl From<CacheError> for pg_error::AppError {
+    fn from(error: CacheError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
 }
 
 /// A verified download cached on disk, ready to install.
@@ -35,7 +70,7 @@ pub fn fetch_and_verify<F>(
     public_key_b64: &str,
     cache_dir: &Path,
     on_progress: F,
-) -> Result<CachedUpdate, CacheError>
+) -> pg_error::AppResult<CachedUpdate>
 where
     F: FnMut(DownloadProgress),
 {
@@ -55,9 +90,7 @@ where
         .map_err(|e| CacheError::Download(e.to_string()))?;
     let bytes = std::fs::read(&partial).map_err(|e| CacheError::Io(e.to_string()))?;
     if written != bytes.len() as u64 {
-        return Err(CacheError::Io(
-            "downloaded file changed while reading".into(),
-        ));
+        return Err(CacheError::Io("downloaded file changed while reading".into()).into());
     }
 
     let result = (|| {
@@ -69,7 +102,7 @@ where
     })();
     if let Err(error) = result {
         let _ = std::fs::remove_file(&partial);
-        return Err(CacheError::Verify(error));
+        return Err(CacheError::Verify(error).into());
     }
 
     if final_path.exists() {

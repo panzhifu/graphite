@@ -52,7 +52,7 @@ fn searches_live_text_names_types_and_editable_fields_once_per_node() {
     let doc = layout(&s);
     let mut results = Results::default();
     let mut search = |q: &str| {
-        results.search(q, &doc, &s.plugins);
+        results.search(q, &doc, s.plugins());
         (0..results.len())
             .map(|i| results.get(i).unwrap().id)
             .collect::<Vec<_>>()
@@ -68,7 +68,7 @@ fn searches_live_text_names_types_and_editable_fields_once_per_node() {
     for query in ["obsolete", "internal-metadata", "输入笔记内容", "   ", ""] {
         assert!(search(query).is_empty());
     }
-    results.search("rust", &doc, &s.plugins);
+    results.search("rust", &doc, s.plugins());
     assert_eq!(
         results.get(0).unwrap().preview("rust"),
         "本周计划：Rust 语言"
@@ -86,7 +86,7 @@ fn skips_invisible_nodes_but_includes_locked_and_offscreen_nodes_in_draw_order()
 
     let doc = layout(&s);
     let mut results = Results::default();
-    results.search("rect", &doc, &s.plugins);
+    results.search("rect", &doc, s.plugins());
     assert_eq!(results.len(), 2);
     assert_eq!(results.get(0).unwrap().id, a);
     assert_eq!(results.get(1).unwrap().id, c);
@@ -95,9 +95,9 @@ fn skips_invisible_nodes_but_includes_locked_and_offscreen_nodes_in_draw_order()
     results.step(true);
     assert_eq!(results.current, 0);
     results.step(true);
-    results.search("矩形", &doc, &s.plugins);
+    results.search("矩形", &doc, s.plugins());
     assert_eq!(results.current, 0);
-    results.search("nothing", &doc, &s.plugins);
+    results.search("nothing", &doc, s.plugins());
     results.step(false);
     results.step(true);
     assert!(results.get(results.current).is_none());
@@ -111,7 +111,7 @@ fn existing_search_and_stale_location_follow_branch_folding() {
     s.set_node_text(root, "project root");
     s.set_node_text(child, "project details");
     let mut results = Results::default();
-    results.search("project", &layout(&s), &s.plugins);
+    results.search("project", &layout(&s), s.plugins());
     let index = results.position(child).unwrap();
     flag(&mut s, root, NodeFlags::BRANCH_COLLAPSED);
     s.selection.select(root);
@@ -119,11 +119,11 @@ fn existing_search_and_stale_location_follow_branch_folding() {
     results.get(index).unwrap().locate(&mut s);
     assert_eq!(s.camera.center, center);
     assert_eq!(s.selection.anchor(), Some(root));
-    results.refresh(&layout(&s), &s.plugins);
+    results.refresh(&layout(&s), s.plugins());
     assert_eq!(results.len(), 1);
     assert_eq!(results.get(0).unwrap().id, root);
     assert!(s.undo());
-    results.refresh(&layout(&s), &s.plugins);
+    results.refresh(&layout(&s), s.plugins());
     assert!(results.position(child).is_some());
 }
 
@@ -136,13 +136,13 @@ fn locating_grouped_auto_text_uses_rendered_world_bounds_and_only_changes_view_s
     s.selection.set([a, b]);
     s.run_action(pg_interaction::action_names::GROUP);
     assert!(pg_model::is_group_id(
-        &s.document,
+        &s.engine,
         s.selection.anchor().unwrap()
     ));
     s.wiring.selected = Some(pg_model::EdgeId::new());
     s.camera.set_scale(Fixed::from_f64(2.));
     s.dirty = false;
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     let scale = s.camera.scale;
     let doc = layout(&s);
     let expected = doc.spatial().bounds_of(a).unwrap().rect.center();
@@ -151,13 +151,13 @@ fn locating_grouped_auto_text_uses_rendered_world_bounds_and_only_changes_view_s
         before.spatial().bounds_of(a).unwrap().rect.center()
     );
     let mut results = Results::default();
-    results.search("命中", &doc, &s.plugins);
+    results.search("命中", &doc, s.plugins());
     results.get(0).unwrap().locate(&mut s);
     assert_eq!(s.camera.center, expected);
     assert_eq!(s.camera.scale, scale);
     assert_eq!(s.selection.to_vec(), [a]);
     assert_eq!(s.wiring.selected, None);
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
     assert!(!s.dirty);
 }
 
@@ -167,18 +167,18 @@ fn cached_results_follow_visibility_undo_and_canvas_changes() {
     let a = add(&mut s, RECT, 0.);
     let b = add(&mut s, RECT, 300.);
     let mut results = Results::default();
-    results.search("rect", &layout(&s), &s.plugins);
+    results.search("rect", &layout(&s), s.plugins());
     results.step(true);
     flag(&mut s, a, NodeFlags::HIDDEN);
-    results.refresh(&layout(&s), &s.plugins);
+    results.refresh(&layout(&s), s.plugins());
     assert_eq!(results.len(), 1);
     assert_eq!(results.get(results.current).unwrap().id, b);
     assert!(s.undo());
-    results.refresh(&layout(&s), &s.plugins);
+    results.refresh(&layout(&s), s.plugins());
     assert_eq!(results.len(), 2);
     assert_eq!(results.get(results.current).unwrap().id, b);
     s.new_tab();
-    results.refresh(&layout(&s), &s.plugins);
+    results.refresh(&layout(&s), s.plugins());
     assert_eq!(results.len(), 0);
 }
 
@@ -204,10 +204,10 @@ fn searches_composite_block_text_and_formula_source() {
 
     let doc = layout(&s);
     let mut results = Results::default();
-    results.search("面积公式", &doc, &s.plugins);
+    results.search("面积公式", &doc, s.plugins());
     assert_eq!(results.len(), 1);
     assert_eq!(results.get(0).unwrap().id, node);
-    results.search("frac", &doc, &s.plugins);
+    results.search("frac", &doc, s.plugins());
     assert_eq!(results.len(), 1);
     assert_eq!(results.get(0).unwrap().id, node);
 }

@@ -27,6 +27,32 @@ impl fmt::Display for PortError {
 
 impl std::error::Error for PortError {}
 
+impl pg_error::StructuredError for PortError {
+    fn code(&self) -> pg_error::ErrorCode {
+        match self {
+            Self::Rejected(error) => pg_error::StructuredError::code(error),
+            Self::Closed => pg_error::ErrorCode::CommandRejected,
+        }
+    }
+
+    fn fields(&self) -> std::collections::BTreeMap<String, String> {
+        let mut fields = std::collections::BTreeMap::new();
+        match self {
+            Self::Rejected(error) => fields.extend(pg_error::StructuredError::fields(error)),
+            Self::Closed => {
+                fields.insert("reason".into(), "canvas port closed".into());
+            }
+        }
+        fields
+    }
+}
+
+impl From<PortError> for pg_error::AppError {
+    fn from(error: PortError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
+}
+
 /// Read/write channel between an agent and the document kernel.
 ///
 /// Implementors must funnel writes through the host's single write path so
@@ -58,12 +84,11 @@ impl CanvasPort for CommandEngine {
     }
 
     fn next_revision(&mut self, actor: ActorId) -> Revision {
-        self.document_mut().revision_for(actor)
+        self.revision_for(actor)
     }
 
     fn undo_last(&mut self) -> Result<(), PortError> {
-        self.document_mut()
-            .undo_last()
+        self.undo_last()
             .map(|_| ())
             .map_err(|error| PortError::Rejected(EngineError::Document(error)))
     }

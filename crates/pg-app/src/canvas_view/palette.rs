@@ -52,7 +52,7 @@ impl CanvasPanel {
                 at = (state.viewport.0 * 0.5, state.viewport.1 * 0.5);
                 state.camera.center
             };
-        let document = state.document.id;
+        let document = state.engine.document().id;
         let prompt = crate::i18n::ui().palette_prompt;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(prompt));
         cx.subscribe_in(
@@ -85,9 +85,9 @@ impl CanvasPanel {
             return;
         };
         self.state.update(cx, |s, ctx| {
-            if s.document.id == palette.document {
+            if s.engine.document().id == palette.document {
                 let id = s.create_kind_at_window(kind, palette.world, window);
-                if s.document.nodes().contains(id) {
+                if s.engine.nodes().contains(id) {
                     s.selection.select(id);
                 }
                 ctx.notify();
@@ -100,7 +100,7 @@ impl CanvasPanel {
     pub(super) fn palette_overlay(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let palette = self.palette.as_ref()?;
         let state = self.state.read(cx);
-        if palette.document != state.document.id {
+        if palette.document != state.engine.document().id {
             return None;
         }
         let results = matches(palette.input.read(cx).value().as_ref());

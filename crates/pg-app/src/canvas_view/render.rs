@@ -57,7 +57,8 @@ impl Render for CanvasPanel {
             wire_hint: self
                 .editor
                 .error
-                .clone()
+                .as_ref()
+                .map(crate::ui_error::UiError::message)
                 .or_else(|| {
                     state
                         .wiring
@@ -68,12 +69,12 @@ impl Render for CanvasPanel {
                     state
                         .edit_error
                         .as_ref()
-                        .map(|error| format!("{} · {error}", crate::i18n::ui().invalid))
+                        .map(crate::ui_error::UiError::message)
                 }),
             cursor: pg_model::Point2D::from_f64(state.cursor_world.0, state.cursor_world.1),
             camera: state.camera.clone(),
             font: state.font.clone(),
-            plugins: Arc::clone(&state.plugins),
+            plugins: Arc::clone(state.plugins()),
             document: Arc::clone(&layout),
             grid_visible: state.grid_visible,
             snap_guides: state.tool.snap_guides().to_vec(),
@@ -242,7 +243,7 @@ impl Render for CanvasPanel {
                         );
                         this.context_menu = Some(
                             crate::context_menu::State::new(at, press.world, press.node)
-                                .with_node_actions(&this.state.read(cx).document)
+                                .with_node_actions(&this.state.read(cx).engine)
                                 .fit(this.state.read(cx).viewport),
                         );
                     }
@@ -349,7 +350,7 @@ impl Render for CanvasPanel {
                             && pg_interaction::tool::hit_test(&layout, world).is_none()
                         {
                             if this.empty_click.press(
-                                state.document.id,
+                                state.engine.document().id,
                                 state.canvas_point(position.0, position.1),
                                 event.click_count,
                                 Instant::now(),
@@ -441,7 +442,7 @@ impl Render for CanvasPanel {
                         return;
                     }
                     if state.wiring.active() {
-                        state.wiring.update(&state.document, &moving, world);
+                        state.wiring.update(&state.engine, &moving, world);
                         return;
                     }
                     if state.tool.is_moving_subtree()
@@ -487,7 +488,7 @@ impl Render for CanvasPanel {
                             return;
                         }
                         if state.wiring.active() {
-                            let commands = state.wiring.release(&state.document, &releasing, world);
+                            let commands = state.wiring.release(&state.engine, &releasing, world);
                             state.submit_wires(commands);
                             return;
                         }

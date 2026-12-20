@@ -3,8 +3,10 @@
 //! Network work runs on GPUI's background executor; only result publication
 //! happens on the foreground. No GPUI types leak into `pg-updater`.
 
+use crate::ui_error::UiError;
 use gpui_kit::Context;
 use pg_config::ConfigStore;
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_updater::{
     CachedUpdate, InstallPlan, ReleaseAsset, UpdateCheck, fetch_and_verify, verified_cached,
 };
@@ -28,7 +30,7 @@ pub(crate) enum UpdatePhase {
     Ready,
     Installing,
     Replacing,
-    Error(String),
+    Error(UiError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,8 +94,7 @@ impl Workspace {
         }
         let config = self.config.update.clone();
         if config.manifest_url.is_empty() {
-            self.update.phase =
-                UpdatePhase::Error(crate::i18n::ui().update_not_configured.to_string());
+            self.update.phase = UpdatePhase::Error(UiError::local(ErrorCode::UpdateFailed));
             cx.notify();
             return;
         }
@@ -149,7 +150,7 @@ impl Workspace {
                         };
                     }
                     Err(error) => {
-                        w.update.phase = UpdatePhase::Error(error.to_string());
+                        w.update.phase = UpdatePhase::Error(UiError::from(error));
                     }
                 }
                 cx.notify();
@@ -226,7 +227,7 @@ impl Workspace {
                         w.update.phase = UpdatePhase::Ready;
                     }
                     (Err(error), _) | (_, Some(Err(error))) => {
-                        w.update.phase = UpdatePhase::Error(error.to_string());
+                        w.update.phase = UpdatePhase::Error(UiError::from(error));
                     }
                 }
                 cx.notify();
@@ -240,7 +241,7 @@ impl Workspace {
 
     /// Install a verified update. Legacy manifests open the downloaded asset;
     /// signed self-replace manifests launch a helper that replaces it silently.
-    pub(crate) fn install_update(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(crate) fn install_update(&mut self, cx: &mut Context<Self>) -> AppResult<()> {
         if is_update_busy(&self.update.phase) {
             return Ok(());
         }
@@ -248,7 +249,7 @@ impl Workspace {
             .update
             .cached
             .as_ref()
-            .ok_or_else(|| crate::i18n::ui().update_no_download.to_string())?
+            .ok_or_else(|| AppError::new(ErrorCode::UpdateFailed, "no downloaded update"))?
             .clone();
         let version = self.update.version.clone();
         let install = self.update.install.clone().unwrap_or_default();
@@ -263,7 +264,7 @@ impl Workspace {
                     let _ = weak.update(cx, |w, cx| {
                         w.update.phase = match result {
                             Ok(()) => UpdatePhase::Installing,
-                            Err(error) => UpdatePhase::Error(error),
+                            Err(error) => UpdatePhase::Error(UiError::from(error)),
                         };
                         cx.notify();
                     });
@@ -276,10 +277,17 @@ impl Workspace {
                     .update
                     .helper
                     .as_ref()
-                    .ok_or_else(|| "verified updater helper is missing".to_string())?
+                    .ok_or_else(|| {
+                        AppError::new(
+                            ErrorCode::UpdateFailed,
+                            "verified updater helper is missing",
+                        )
+                    })?
                     .clone();
-                let current = std::env::current_exe()
-                    .map_err(|e| format!("cannot locate running exe: {e}"))?;
+                let current = std::env::current_exe().map_err(|error| {
+                    AppError::new(ErrorCode::UpdateFailed, "cannot locate running exe")
+                        .with_source(error)
+                })?;
                 let mut command = std::process::Command::new(&helper.path);
                 command
                     .arg(std::process::id().to_string())
@@ -294,9 +302,10 @@ impl Workspace {
                     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                     command.creation_flags(CREATE_NO_WINDOW);
                 }
-                command
-                    .spawn()
-                    .map_err(|e| format!("cannot start updater helper: {e}"))?;
+                command.spawn().map_err(|error| {
+                    AppError::new(ErrorCode::UpdateFailed, "cannot start updater helper")
+                        .with_source(error)
+                })?;
                 self.update.phase = UpdatePhase::Replacing;
                 cx.notify();
                 Ok(())
@@ -305,7 +314,7 @@ impl Workspace {
     }
 }
 
-fn open_path(path: &std::path::Path) -> Result<(), String> {
+fn open_path(path: &std::path::Path) -> AppResult<()> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -318,7 +327,10 @@ fn open_path(path: &std::path::Path) -> Result<(), String> {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|error| {
+                AppError::new(ErrorCode::UpdateFailed, "cannot open downloaded update")
+                    .with_source(error)
+            })
     }
     #[cfg(target_os = "macos")]
     {
@@ -326,7 +338,10 @@ fn open_path(path: &std::path::Path) -> Result<(), String> {
             .arg(path)
             .spawn()
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|error| {
+                AppError::new(ErrorCode::UpdateFailed, "cannot open downloaded update")
+                    .with_source(error)
+            })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -334,7 +349,10 @@ fn open_path(path: &std::path::Path) -> Result<(), String> {
             .arg(path)
             .spawn()
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|error| {
+                AppError::new(ErrorCode::UpdateFailed, "cannot open downloaded update")
+                    .with_source(error)
+            })
     }
 }
 

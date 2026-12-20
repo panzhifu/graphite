@@ -29,7 +29,7 @@ impl CanvasPanel {
         }
         let ui = crate::i18n::ui();
         let width = state.viewport.0;
-        let enabled = state.selection.can_arrange(&state.document, state.actor);
+        let enabled = state.selection.can_arrange(&state.engine, state.actor);
         let button = |id, icon, label: &'static str, mode| {
             Button::new(id)
                 .ghost()
@@ -104,7 +104,7 @@ impl AppState {
     fn arrange_selection(&mut self, layout: &Document, mode: Arrangement) {
         let moves = self
             .selection
-            .arrange(&self.document, layout, &self.plugins, self.actor, mode);
+            .arrange(&self.engine, layout, self.plugins(), self.actor, mode);
         // Fitting a parent here would also rewrite unselected siblings.
         self.commit_exact_commands(self.commands_for(moves));
     }

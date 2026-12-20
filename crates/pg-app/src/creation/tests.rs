@@ -28,23 +28,20 @@ fn text_created_inside_group_becomes_a_structural_child() {
     let center = Point2D::from_f64(180., 140.);
     let child =
         state.create_measured_grouped(KindId::from_u128(crate::node_registry::TEXT), center, group);
-    assert_eq!(
-        state.document.nodes().get(child).unwrap().parent,
-        Some(group)
-    );
+    assert_eq!(state.engine.nodes().get(child).unwrap().parent, Some(group));
     assert!(
-        pg_model::group_members(&state.document, group)
+        pg_model::group_members(&state.engine, group)
             .unwrap()
             .contains(&child)
     );
     assert_eq!(
-        state.document.edges().len(),
+        state.engine.edges().len(),
         0,
         "groups use structure, not graph edges"
     );
     assert_eq!(
         state
-            .document
+            .engine
             .spatial()
             .bounds_of(child)
             .unwrap()
@@ -52,20 +49,14 @@ fn text_created_inside_group_becomes_a_structural_child() {
             .center(),
         center
     );
-    let local = state
-        .document
-        .nodes()
-        .get(child)
-        .unwrap()
-        .transform
-        .position;
+    let local = state.engine.nodes().get(child).unwrap().transform.position;
     assert!(
         local.x.raw() > 0 && local.y.raw() > 0,
         "child transform is group-local"
     );
 
     let moved = Vector2D::from_f64(50., -30.);
-    let mut group_next = state.document.nodes().get(group).unwrap().transform;
+    let mut group_next = state.engine.nodes().get(group).unwrap().transform;
     group_next.position = group_next.position + moved;
     state.submit_payload(Cmd::SetTransform {
         id: group,
@@ -73,7 +64,7 @@ fn text_created_inside_group_becomes_a_structural_child() {
     });
     assert_eq!(
         state
-            .document
+            .engine
             .spatial()
             .bounds_of(child)
             .unwrap()
@@ -81,12 +72,9 @@ fn text_created_inside_group_becomes_a_structural_child() {
             .center(),
         center + moved
     );
-    assert_eq!(
-        state.document.nodes().get(child).unwrap().parent,
-        Some(group)
-    );
+    assert_eq!(state.engine.nodes().get(child).unwrap().parent, Some(group));
 
-    let restored = pg_model::Document::from_bytes(&state.document.to_bytes().unwrap()).unwrap();
+    let restored = pg_model::Document::from_bytes(&state.engine.to_bytes().unwrap()).unwrap();
     assert_eq!(restored.nodes().get(child).unwrap().parent, Some(group));
     assert!(
         pg_model::group_members(&restored, group)
@@ -114,30 +102,27 @@ fn group_child_creation_and_fit_undo_as_one_step() {
             mode: SizeAdjust::Manual,
         },
     ]);
-    let before = state.document.nodes().get(group).unwrap().transform;
+    let before = state.engine.nodes().get(group).unwrap().transform;
     let child = state.create_measured_grouped(
         KindId::from_u128(crate::node_registry::TEXT),
         Point2D::from_f64(350., 240.),
         group,
     );
-    assert_ne!(state.document.nodes().get(group).unwrap().transform, before);
+    assert_ne!(state.engine.nodes().get(group).unwrap().transform, before);
     assert!(state.undo());
-    assert!(!state.document.nodes().contains(child));
+    assert!(!state.engine.nodes().contains(child));
     assert!(
         !state
-            .document
+            .engine
             .nodes()
             .get(group)
             .unwrap()
             .children
             .contains(&child)
     );
-    assert_eq!(state.document.nodes().get(group).unwrap().transform, before);
+    assert_eq!(state.engine.nodes().get(group).unwrap().transform, before);
     assert!(state.redo());
-    assert_eq!(
-        state.document.nodes().get(child).unwrap().parent,
-        Some(group)
-    );
+    assert_eq!(state.engine.nodes().get(child).unwrap().parent, Some(group));
 }
 
 #[test]
@@ -146,20 +131,20 @@ fn media_placement_preserves_ports_and_undoes_the_whole_node() {
     let kind = KindId::from_u128(crate::node_registry::MEDIA_VIDEO);
     let center = Point2D::from_f64(100., 50.);
     let id = state.create_media_node(kind, "clip", "video/mp4", center, Some("cover"));
-    let tree = pg_model::build_render_tree(&state.document, &state.plugins);
+    let tree = pg_model::build_render_tree(&state.engine, state.plugins());
     assert!(matches!(&tree.get(id).unwrap().descriptor,
         pg_model::RenderDescriptor::Video { asset_hash, mime, poster_hash }
         if asset_hash == "clip" && mime == "video/mp4" && poster_hash == "cover"
     ));
     assert_eq!(tree.get(id).unwrap().world_bounds.center(), center);
     assert_eq!(
-        state.document.nodes().get(id).unwrap().ports(),
+        state.engine.nodes().get(id).unwrap().ports(),
         crate::seed::ports_for_kind(kind).unwrap()
     );
     assert!(state.undo());
-    assert!(!state.document.nodes().contains(id));
+    assert!(!state.engine.nodes().contains(id));
     assert!(state.redo());
-    assert_eq!(state.document.nodes().get(id).unwrap().kind, kind);
+    assert_eq!(state.engine.nodes().get(id).unwrap().kind, kind);
 }
 
 #[test]
@@ -177,9 +162,9 @@ fn reverse_drag_matches_preview_and_undo_removes_whole_creation() {
     let layout = canvas_layout(&s, |_, _| (0., 18.));
     assert_eq!(layout.spatial().bounds_of(id).unwrap().rect, expected);
     assert!(s.undo());
-    assert!(s.document.nodes().is_empty());
+    assert!(s.engine.nodes().is_empty());
     assert!(s.redo());
-    assert_eq!(s.document.spatial().bounds_of(id).unwrap().rect, expected);
+    assert_eq!(s.engine.spatial().bounds_of(id).unwrap().rect, expected);
 }
 
 #[test]
@@ -233,7 +218,7 @@ fn every_quick_create_item_is_visible_and_pickable_at_the_click() {
         let layout = canvas_layout(&state, |_, _| (36., 18.));
         let tree = pg_model::build_render_tree_for_camera(
             &layout,
-            &state.plugins,
+            state.plugins(),
             &state.camera,
             Size2D::from_f64(800., 600.),
         );
@@ -258,14 +243,14 @@ fn mindmap_branch_survives_history_and_reload() {
     let first = state.create_child_node(root, kind).unwrap();
     let leaf = state.create_child_node(first, kind).unwrap();
     let second = state.create_sibling_node(first, kind).unwrap();
-    let bounds = |id| state.document.spatial().bounds_of(id).unwrap().rect;
+    let bounds = |id| state.engine.spatial().bounds_of(id).unwrap().rect;
     assert!(bounds(first).max().y < bounds(second).min().y);
-    assert_eq!(parent(&state.document, second), Some(root));
+    assert_eq!(parent(&state.engine, second), Some(root));
     assert!(state.undo());
-    assert!(!state.document.nodes().contains(second));
-    assert!(state.document.nodes().contains(leaf));
+    assert!(!state.engine.nodes().contains(second));
+    assert!(state.engine.nodes().contains(leaf));
     assert!(state.redo());
-    let doc = pg_model::Document::from_bytes(&state.document.to_bytes().unwrap()).unwrap();
+    let doc = pg_model::Document::from_bytes(&state.engine.to_bytes().unwrap()).unwrap();
     assert_eq!(navigate(&doc, first, Direction::Down), Some(second));
     assert_eq!(navigate(&doc, second, Direction::Up), Some(first));
     assert_eq!(navigate(&doc, first, Direction::Right), Some(leaf));
@@ -306,15 +291,15 @@ fn project_reopens_with_fold_and_child_creation_expands_in_one_edit() {
     });
     state.try_save_tab(state.active_tab_index()).unwrap();
     state.open_project(project).unwrap();
-    assert!(state.document.is_branch_collapsed(root));
-    assert!(state.document.is_branch_hidden(child));
+    assert!(state.engine.is_branch_collapsed(root));
+    assert!(state.engine.is_branch_hidden(child));
     let new_child = state.create_child_node(root, kind).unwrap();
-    assert!(state.document.is_node_visible(child));
-    assert!(state.document.is_node_visible(new_child));
+    assert!(state.engine.is_node_visible(child));
+    assert!(state.engine.is_node_visible(new_child));
     assert!(state.undo());
-    assert!(state.document.is_branch_collapsed(root));
-    assert!(state.document.is_branch_hidden(child));
-    assert!(!state.document.nodes().contains(new_child));
+    assert!(state.engine.is_branch_collapsed(root));
+    assert!(state.engine.is_branch_hidden(child));
+    assert!(!state.engine.nodes().contains(new_child));
     assert!(state.redo());
-    assert!(state.document.is_node_visible(new_child));
+    assert!(state.engine.is_node_visible(new_child));
 }

@@ -30,7 +30,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         s.dirty = false;
         cx.notify();
     });
-    let before = state.read_with(cx, |s, _| s.document.clone());
+    let before = state.read_with(cx, |s, _| s.engine.document().clone());
     let ids = before.roots();
     let selected = |cx: &AsyncApp| state.read_with(cx, |s, _| s.selection.anchor());
     let field = Rc::new(RefCell::new(None));
@@ -126,7 +126,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         .unwrap();
     ui_test::key(handle, cx, "escape");
     state.read_with(cx, |s, _| {
-        assert_eq!(s.document, before);
+        assert_eq!(s.engine.document(), &before);
         assert!(!s.dirty);
     });
 }

@@ -62,7 +62,7 @@ ResolvedCommand::SetAttribute { target, key, value }
 | 内置节点类型统一注册中心 | 已实现（`pg-app::node_registry`：ID、显示名、默认尺寸、可创建列表；菜单、快捷键、创建、默认端口均从此读取） |
 | 声明式渲染描述符 | 已实现（`RenderDescriptor`） |
 | WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas ABI） |
-| `CommandEngine` 统一写入 | 已实现；`pg-app` 完整接入进行中 |
+| `CommandEngine` 统一写入 | 已实现；`pg-app` 真实写路径已接入（`AppState.engine`） |
 | Agent 画布工具 | 已实现（见 [09-AGENT_CORE.md](09-AGENT_CORE.md)） |
 | 插件 manifest / host | 已实现（`pg-plugin-host`：discover / install / enable / registry） |
 | 插件管理设置页 / 面板 | 设置页已实现；插件面板未实现 |
@@ -277,7 +277,7 @@ RegisterPanel
 
 ## 11. 第一阶段 [第一阶段]
 
-1. ~~将 `pg-app` 创建、删除、移动、编辑、连线迁移到统一命令入口。~~（`Document::commit` 已统一，接入 `CommandEngine` 进行中）
+1. ~~将 `pg-app` 创建、删除、移动、编辑、连线迁移到统一命令入口。~~（已接入 `CommandEngine`：`AppState.engine` 为唯一写入门面）
 2. 完善 `PluginRegistry` / 组件 schema 的内置节点类型。
 3. 基于 `RenderDescriptor` 完善默认渲染。
 4. 增加未知节点类型占位显示。

@@ -6,15 +6,18 @@
 
 use std::path::{Path, PathBuf};
 
+use pg_error::AppResult;
 use pg_model::{Document, DocumentId};
+
+use crate::error;
 
 pub const EXTENSION: &str = "graphite";
 
 pub trait DocumentStore {
-    fn save(&mut self, document: &Document) -> Result<(), String>;
-    fn load(&self, id: DocumentId) -> Result<Document, String>;
-    fn list(&self) -> Result<Vec<DocumentId>, String>;
-    fn delete(&mut self, id: DocumentId) -> Result<(), String>;
+    fn save(&mut self, document: &Document) -> AppResult<()>;
+    fn load(&self, id: DocumentId) -> AppResult<Document>;
+    fn list(&self) -> AppResult<Vec<DocumentId>>;
+    fn delete(&mut self, id: DocumentId) -> AppResult<()>;
 }
 
 #[derive(Debug, Clone)]
@@ -35,37 +38,44 @@ impl FileSystemStore {
         self.root.join(format!("{id}.{EXTENSION}"))
     }
 
-    pub fn ensure_root(&self) -> Result<(), String> {
-        std::fs::create_dir_all(&self.root).map_err(|error| error.to_string())
+    pub fn ensure_root(&self) -> AppResult<()> {
+        std::fs::create_dir_all(&self.root).map_err(|error| error::io_at(&self.root, error))
     }
 }
 
 impl DocumentStore for FileSystemStore {
-    fn save(&mut self, document: &Document) -> Result<(), String> {
+    fn save(&mut self, document: &Document) -> AppResult<()> {
         self.ensure_root()?;
         let target = self.path_for(document.id);
         let temporary = target.with_extension(format!("{EXTENSION}.tmp"));
         let bytes = document.to_binary()?;
-        std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
-        std::fs::rename(&temporary, &target).map_err(|error| error.to_string())?;
+        std::fs::write(&temporary, bytes).map_err(|error| error::io_at(&temporary, error))?;
+        std::fs::rename(&temporary, &target).map_err(|error| error::io_at(&temporary, error))?;
         log::debug!(target: "pg_storage::store", "saved document {} ({} bytes)", document.id, std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0));
         Ok(())
     }
 
-    fn load(&self, id: DocumentId) -> Result<Document, String> {
+    fn load(&self, id: DocumentId) -> AppResult<Document> {
         let path = self.path_for(id);
         let bytes = std::fs::read(&path).map_err(|error| {
             log::error!(target: "pg_storage::store", "failed to load document {id}: {error}");
-            error.to_string()
+            if error.kind() == std::io::ErrorKind::NotFound {
+                error::not_found(format!("document {id} not found"))
+                    .with_source(error)
+                    .with_field("document_id", id.to_string())
+            } else {
+                error::io_at(&path, error)
+            }
         })?;
         Document::from_bytes(&bytes)
     }
 
-    fn list(&self) -> Result<Vec<DocumentId>, String> {
-        let entries = std::fs::read_dir(&self.root).map_err(|error| error.to_string())?;
+    fn list(&self) -> AppResult<Vec<DocumentId>> {
+        let entries =
+            std::fs::read_dir(&self.root).map_err(|error| error::io_at(&self.root, error))?;
         let mut ids = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
+            let entry = entry.map_err(|error| error::io_at(&self.root, error))?;
             let path = entry.path();
             if path.extension().and_then(|value| value.to_str()) != Some(EXTENSION) {
                 continue;
@@ -82,12 +92,12 @@ impl DocumentStore for FileSystemStore {
         Ok(ids)
     }
 
-    fn delete(&mut self, id: DocumentId) -> Result<(), String> {
+    fn delete(&mut self, id: DocumentId) -> AppResult<()> {
         let path = self.path_for(id);
-        match std::fs::remove_file(path) {
+        match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error::io_at(&path, error)),
         }
     }
 }

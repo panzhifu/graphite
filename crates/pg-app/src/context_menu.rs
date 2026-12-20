@@ -254,7 +254,7 @@ pub(crate) fn activate(
 ) {
     if menu
         .node
-        .is_some_and(|id| !state.document.is_node_visible(id))
+        .is_some_and(|id| !state.engine.is_node_visible(id))
     {
         return;
     }
@@ -263,14 +263,14 @@ pub(crate) fn activate(
             let kind = KindId::from_u128(id);
             let group = menu
                 .node
-                .filter(|&node| pg_model::is_group_id(&state.document, node))
+                .filter(|&node| pg_model::is_group_id(&state.engine, node))
                 .or_else(|| state.group_at(menu.world));
             let node = if let Some(group) = group {
                 state.create_grouped_at_window(kind, menu.world, window, group)
             } else {
                 state.create_kind_at_window(kind, menu.world, window)
             };
-            if state.document.nodes().contains(node) {
+            if state.engine.nodes().contains(node) {
                 state.selection.select(node);
             }
         }
@@ -290,7 +290,7 @@ pub(crate) fn activate(
                 state.selection.select(node);
                 let ids: Vec<_> = state.selection.ids().collect();
                 let commands = pg_model::delete_commands(
-                    &state.document,
+                    &state.engine,
                     &ids,
                     state.actor,
                     pg_model::TransactionId::new(),
@@ -317,7 +317,7 @@ pub(crate) fn activate(
 }
 
 fn set_branch_collapsed(state: &mut crate::app_state::AppState, id: NodeId, enabled: bool) {
-    if mindmap::branch_collapsed(&state.document, id) != Some(!enabled) {
+    if mindmap::branch_collapsed(&state.engine, id) != Some(!enabled) {
         return;
     }
     state.submit_payload(ResolvedCommand::SetNodeFlag {
@@ -325,7 +325,7 @@ fn set_branch_collapsed(state: &mut crate::app_state::AppState, id: NodeId, enab
         flag: NodeFlags::BRANCH_COLLAPSED.bits(),
         enabled,
     });
-    if mindmap::branch_collapsed(&state.document, id) == Some(enabled) {
+    if mindmap::branch_collapsed(&state.engine, id) == Some(enabled) {
         state.selection.select(id);
         state.wiring.selected = None;
     }
@@ -476,8 +476,7 @@ mod tests {
             KindId::from_u128(crate::node_registry::COMPOSITE),
             Point2D::ORIGIN,
         );
-        let menu =
-            State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_node_actions(&state.document);
+        let menu = State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_node_actions(&state.engine);
         let inserts: Vec<_> = menu
             .items
             .iter()
@@ -549,32 +548,32 @@ mod tests {
             State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_node_actions(document)
         };
         let leaf_center = state
-            .document
+            .engine
             .spatial()
             .bounds_of(leaf)
             .unwrap()
             .rect
             .center();
-        assert_eq!(hit_test(&state.document, leaf_center), Some(leaf));
-        assert_eq!(menu(&state.document, outside).items, NODE_ITEMS);
-        assert_eq!(menu(&state.document, leaf).items, NODE_ITEMS);
-        assert_eq!(menu(&state.document, root).items, COLLAPSE_ITEMS);
+        assert_eq!(hit_test(&state.engine, leaf_center), Some(leaf));
+        assert_eq!(menu(&state.engine, outside).items, NODE_ITEMS);
+        assert_eq!(menu(&state.engine, leaf).items, NODE_ITEMS);
+        assert_eq!(menu(&state.engine, root).items, COLLAPSE_ITEMS);
 
-        let edges = state.document.edges().clone();
+        let edges = state.engine.edges().clone();
         set_branch_collapsed(&mut state, child, true);
-        let history = state.document.undo_manager().len();
+        let history = state.engine.undo_manager().len();
         set_branch_collapsed(&mut state, root, true);
-        assert_eq!(state.document.undo_manager().len(), history + 1);
-        assert_eq!(menu(&state.document, root).items, EXPAND_ITEMS);
+        assert_eq!(state.engine.undo_manager().len(), history + 1);
+        assert_eq!(menu(&state.engine, root).items, EXPAND_ITEMS);
         assert_eq!(
-            mindmap::navigate(&state.document, root, Direction::Right),
+            mindmap::navigate(&state.engine, root, Direction::Right),
             None
         );
         assert_eq!(
-            mindmap::navigate(&state.document, child, Direction::Left),
+            mindmap::navigate(&state.engine, child, Direction::Left),
             None
         );
-        let wires = WireLayout::new(&state.document, Fixed::ONE);
+        let wires = WireLayout::new(&state.engine, Fixed::ONE);
         assert_eq!(
             wires.paths.keys().copied().collect::<Vec<_>>(),
             [outside_link]
@@ -585,26 +584,26 @@ mod tests {
                 .keys()
                 .any(|p: &Endpoint| [child, leaf].contains(&p.node))
         );
-        assert_eq!(hit_test(&state.document, leaf_center), None);
-        assert_eq!(state.document.edges(), &edges);
+        assert_eq!(hit_test(&state.engine, leaf_center), None);
+        assert_eq!(state.engine.edges(), &edges);
         assert!(state.undo());
-        assert!(state.document.is_node_visible(child));
-        assert!(!state.document.is_node_visible(leaf));
+        assert!(state.engine.is_node_visible(child));
+        assert!(!state.engine.is_node_visible(leaf));
         state.selection.select(child);
         assert!(state.redo());
         assert!(state.selection.is_empty());
-        let reloaded = Document::from_bytes(&state.document.to_bytes().unwrap()).unwrap();
+        let reloaded = Document::from_bytes(&state.engine.to_bytes().unwrap()).unwrap();
         assert_eq!(menu(&reloaded, root).items, EXPAND_ITEMS);
         assert!(!reloaded.is_node_visible(child));
         assert!(!reloaded.is_node_visible(leaf));
 
         set_branch_collapsed(&mut state, root, false);
-        assert_eq!(menu(&state.document, child).items, EXPAND_ITEMS);
-        assert!(!state.document.is_node_visible(leaf));
+        assert_eq!(menu(&state.engine, child).items, EXPAND_ITEMS);
+        assert!(!state.engine.is_node_visible(leaf));
         set_branch_collapsed(&mut state, child, false);
-        assert_eq!(hit_test(&state.document, leaf_center), Some(leaf));
+        assert_eq!(hit_test(&state.engine, leaf_center), Some(leaf));
         assert!(
-            WireLayout::new(&state.document, Fixed::ONE)
+            WireLayout::new(&state.engine, Fixed::ONE)
                 .paths
                 .contains_key(&inside_link)
         );
@@ -615,13 +614,13 @@ mod tests {
         use crate::app_state::tests::test_state;
         let mut state = test_state();
         let center = pg_model::Point2D::from_f64(123., 456.);
-        let before = state.document.nodes().len();
+        let before = state.engine.nodes().len();
         let id = state.create_kind_at(
             pg_model::KindId::from_u128(crate::node_registry::RECT),
             center,
         );
-        assert_eq!(state.document.nodes().len(), before + 1);
-        let node = state.document.nodes().get(id).unwrap();
+        assert_eq!(state.engine.nodes().len(), before + 1);
+        let node = state.engine.nodes().get(id).unwrap();
         assert_eq!(
             node.kind,
             pg_model::KindId::from_u128(crate::node_registry::RECT)
@@ -635,7 +634,7 @@ mod tests {
             );
         assert_eq!(actual_center, center);
         assert!(state.undo());
-        assert_eq!(state.document.nodes().len(), before);
+        assert_eq!(state.engine.nodes().len(), before);
     }
 
     #[test]

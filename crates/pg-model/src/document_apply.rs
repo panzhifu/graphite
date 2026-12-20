@@ -429,7 +429,9 @@ impl Document {
                 let old = self.components.get(*node, *component).cloned();
                 self.components
                     .set(*node, *component, values.clone())
-                    .map_err(|reason| Conflict::Invalid { reason })?;
+                    .map_err(|error| Conflict::Invalid {
+                        reason: error.message,
+                    })?;
                 self.bump_version(*node);
                 Ok(InverseOp::SetComponent {
                     node: *node,

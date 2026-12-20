@@ -5,6 +5,7 @@
 
 mod actions;
 mod app_state;
+mod app_state_plugins;
 mod app_state_recovery;
 mod autosave;
 mod canvas_tab;
@@ -30,6 +31,7 @@ mod resize;
 mod seed;
 mod shell;
 mod theme;
+mod ui_error;
 mod welcome;
 mod workspace;
 mod zoom;

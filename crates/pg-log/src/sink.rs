@@ -9,6 +9,16 @@ use std::{
 };
 
 use crate::{LogConfig, LogEntry};
+use pg_error::{AppError, AppResult, ErrorCode};
+
+fn io_at(path: &Path, context: &str, source: std::io::Error) -> AppError {
+    AppError::new(
+        ErrorCode::StorageIoError,
+        format!("{context}: {}", path.display()),
+    )
+    .with_source(source)
+    .with_field("path", path.display().to_string())
+}
 
 pub trait LogSink: Send + Sync {
     fn write(&self, entry: &LogEntry);
@@ -64,8 +74,9 @@ pub struct FileSink {
 }
 
 impl FileSink {
-    pub fn open(config: &LogConfig) -> Result<Self, String> {
-        std::fs::create_dir_all(&config.directory).map_err(|error| error.to_string())?;
+    pub fn open(config: &LogConfig) -> AppResult<Self> {
+        std::fs::create_dir_all(&config.directory)
+            .map_err(|error| io_at(&config.directory, "creating log directory", error))?;
         let path = config.directory.join(&config.file_name);
         let (file, size) = Self::open_file(&path)?;
         Ok(Self {
@@ -76,27 +87,34 @@ impl FileSink {
         })
     }
 
-    fn open_file(path: &Path) -> Result<(File, u64), String> {
+    fn open_file(path: &Path) -> AppResult<(File, u64)> {
         let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-            .map_err(|error| error.to_string())?;
-        let size = file.metadata().map_err(|error| error.to_string())?.len();
+            .map_err(|error| io_at(path, "opening log file", error))?;
+        let size = file
+            .metadata()
+            .map_err(|error| io_at(path, "reading log file metadata", error))?
+            .len();
         Ok((file, size))
     }
 
-    fn rotate(&self) -> Result<(), String> {
+    fn rotate(&self) -> AppResult<()> {
         // graph.1.log <- graph.log, graph.2.log <- graph.1.log, ...
         for index in (1..=self.max_archives).rev() {
             let from = archived_path(&self.path, index - 1);
             let to = archived_path(&self.path, index);
             if from.exists() {
-                std::fs::rename(&from, &to).map_err(|error| error.to_string())?;
+                std::fs::rename(&from, &to)
+                    .map_err(|error| io_at(&from, "rotating log file", error))?;
             }
         }
         let (file, size) = Self::open_file(&self.path)?;
-        *self.current.lock().map_err(|error| error.to_string())? = (file, size);
+        *self
+            .current
+            .lock()
+            .map_err(|_| AppError::operation_failed("log sink lock poisoned"))? = (file, size);
         Ok(())
     }
 

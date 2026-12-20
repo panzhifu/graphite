@@ -108,7 +108,7 @@ impl Workspace {
                             w.config.appearance.locale = updated.appearance.locale;
                             crate::i18n::activate(next, cx);
                         }
-                        Err(e) => w.error = Some(e.to_string()),
+                        Err(e) => w.error = Some(crate::ui_error::UiError::from(e)),
                     });
                 },
             ),
@@ -282,8 +282,10 @@ impl Workspace {
                         .child(crate::i18n::ui().restore_defaults)
                         .on_click(move |_, _, cx| {
                             let _ = w.update(cx, |w, cx| {
-                                w.error =
-                                    w.store_keys(pg_shortcuts::Keymap::default_keymap()).err();
+                                w.error = w
+                                    .store_keys(pg_shortcuts::Keymap::default_keymap())
+                                    .err()
+                                    .map(crate::ui_error::UiError::from);
                                 cx.notify();
                             });
                         }),

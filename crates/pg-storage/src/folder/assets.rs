@@ -1,6 +1,7 @@
 use super::paths::{child, portable, regular_entry, write_new};
 use super::{SqliteProjectStore, now_secs};
-use crate::AssetKind;
+use crate::{AssetKind, error};
+use pg_error::AppResult;
 use pg_model::{AssetRef, Document, ProjectId};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
@@ -45,8 +46,8 @@ fn valid_hash(hash: &str) -> bool {
 }
 
 impl SqliteProjectStore {
-    pub fn import_asset(&self, project: ProjectId, path: &Path) -> Result<AssetRef, String> {
-        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    pub fn import_asset(&self, project: ProjectId, path: &Path) -> AppResult<AssetRef> {
+        let bytes = fs::read(path).map_err(|e| error::io_at(path, e))?;
         self.put_asset(project, mime(path), &bytes)
     }
 
@@ -56,14 +57,15 @@ impl SqliteProjectStore {
         hash: &str,
         mime: &str,
         bytes: &[u8],
-    ) -> Result<AssetRef, String> {
+    ) -> AppResult<AssetRef> {
         self.check_project(project)?;
         let tx = self
             .connection()
             .unchecked_transaction()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| error::sqlite("starting asset transaction", e))?;
         self.write_asset(project, hash, mime, bytes)?;
-        tx.commit().map_err(|e| e.to_string())?;
+        tx.commit()
+            .map_err(|e| error::sqlite("committing asset transaction", e))?;
         Ok(AssetRef {
             hash: hash.into(),
             mime: mime.into(),
@@ -76,7 +78,7 @@ impl SqliteProjectStore {
         hash: &str,
         mime: &str,
         bytes: &[u8],
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         let relative = Path::new("assets").join(directory(mime)).join(hash);
         let path = child(self.project_folder()?, &relative)?;
         if !path.exists() {
@@ -93,10 +95,10 @@ impl SqliteProjectStore {
         &self,
         project: ProjectId,
         reference: &AssetRef,
-    ) -> Result<Vec<u8>, String> {
+    ) -> AppResult<Vec<u8>> {
         self.check_project(project)?;
         if !valid_hash(&reference.hash) {
-            return Err("Invalid asset reference".into());
+            return Err(error::invalid("Invalid asset reference"));
         }
         let path: String = self
             .connection()
@@ -105,16 +107,22 @@ impl SqliteProjectStore {
                 [&reference.hash],
                 |row| row.get(0),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                if e == rusqlite::Error::QueryReturnedNoRows {
+                    error::not_found("asset not found").with_field("hash", &reference.hash)
+                } else {
+                    error::sqlite("reading asset index", e)
+                }
+            })?;
         let relative = Path::new(&path);
         if !relative.starts_with("assets") || relative.file_name() != Some(reference.hash.as_ref())
         {
-            return Err("Invalid asset path".into());
+            return Err(error::corrupt("Invalid asset path"));
         }
-        let bytes =
-            fs::read(child(self.project_folder()?, relative)?).map_err(|e| e.to_string())?;
+        let asset_path = child(self.project_folder()?, relative)?;
+        let bytes = fs::read(&asset_path).map_err(|e| error::io_at(&asset_path, e))?;
         if format!("{:x}", Sha256::digest(&bytes)) != reference.hash {
-            return Err("Asset content does not match its hash".into());
+            return Err(error::corrupt("Asset content does not match its hash"));
         }
         Ok(bytes)
     }
@@ -126,7 +134,7 @@ impl SqliteProjectStore {
         mime: &str,
         relative: &Path,
         bytes: u64,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         let now = now_secs() as i64;
         self.connection()
             .execute(
@@ -135,23 +143,24 @@ impl SqliteProjectStore {
              relative_path=excluded.relative_path,size_bytes=excluded.size_bytes",
                 params![hash, bytes as i64, portable(relative)?, now],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| error::sqlite("indexing asset", e))?;
         self.connection()
             .execute(
                 "INSERT INTO project_assets(project_id,hash,mime,created_at,last_used_at)
              VALUES (?1,?2,?3,?4,?4) ON CONFLICT DO NOTHING",
                 params![project.to_string(), hash, mime, now],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| error::sqlite("linking project asset", e))?;
         Ok(())
     }
 
-    pub(super) fn scan_assets(&self, project: ProjectId) -> Result<(), String> {
+    pub(super) fn scan_assets(&self, project: ProjectId) -> AppResult<()> {
         let root = self.project_folder()?;
         for dir in ["images", "videos", "audio", "files"] {
             let base = Path::new("assets").join(dir);
-            for entry in fs::read_dir(child(root, &base)?).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
+            let base_dir = child(root, &base)?;
+            for entry in fs::read_dir(&base_dir).map_err(|e| error::io_at(&base_dir, e))? {
+                let entry = entry.map_err(|e| error::io_at(&base_dir, e))?;
                 let path = entry.path();
                 let Some(hash) = path
                     .file_name()
@@ -165,7 +174,7 @@ impl SqliteProjectStore {
                 }
                 let sidecar = path.with_extension("mime");
                 let mime = if regular_entry(&sidecar)? {
-                    fs::read_to_string(sidecar).map_err(|e| e.to_string())?
+                    fs::read_to_string(&sidecar).map_err(|e| error::io_at(&sidecar, e))?
                 } else {
                     "application/octet-stream".into()
                 };
@@ -174,7 +183,7 @@ impl SqliteProjectStore {
                     hash,
                     &mime,
                     &base.join(hash),
-                    entry.metadata().map_err(|e| e.to_string())?.len(),
+                    entry.metadata().map_err(|e| error::io_at(&path, e))?.len(),
                 )?;
             }
         }
@@ -185,21 +194,20 @@ impl SqliteProjectStore {
         &self,
         project: ProjectId,
         doc: &Document,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         for hash in doc.assets().hashes() {
-            let bytes = doc
-                .assets()
-                .get_by_hash(&hash)
-                .ok_or("Missing embedded asset")?;
+            let bytes = doc.assets().get_by_hash(&hash).ok_or_else(|| {
+                error::corrupt("Missing embedded asset").with_field("hash", &hash)
+            })?;
             let mime = doc
                 .assets()
                 .mime_of(&hash)
                 .unwrap_or("application/octet-stream");
             if !valid_hash(&hash) {
-                return Err("Invalid asset hash".into());
+                return Err(error::corrupt("Invalid asset hash").with_field("hash", &hash));
             }
             if format!("{:x}", Sha256::digest(bytes)) != hash {
-                return Err("Asset content mismatch".into());
+                return Err(error::corrupt("Asset content mismatch").with_field("hash", &hash));
             }
             self.write_asset(project, &hash, mime, bytes)?;
         }
@@ -210,21 +218,21 @@ impl SqliteProjectStore {
         &self,
         project: ProjectId,
         doc: &Document,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         let id = doc.id.to_string();
         self.connection()
             .execute(
                 "DELETE FROM canvas_assets WHERE project_id=?1 AND canvas_id=?2",
                 params![project.to_string(), id],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| error::sqlite("clearing canvas asset links", e))?;
         for hash in doc.assets().hashes() {
             self.connection()
                 .execute(
                     "INSERT INTO canvas_assets(project_id,canvas_id,hash) VALUES (?1,?2,?3)",
                     params![project.to_string(), id, hash],
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| error::sqlite("linking canvas asset", e))?;
         }
         Ok(())
     }

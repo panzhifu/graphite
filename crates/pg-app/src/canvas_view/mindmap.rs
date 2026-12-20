@@ -67,7 +67,7 @@ impl Action {
             return None;
         }
         let current = state.selection.anchor()?;
-        if !state.document.is_node_visible(current) {
+        if !state.engine.is_node_visible(current) {
             return None;
         }
         let kind = pg_model::COMPOSITE_KIND;
@@ -75,13 +75,13 @@ impl Action {
             Self::Child => state.create_child_node(current, kind)?,
             Self::Sibling => state.create_sibling_node(current, kind)?,
             Self::Edit => current,
-            Self::Move(direction) => mindmap::navigate(&state.document, current, *direction)?,
+            Self::Move(direction) => mindmap::navigate(&state.engine, current, *direction)?,
             Self::LayoutRight => {
                 if !can_move_topics(state) {
                     return None;
                 }
                 let commands =
-                    mindmap::layout_right(&state.document, current, layout(state).spatial())?;
+                    mindmap::layout_right(&state.engine, current, layout(state).spatial())?;
                 if !commands.is_empty() {
                     state.submit_payloads(commands);
                 }
@@ -89,7 +89,7 @@ impl Action {
             }
         };
         state.selection.select(target);
-        if let Some(bounds) = state.document.spatial().bounds_of(target) {
+        if let Some(bounds) = state.engine.spatial().bounds_of(target) {
             let viewport = Size2D::from_f64(state.viewport.0 as f64, state.viewport.1 as f64);
             let visible = state.camera.visible_world_rect(viewport);
             if !visible.contains(bounds.rect.min()) || !visible.contains(bounds.rect.max()) {
@@ -134,7 +134,7 @@ impl CanvasPanel {
         self.state.update(cx, |state, scx| {
             if state
                 .tool
-                .begin_subtree_move(&state.document, layout, &state.selection, at)
+                .begin_subtree_move(&state.engine, layout, &state.selection, at)
             {
                 state.edit_error = None;
                 scx.notify();
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(
             state.camera.center,
             state
-                .document
+                .engine
                 .spatial()
                 .bounds_of(root)
                 .unwrap()
@@ -327,18 +327,18 @@ mod tests {
             |state: &mut AppState| Action::from_event(&event, false)?.apply(state, measured);
         let transforms = |s: &AppState| {
             [root, upper, lower, leaf, other, outside]
-                .map(|id| s.document.nodes().get(id).unwrap().transform)
+                .map(|id| s.engine.nodes().get(id).unwrap().transform)
         };
         let before = transforms(&state);
-        let edges = state.document.edges().clone();
-        let history = state.document.undo_manager().len();
+        let edges = state.engine.edges().clone();
+        let history = state.engine.undo_manager().len();
         let center = state.camera.center;
         state.dirty = false;
         assert_eq!(shortcut(&mut state), Some(leaf));
         assert!(state.dirty);
         assert_eq!(state.camera.center, center);
         assert_eq!(state.selection.anchor(), Some(leaf));
-        assert_eq!(state.document.undo_manager().len(), history + 1);
+        assert_eq!(state.engine.undo_manager().len(), history + 1);
         let after = transforms(&state);
         assert_eq!(before[0], after[0]);
         assert_eq!(before[4..], after[4..]);
@@ -364,16 +364,16 @@ mod tests {
             rect(lower).min().y,
             rect(leaf).max().y + Fixed::from_f64(24.)
         );
-        assert_eq!(state.document.edges(), &edges);
+        assert_eq!(state.engine.edges(), &edges);
         state.dirty = false;
         assert_eq!(shortcut(&mut state), Some(leaf));
         assert!(!state.dirty);
-        assert_eq!(state.document.undo_manager().len(), history + 1);
+        assert_eq!(state.engine.undo_manager().len(), history + 1);
         assert!(state.undo());
         assert_eq!(transforms(&state), before);
         assert!(state.redo());
         assert_eq!(transforms(&state), after);
-        assert_eq!(state.document.edges(), &edges);
+        assert_eq!(state.engine.edges(), &edges);
     }
 
     #[test]
@@ -403,7 +403,7 @@ mod tests {
         }
         state.selection.select(selected);
         state.dirty = false;
-        let before = state.document.clone();
+        let before = state.engine.document().clone();
         let layout = measured(&state);
         let center = |id| layout.spatial().bounds_of(id).unwrap().rect.center();
         let start = center(selected) + Vector2D::from_f64(50., 0.);
@@ -418,7 +418,7 @@ mod tests {
         assert!(
             state
                 .tool
-                .begin_subtree_move(&state.document, &layout, &state.selection, start)
+                .begin_subtree_move(&state.engine, &layout, &state.selection, start)
         );
         for action in [
             Action::Child,
@@ -433,7 +433,7 @@ mod tests {
         for at in [center(sibling), end + Vector2D::from_f64(73., 19.), end] {
             CanvasPanel::apply_outcome(state.tool.pointer_move(at), &mut state);
         }
-        assert_eq!(state.document, before);
+        assert_eq!(state.engine.document(), &before);
         assert!(!state.dirty);
         assert_eq!(state.preview_transforms.len(), 4);
         for id in [selected, a, b, leaf] {
@@ -448,9 +448,9 @@ mod tests {
         CanvasPanel::finish_tool_drag(&mut state, end);
         assert!(state.preview_transforms.is_empty());
         assert_eq!(state.selection.to_vec(), [selected]);
-        assert_eq!(state.document.edges(), before.edges());
+        assert_eq!(state.engine.edges(), before.edges());
         assert_eq!(
-            state.document.undo_manager().len(),
+            state.engine.undo_manager().len(),
             before.undo_manager().len() + 1
         );
         let after = measured(&state);
@@ -463,14 +463,14 @@ mod tests {
             if [selected, a, b, leaf].contains(&id) {
                 expected.position = expected.position + delta;
             }
-            assert_eq!(state.document.nodes().get(id).unwrap().transform, expected);
+            assert_eq!(state.engine.nodes().get(id).unwrap().transform, expected);
             assert_eq!(
                 preview.spatial().bounds_of(id),
                 after.spatial().bounds_of(id)
             );
         }
         assert!(state.undo());
-        assert_eq!(state.document.nodes(), before.nodes());
+        assert_eq!(state.engine.nodes(), before.nodes());
         assert!(state.redo());
         assert_eq!(measured(&state).nodes(), preview.nodes());
     }
@@ -495,10 +495,10 @@ mod tests {
             flag: NodeFlags::LOCKED.bits(),
             enabled: true,
         });
-        let before = state.document.clone();
+        let before = state.engine.document().clone();
         state.dirty = false;
         assert_eq!(Action::LayoutRight.apply(&mut state, measured), None);
-        assert_eq!(state.document, before);
+        assert_eq!(state.engine.document(), &before);
         assert_eq!(state.selection.anchor(), Some(current));
         assert!(!state.dirty);
     }

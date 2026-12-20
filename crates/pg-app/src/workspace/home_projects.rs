@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui_error::UiError;
 use gpui_kit::{
     AnyElement,
     component::{
@@ -7,6 +8,7 @@ use gpui_kit::{
     },
 };
 use pg_config::RecentProjectRef;
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::ProjectId;
 use pg_storage::SqliteProjectStore;
 use std::path::Path;
@@ -23,11 +25,12 @@ struct DeletedProject {
     trashed: PathBuf,
 }
 
-fn unavailable(path: &str) -> String {
-    format!("{}\n{path}", crate::i18n::ui().home_project_unavailable)
+fn unavailable(path: &str) -> AppError {
+    AppError::new(ErrorCode::ProjectNotFound, "project folder is unavailable")
+        .with_field("path", path)
 }
 
-fn location(path: &str) -> Result<&Path, String> {
+fn location(path: &str) -> AppResult<&Path> {
     let root = Path::new(path);
     if !root.is_absolute()
         || root
@@ -40,7 +43,7 @@ fn location(path: &str) -> Result<&Path, String> {
     Ok(root)
 }
 
-fn rename_record(record: &mut RecentProjectRef, name: &str) -> Result<(), String> {
+fn rename_record(record: &mut RecentProjectRef, name: &str) -> AppResult<()> {
     let root = location(&record.path)?;
     let id = ProjectId::parse(&record.id).map_err(|_| unavailable(&record.path))?;
     let (store, manifest) = SqliteProjectStore::open_folder(root)?;
@@ -56,7 +59,7 @@ impl HomeProjects {
         &mut self,
         records: &mut Vec<RecentProjectRef>,
         project: &RecentProjectRef,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         let index = records
             .iter()
             .position(|p| p.path == project.path && p.id == project.id)
@@ -72,7 +75,7 @@ impl HomeProjects {
         Ok(())
     }
 
-    fn undo(&mut self, records: &mut Vec<RecentProjectRef>) -> Result<(), String> {
+    fn undo(&mut self, records: &mut Vec<RecentProjectRef>) -> AppResult<()> {
         let Some(last) = self.deleted.last() else {
             return Ok(());
         };
@@ -91,7 +94,7 @@ impl Workspace {
         match location(path) {
             Ok(root) => self.request(Action::Open(root.to_owned()), window, cx),
             Err(e) => {
-                self.error = Some(e);
+                self.error = Some(UiError::from(e));
                 cx.notify();
             }
         }
@@ -100,7 +103,8 @@ impl Workspace {
     pub(crate) fn reveal_project(&mut self, project: &RecentProjectRef, cx: &mut Context<Self>) {
         self.error = location(&project.path)
             .map(|root| cx.reveal_path(root))
-            .err();
+            .err()
+            .map(UiError::from);
         cx.notify();
     }
 
@@ -127,7 +131,7 @@ impl Workspace {
             self.home_projects.expanded = Some(project.path.clone());
             self.load_home_canvases(project, cx);
             if let Err(e) = location(&project.path) {
-                self.error = Some(e);
+                self.error = Some(UiError::from(e));
             }
         }
         cx.notify();
@@ -174,16 +178,16 @@ impl Workspace {
 
     fn finish_project_change(
         &mut self,
-        result: Result<(), String>,
+        result: AppResult<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.error = match result {
             Ok(()) => {
                 self.cancel_modal(window, cx);
-                self.persist_preferences().err()
+                self.persist_preferences().err().map(UiError::from)
             }
-            Err(e) => Some(e),
+            Err(e) => Some(UiError::from(e)),
         };
         cx.notify();
     }
@@ -212,7 +216,8 @@ impl Workspace {
                                 .home_projects
                                 .undo(&mut w.config.recent_projects)
                                 .and_then(|()| w.persist_preferences())
-                                .err();
+                                .err()
+                                .map(UiError::from);
                             cx.notify();
                         })),
                 )
@@ -255,7 +260,10 @@ impl Workspace {
                             .ghost()
                             .child(ui.home_project_reveal)
                             .on_click(cx.listener(move |w, _, _, cx| {
-                                w.error = location(&reveal).map(|root| cx.reveal_path(root)).err();
+                                w.error = location(&reveal)
+                                    .map(|root| cx.reveal_path(root))
+                                    .err()
+                                    .map(UiError::from);
                                 cx.notify();
                             })),
                     )

@@ -1,6 +1,46 @@
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
+
+/// Structured parse failure for shortcut text such as `Ctrl+Shift+A`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyParseError {
+    pub message: String,
+}
+
+impl KeyParseError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for KeyParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for KeyParseError {}
+
+impl pg_error::StructuredError for KeyParseError {
+    fn code(&self) -> pg_error::ErrorCode {
+        pg_error::ErrorCode::InvalidShortcut
+    }
+
+    fn fields(&self) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        fields.insert("reason".into(), self.message.clone());
+        fields
+    }
+}
+
+impl From<KeyParseError> for pg_error::AppError {
+    fn from(error: KeyParseError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
+}
 
 /// Platform-independent key codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -132,7 +172,7 @@ impl fmt::Display for KeyCode {
 }
 
 impl FromStr for KeyCode {
-    type Err = String;
+    type Err = KeyParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let key = match value {
@@ -194,7 +234,7 @@ impl FromStr for KeyCode {
             "F10" => Self::F10,
             "F11" => Self::F11,
             "F12" => Self::F12,
-            other => return Err(format!("unsupported key: {other}")),
+            other => return Err(KeyParseError::new(format!("unsupported key: {other}"))),
         };
         Ok(key)
     }
@@ -251,7 +291,7 @@ impl fmt::Display for Modifiers {
 }
 
 impl FromStr for Modifiers {
-    type Err = String;
+    type Err = KeyParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let mut bits = 0u8;
@@ -261,7 +301,7 @@ impl FromStr for Modifiers {
                 "Shift" => Self::SHIFT.0,
                 "Alt" => Self::ALT.0,
                 "Super" => Self::SUPER.0,
-                other => return Err(format!("unsupported modifier: {other}")),
+                other => return Err(KeyParseError::new(format!("unsupported modifier: {other}"))),
             };
             bits |= flag;
         }
@@ -292,12 +332,12 @@ impl fmt::Display for KeyCombo {
 }
 
 impl FromStr for KeyCombo {
-    type Err = String;
+    type Err = KeyParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let parts: Vec<&str> = value.split('+').collect();
         if parts.is_empty() {
-            return Err("empty key combo".into());
+            return Err(KeyParseError::new("empty key combo"));
         }
         let key = KeyCode::from_str(parts[parts.len() - 1])?;
         let modifiers = if parts.len() > 1 {
@@ -332,7 +372,7 @@ impl fmt::Display for Chord {
 }
 
 impl FromStr for Chord {
-    type Err = String;
+    type Err = KeyParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let combos: Result<Vec<KeyCombo>, _> = value

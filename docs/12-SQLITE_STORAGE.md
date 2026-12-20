@@ -277,7 +277,7 @@ CREATE TABLE canvas_metadata (
 
 ## 7. API 设计 [已实现]
 
-> 实现位于 `pg-storage::sqlite_store::SqliteProjectStore` 与 `sqlite_schema::open_and_migrate`（`SCHEMA_VERSION = 1`），并在伪签名基础上补充了 `import_directory_project` / `export_directory_project` / `create_folder_with_canvas` / `open_folder` 与最近工程读写。以下签名保留作设计对照。
+> 实现位于 `pg-storage::sqlite_store::SqliteProjectStore` 与 `sqlite_schema::open_and_migrate`（`SCHEMA_VERSION = 1`），并在伪签名基础上补充了 `import_directory_project` / `export_directory_project` / `create_folder_with_canvas` / `open_folder` 与最近工程读写。以下签名与实际 API 对齐，错误类型统一为 `pg_error::AppAppResult<T>`。
 
 新增 `SqliteProjectStore`，保持与 `ProjectStore` 同构，便于 `AppState` 最小改动切换：
 
@@ -289,35 +289,35 @@ pub struct SqliteProjectStore {
 }
 
 impl SqliteProjectStore {
-    pub fn open(db_path: impl Into<PathBuf>, projects_root: impl Into<PathBuf>) -> Result<Self, String>;
-    pub fn migrate(&mut self) -> Result<(), String>;
+    pub fn open(db_path: impl Into<PathBuf>, projects_root: impl Into<PathBuf>) -> Result<Self>;
+    pub fn migrate(&mut self) -> AppResult<()>;
 
-    pub fn create(&mut self, name: impl Into<String>) -> Result<ProjectManifest, String>;
-    pub fn open_project(&self, id: ProjectId) -> Result<ProjectManifest, String>;
-    pub fn list(&self) -> Result<Vec<ProjectManifest>, String>;
-    pub fn save_manifest(&mut self, manifest: &ProjectManifest) -> Result<(), String>;
+    pub fn create(&mut self, name: impl Into<String>) -> AppResult<ProjectManifest>;
+    pub fn open_project(&self, id: ProjectId) -> AppResult<ProjectManifest>;
+    pub fn list(&self) -> AppResult<Vec<ProjectManifest>>;
+    pub fn save_manifest(&mut self, manifest: &ProjectManifest) -> AppResult<()>;
 
-    pub fn add_canvas(&mut self, project: ProjectId, doc: &Document) -> Result<ProjectManifest, String>;
-    pub fn load_canvas(&self, project: ProjectId, canvas: DocumentId) -> Result<Document, String>;
-    pub fn save_canvas(&mut self, project: ProjectId, doc: &Document) -> Result<(), String>;
-    pub fn remove_canvas(&mut self, project: ProjectId, canvas: DocumentId) -> Result<ProjectManifest, String>;
+    pub fn add_canvas(&mut self, project: ProjectId, doc: &Document) -> AppResult<ProjectManifest>;
+    pub fn load_canvas(&self, project: ProjectId, canvas: DocumentId) -> AppResult<Document>;
+    pub fn save_canvas(&mut self, project: ProjectId, doc: &Document) -> AppResult<()>;
+    pub fn remove_canvas(&mut self, project: ProjectId, canvas: DocumentId) -> AppResult<ProjectManifest>;
 
-    pub fn put_asset(&self, project: ProjectId, mime: impl AsRef<str>, bytes: &[u8]) -> Result<AssetRef, String>;
-    pub fn get_asset(&self, project: ProjectId, reference: &AssetRef) -> Result<Vec<u8>, String>;
+    pub fn put_asset(&self, project: ProjectId, mime: impl AsRef<str>, bytes: &[u8]) -> AppResult<AssetRef>;
+    pub fn get_asset(&self, project: ProjectId, reference: &AssetRef) -> AppResult<Vec<u8>>;
 
     pub fn sync_cursor(
         &self,
         project: ProjectId,
         canvas: DocumentId,
         direction: SyncCursorDirection,
-    ) -> Result<Option<SyncCursor>, String>;
+    ) -> AppResult<Option<SyncCursor>>;
     pub fn set_sync_cursor(
         &self,
         project: ProjectId,
         canvas: DocumentId,
         direction: SyncCursorDirection,
         cursor: SyncCursor,
-    ) -> Result<(), String>;
+    ) -> AppResult<()>;
 }
 ```
 
@@ -329,13 +329,13 @@ pub trait SyncCursorStore {
         &self,
         document: DocumentId,
         direction: SyncCursorDirection,
-    ) -> Result<Option<SyncCursor>, String>;
+    ) -> AppResult<Option<SyncCursor>>;
     fn set_sync_cursor(
         &self,
         document: DocumentId,
         direction: SyncCursorDirection,
         cursor: SyncCursor,
-    ) -> Result<(), String>;
+    ) -> AppResult<()>;
 }
 
 impl SyncEngine<'_> {
@@ -403,7 +403,7 @@ DB schema 版本与业务格式版本相互独立：
 - 当前 `AppState::project_store` 在单一 UI 线程使用；`SqliteProjectStore` 持单个 `Connection`，`Clone` 时用共享句柄（未来可换连接池）。
 - 备份必须包含：SQLite DB 文件 + `projects.root_path` 下所有被引用的项目目录。只备份 DB 会丢失画布与素材字节。
 - 完整性校验：定期比较 DB 中的 `relative_path`/`byte_size` 与磁盘文件；缺失或大小不符记为损坏。
-- 错误约定：沿用 `Result<_, String>`；未来接入 `pg_error::AppError` 时统一映射 `StorageIoError` / `ProjectCorrupted`。
+- 错误约定：沿用 `AppResult<_>`；未来接入 `pg_error::AppError` 时统一映射 `StorageIoError` / `ProjectCorrupted`。
 - DB 文件损坏时不静默重建，提示用户从备份恢复。
 
 ## 11. 测试策略 [已实现 + 设计中]
@@ -434,6 +434,6 @@ DB schema 版本与业务格式版本相互独立：
 
 剩余工作 [设计中]：
 
-- 错误类型统一：`SqliteProjectStore` 当前返回 `Result<_, String>`，应接入 `pg_error::AppError`（见第 10 节）。
+- 错误类型统一：`SqliteProjectStore` 当前返回 `AppResult<_>`，应接入 `pg_error::AppError`（见第 10 节）。
 - 磁盘完整性校验（文件缺失 / 篡改报告损坏）。
 - 按第 11 节补齐测试覆盖（迁移链 fixture、事务回滚、素材去重）。

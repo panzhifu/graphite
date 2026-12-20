@@ -32,12 +32,13 @@ fn default_store_uses_an_on_disk_database() {
 fn fork_for_split_pane_is_independent_and_uses_distinct_actor() {
     let mut original = test_state();
     original.new_tab();
-    let original_id = original.document.id;
+    let original_id = original.engine.document().id;
     let original_actor = original.actor;
 
     let fork = original.fork_for_pane(pg_model::ActorId::from_u128(2));
     assert_eq!(
-        fork.document.id, original_id,
+        fork.engine.document().id,
+        original_id,
         "fork starts on the same canvas"
     );
     assert_ne!(fork.actor, original_actor, "panes use distinct actor ids");
@@ -48,37 +49,41 @@ fn fork_for_split_pane_is_independent_and_uses_distinct_actor() {
     );
 
     // Editing one pane's live document does not mutate the other's.
-    let before = original.document.clone();
+    let before = original.engine.document().clone();
     let mut fork_mut = fork;
     fork_mut.create_default_shape_at(pg_model::Point2D::from_f64(10.0, 10.0));
-    assert_eq!(original.document, before, "forks own independent documents");
+    assert_eq!(
+        *original.engine.document(),
+        before,
+        "forks own independent documents"
+    );
 
     // With only one tab, a new scratch canvas gives the second pane its own
     // document instead of editing a clone of the same one.
     let mut single = test_state();
     single.open_scratch_canvas();
     assert_eq!(single.tab_count(), 2);
-    assert_ne!(single.document.id, original_id);
+    assert_ne!(single.engine.document().id, original_id);
 }
 
 #[test]
 fn tab_lifecycle_switches_and_closes() {
     let mut state = test_state();
     assert_eq!(state.tab_count(), 1);
-    let first_id = state.document.id;
+    let first_id = state.engine.document().id;
 
     state.new_tab();
     assert_eq!(state.tab_count(), 2);
     assert_eq!(state.active_tab_index(), 1);
-    let second_id = state.document.id;
+    let second_id = state.engine.document().id;
     assert_ne!(first_id, second_id);
 
     state.switch_tab(0);
     assert_eq!(state.active_tab_index(), 0);
-    assert_eq!(state.document.id, first_id);
+    assert_eq!(state.engine.document().id, first_id);
 
     state.switch_tab(1);
-    assert_eq!(state.document.id, second_id);
+    assert_eq!(state.engine.document().id, second_id);
 
     state.close_tab(1);
     assert_eq!(state.tab_count(), 1);
@@ -90,19 +95,19 @@ fn project_create_and_open_round_trip() {
     let mut state = test_state();
     state.create_project("漫剧测试").unwrap();
     let project_id = state.project_id.unwrap();
-    let canvas_id = state.document.id;
+    let canvas_id = state.engine.document().id;
     assert_eq!(state.tab_count(), 1);
     state.save();
 
     state.open_project(project_id).unwrap();
-    assert_eq!(state.document.id, canvas_id);
+    assert_eq!(state.engine.document().id, canvas_id);
     assert_eq!(state.project.as_ref().unwrap().name, "漫剧测试");
 }
 
 #[test]
 fn title_carries_document_identity() {
     let state = test_state();
-    let id = state.document.id.to_string();
+    let id = state.engine.document().id.to_string();
     let suffix = short_document_id(&id);
     assert!(state.document_title.starts_with("Untitled · "));
     assert!(state.document_title.ends_with(suffix));
@@ -182,15 +187,15 @@ fn releasing_a_pan_key_stops_its_share_of_the_pan() {
 fn double_click_drops_one_default_sized_shape_centred_on_the_point() {
     let mut state = test_state();
     state.set_create_kind(CreateKind::Rect);
-    let before = state.document.nodes().len();
+    let before = state.engine.nodes().len();
 
     state.create_shape_at(pg_model::Point2D::from_f64(300.0, 120.0));
-    assert_eq!(state.document.nodes().len(), before + 1);
+    assert_eq!(state.engine.nodes().len(), before + 1);
     let created = state
-        .document
+        .engine
         .roots()
         .last()
-        .and_then(|id| state.document.nodes().get(*id))
+        .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
     assert_eq!(created.kind, pg_model::KindId::from_u128(1));
     assert_eq!(
@@ -210,16 +215,16 @@ fn default_shape_can_be_created_without_arming_a_tool() {
     let mut state = test_state();
     // Deliberately leave create_kind at its default (None).
     assert_eq!(state.create_kind, CreateKind::None);
-    let before = state.document.nodes().len();
+    let before = state.engine.nodes().len();
 
     state.create_default_shape_at(pg_model::Point2D::from_f64(200.0, 80.0));
 
-    assert_eq!(state.document.nodes().len(), before + 1);
+    assert_eq!(state.engine.nodes().len(), before + 1);
     let created = state
-        .document
+        .engine
         .roots()
         .last()
-        .and_then(|id| state.document.nodes().get(*id))
+        .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
     assert_eq!(created.kind, pg_model::KindId::from_u128(1));
     assert_eq!(state.create_kind, CreateKind::None);
@@ -229,14 +234,14 @@ fn default_shape_can_be_created_without_arming_a_tool() {
 fn double_click_in_creation_tool_places_one_shape() {
     let mut state = test_state();
     state.set_create_kind(CreateKind::Rect);
-    let before = state.document.nodes().len();
+    let before = state.engine.nodes().len();
     let pressed = pg_model::Point2D::from_f64(40.0, 50.0);
 
     for count in [1, 2] {
         state.begin_create(pressed, count);
         state.finish_create_drag(pressed);
     }
-    assert_eq!(state.document.nodes().len(), before + 1);
+    assert_eq!(state.engine.nodes().len(), before + 1);
     assert!(state.create_start.is_none());
 }
 
@@ -244,19 +249,19 @@ fn double_click_in_creation_tool_places_one_shape() {
 fn the_create_click_threshold_is_measured_in_screen_pixels() {
     let mut state = test_state();
     state.set_create_kind(CreateKind::Rect);
-    let before = state.document.nodes().len();
+    let before = state.engine.nodes().len();
     let pressed = pg_model::Point2D::from_f64(0.0, 0.0);
     let barely_moved = pg_model::Point2D::from_f64(3.0, 0.0);
 
     state.begin_create(pressed, 1);
     assert!(state.creation_rect(barely_moved).is_none());
     state.finish_create_drag(barely_moved);
-    assert_eq!(state.document.nodes().len(), before + 1);
+    assert_eq!(state.engine.nodes().len(), before + 1);
     state.camera.scale = pg_model::Fixed::from_f64(2.);
     state.begin_create(pressed, 1);
     assert!(state.creation_rect(barely_moved).is_some());
     state.finish_create_drag(barely_moved);
-    assert_eq!(state.document.nodes().len(), before + 2);
+    assert_eq!(state.engine.nodes().len(), before + 2);
 }
 
 #[test]
@@ -264,27 +269,27 @@ fn copy_paste_and_undo_round_trip() {
     let mut state = test_state();
     state.set_create_kind(CreateKind::Rect);
     state.create_shape_at(pg_model::Point2D::from_f64(0.0, 0.0));
-    let original_id = *state.document.roots().last().unwrap();
+    let original_id = *state.engine.roots().last().unwrap();
     state.selection.set(vec![original_id]);
 
     let payload = state.copy_selection().expect("copy");
     assert!(state.internal_clipboard.is_some());
-    let before = state.document.nodes().len();
+    let before = state.engine.nodes().len();
     state.paste_payload(&payload).unwrap();
-    assert_eq!(state.document.nodes().len(), before + 1);
+    assert_eq!(state.engine.nodes().len(), before + 1);
     let pasted = state.selection.ids().next().unwrap();
     assert_ne!(pasted, original_id);
 
     state.undo();
-    assert_eq!(state.document.nodes().len(), before);
+    assert_eq!(state.engine.nodes().len(), before);
 }
 
 #[test]
 fn paste_plain_text_creates_a_node() {
     let mut state = test_state();
-    let before = state.document.nodes().len();
+    let before = state.engine.nodes().len();
     state.paste_plain_text("hello");
-    assert_eq!(state.document.nodes().len(), before + 1);
+    assert_eq!(state.engine.nodes().len(), before + 1);
 }
 
 #[test]
@@ -315,7 +320,7 @@ fn fit_to_content_brings_far_apart_nodes_into_view() {
     // Two nodes far apart in world space.
     state.create_default_shape_at(pg_model::Point2D::from_f64(-2000.0, -1000.0));
     state.create_default_shape_at(pg_model::Point2D::from_f64(2000.0, 1000.0));
-    assert!(state.document.nodes().len() >= 2);
+    assert!(state.engine.nodes().len() >= 2);
 
     // Move the camera far away so nothing is visible.
     state.camera.center = pg_model::Point2D::from_f64(100000.0, 100000.0);
@@ -323,7 +328,7 @@ fn fit_to_content_brings_far_apart_nodes_into_view() {
     let view_before = state
         .camera
         .visible_world_rect(pg_model::Size2D::from_f64(800.0, 600.0));
-    let visible_before = state.document.nodes().iter().any(|(_, n)| {
+    let visible_before = state.engine.nodes().iter().any(|(_, n)| {
         view_before.intersects(pg_model::Rect::new(n.transform.position, n.transform.size))
     });
     assert!(!visible_before, "precondition: no node visible before fit");
@@ -334,7 +339,7 @@ fn fit_to_content_brings_far_apart_nodes_into_view() {
         .camera
         .visible_world_rect(pg_model::Size2D::from_f64(800.0, 600.0));
     let visible = state
-        .document
+        .engine
         .nodes()
         .iter()
         .filter(|(_, n)| {
@@ -398,7 +403,7 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
         115.
     );
     let ToolOutcome::Commands(commands) = state.tool.pointer_up(
-        &state.document,
+        &state.engine,
         &mut state.selection,
         point(80.),
         state.actor,
@@ -410,7 +415,7 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
     state.commit_commands(commands);
     let check = |state: &AppState, x, y| {
         for (id, expected) in [(a, x), (b, y)] {
-            let t = state.document.nodes().get(id).unwrap().transform;
+            let t = state.engine.nodes().get(id).unwrap().transform;
             assert_eq!(t.position.x.to_f64(), expected);
             assert_eq!(t.size.width.to_f64(), 160.);
         }
@@ -433,7 +438,7 @@ fn wide_text_is_pickable_and_cancel_discards_preview() {
     });
     let pos = Point2D::from_f64(200., 0.);
     let id = pg_interaction::tool::hit_test(&layout, pos).unwrap();
-    let before = state.document.nodes().get(id).unwrap().transform;
+    let before = state.engine.nodes().get(id).unwrap().transform;
     state
         .tool
         .pointer_down(&layout, &mut state.selection, pos, false);
@@ -446,7 +451,7 @@ fn wide_text_is_pickable_and_cancel_discards_preview() {
     state.cancel_drag();
     assert!(!state.tool.is_dragging());
     assert!(state.preview_transforms.is_empty());
-    assert_eq!(state.document.nodes().get(id).unwrap().transform, before);
+    assert_eq!(state.engine.nodes().get(id).unwrap().transform, before);
 }
 
 #[path = "wire_tests.rs"]
@@ -477,8 +482,8 @@ fn ellipse_tool_responds_to_one_click() {
     let at = pg_model::Point2D::from_f64(95., -48.);
     s.begin_create(at, 1);
     s.finish_create_drag(at);
-    assert_eq!(s.document.nodes().len(), 1);
-    let id = s.document.roots()[0];
+    assert_eq!(s.engine.nodes().len(), 1);
+    let id = s.engine.roots()[0];
     let doc = crate::canvas_view::canvas_layout(&s, |_, _| (0., 18.));
     assert_eq!(doc.spatial().bounds_of(id).unwrap().rect.center(), at);
     assert_eq!(
@@ -513,15 +518,13 @@ fn grouping_snap_and_style_survive_undo_and_reload() {
     let group = state
         .selection
         .ids()
-        .find(|&id| pg_model::is_group_id(&state.document, id))
+        .find(|&id| pg_model::is_group_id(&state.engine, id))
         .expect("a group container should be selected");
     assert_eq!(
-        pg_model::group_members(&state.document, group)
-            .unwrap()
-            .len(),
+        pg_model::group_members(&state.engine, group).unwrap().len(),
         2
     );
-    let a_before = pg_model::visual_rect(a, state.document.nodes()).unwrap();
+    let a_before = pg_model::visual_rect(a, state.engine.nodes()).unwrap();
 
     // Editing the style is undoable and survives a binary round trip.
     let style = NodeStyle {
@@ -534,7 +537,7 @@ fn grouping_snap_and_style_survive_undo_and_reload() {
         key: pg_model::STYLE_KEY.into(),
         value: AttrValue::Str(style.to_json()),
     });
-    let bytes = state.document.to_bytes().unwrap();
+    let bytes = state.engine.to_bytes().unwrap();
     let restored = pg_model::Document::from_bytes(&bytes).unwrap();
     let a_id: NodeId = a;
     assert_eq!(
@@ -545,9 +548,9 @@ fn grouping_snap_and_style_survive_undo_and_reload() {
     // Undo style, then undo grouping; node a keeps its authored position.
     state.undo();
     state.undo();
-    assert!(!state.document.nodes().contains(group));
+    assert!(!state.engine.nodes().contains(group));
     assert!(
-        (pg_model::visual_rect(a, state.document.nodes())
+        (pg_model::visual_rect(a, state.engine.nodes())
             .unwrap()
             .center()
             .x
@@ -579,16 +582,16 @@ fn grouped_media_retains_world_bounds_ports_and_render_descriptors() {
         Point2D::from_f64(960., 510.),
     );
     let bounds = |doc: &Document, id| doc.spatial().bounds_of(id).unwrap().rect;
-    let before = [video, audio].map(|id| bounds(&state.document, id));
+    let before = [video, audio].map(|id| bounds(&state.engine, id));
     state.selection.set([video, audio]);
     state.run_action(action_names::GROUP);
     let group = state
         .selection
         .ids()
-        .find(|&id| pg_model::is_group_id(&state.document, id))
+        .find(|&id| pg_model::is_group_id(&state.engine, id))
         .unwrap();
     let layout = canvas_layout(&state, |_, _| (0., 18.));
-    let tree = build_render_tree(&layout, &state.plugins);
+    let tree = build_render_tree(&layout, state.plugins());
     assert_eq!([video, audio].map(|id| bounds(&layout, id)), before);
     assert_eq!(tree.get(video).unwrap().world_bounds, before[0]);
     assert_eq!(tree.get(audio).unwrap().world_bounds, before[1]);
@@ -609,8 +612,8 @@ fn grouped_media_retains_world_bounds_ports_and_render_descriptors() {
         RenderDescriptor::Rect { .. }
     ));
     assert!(state.undo());
-    assert!(!state.document.nodes().contains(group));
-    assert_eq!([video, audio].map(|id| bounds(&state.document, id)), before);
+    assert!(!state.engine.nodes().contains(group));
+    assert_eq!([video, audio].map(|id| bounds(&state.engine, id)), before);
 }
 
 #[test]
@@ -629,7 +632,7 @@ fn configured_snapping_tracks_zoom_and_survives_a_canvas_reset() {
     state.close_tab(0);
     let id = state.create_kind_at(KindId::from_u128(RECT), Point2D::ORIGIN);
     state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(260., 0.));
-    let layout = state.document.clone();
+    let layout = state.engine.document().clone();
     let drag = |state: &mut AppState, dx| {
         state.tool_pointer_down(&layout, Point2D::ORIGIN, false);
         let result = state.tool.pointer_move(Point2D::from_f64(dx, 0.));
@@ -669,41 +672,41 @@ fn moving_a_group_and_refitting_one_member_preserves_other_members() {
     state.run_action(action_names::GROUP);
     let group = state.selection.anchor().unwrap();
     let world = |doc: &Document, id| doc.spatial().bounds_of(id).unwrap().rect;
-    let before = [a, b].map(|id| world(&state.document, id));
+    let before = [a, b].map(|id| world(&state.engine, id));
     assert_eq!(
-        pg_interaction::tool::hit_test(&state.document, before[0].center()),
+        pg_interaction::tool::hit_test(&state.engine, before[0].center()),
         Some(a)
     );
     let moved = |state: &AppState, id, delta| {
-        let mut transform = state.document.nodes().get(id).unwrap().transform;
+        let mut transform = state.engine.nodes().get(id).unwrap().transform;
         transform.position = transform.position + delta;
         ResolvedCommand::SetTransform { id, transform }
     };
     let pan = Vector2D::from_f64(60., -55.);
     state.submit_payload(moved(&state, group, pan));
     assert_eq!(
-        [a, b].map(|id| world(&state.document, id)),
+        [a, b].map(|id| world(&state.engine, id)),
         before.map(|r| r.translate(pan))
     );
     assert!(state.undo());
-    assert_eq!([a, b].map(|id| world(&state.document, id)), before);
+    assert_eq!([a, b].map(|id| world(&state.engine, id)), before);
 
     let drag = Vector2D::from_f64(-135., -25.);
     state.submit_payload(moved(&state, a, drag));
     let expected = [before[0].translate(drag), before[1]];
-    assert_eq!([a, b].map(|id| world(&state.document, id)), expected);
+    assert_eq!([a, b].map(|id| world(&state.engine, id)), expected);
     assert_eq!(
-        world(&state.document, group),
+        world(&state.engine, group),
         expected[0]
             .union(expected[1])
             .inflate(pg_model::Fixed::from_f64(pg_model::DEFAULT_PADDING))
     );
     assert!(state.undo());
-    assert_eq!([a, b].map(|id| world(&state.document, id)), before);
+    assert_eq!([a, b].map(|id| world(&state.engine, id)), before);
     assert!(state.redo());
     state.run_action(action_names::UNGROUP);
-    assert!(!state.document.nodes().contains(group));
-    assert_eq!([a, b].map(|id| world(&state.document, id)), expected);
+    assert!(!state.engine.nodes().contains(group));
+    assert_eq!([a, b].map(|id| world(&state.engine, id)), expected);
 }
 
 #[test]
@@ -715,8 +718,8 @@ fn create_child_node_links_parent_to_child_in_one_undo_step() {
         None,
     );
     state.selection.select(parent);
-    let nodes_before = state.document.nodes().len();
-    let edges_before = state.document.edges().len();
+    let nodes_before = state.engine.nodes().len();
+    let edges_before = state.engine.edges().len();
 
     let child = state
         .create_child_node(
@@ -725,19 +728,19 @@ fn create_child_node_links_parent_to_child_in_one_undo_step() {
         )
         .expect("child should be created");
 
-    assert_eq!(state.document.nodes().len(), nodes_before + 1);
-    assert_eq!(state.document.edges().len(), edges_before + 1);
+    assert_eq!(state.engine.nodes().len(), nodes_before + 1);
+    assert_eq!(state.engine.edges().len(), edges_before + 1);
     assert_eq!(state.selection.anchor(), Some(child));
 
-    let child_node = state.document.nodes().get(child).unwrap();
-    let parent_node = state.document.nodes().get(parent).unwrap();
+    let child_node = state.engine.nodes().get(child).unwrap();
+    let parent_node = state.engine.nodes().get(parent).unwrap();
     assert!(
         child_node.transform.position.x > parent_node.transform.position.x,
         "child must be placed to the right of its parent"
     );
 
     let edge = state
-        .document
+        .engine
         .edges()
         .iter()
         .map(|(_, edge)| edge)
@@ -746,8 +749,8 @@ fn create_child_node_links_parent_to_child_in_one_undo_step() {
     assert!(!edge.flags.contains(pg_model::EdgeFlags::HIDDEN));
 
     assert!(state.undo(), "creation and edge must undo in one step");
-    assert!(!state.document.nodes().contains(child));
-    assert_eq!(state.document.edges().len(), edges_before);
+    assert!(!state.engine.nodes().contains(child));
+    assert_eq!(state.engine.edges().len(), edges_before);
 }
 
 #[test]
@@ -758,31 +761,31 @@ fn node_text_replacement_uses_fresh_crdt_ids() {
         pg_model::Transform2D::at(100.0, 100.0, 160.0, 100.0),
         None,
     );
-    assert!(state.document.text_of(node).is_empty());
+    assert!(state.engine.text_of(node).is_empty());
 
     state.set_node_text(node, "思维导图节点");
-    assert_eq!(state.document.text_of(node), "思维导图节点");
+    assert_eq!(state.engine.text_of(node), "思维导图节点");
 
     state.set_node_text(node, "新文本");
-    assert_eq!(state.document.text_of(node), "新文本");
+    assert_eq!(state.engine.text_of(node), "新文本");
 
     state.set_node_text(node, "");
-    assert!(state.document.text_of(node).is_empty());
+    assert!(state.engine.text_of(node).is_empty());
 
     assert!(state.undo());
-    assert_eq!(state.document.text_of(node), "新文本");
+    assert_eq!(state.engine.text_of(node), "新文本");
     assert!(state.undo());
-    assert_eq!(state.document.text_of(node), "思维导图节点");
+    assert_eq!(state.engine.text_of(node), "思维导图节点");
     assert!(state.undo());
-    assert!(state.document.text_of(node).is_empty());
+    assert!(state.engine.text_of(node).is_empty());
 
     for expected in ["思维导图节点", "新文本", ""] {
         assert!(state.redo());
-        assert_eq!(state.document.text_of(node), expected);
+        assert_eq!(state.engine.text_of(node), expected);
     }
     assert!(!state.redo());
     assert!(state.undo());
     state.set_node_text(node, "新分支");
     assert!(!state.redo());
-    assert_eq!(state.document.text_of(node), "新分支");
+    assert_eq!(state.engine.text_of(node), "新分支");
 }

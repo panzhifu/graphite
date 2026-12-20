@@ -19,11 +19,11 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
     let state = workspace.read_with(cx, |ws, _| ws.state.clone());
     let positions = |cx: &AsyncApp| {
         state.read_with(cx, |s, _| {
-            s.document
+            s.engine
                 .roots()
                 .iter()
                 .map(|&id| {
-                    let position = s.document.nodes().get(id).unwrap().transform.position;
+                    let position = s.engine.nodes().get(id).unwrap().transform.position;
                     (position.x.to_f64(), position.y.to_f64())
                 })
                 .collect::<Vec<_>>()

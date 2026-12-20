@@ -30,7 +30,7 @@
 | --- | --- | --- | --- |
 | DOC-030 | `docs/04-API_PRINCIPLES.md` | API 设计原则 | 项目规范 |
 | DOC-031 | `docs/05-CANVAS_API.md` | 画布 API | 已实现 + 设计中 |
-| DOC-032 | `docs/06-ERROR_HANDLING.md` | 错误处理 | 已实现 + 设计中 |
+| DOC-032 | `docs/06-ERROR_HANDLING.md` | 错误处理 | 已实现 |
 | DOC-033 | `docs/07-LOGGING.md` | 日志设计 | 已实现 + 设计中 |
 
 ## 扩展

@@ -45,7 +45,7 @@ pub(crate) fn section(
     clipboard: &Option<NodeStyle>,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
-    let node = state.read(cx).document.nodes().get(id).cloned();
+    let node = state.read(cx).engine.nodes().get(id).cloned();
     let Some(node) = node else {
         return div().into_any_element();
     };
@@ -149,7 +149,7 @@ pub(crate) fn section(
 /// Extract the current style for copying.
 pub(crate) fn copy_style(state: &AppState, id: NodeId) -> Option<NodeStyle> {
     state
-        .document
+        .engine
         .nodes()
         .get(id)
         .and_then(|node| NodeStyle::from_attributes(&node.attributes))

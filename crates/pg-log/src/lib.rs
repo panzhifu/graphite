@@ -6,6 +6,7 @@ pub mod sink;
 pub use logger::{LoggerHandle, flush, handle, init, log_error, safe_path};
 pub use sink::{FileSink, RingSink, StderrSink};
 
+use pg_error::{AppError, AppResult, ErrorCode};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -109,9 +110,10 @@ impl LogEntry {
         value.to_string()
     }
 
-    pub fn from_json_line(line: &str) -> Result<Self, String> {
-        let value: serde_json::Value =
-            serde_json::from_str(line).map_err(|error| error.to_string())?;
+    pub fn from_json_line(line: &str) -> AppResult<Self> {
+        let value: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+            AppError::new(ErrorCode::InvalidArgument, "invalid log line").with_source(error)
+        })?;
         let fields = value
             .get("fields")
             .and_then(serde_json::Value::as_object)

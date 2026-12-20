@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use pg_error::{AppError, AppResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 
 use crate::{AttrValue, Attributes, KindId, Revision};
@@ -90,12 +91,16 @@ impl ComponentStore {
         Self::default()
     }
 
-    pub fn register(&mut self, schema: ComponentSchema) -> Result<(), String> {
+    pub fn register(&mut self, schema: ComponentSchema) -> AppResult<()> {
         let key = schema.id.get().as_u128();
         match self.schemas.get(&key) {
-            Some(existing) if existing.version > schema.version => {
-                Err("cannot register an older schema version".into())
-            }
+            Some(existing) if existing.version > schema.version => Err(AppError::new(
+                ErrorCode::InvalidArgument,
+                "cannot register an older schema version",
+            )
+            .with_field("component", format!("{:?}", schema.id))
+            .with_field("existing_version", existing.version.to_string())
+            .with_field("schema_version", schema.version.to_string())),
             _ => {
                 self.schemas.insert(key, schema);
                 Ok(())
@@ -112,14 +117,27 @@ impl ComponentStore {
         node: crate::NodeId,
         component: ComponentId,
         values: Attributes,
-    ) -> Result<(), String> {
-        let schema = self.schema(component).ok_or("unregistered component")?;
+    ) -> AppResult<()> {
+        let schema = self.schema(component).ok_or_else(|| {
+            AppError::new(ErrorCode::InvalidArgument, "unregistered component")
+                .with_field("component", format!("{component:?}"))
+        })?;
         for field in &schema.fields {
             let value = values.get(&field.name);
             match (field.required, value) {
-                (true, None) => return Err(format!("missing required field {}", field.name)),
+                (true, None) => {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("missing required field {}", field.name),
+                    )
+                    .with_field("field", field.name.clone()));
+                }
                 (_, Some(actual)) if !type_matches(&field.field_type, actual) => {
-                    return Err(format!("wrong type for field {}", field.name));
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("wrong type for field {}", field.name),
+                    )
+                    .with_field("field", field.name.clone()));
                 }
                 _ => {}
             }

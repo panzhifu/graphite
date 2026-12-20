@@ -92,7 +92,7 @@ impl Panel {
         self.target == *state
             && !current.show_welcome
             && !current.tabs.is_empty()
-            && current.document.id == self.document
+            && current.engine.document().id == self.document
     }
 
     fn finish(&mut self, message: String) {
@@ -126,15 +126,17 @@ impl Workspace {
                 match workflow_executors::create_workflow_host() {
                     Ok(host) => host,
                     Err(error) => {
-                        self.error = Some(error.to_string());
+                        self.error = Some(crate::ui_error::UiError::from(
+                            pg_error::AppError::from(error),
+                        ));
                         cx.notify();
                         return;
                     }
                 };
             self.agent = Some(Panel {
                 target: self.state.clone(),
-                document: self.state.read(cx).document.id,
-                version: self.state.read(cx).document.change_count(),
+                document: self.state.read(cx).engine.document().id,
+                version: self.state.read(cx).engine.change_count(),
                 input,
                 lines: vec![],
                 scroll: ScrollHandle::new(),
@@ -183,10 +185,10 @@ impl Workspace {
             return;
         }
         let state = self.state.read(cx);
-        let snapshot = state.document.clone();
+        let snapshot = state.engine.document().clone();
         panel.version = snapshot.change_count();
         let center = state.camera.center;
-        let plugin_tools = state.plugins.agent_tools();
+        let plugin_tools = state.plugins().agent_tools();
         panel
             .input
             .update(cx, |field, cx| field.set_value("", window, cx));
@@ -268,7 +270,7 @@ impl Workspace {
         };
         cx.notify();
         if matches!(event, Event::Ask(_))
-            && self.state.read(cx).document.change_count() != panel.version
+            && self.state.read(cx).engine.change_count() != panel.version
         {
             panel.finish("画布已更改，请重新发送指令。".into());
             return false;
@@ -305,8 +307,8 @@ impl Workspace {
             Event::Apply(edit, reply) => {
                 let result = self.state.update(cx, |state, cx| {
                     let result = edit.apply(state, panel.version).map(|_| {
-                        panel.version = state.document.change_count();
-                        state.document.clone()
+                        panel.version = state.engine.change_count();
+                        state.engine.document().clone()
                     });
                     cx.notify();
                     result
@@ -357,7 +359,7 @@ impl Workspace {
         if let Some(panel) = &mut self.agent
             && let Some(reply) = panel.approval.take()
         {
-            if allow && self.state.read(cx).document.change_count() != panel.version {
+            if allow && self.state.read(cx).engine.change_count() != panel.version {
                 panel.lines.push("画布已更改，请重新发送指令。".into());
                 let _ = reply.send(false);
                 cx.notify();

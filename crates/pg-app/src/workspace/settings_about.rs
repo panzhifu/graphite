@@ -169,7 +169,7 @@ fn auto_update_item(weak: &WeakEntity<Workspace>, setting: AutoUpdateSetting) ->
                             w.config.update = updated.update;
                             w.error = None;
                         }
-                        Err(error) => w.error = Some(error.to_string()),
+                        Err(error) => w.error = Some(crate::ui_error::UiError::from(error)),
                     }
                     cx.notify();
                 });
@@ -228,7 +228,7 @@ fn update_status_text(phase: &Phase, version: &str) -> String {
         },
         Phase::Staging | Phase::Installing | Phase::Replacing => ui.update_installing.to_string(),
         Phase::Ready => format!("{} {}", ui.update_ready, version),
-        Phase::Error(error) => format!("{}: {}", ui.update_error, error),
+        Phase::Error(error) => error.message(),
     }
 }
 
@@ -296,7 +296,12 @@ mod tests {
         assert_eq!(status_tone(&Phase::UpToDate), StatusTone::Success);
         assert_eq!(status_tone(&Phase::Available), StatusTone::Available);
         assert_eq!(status_tone(&Phase::Ready), StatusTone::Ready);
-        assert_eq!(status_tone(&Phase::Error("boom".into())), StatusTone::Error);
+        assert_eq!(
+            status_tone(&Phase::Error(crate::ui_error::UiError::local(
+                pg_error::ErrorCode::UpdateFailed
+            ))),
+            StatusTone::Error
+        );
     }
 
     #[test]

@@ -292,8 +292,10 @@ fn main() {
     );
 
     let engine_tx = TransactionId::from_u128(105);
-    let mut engine = pg_model::CommandEngine::with_plugins(doc.clone(), PluginRegistry::new());
-    engine.plugins_mut().register(Box::new(DemoPlugin));
+    let mut registry = PluginRegistry::new();
+    registry.register(Box::new(DemoPlugin));
+    let mut engine =
+        pg_model::CommandEngine::with_plugins(doc.clone(), std::sync::Arc::new(registry));
     engine
         .submit(Transaction::new(
             engine_tx,
@@ -495,8 +497,10 @@ fn main() {
         reason.len() as i32,
     );
     let wasm_validator = pg_wasm::WasmPlugin::from_wat("wasm-validator", &wat, vec![]).unwrap();
-    let mut wasm_engine = pg_model::CommandEngine::new(doc.clone());
-    wasm_engine.plugins_mut().register(Box::new(wasm_validator));
+    let mut wasm_registry = PluginRegistry::new();
+    wasm_registry.register(Box::new(wasm_validator));
+    let mut wasm_engine =
+        pg_model::CommandEngine::with_plugins(doc.clone(), std::sync::Arc::new(wasm_registry));
     let deny_tx = TransactionId::from_u128(201);
     let deny_result = wasm_engine.submit(Transaction::new(
         deny_tx,

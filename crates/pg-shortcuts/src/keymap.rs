@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Chord, KeyCombo};
+use crate::{Chord, KeyCombo, KeyParseError};
 
 /// String action ID with built-in constants.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -107,7 +107,7 @@ pub enum ShortcutError {
     Conflict(BindConflict),
     EmptyChord,
     InvalidJson(String),
-    UnsupportedKey(String),
+    UnsupportedKey(KeyParseError),
 }
 
 impl fmt::Display for ShortcutError {
@@ -131,9 +131,8 @@ impl pg_error::StructuredError for ShortcutError {
     fn code(&self) -> pg_error::ErrorCode {
         match self {
             Self::InvalidJson(_) => pg_error::ErrorCode::ConfigParseFailed,
-            Self::Conflict(_) | Self::EmptyChord | Self::UnsupportedKey(_) => {
-                pg_error::ErrorCode::InvalidArgument
-            }
+            Self::Conflict(_) => pg_error::ErrorCode::InvalidArgument,
+            Self::EmptyChord | Self::UnsupportedKey(_) => pg_error::ErrorCode::InvalidShortcut,
         }
     }
 
@@ -149,8 +148,8 @@ impl pg_error::StructuredError for ShortcutError {
             Self::InvalidJson(error) => {
                 fields.insert("parse_error".into(), error.clone());
             }
-            Self::UnsupportedKey(key) => {
-                fields.insert("key".into(), key.clone());
+            Self::UnsupportedKey(error) => {
+                fields.insert("reason".into(), error.message.clone());
             }
         }
         fields

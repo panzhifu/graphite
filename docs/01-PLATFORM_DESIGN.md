@@ -558,13 +558,15 @@ pub trait PluginSettings {
 
 插件只能读写自己的 namespace。
 
-## 13. 错误处理 [设计中]
+## 13. 错误处理 [已实现]
 
 > 详细设计见 [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md)。
 
 ### 13.1 错误模型
 
 ```rust
+pub type AppResult<T> = Result<T, AppError>;
+
 pub enum ErrorSeverity {
     Info,
     Warning,
@@ -574,26 +576,23 @@ pub enum ErrorSeverity {
 
 pub struct AppError {
     pub code: ErrorCode,
-    pub message: String,
     pub severity: ErrorSeverity,
-    pub source: Option<Box<dyn std::error::Error>>,
+    pub message: String,
+    pub fields: BTreeMap<String, String>,
+    // source: Option<Box<dyn StructuredError>>，context: Vec<String>
+}
+
+pub trait StructuredError: std::error::Error + Send + Sync {
+    fn code(&self) -> ErrorCode;
+    fn fields(&self) -> BTreeMap<String, String>;
 }
 ```
 
+公共 API 统一返回 `AppResult<T>` 或明确的 `Option<T>`；不再使用 `Result<_, String>` 与 `From<String> for AppError`。
+
 ### 13.2 错误码
 
-```text
-CONFIG_PARSE_FAILED
-CONFIG_WRITE_FAILED
-PROJECT_NOT_FOUND
-PROJECT_VERSION_UNSUPPORTED
-PLUGIN_LOAD_FAILED
-PLUGIN_RUNTIME_ERROR
-AGENT_HTTP_ERROR
-PERMISSION_DENIED
-STORAGE_IO_ERROR
-NODE_TYPE_NOT_FOUND
-```
+完整 27 个错误码见 [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md) 第 5 节，UI 通过 `ErrorCode` 本地化，日志通过 `pg_log::log_error` 记录错误码、字段与错误链。
 
 ### 13.3 处理策略
 

@@ -153,7 +153,6 @@ keys! {
     reference;
     preview;
     paste_image;
-    clipboard_empty;
     double_click_image;
     palette_prompt;
     palette_no_matches;
@@ -163,7 +162,6 @@ keys! {
     find_close;
 
     // --- Wire errors (also surfaced as hints) ---
-    invalid;
     split_failed;
     self_wire;
     direction_error;
@@ -181,7 +179,6 @@ keys! {
     saved;
 
     // --- Number field validation ---
-    number_invalid;
 
     // --- Welcome / home ---
     home;
@@ -205,16 +202,13 @@ keys! {
     home_project_cancel;
     home_project_name_hint;
     home_project_deleted;
-    home_project_unavailable;
 
     // --- Project / folder browser ---
     project_files;
     open;
-    open_canvas_first;
     browse;
     canvases;
     home_canvas_search;
-    home_canvas_changed;
     home_canvas_empty;
     canvas_count;
     canvas_root;
@@ -241,7 +235,6 @@ keys! {
     no_matching_canvases;
     no_open_canvases;
     or_double_click_canvas;
-    enter_single_name;
 
     // --- Dialogs ---
     ok;
@@ -249,7 +242,6 @@ keys! {
     project_name;
     parent_folder;
     default_parent_folder;
-    choose_parent_folder;
     remember_parent;
     save_unsaved_changes;
     save_and_continue;
@@ -260,11 +252,8 @@ keys! {
     copy_suffix;
     edit_shortcut;
     shortcut_example;
-    enter_one_or_two_keys;
-    invalid_shortcut;
     about_blurb;
     move_rel_path_hint;
-    enter_valid_canvas_name;
 
     // --- Settings ---
     show_home;
@@ -275,10 +264,6 @@ keys! {
     reverse_zoom;
     recover_snapshot;
     snapshot_copy_hint;
-    snapshot_missing;
-    snapshot_invalid;
-    snapshot_read_failed;
-    snapshot_save_failed;
     snapshot_copy_refresh_failed;
     autosave_snapshots;
     zoom_sensitivity;
@@ -375,7 +360,6 @@ keys! {
     update_downloading;
     update_ready;
     update_installing;
-    update_error;
     update_auto_check;
     update_auto_check_hint;
     update_auto_download;
@@ -384,8 +368,6 @@ keys! {
     update_auto_install_hint;
     update_status;
     update_release_notes;
-    update_not_configured;
-    update_no_download;
 
     composite_note;
 
@@ -412,4 +394,33 @@ keys! {
     note_item4;
     note_item5;
     note_item6;
+
+    // --- Structured error messages ---
+    error_config_parse_failed;
+    error_config_read_failed;
+    error_config_write_failed;
+    error_project_not_found;
+    error_project_version_unsupported;
+    error_project_corrupted;
+    error_storage_io_error;
+    error_node_type_not_found;
+    error_unknown_node;
+    error_unknown_edge;
+    error_plugin_load_failed;
+    error_permission_denied;
+    error_command_rejected;
+    error_invalid_argument;
+    error_agent_http_error;
+    error_agent_stream_error;
+    error_invalid_name;
+    error_required_input;
+    error_invalid_credential;
+    error_credential_failed;
+    error_invalid_shortcut;
+    error_clipboard_empty;
+    error_invalid_file;
+    error_stale_data;
+    error_no_open_canvas;
+    error_update_failed;
+    error_internal;
 }

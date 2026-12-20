@@ -58,7 +58,7 @@ impl Number {
         format!("{sign}{whole}.{fraction}")
     }
 
-    pub(super) fn parse(self, raw: &str) -> Result<i32, String> {
+    pub(super) fn parse(self, raw: &str) -> pg_error::AppResult<i32> {
         let invalid = || {
             let label = super::note::label(self.label);
             let (min, max, step) = (
@@ -66,12 +66,11 @@ impl Number {
                 self.format(self.max),
                 self.format(self.step),
             );
-            crate::i18n::ui()
-                .number_invalid
-                .replace("{label}", label)
-                .replace("{min}", &min)
-                .replace("{max}", &max)
-                .replace("{step}", &step)
+            pg_error::AppError::new(pg_error::ErrorCode::InvalidArgument, "invalid number")
+                .with_field("field", label)
+                .with_field("min", min)
+                .with_field("max", max)
+                .with_field("step", step)
         };
         let raw = raw.trim();
         let unsigned = raw.strip_prefix(['-', '+']).unwrap_or(raw);
@@ -178,10 +177,10 @@ impl AppState {
         let Some(slider) = self.slider.take() else {
             return false;
         };
-        if self.document.id == slider.doc
-            && let Some(node) = self.document.nodes().get(slider.id)
+        if self.engine.document().id == slider.doc
+            && let Some(node) = self.engine.nodes().get(slider.id)
             && !node.flags.contains(NodeFlags::LOCKED)
-            && self.document.is_node_visible(slider.id)
+            && self.engine.is_node_visible(slider.id)
             && let Some(cmd) =
                 slider
                     .number

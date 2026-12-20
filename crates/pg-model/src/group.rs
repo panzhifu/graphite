@@ -34,6 +34,46 @@ pub enum GroupError {
     Cycle,
 }
 
+impl std::fmt::Display for GroupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptySelection => write!(f, "group selection is empty"),
+            Self::UnknownNode(id) => write!(f, "unknown node: {id}"),
+            Self::MissingGroup(id) => write!(f, "missing group: {id}"),
+            Self::Cycle => write!(f, "grouping would create a cycle"),
+        }
+    }
+}
+
+impl std::error::Error for GroupError {}
+
+impl pg_error::StructuredError for GroupError {
+    fn code(&self) -> pg_error::ErrorCode {
+        match self {
+            Self::EmptySelection => pg_error::ErrorCode::RequiredInput,
+            Self::UnknownNode(_) | Self::MissingGroup(_) => pg_error::ErrorCode::UnknownNode,
+            Self::Cycle => pg_error::ErrorCode::CommandRejected,
+        }
+    }
+
+    fn fields(&self) -> std::collections::BTreeMap<String, String> {
+        let mut fields = std::collections::BTreeMap::new();
+        match self {
+            Self::UnknownNode(id) | Self::MissingGroup(id) => {
+                fields.insert("node_id".into(), id.to_string());
+            }
+            Self::EmptySelection | Self::Cycle => {}
+        }
+        fields
+    }
+}
+
+impl From<GroupError> for pg_error::AppError {
+    fn from(error: GroupError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
+}
+
 /// Everything needed to group a selection in one transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupPlan {

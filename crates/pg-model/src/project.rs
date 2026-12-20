@@ -1,6 +1,7 @@
 //! Project (剧目) manifest: a named container for multiple canvas documents
 //! and an asset library. Stored as versioned JSON at `project.json`.
 
+use pg_error::{AppError, AppResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 
 use crate::{DocumentId, ProjectId};
@@ -50,17 +51,30 @@ impl ProjectManifest {
         self.updated_at = now;
     }
 
-    pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(self).map_err(|error| error.to_string())
+    pub fn to_json(&self) -> AppResult<String> {
+        serde_json::to_string_pretty(self).map_err(|error| {
+            AppError::operation_failed("failed to serialize project manifest").with_source(error)
+        })
     }
 
-    pub fn from_json(input: &str) -> Result<Self, String> {
-        let manifest: Self = serde_json::from_str(input).map_err(|error| error.to_string())?;
+    pub fn from_json(input: &str) -> AppResult<Self> {
+        let manifest: Self = serde_json::from_str(input).map_err(|error| {
+            AppError::new(
+                ErrorCode::ProjectCorrupted,
+                "failed to parse project manifest",
+            )
+            .with_source(error)
+        })?;
         if manifest.format_version != PROJECT_FORMAT_VERSION {
-            return Err(format!(
-                "unsupported project format version {}",
-                manifest.format_version
-            ));
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!(
+                    "unsupported project format version {}",
+                    manifest.format_version
+                ),
+            )
+            .with_field("format_version", manifest.format_version.to_string())
+            .with_field("expected_version", PROJECT_FORMAT_VERSION.to_string()));
         }
         Ok(manifest)
     }

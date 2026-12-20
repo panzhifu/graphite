@@ -59,8 +59,8 @@ impl Workspace {
             .state
             .read(cx)
             .fork_for_pane(actor);
-        state.document = document;
-        state.document.set_local_actor(actor);
+        state.engine.replace_document(document);
+        state.engine.set_local_actor(actor);
         state.document_title = title;
         state.selection = pg_interaction::Selection::new();
         state.history = pg_history::DocumentHistory::new();

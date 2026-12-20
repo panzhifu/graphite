@@ -8,6 +8,7 @@
 //! replaces it, and optionally relaunches it. No elevation or installer is
 //! involved.
 
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_updater::{sha256_hex, verify_hash};
 use std::{
     env, fs,
@@ -28,18 +29,30 @@ struct Args {
     restart: bool,
 }
 
-fn parse_args() -> Result<Args, String> {
+fn update_error(message: impl Into<String>) -> AppError {
+    AppError::new(ErrorCode::UpdateFailed, message)
+}
+
+fn parse_args() -> AppResult<Args> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() != 6 {
-        return Err("usage: graphite-updater-apply <parent_pid> <target_exe> <new_exe> <version> <sha256> <restart 0|1>".into());
+        return Err(AppError::new(
+            ErrorCode::InvalidArgument,
+            "usage: graphite-updater-apply <parent_pid> <target_exe> <new_exe> <version> <sha256> <restart 0|1>",
+        ));
     }
     let _parent_pid = args[0]
         .parse::<u32>()
-        .map_err(|_| "invalid parent pid".to_string())?;
+        .map_err(|_| AppError::new(ErrorCode::InvalidArgument, "invalid parent pid"))?;
     let restart = match args[5].as_str() {
         "0" => false,
         "1" => true,
-        _ => return Err("restart must be 0 or 1".into()),
+        _ => {
+            return Err(AppError::new(
+                ErrorCode::InvalidArgument,
+                "restart must be 0 or 1",
+            ));
+        }
     };
     Ok(Args {
         target: PathBuf::from(&args[1]),
@@ -56,7 +69,7 @@ fn backup_path(target: &Path) -> PathBuf {
     PathBuf::from(backup)
 }
 
-fn wait_until_replaceable(target: &Path, backup: &Path) -> Result<(), String> {
+fn wait_until_replaceable(target: &Path, backup: &Path) -> AppResult<()> {
     let started = Instant::now();
     loop {
         match fs::rename(target, backup) {
@@ -65,7 +78,11 @@ fn wait_until_replaceable(target: &Path, backup: &Path) -> Result<(), String> {
                 let _ = error;
                 thread::sleep(RETRY_INTERVAL);
             }
-            Err(error) => return Err(format!("target exe stayed locked: {error}")),
+            Err(error) => {
+                return Err(update_error("target exe stayed locked")
+                    .with_source(error)
+                    .with_field("target", target.display().to_string()));
+            }
         }
     }
 }
@@ -76,29 +93,42 @@ fn restore_backup(backup: &Path, target: &Path) {
     }
 }
 
-fn apply(args: Args) -> Result<(), String> {
-    let new_bytes = fs::read(&args.new).map_err(|e| format!("cannot read new exe: {e}"))?;
+fn apply(args: Args) -> AppResult<()> {
+    let new_bytes = fs::read(&args.new).map_err(|error| {
+        update_error("cannot read new exe")
+            .with_source(error)
+            .with_field("path", args.new.display().to_string())
+    })?;
     verify_hash(&new_bytes, &args.sha256)
-        .map_err(|e| format!("new exe failed verification: {e}"))?;
+        .map_err(|error| update_error("new exe failed verification").with_source(error))?;
 
     let backup = backup_path(&args.target);
     if backup.exists() {
-        fs::remove_file(&backup).map_err(|e| format!("cannot remove stale backup: {e}"))?;
+        fs::remove_file(&backup).map_err(|error| {
+            update_error("cannot remove stale backup")
+                .with_source(error)
+                .with_field("path", backup.display().to_string())
+        })?;
     }
     wait_until_replaceable(&args.target, &backup)?;
 
     match fs::copy(&args.new, &args.target) {
         Ok(_) => {
-            let installed =
-                fs::read(&args.target).map_err(|e| format!("cannot read installed exe: {e}"))?;
+            let installed = fs::read(&args.target).map_err(|error| {
+                update_error("cannot read installed exe")
+                    .with_source(error)
+                    .with_field("path", args.target.display().to_string())
+            })?;
             if let Err(error) = verify_hash(&installed, &args.sha256) {
                 restore_backup(&backup, &args.target);
-                return Err(format!("installed exe failed verification: {error}"));
+                return Err(update_error("installed exe failed verification").with_source(error));
             }
         }
         Err(error) => {
             restore_backup(&backup, &args.target);
-            return Err(format!("cannot install new exe: {error}"));
+            return Err(update_error("cannot install new exe")
+                .with_source(error)
+                .with_field("target", args.target.display().to_string()));
         }
     }
 
@@ -109,11 +139,11 @@ fn apply(args: Args) -> Result<(), String> {
         let cwd = args
             .target
             .parent()
-            .ok_or("installed exe has no parent directory")?;
+            .ok_or_else(|| update_error("installed exe has no parent directory"))?;
         Command::new(&args.target)
             .current_dir(cwd)
             .spawn()
-            .map_err(|e| format!("installed but restart failed: {e}"))?;
+            .map_err(|error| update_error("installed but restart failed").with_source(error))?;
     }
     Ok(())
 }

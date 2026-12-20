@@ -1,5 +1,6 @@
-use crate::app_state::AppState;
+use crate::{app_state::AppState, ui_error::UiError};
 use gpui_kit::{App, Entity, Window};
+use pg_error::AppResult;
 use pg_model::{Document, DocumentId, ProjectId};
 use pg_storage::{AutosaveStore, PendingSnapshot};
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ struct Batch {
     docs: Vec<Document>,
 }
 type Stamp = u64;
-type Prepared = Vec<(DocumentId, Stamp, Result<PendingSnapshot, String>)>;
+type Prepared = Vec<(DocumentId, Stamp, AppResult<PendingSnapshot>)>;
 
 fn stamp(doc: &Document) -> Stamp {
     doc.state_version()
@@ -26,7 +27,7 @@ impl Batch {
 impl AppState {
     fn tab_document(&self, i: usize) -> &Document {
         if self.active_tab == i {
-            &self.document
+            &self.engine
         } else {
             &self.tabs[i].document
         }
@@ -46,8 +47,8 @@ impl AppState {
             store: self.recovery_store(),
         })
     }
-    fn publish_batch(&mut self, prepared: Prepared) -> Result<(), String> {
-        let mut failures = Vec::new();
+    fn publish_batch(&mut self, prepared: Prepared) -> AppResult<()> {
+        let mut failure = None;
         for (id, old, stage) in prepared {
             let Some(i) = self.tab_for(id) else { continue };
             if !self.tab_dirty(i) || stamp(self.tab_document(i)) != old {
@@ -57,13 +58,19 @@ impl AppState {
                 Ok(_) => {
                     self.catalog.last_autosave.insert(id, old);
                 }
-                Err(error) => failures.push(error),
+                Err(error) => {
+                    let error = error.with_field("canvas", id.to_string());
+                    if failure.is_none() {
+                        failure = Some(error);
+                    } else {
+                        log::warn!(target: "graphite", "additional autosave failure: {error}");
+                    }
+                }
             }
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("\n"))
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 }
@@ -84,7 +91,7 @@ pub fn start_autosave(window: &Window, cx: &App, state: Entity<AppState>) {
                     }
                     last = Instant::now();
                     if let Err(e) = s.persist_workspace() {
-                        s.edit_error = Some(e);
+                        s.edit_error = Some(UiError::from(e));
                         ctx.notify();
                     }
                     s.recovery_batch()
@@ -105,7 +112,7 @@ pub fn start_autosave(window: &Window, cx: &App, state: Entity<AppState>) {
                             && s.recovery_store().root() == root
                             && let Err(e) = s.publish_batch(prepared)
                         {
-                            s.edit_error = Some(e);
+                            s.edit_error = Some(UiError::from(e));
                             ctx.notify();
                         }
                     })

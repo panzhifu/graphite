@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use pg_error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 
 use crate::{ActorId, Document, Event, Frontiers, OpId, Revision};
@@ -155,7 +156,7 @@ impl Document {
     /// Apply events authored by a remote peer. Remote events have already been
     /// authorized at the origin, so no local ABAC or optimistic-lock check is
     /// performed here; only idempotency and deterministic ordering matter.
-    pub fn apply_changes(&mut self, changes: &ChangeSet) -> Result<usize, String> {
+    pub fn apply_changes(&mut self, changes: &ChangeSet) -> AppResult<usize> {
         for event in &changes.events {
             if self.has_event(event.id) {
                 continue;
@@ -229,10 +230,8 @@ impl Document {
                         if applied > 0 {
                             self.sort_event_log_global();
                         }
-                        return Err(format!(
-                            "failed to apply remote event {}: {:?}",
-                            event.id, error
-                        ));
+                        return Err(AppError::from(error)
+                            .context(format!("failed to apply remote event {}", event.id)));
                     }
                 };
                 self.lamport_mut_assign(event.revision.lamport());
@@ -261,7 +260,7 @@ impl Document {
     /// VV-oriented wrapper returning a structured report. The wire format is
     /// unchanged (ChangeSet); callers use `changes_since_vv` for the delta and
     /// this method for structured application.
-    pub fn apply_changes_vv(&mut self, changes: &ChangeSet) -> Result<ApplyReport, String> {
+    pub fn apply_changes_vv(&mut self, changes: &ChangeSet) -> AppResult<ApplyReport> {
         Ok(ApplyReport {
             applied: self.apply_changes(changes)?,
         })

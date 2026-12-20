@@ -42,13 +42,17 @@ impl MediaKind {
         }
     }
 
-    fn read(self, path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    fn read(self, path: &std::path::Path) -> pg_error::AppResult<(String, Vec<u8>)> {
         match self {
-            Self::Image => pg_storage::read_image(path).and_then(|(mime, bytes)| {
-                image::load_from_memory(&bytes)
-                    .map(|_| (mime, bytes))
-                    .map_err(|err| err.to_string())
-            }),
+            Self::Image => {
+                let (mime, bytes) = pg_storage::read_image(path)?;
+                image::load_from_memory(&bytes).map_err(|err| {
+                    pg_error::AppError::new(pg_error::ErrorCode::InvalidFile, "cannot decode image")
+                        .with_source(err)
+                        .with_field("path", path.display().to_string())
+                })?;
+                Ok((mime, bytes))
+            }
             Self::Video => pg_storage::read_video(path),
             Self::Audio => pg_storage::read_audio(path),
         }
@@ -127,15 +131,22 @@ impl CanvasPanel {
                 .background_executor()
                 .spawn(async move {
                     let (mime, bytes) = pg_storage::read_image(&path)?;
-                    image::load_from_memory(&bytes).map_err(|err| err.to_string())?;
-                    Ok::<_, String>((mime, bytes))
+                    image::load_from_memory(&bytes).map_err(|err| {
+                        pg_error::AppError::new(
+                            pg_error::ErrorCode::InvalidFile,
+                            "cannot decode image",
+                        )
+                        .with_source(err)
+                        .with_field("path", path.display().to_string())
+                    })?;
+                    Ok::<_, pg_error::AppError>((mime, bytes))
                 })
                 .await;
             cx.update(|cx| {
                 state.update(cx, |s, ctx| {
-                    if s.document.id != doc
+                    if s.engine.document().id != doc
                         || !s
-                            .document
+                            .engine
                             .nodes()
                             .get(id)
                             .is_some_and(|n| !n.flags.contains(NodeFlags::LOCKED))
@@ -144,7 +155,7 @@ impl CanvasPanel {
                     }
                     match image {
                         Ok((mime, bytes)) => {
-                            let asset = s.document.assets_mut().put(mime, &bytes);
+                            let asset = s.engine.put_asset(&mime, &bytes);
                             s.submit_payloads(
                                 [("asset_hash", asset.hash), ("mime", asset.mime)]
                                     .into_iter()
@@ -156,7 +167,7 @@ impl CanvasPanel {
                                     .collect(),
                             );
                         }
-                        Err(err) => s.edit_error = Some(err),
+                        Err(err) => s.edit_error = Some(crate::ui_error::UiError::from(err)),
                     }
                     ctx.notify();
                 })
@@ -175,7 +186,7 @@ impl CanvasPanel {
         target: crate::node_ui::MediaTarget,
         cx: &mut Context<Self>,
     ) {
-        let doc = self.state.read(cx).document.id;
+        let doc = self.state.read(cx).engine.document().id;
         let result = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -201,8 +212,8 @@ impl CanvasPanel {
                 .await;
             cx.update(|cx| {
                 state.update(cx, |s, ctx| {
-                    if s.document.id != doc
-                        || !s.document.nodes().get(node).is_some_and(|n| {
+                    if s.engine.document().id != doc
+                        || !s.engine.nodes().get(node).is_some_and(|n| {
                             n.kind == pg_model::COMPOSITE_KIND
                                 && !n.flags.contains(NodeFlags::LOCKED)
                         })
@@ -211,11 +222,11 @@ impl CanvasPanel {
                     }
                     match picked {
                         Ok((mime, bytes)) => {
-                            let asset = s.document.assets_mut().put(mime, &bytes);
+                            let asset = s.engine.put_asset(&mime, &bytes);
                             crate::node_ui::apply_media_asset(s, node, kind.block(), asset, target);
                             s.selection.select(node);
                         }
-                        Err(err) => s.edit_error = Some(err),
+                        Err(err) => s.edit_error = Some(crate::ui_error::UiError::from(err)),
                     }
                     ctx.notify();
                 })

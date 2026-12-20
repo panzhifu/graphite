@@ -41,7 +41,7 @@ pub fn check_for_update(
     manifest_url: &str,
     current_version: &str,
     target: &str,
-) -> Result<UpdateCheck, TransportError> {
+) -> pg_error::AppResult<UpdateCheck> {
     let manifest = transport::check(manifest_url)?;
     if !is_newer(&manifest.version, current_version) {
         return Ok(UpdateCheck::UpToDate);

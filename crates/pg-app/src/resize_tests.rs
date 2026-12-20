@@ -64,7 +64,7 @@ fn preview_updates_wires_and_chain_then_commits_as_one_undo() {
     let doc = layout(&s);
     let at = Handles::new(&s, &doc).unwrap().position(Handle::E);
     let end = at + Vector2D::from_f64(35., 0.);
-    let original = s.document.clone();
+    let original = s.engine.document().clone();
     s.begin_resize(&doc, a, Handle::E, at);
     assert_eq!(layout(&s).nodes(), doc.nodes());
     s.update_resize(end, false, false);
@@ -94,13 +94,13 @@ fn preview_updates_wires_and_chain_then_commits_as_one_undo() {
             .to_f64(),
         115.
     );
-    assert_eq!(s.document, original);
+    assert_eq!(s.engine.document(), &original);
     s.update_resize(at, false, false);
     assert_eq!(layout(&s).nodes(), doc.nodes());
     s.finish_resize(end, false, false);
     let after = layout(&s);
     assert_eq!(
-        s.document.nodes().get(a).unwrap().size_adjust,
+        s.engine.nodes().get(a).unwrap().size_adjust,
         SizeAdjust::Manual
     );
     for id in [a, b, c] {
@@ -110,7 +110,7 @@ fn preview_updates_wires_and_chain_then_commits_as_one_undo() {
         );
     }
     assert_eq!(
-        s.document
+        s.engine
             .nodes()
             .get(b)
             .unwrap()
@@ -123,17 +123,17 @@ fn preview_updates_wires_and_chain_then_commits_as_one_undo() {
     assert!(s.undo());
     for id in [a, b, c] {
         assert_eq!(
-            s.document.nodes().get(id).unwrap().transform,
+            s.engine.nodes().get(id).unwrap().transform,
             original.nodes().get(id).unwrap().transform
         );
     }
     assert_eq!(
-        s.document.nodes().get(a).unwrap().size_adjust,
+        s.engine.nodes().get(a).unwrap().size_adjust,
         SizeAdjust::Auto
     );
     assert!(s.redo());
     assert_eq!(
-        s.document
+        s.engine
             .nodes()
             .get(a)
             .unwrap()
@@ -150,7 +150,7 @@ fn cancel_and_click_do_not_change_mode_or_move_neighbours() {
     let (mut s, [a, _, _]) = setup();
     let doc = layout(&s);
     let start = Handles::new(&s, &doc).unwrap().position(Handle::SE);
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     s.begin_resize(&doc, a, Handle::SE, start);
     s.update_resize(start + Vector2D::from_f64(45., 15.), true, true);
     s.cancel_drag();
@@ -158,7 +158,7 @@ fn cancel_and_click_do_not_change_mode_or_move_neighbours() {
     assert!(s.resize.is_none());
     s.begin_resize(&doc, a, Handle::SE, start);
     s.finish_resize(start, false, false);
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn inspector_modes_clipboard_and_project_round_trip() {
     let original = doc.nodes().get(a).unwrap().transform.size;
     s.apply_size(&doc, a, SizeAdjust::Manual, original);
     assert_eq!(
-        s.document.nodes().get(a).unwrap().size_adjust,
+        s.engine.nodes().get(a).unwrap().size_adjust,
         SizeAdjust::Manual
     );
     let size = Size2D::from_f64(50., 95.);
@@ -183,7 +183,7 @@ fn inspector_modes_clipboard_and_project_round_trip() {
     s.save();
     s.open_project(s.project_id.unwrap()).unwrap();
     for id in [a, copy] {
-        let n = s.document.nodes().get(id).unwrap();
+        let n = s.engine.nodes().get(id).unwrap();
         assert_eq!(n.size_adjust, SizeAdjust::Manual);
         assert_eq!(n.transform.size, size);
     }
@@ -208,7 +208,7 @@ fn fast_growth_keeps_neighbours_on_the_expanding_side() {
     s.finish_resize(start + Vector2D::from_f64(210., 0.), false, false);
     for (id, x) in [(b, 250.), (c, 290.)] {
         assert_eq!(
-            s.document.nodes().get(id).unwrap().transform.position,
+            s.engine.nodes().get(id).unwrap().transform.position,
             Point2D::from_f64(x, 0.)
         );
     }

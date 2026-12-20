@@ -167,7 +167,7 @@ impl AppState {
             id,
             kind,
             parent: None,
-            position: self.document.roots().len() as u8,
+            position: self.engine.roots().len() as u8,
             transform,
         }];
         if mode == SizeAdjust::Manual {
@@ -194,19 +194,19 @@ impl AppState {
     }
 
     pub(crate) fn create_sibling_node(&mut self, selected: NodeId, kind: KindId) -> Option<NodeId> {
-        let parent = pg_model::mindmap::parent(&self.document, selected)?;
+        let parent = pg_model::mindmap::parent(&self.engine, selected)?;
         self.create_child_node(parent, kind)
     }
 
     pub(crate) fn create_child_node(&mut self, parent_id: NodeId, kind: KindId) -> Option<NodeId> {
-        let parent = self.document.nodes().get(parent_id)?;
+        let parent = self.engine.nodes().get(parent_id)?;
         if parent.flags.contains(pg_model::NodeFlags::LOCKED)
-            || !self.document.is_node_visible(parent_id)
+            || !self.engine.is_node_visible(parent_id)
         {
             return None;
         }
         let size = crate::node_registry::NodeKindRegistry::default_size(kind);
-        let position = pg_model::mindmap::child_position(&self.document, parent_id, size)?;
+        let position = pg_model::mindmap::child_position(&self.engine, parent_id, size)?;
         let transform = Transform2D {
             position,
             size,
@@ -219,7 +219,7 @@ impl AppState {
                 id,
                 kind,
                 parent: None,
-                position: self.document.roots().len() as u8,
+                position: self.engine.roots().len() as u8,
                 transform,
             },
             Cmd::AddEdge {
@@ -243,7 +243,7 @@ impl AppState {
             commands.push(pg_model::CompositeBlocks::with_defaults().command(id));
         }
         self.submit_payloads(commands);
-        self.document.nodes().get(id)?;
+        self.engine.nodes().get(id)?;
         self.selection.select(id);
         Some(id)
     }
@@ -269,7 +269,7 @@ impl AppState {
             Some(self.add_node(kind, t, SizeAdjust::Manual, []))
         };
         if let Some(id) = id
-            && self.document.nodes().contains(id)
+            && self.engine.nodes().contains(id)
         {
             self.wiring.selected = None;
             self.selection.select(id);
@@ -287,7 +287,7 @@ impl AppState {
         // press only if it actually landed back on that shape.
         if click_count > 1
             && self.selection.anchor().is_some_and(|id| {
-                self.document
+                self.engine
                     .spatial()
                     .bounds_of(id)
                     .is_some_and(|b| b.rect.contains(at))

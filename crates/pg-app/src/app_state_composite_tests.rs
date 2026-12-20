@@ -11,7 +11,7 @@ fn composite_node_blocks_edit_independently_and_survive_undo() {
     let child = state
         .create_child_node(root, pg_model::COMPOSITE_KIND)
         .expect("composite child");
-    let node = state.document.nodes().get(child).unwrap();
+    let node = state.engine.nodes().get(child).unwrap();
     assert_eq!(node.kind, pg_model::COMPOSITE_KIND);
     let blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes).unwrap();
     assert_eq!(blocks.blocks.len(), 2);
@@ -32,7 +32,7 @@ fn composite_node_blocks_edit_independently_and_survive_undo() {
         "a^2+b^2=c^2".into(),
     )
     .unwrap();
-    let node = state.document.nodes().get(child).unwrap();
+    let node = state.engine.nodes().get(child).unwrap();
     assert_eq!(
         crate::node_ui::cell_text(node, crate::node_ui::PARAGRAPH_KEY),
         "勾股定理"
@@ -43,7 +43,7 @@ fn composite_node_blocks_edit_independently_and_survive_undo() {
     );
 
     assert!(state.undo());
-    let node = state.document.nodes().get(child).unwrap();
+    let node = state.engine.nodes().get(child).unwrap();
     assert_eq!(
         crate::node_ui::cell_text(node, crate::node_ui::PARAGRAPH_KEY),
         "勾股定理"
@@ -53,7 +53,7 @@ fn composite_node_blocks_edit_independently_and_survive_undo() {
         ""
     );
     assert!(state.redo());
-    let node = state.document.nodes().get(child).unwrap();
+    let node = state.engine.nodes().get(child).unwrap();
     let blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes).unwrap();
     assert_eq!(blocks.block(paragraph).unwrap().text, "勾股定理");
     assert_eq!(blocks.block(formula).unwrap().text, "a^2+b^2=c^2");
@@ -85,8 +85,8 @@ fn media_blocks_survive_project_reload() {
         ("video/mp4", b"video".as_slice(), BlockKind::Video),
         ("audio/mpeg", b"audio".as_slice(), BlockKind::Audio),
     ] {
-        let asset = state.document.assets_mut().put(mime, bytes);
-        let mut blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+        let asset = state.engine.put_asset(mime, bytes);
+        let mut blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
         match kind {
             BlockKind::Image => {
                 blocks.append_image(asset);
@@ -104,7 +104,7 @@ fn media_blocks_survive_project_reload() {
 
     state.save();
     state.open_project(state.project_id.unwrap()).unwrap();
-    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
     let media: Vec<_> = blocks.media().map(|block| block.kind).collect();
     assert_eq!(
         media,
@@ -112,7 +112,7 @@ fn media_blocks_survive_project_reload() {
     );
     for block in blocks.media() {
         let asset = block.asset.as_ref().unwrap();
-        assert!(state.document.assets().get_by_hash(&asset.hash).is_some());
+        assert!(state.engine.assets().get_by_hash(&asset.hash).is_some());
     }
 }
 
@@ -138,20 +138,17 @@ fn clipboard_image_pastes_into_selected_composite_or_image_node() {
     );
     state.selection.select(picture);
     assert!(state.paste_clipboard_image(&image));
-    let picture_node = state.document.nodes().get(picture).unwrap();
+    let picture_node = state.engine.nodes().get(picture).unwrap();
     let hash = picture_node
         .attributes
         .get("asset_hash")
         .and_then(|value| value.as_str())
         .unwrap();
-    assert_eq!(
-        state.document.assets().get_by_hash(hash),
-        Some(image.bytes())
-    );
+    assert_eq!(state.engine.assets().get_by_hash(hash), Some(image.bytes()));
     assert!(state.undo());
     assert!(
         state
-            .document
+            .engine
             .nodes()
             .get(picture)
             .unwrap()
@@ -163,7 +160,7 @@ fn clipboard_image_pastes_into_selected_composite_or_image_node() {
     state.selection.select(composite);
     assert!(state.paste_clipboard_image(&image));
 
-    let node = state.document.nodes().get(composite).unwrap();
+    let node = state.engine.nodes().get(composite).unwrap();
     let blocks = pg_model::blocks_of(node).unwrap();
     assert_eq!(
         blocks.media().map(|block| block.kind).collect::<Vec<_>>(),
@@ -184,7 +181,7 @@ fn code_block_insertion_is_one_undo_step_and_exposed_to_search() {
         .create_child_node(root, pg_model::COMPOSITE_KIND)
         .unwrap();
     let block = crate::node_ui::insert_code_block(&mut state, node).unwrap();
-    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
     assert_eq!(blocks.version, pg_model::BLOCKS_VERSION);
     assert_eq!(
         blocks
@@ -197,16 +194,16 @@ fn code_block_insertion_is_one_undo_step_and_exposed_to_search() {
     assert_eq!(blocks.blocks.len(), 3);
     let source = "fn main() { println!(\"hi\"); }";
     crate::node_ui::set_block_text(&mut state, node, block, source.into()).unwrap();
-    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
     assert_eq!(blocks.block(block).unwrap().text, source);
     assert!(blocks.searchable_text().contains(source));
 
     assert!(state.undo());
-    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
     assert_eq!(blocks.blocks.len(), 3);
     assert_eq!(blocks.block(block).unwrap().text, "");
     assert!(state.undo());
-    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
     assert_eq!(blocks.blocks.len(), 2);
     assert_eq!(blocks.version, 1);
     assert!(blocks.block(block).is_none());
@@ -225,17 +222,17 @@ fn empty_code_text_is_a_no_op_not_a_ghost_undo_step() {
         .create_child_node(root, pg_model::COMPOSITE_KIND)
         .unwrap();
     let block = crate::node_ui::insert_code_block(&mut state, node).unwrap();
-    let after_insert = state.document.lamport();
+    let after_insert = state.engine.lamport();
     crate::node_ui::set_block_text(&mut state, node, block, String::new()).unwrap();
-    assert_eq!(state.document.lamport(), after_insert);
-    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    assert_eq!(state.engine.lamport(), after_insert);
+    let blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
     assert_eq!(blocks.block(block).unwrap().text, "");
 
     crate::node_ui::set_block_text(&mut state, node, block, "fn main() {}".into()).unwrap();
-    let after_edit = state.document.lamport();
+    let after_edit = state.engine.lamport();
     assert!(after_edit > after_insert);
     assert!(state.undo());
-    let blocks = pg_model::blocks_of(state.document.nodes().get(node).unwrap()).unwrap();
+    let blocks = pg_model::blocks_of(state.engine.nodes().get(node).unwrap()).unwrap();
     assert_eq!(blocks.block(block).unwrap().text, "");
     assert_eq!(
         blocks

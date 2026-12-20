@@ -129,11 +129,12 @@ graph TD
 
 每份文档由 `UndoManager` 维护当前本地 actor 的撤销和重做记录。
 
-- `DocumentHistory::record` 提交事务并入栈（同一事务是一个撤销单元）
-- `DocumentHistory::record_approved_agent` 将用户批准的 Agent 事务纳入同一撤销栈，事件仍由 Agent 署名。
-- `undo` / `redo` 复用 `Document` 自身的事务撤销与重做路径，事件日志与撤销标记同步更新
-- `with_limit` 控制历史栈上限；`record_committed` 接收引擎已提交的事务
-- `CommandEngine` 的本地事务在提交时入栈，宿主取出通知时只执行容量限制。远端重放不改变本地历史。
+- `DocumentHistory::with_limit` 控制历史栈上限；容量限制在事务提交后执行
+- UI 路径：`AppState::commit_commands` → `CommandEngine::submit_silent`（插件校验 + ABAC + 提交）
+- Agent 审批路径：`CommandEngine::submit_approved_agent_silent` 将用户批准的 Agent 事务纳入同一撤销栈，事件仍由 Agent 署名
+- `undo` / `redo` 复用 `CommandEngine::undo` / `redo`（即 `Document` 自身的事务撤销与重做路径），事件日志与撤销标记同步更新
+- 远端重放不改变本地历史
+- 整体文档替换（切标签 / 导入 / 重置）走 `CommandEngine::replace_document`，不进撤销栈
 
 ### 4.4 pg-storage [已实现]
 
@@ -167,9 +168,10 @@ graph TD
 
 ### 4.8 pg-error [已实现]
 
-- `ErrorCode`：`CONFIG_*` / `PROJECT_*` / `STORAGE_IO_ERROR` / `PLUGIN_LOAD_FAILED` / `PERMISSION_DENIED` / `COMMAND_REJECTED` / `UNKNOWN_NODE` 等
+- `ErrorCode`：27 个稳定错误码（`CONFIG_*` / `PROJECT_*` / `STORAGE_IO_ERROR` / `PLUGIN_LOAD_FAILED` / `PERMISSION_DENIED` / `COMMAND_REJECTED` / `UNKNOWN_NODE` 等），`ErrorCode::ALL` 枚举全部
 - `ErrorSeverity`：Info / Warning / Error / Fatal
-- `StructuredError` trait 与 `AppError`（code + message + severity + source + fields）
+- `StructuredError` trait 与 `AppError`（code + severity + message + fields + source + context），公共 API 统一使用 `AppResult<T>`
+- UI 侧由 `pg-app::ui_error::UiError` 投影为错误码 + 安全主题并本地化；`pg_log::log_error` 记录完整错误链与字段
 
 ### 4.9 pg-log [已实现]
 
@@ -203,7 +205,7 @@ GPUI 桌面应用入口，当前模块：
 - `canvas_view.rs`：画布渲染（渲染树 + 视口裁剪）、指针交互、动作分发
 - `actions.rs`：GPUI Action 类型与 KeyBinding
 
-当前 UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令，经 `DocumentHistory::record` 提交并进入全局撤销栈。撤销和重做快捷键可通过 `keymap.json` 配置。经用户审批的 `canvas.undo` 也会撤销最近一次本地编辑。宿主消费 `CommandEngine` 的提交通知时只执行历史容量限制。
+当前 UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令，经 `AppState::commit_commands` → `CommandEngine::submit_silent` 提交并进入全局撤销栈。撤销和重做快捷键可通过 `keymap.json` 配置。经用户审批的 `canvas.undo` 也会撤销最近一次本地编辑。
 
 ### 4.13 pg-workflow [已实现：最小内核，可选 feature]
 

@@ -233,32 +233,52 @@ impl Workspace {
             KeyAction::Save => {
                 let value = field.read(cx).value().trim().to_string();
                 if value.is_empty() || !value.bytes().all(|c| c.is_ascii_graphic()) {
-                    panel.lines.push("请输入有效的 API Key".into());
+                    panel.lines.push(crate::i18n::error_message(
+                        pg_error::ErrorCode::InvalidCredential,
+                    ));
                     cx.notify();
                     return;
                 }
                 let task = cx.write_credentials(&credential_key, &provider, value.as_bytes());
                 cx.background_executor().spawn(async move {
-                    task.await
-                        .map(|_| Some(value))
-                        .map_err(|_| "系统凭据保存失败")
+                    task.await.map(|_| Some(value)).map_err(|_| {
+                        pg_error::AppError::new(
+                            pg_error::ErrorCode::CredentialFailed,
+                            "saving credential failed",
+                        )
+                    })
                 })
             }
             KeyAction::Use => {
                 let task = cx.read_credentials(&credential_key);
                 cx.background_executor().spawn(async move {
-                    task.await
-                        .map_err(|_| "系统凭据读取失败")?
+                    let credential = task.await.map_err(|_| {
+                        pg_error::AppError::new(
+                            pg_error::ErrorCode::CredentialFailed,
+                            "reading credential failed",
+                        )
+                    })?;
+                    credential
                         .and_then(|(_, data)| String::from_utf8(data).ok())
                         .filter(|s| !s.is_empty())
                         .map(Some)
-                        .ok_or("未找到密钥，请先保存")
+                        .ok_or_else(|| {
+                            pg_error::AppError::new(
+                                pg_error::ErrorCode::InvalidCredential,
+                                "credential is not saved",
+                            )
+                        })
                 })
             }
             KeyAction::Delete => {
                 let task = cx.delete_credentials(&credential_key);
                 cx.background_executor().spawn(async move {
-                    task.await.map(|_| None).map_err(|_| "系统凭据删除失败")
+                    task.await.map(|_| None).map_err(|_| {
+                        pg_error::AppError::new(
+                            pg_error::ErrorCode::CredentialFailed,
+                            "deleting credential failed",
+                        )
+                    })
                 })
             }
         };
@@ -267,9 +287,9 @@ impl Workspace {
             let result = job.await;
             let _ = weak.update(cx, |w, cx| match result {
                 Ok(key) => w.agent_mode(key, cx),
-                Err(message) => {
+                Err(error) => {
                     if let Some(p) = &mut w.agent {
-                        p.finish(message.into());
+                        p.finish(crate::ui_error::UiError::from(error).message());
                         p.scroll.scroll_to_bottom();
                         cx.notify();
                     }

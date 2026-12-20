@@ -317,12 +317,7 @@ impl PluginCatalog {
                     .with_field("path", path.to_string_lossy())
             })?;
             let kinds = plugin.manifest.kind_ids()?;
-            let wasm = WasmPlugin::from_wasm(plugin.manifest.id.clone(), &bytes, kinds).map_err(
-                |error| {
-                    AppError::new(ErrorCode::PluginLoadFailed, error)
-                        .with_field("plugin", plugin.manifest.id.clone())
-                },
-            )?;
+            let wasm = WasmPlugin::from_wasm(plugin.manifest.id.clone(), &bytes, kinds)?;
             registry.register(Box::new(wasm));
         }
         Ok(registry)

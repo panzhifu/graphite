@@ -249,6 +249,43 @@ impl Messages {
     }
 }
 
+/// Localized base message for a structured error code. Callers append any
+/// safe subject (for example a file or canvas name) themselves.
+pub(crate) fn error_message(code: pg_error::ErrorCode) -> String {
+    use pg_error::ErrorCode;
+    let ui = ui();
+    let text = match code {
+        ErrorCode::ConfigParseFailed => ui.error_config_parse_failed,
+        ErrorCode::ConfigReadFailed => ui.error_config_read_failed,
+        ErrorCode::ConfigWriteFailed => ui.error_config_write_failed,
+        ErrorCode::ProjectNotFound => ui.error_project_not_found,
+        ErrorCode::ProjectVersionUnsupported => ui.error_project_version_unsupported,
+        ErrorCode::ProjectCorrupted => ui.error_project_corrupted,
+        ErrorCode::StorageIoError => ui.error_storage_io_error,
+        ErrorCode::NodeTypeNotFound => ui.error_node_type_not_found,
+        ErrorCode::UnknownNode => ui.error_unknown_node,
+        ErrorCode::UnknownEdge => ui.error_unknown_edge,
+        ErrorCode::PluginLoadFailed => ui.error_plugin_load_failed,
+        ErrorCode::PermissionDenied => ui.error_permission_denied,
+        ErrorCode::CommandRejected => ui.error_command_rejected,
+        ErrorCode::InvalidArgument => ui.error_invalid_argument,
+        ErrorCode::AgentHttpError => ui.error_agent_http_error,
+        ErrorCode::AgentStreamError => ui.error_agent_stream_error,
+        ErrorCode::InvalidName => ui.error_invalid_name,
+        ErrorCode::RequiredInput => ui.error_required_input,
+        ErrorCode::InvalidCredential => ui.error_invalid_credential,
+        ErrorCode::CredentialFailed => ui.error_credential_failed,
+        ErrorCode::InvalidShortcut => ui.error_invalid_shortcut,
+        ErrorCode::ClipboardEmpty => ui.error_clipboard_empty,
+        ErrorCode::InvalidFile => ui.error_invalid_file,
+        ErrorCode::StaleData => ui.error_stale_data,
+        ErrorCode::NoOpenCanvas => ui.error_no_open_canvas,
+        ErrorCode::UpdateFailed => ui.error_update_failed,
+        ErrorCode::Internal => ui.error_internal,
+    };
+    text.to_owned()
+}
+
 /// Public wrapper used by the shortcut settings page.
 pub(crate) fn action_label(action: &str) -> SharedString {
     ui().action_label(action)
@@ -298,6 +335,23 @@ mod tests {
                 lang_name(lang),
                 empty
             );
+        }
+    }
+
+    #[test]
+    fn every_error_code_has_a_localized_message() {
+        for lang in Language::ALL {
+            let parsed: BTreeMap<String, String> =
+                toml::from_str(lang.locale_file()).expect("language file must parse");
+            for code in pg_error::ErrorCode::ALL {
+                let key = format!("error_{}", code.as_str().to_ascii_lowercase());
+                assert!(
+                    parsed.get(&key).is_some_and(|message| !message.is_empty()),
+                    "i18n [{}] missing error message for {:?} ({key})",
+                    lang_name(lang),
+                    code
+                );
+            }
         }
     }
 

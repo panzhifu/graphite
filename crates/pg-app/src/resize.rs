@@ -167,7 +167,7 @@ impl AppState {
         };
         let changes = std::mem::take(&mut self.preview_transforms);
         self.submit_payloads(commands(
-            &self.document,
+            &self.engine,
             drag.id,
             SizeAdjust::Manual,
             &changes,
@@ -211,7 +211,7 @@ impl AppState {
         let mut scene = CollisionDrag::new(layout, [id].into(), self.collision_options);
         let mut changes = scene.resize(id, t).clone();
         changes.insert(id, t);
-        self.submit_payloads(commands(&self.document, id, mode, &changes));
+        self.submit_payloads(commands(&self.engine, id, mode, &changes));
     }
 }
 

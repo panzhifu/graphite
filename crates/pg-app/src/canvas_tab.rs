@@ -22,7 +22,7 @@ pub struct CanvasTabSnapshot {
 impl CanvasTabSnapshot {
     pub(crate) fn from_state(state: &AppState) -> Self {
         Self {
-            document: state.document.clone(),
+            document: state.engine.document().clone(),
             history: state.history.clone(),
             selection: state.selection.clone(),
             tool: state.tool.tool(),
@@ -34,7 +34,7 @@ impl CanvasTabSnapshot {
     }
 
     pub(crate) fn restore_into(self, state: &mut AppState) {
-        state.document = self.document;
+        state.engine.replace_document(self.document);
         state.history = self.history;
         state.selection = self.selection;
         state.set_tool(self.tool);

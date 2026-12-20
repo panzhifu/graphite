@@ -7,6 +7,9 @@
 
 use std::{collections::BTreeMap, fmt};
 
+/// Result alias used by every fallible public API across the workspace.
+pub type AppResult<T> = Result<T, AppError>;
+
 /// Stable error codes, aligned with `docs/ERROR_HANDLING.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
@@ -26,10 +29,51 @@ pub enum ErrorCode {
     InvalidArgument,
     AgentHttpError,
     AgentStreamError,
+    InvalidName,
+    RequiredInput,
+    InvalidCredential,
+    CredentialFailed,
+    InvalidShortcut,
+    ClipboardEmpty,
+    InvalidFile,
+    StaleData,
+    NoOpenCanvas,
+    UpdateFailed,
     Internal,
 }
 
 impl ErrorCode {
+    /// Every code, in declaration order. Useful for UI localization coverage.
+    pub const ALL: [Self; 27] = [
+        Self::ConfigParseFailed,
+        Self::ConfigReadFailed,
+        Self::ConfigWriteFailed,
+        Self::ProjectNotFound,
+        Self::ProjectVersionUnsupported,
+        Self::ProjectCorrupted,
+        Self::StorageIoError,
+        Self::NodeTypeNotFound,
+        Self::UnknownNode,
+        Self::UnknownEdge,
+        Self::PluginLoadFailed,
+        Self::PermissionDenied,
+        Self::CommandRejected,
+        Self::InvalidArgument,
+        Self::AgentHttpError,
+        Self::AgentStreamError,
+        Self::InvalidName,
+        Self::RequiredInput,
+        Self::InvalidCredential,
+        Self::CredentialFailed,
+        Self::InvalidShortcut,
+        Self::ClipboardEmpty,
+        Self::InvalidFile,
+        Self::StaleData,
+        Self::NoOpenCanvas,
+        Self::UpdateFailed,
+        Self::Internal,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ConfigParseFailed => "CONFIG_PARSE_FAILED",
@@ -48,6 +92,16 @@ impl ErrorCode {
             Self::InvalidArgument => "INVALID_ARGUMENT",
             Self::AgentHttpError => "AGENT_HTTP_ERROR",
             Self::AgentStreamError => "AGENT_STREAM_ERROR",
+            Self::InvalidName => "INVALID_NAME",
+            Self::RequiredInput => "REQUIRED_INPUT",
+            Self::InvalidCredential => "INVALID_CREDENTIAL",
+            Self::CredentialFailed => "CREDENTIAL_FAILED",
+            Self::InvalidShortcut => "INVALID_SHORTCUT",
+            Self::ClipboardEmpty => "CLIPBOARD_EMPTY",
+            Self::InvalidFile => "INVALID_FILE",
+            Self::StaleData => "STALE_DATA",
+            Self::NoOpenCanvas => "NO_OPEN_CANVAS",
+            Self::UpdateFailed => "UPDATE_FAILED",
             Self::Internal => "INTERNAL",
         }
     }
@@ -69,7 +123,17 @@ impl ErrorCode {
             | Self::CommandRejected
             | Self::InvalidArgument
             | Self::AgentHttpError
-            | Self::AgentStreamError => ErrorSeverity::Error,
+            | Self::AgentStreamError
+            | Self::InvalidName
+            | Self::RequiredInput
+            | Self::InvalidCredential
+            | Self::CredentialFailed
+            | Self::InvalidShortcut
+            | Self::ClipboardEmpty
+            | Self::InvalidFile
+            | Self::StaleData
+            | Self::NoOpenCanvas
+            | Self::UpdateFailed => ErrorSeverity::Error,
             Self::Internal => ErrorSeverity::Fatal,
         }
     }
@@ -143,6 +207,12 @@ impl AppError {
             source: None,
             context: Vec::new(),
         }
+    }
+
+    /// Construct an internal error that only fails the current operation
+    /// (e.g. serialization failed) without escalating to `Fatal`.
+    pub fn operation_failed(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Internal, message).with_severity(ErrorSeverity::Error)
     }
 
     /// Wrap a structured native error: keeps the real object as `source` and
@@ -274,12 +344,6 @@ impl std::error::Error for AppError {
     }
 }
 
-impl From<String> for AppError {
-    fn from(error: String) -> Self {
-        AppError::new(ErrorCode::Internal, error)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,9 +404,43 @@ mod tests {
     }
 
     #[test]
-    fn from_string() {
-        let error = AppError::from("oops".to_string());
-        assert_eq!(error.code, ErrorCode::Internal);
+    fn every_code_has_stable_string_and_severity() {
+        let codes = [
+            ErrorCode::ConfigParseFailed,
+            ErrorCode::ConfigReadFailed,
+            ErrorCode::ConfigWriteFailed,
+            ErrorCode::ProjectNotFound,
+            ErrorCode::ProjectVersionUnsupported,
+            ErrorCode::ProjectCorrupted,
+            ErrorCode::StorageIoError,
+            ErrorCode::NodeTypeNotFound,
+            ErrorCode::UnknownNode,
+            ErrorCode::UnknownEdge,
+            ErrorCode::PluginLoadFailed,
+            ErrorCode::PermissionDenied,
+            ErrorCode::CommandRejected,
+            ErrorCode::InvalidArgument,
+            ErrorCode::AgentHttpError,
+            ErrorCode::AgentStreamError,
+            ErrorCode::InvalidName,
+            ErrorCode::RequiredInput,
+            ErrorCode::InvalidCredential,
+            ErrorCode::CredentialFailed,
+            ErrorCode::InvalidShortcut,
+            ErrorCode::ClipboardEmpty,
+            ErrorCode::InvalidFile,
+            ErrorCode::StaleData,
+            ErrorCode::NoOpenCanvas,
+            ErrorCode::UpdateFailed,
+            ErrorCode::Internal,
+        ];
+        for code in codes {
+            assert!(!code.as_str().is_empty());
+            assert_eq!(
+                code.default_severity() == ErrorSeverity::Fatal,
+                code == ErrorCode::Internal
+            );
+        }
     }
 
     #[test]

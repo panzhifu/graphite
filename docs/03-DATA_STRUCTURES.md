@@ -201,15 +201,25 @@ pub struct Transaction {
 ```rust
 pub struct CommandEngine {
     document: Document,
-    plugins: PluginRegistry,
+    plugins: Arc<PluginRegistry>,
 }
 ```
 
-UI、Agent、脚本编辑文档的唯一入口。每个事务的管线：
+UI、Agent、脚本编辑文档的唯一入口。`AppState` 独占一个 `CommandEngine`（`Deref<Target=Document>` 供读取；插件注册表同属引擎）。每个事务的管线：
 
 ```text
 插件校验 → ABAC / 乐观锁校验 → 提交 → CommittedEdit 排队待宿主历史集成
 ```
+
+写入方法：
+
+| 方法 | 用途 |
+| --- | --- |
+| `submit` | 校验 + 提交并排队 CommittedEdit |
+| `submit_silent` | 校验 + 提交（UI 路径，历史容量由宿主处理） |
+| `submit_approved_agent_silent` | Agent 审批写，作者为 Agent、本地撤销栈归属本地 actor |
+| `check` | 只校验不落盘 |
+| `replace_document` | 整体替换（切标签 / 导入 / 重置），不进撤销栈 |
 
 错误：`EngineError::Plugin(ValidationError)` / `EngineError::Document(Conflict)`。
 
@@ -305,7 +315,7 @@ cargo test -p pg-history -p pg-storage
 按依赖顺序：
 
 ```text
-1. pg-app 写入完整切换 CommandEngine，UI 消费 EventLog 事件流（见 05-CANVAS_API.md §0 差距表）
+1. ~~pg-app 写入完整切换 CommandEngine~~（已接入；UI 消费 EventLog 事件流仍待做，见 05-CANVAS_API.md §0 差距表）
 2. 只读查询 API 稳定化为公开契约
 3. CanvasApi 第一阶段最小集（需按 pg-model 现有类型重映射，见 05-CANVAS_API.md §13）
 4. 错误类型统一、磁盘完整性校验与更完整的 SQLite 测试覆盖（见 12-SQLITE_STORAGE.md §12 剩余工作）

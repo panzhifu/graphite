@@ -38,8 +38,8 @@ pub(super) fn commit_value(
     id: NodeId,
     key: &str,
     value: String,
-) -> Result<(), String> {
-    let Some(node) = state.document.nodes().get(id) else {
+) -> pg_error::AppResult<()> {
+    let Some(node) = state.engine.nodes().get(id) else {
         return Ok(());
     };
     if node.flags.contains(NodeFlags::LOCKED) {
@@ -67,7 +67,7 @@ pub(crate) struct Editor {
     input: Entity<InputState>,
     textarea: Entity<TextareaState>,
     draft: Option<Draft>,
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<crate::ui_error::UiError>,
     pub(crate) menu: Menu,
     pub(crate) view: View,
 }
@@ -204,35 +204,41 @@ impl Editor {
             self.input.read(cx).value()
         };
         self.error = self.state.update(cx, |s, ctx| {
-            if s.document.id != d.doc {
+            if s.engine.document().id != d.doc {
                 return None;
             }
             if d.direct {
                 // Mind-map / panel-less nodes store their text in the canonical
                 // CRDT buffer so editing and rendering share one source.
-                if let Some(node) = s.document.nodes().get(d.id)
+                if let Some(node) = s.engine.nodes().get(d.id)
                     && !node.flags.contains(NodeFlags::LOCKED)
-                    && crate::node_paint::shape_text(&s.document, d.id, node) != value.as_ref()
+                    && crate::node_paint::shape_text(&s.engine, d.id, node) != value.as_ref()
                 {
                     s.set_node_text(d.id, &value);
                 }
                 ctx.notify();
                 None
             } else if let Some(block) = d.block {
-                let error = set_block_text(s, d.id, block, value.to_string()).err();
+                let error = set_block_text(s, d.id, block, value.to_string())
+                    .err()
+                    .map(crate::ui_error::UiError::from);
                 ctx.notify();
                 error
             } else if s
-                .document
+                .engine
                 .nodes()
                 .get(d.id)
                 .is_some_and(|node| node.kind == pg_model::COMPOSITE_KIND)
             {
-                let error = set_cell_text(s, d.id, d.key, value.to_string()).err();
+                let error = set_cell_text(s, d.id, d.key, value.to_string())
+                    .err()
+                    .map(crate::ui_error::UiError::from);
                 ctx.notify();
                 error
             } else {
-                let error = commit_value(s, d.id, d.key, value.to_string()).err();
+                let error = commit_value(s, d.id, d.key, value.to_string())
+                    .err()
+                    .map(crate::ui_error::UiError::from);
                 ctx.notify();
                 error
             }
@@ -332,7 +338,7 @@ impl Editor {
         self.error = None;
         self.finish(false, cx);
         let s = self.state.read(cx);
-        let layout = if committed { &s.document } else { layout };
+        let layout = if committed { &s.engine } else { layout };
         let menu = self.menu.take();
         if s.create_kind != CreateKind::None
             || s.tool.tool() != pg_interaction::ToolKind::Select
@@ -357,10 +363,10 @@ impl Editor {
                 });
                 self.error = image
                     .is_none()
-                    .then(|| crate::i18n::ui().clipboard_empty.into());
+                    .then(|| crate::ui_error::UiError::local(pg_error::ErrorCode::ClipboardEmpty));
                 self.state.update(cx, |s, ctx| {
                     if let Some(image) = image
-                        && let Some(kind) = s.document.nodes().get(id).map(|node| node.kind)
+                        && let Some(kind) = s.engine.nodes().get(id).map(|node| node.kind)
                     {
                         super::paste_clipboard_image(s, id, &image, kind);
                     }

@@ -1,6 +1,6 @@
 # [DOC-032] 错误处理设计
 
-> 状态：当前实现 + 目标设计  
+> 状态：已实现
 > 相关规范：[10-STATUS_CONVENTIONS.md](10-STATUS_CONVENTIONS.md)、[04-API_PRINCIPLES.md](04-API_PRINCIPLES.md)
 
 ## 1. 目标
@@ -17,31 +17,32 @@
 
 ## 2. 核心原则
 
-1. 底层模块保留自己的错误类型。
-2. 跨公共边界时转换成 `AppError`。
-3. 错误码稳定，错误消息可变化。
+1. 底层模块保留自己的错误类型，并实现 `StructuredError`。
+2. 跨公共边界时转换成 `AppError`，公共 API 只返回 `AppResult<T>`。
+3. 错误码稳定，错误消息可变化；`From<String> for AppError` 已移除，不再用裸字符串跨层。
 4. UI 根据错误码本地化，不直接展示技术日志。
-5. 日志保留技术细节，但必须脱敏。
+5. 日志保留技术细节、字段和错误链，但必须脱敏。
 6. 失败不能静默吞掉；忽略结果必须写明原因。
 
 ## 3. 当前实现 [已实现]
 
 ### 3.1 通用错误
 
-定义于 `crates/pg-error/src/lib.rs`：
+定义于 `crates/pg-error/src/lib.rs`（零业务依赖）：
 
 ```rust
+pub type AppResult<T> = Result<T, AppError>;
+
 pub struct AppError {
     pub code: ErrorCode,
     pub severity: ErrorSeverity,
     pub message: String,
-    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    // fields / contexts 附加结构化上下文
+    pub fields: BTreeMap<String, String>,
+    source: Option<Box<dyn StructuredError>>,
+    context: Vec<String>,
 }
 
-pub type AppResult<T> = Result<T, AppError>;
-
-pub trait StructuredError {
+pub trait StructuredError: std::error::Error + Send + Sync + AsAny {
     fn code(&self) -> ErrorCode;
     fn fields(&self) -> BTreeMap<String, String>;
 }
@@ -49,149 +50,130 @@ pub trait StructuredError {
 
 当前能力：
 
-- `ErrorCode` 枚举（稳定字符串码，见第 6 节）
-- `ErrorSeverity`：Info / Warning / Error / Fatal，默认级别随错误码
-- `StructuredError`：底层错误自定义错误码与字段，`AppError::from_structured` 转换
-- `with_severity` / `with_source` / `with_field` / `context` 构造器
-- `chain()` 输出完整错误链
+- `ErrorCode` 枚举（27 个稳定字符串码，见第 5 节；`ErrorCode::ALL` 按声明顺序列出全部错误码）
+- `ErrorSeverity`：Info / Warning / Error / Fatal，默认级别随错误码（`default_severity`）
+- `StructuredError`：底层错误自定义错误码与字段；`fields()` 约定使用无通配符的穷尽 `match`，新增错误变体会迫使实现方补全字段
+- `AppError` 构造器：`new`、`operation_failed`（`Internal` + `Error` 级别）、`from_structured`、`with_severity`、`with_source`、`with_field`、`context`
+- `downcast_source::<T>()` 取回具体底层错误，`chain()` 输出顶层到根因的完整错误链
+- 每个业务 crate 在本地实现 `From<NativeError> for AppError`，保持依赖图无环
 
-### 3.2 模型错误
+### 3.2 底层错误类型
 
-定义于 `pg-model`：
-
-```rust
-pub enum EngineError { Plugin(ValidationError), Document(Conflict) }
-pub struct ValidationError { pub reason: String }
-pub enum Conflict { /* 版本冲突、ABAC 拒绝等 */ }
-```
-
-`CommandEngine::submit` 返回 `EngineError`；插件校验失败与文档冲突分离。
-
-### 3.3 Agent 错误
-
-`pg-agent-core::AgentError` 已随 crate 恢复实现，错误码见第 6 节。
-
-### 3.4 当前差距
-
-| 场景 | 当前行为 | 问题 |
+| crate | 原生错误 | 错误码映射 |
 | --- | --- | --- |
-| UI 动作失败 | 只写日志（`run_action` 分支） | 用户不知道失败原因 |
-| 文件对话框错误 | 尚未接入 | 打开 / 保存宿主集成未完成 |
-| 历史重放失败 | `DocumentHistory` 返回 `Conflict`，UI 未消费 | 重放失败时不可见 |
-| UI 个别路径 | 直接 `unwrap()` | 可能导致应用崩溃 |
-| 日志路径 | 已使用 `pg_log::safe_path` 脱敏 | 保持 |
+| `pg-model` | `Conflict` / `ValidationError` / `EngineError` / `ClipboardError` / `CompositeError` / `GroupError` | `CommandRejected` / `PermissionDenied` / `InvalidArgument` / `ProjectCorrupted` / `ProjectVersionUnsupported` / `RequiredInput` / `UnknownNode` |
+| `pg-storage` | 公共 API 直接返回 `AppResult`（`crates/pg-storage/src/error.rs` 集中映射） | `StorageIoError` / `ProjectNotFound` / `ProjectCorrupted` / `ProjectVersionUnsupported` / `StaleData` / `InvalidArgument` |
+| `pg-config` | `ConfigStore` 返回 `AppResult`，保留 `source` 与 `path` 字段 | `ConfigParseFailed` / `ConfigReadFailed` / `ConfigWriteFailed` |
+| `pg-agent-core` | `AgentError` / `PortError` | `AgentHttpError` / `AgentStreamError` / `InvalidCredential` / `CommandRejected` / `InvalidArgument` / `Internal` |
+| `pg-shortcuts` | `KeyParseError` / `ShortcutError` | `InvalidShortcut` / `InvalidArgument` / `ConfigParseFailed` |
+| `pg-updater` | `TransportError` / `VerifyError` / `CacheError` | `UpdateFailed` |
+| `pg-wasm` | 公共 API 返回 `AppResult` | `PluginLoadFailed` |
+| `pg-log` | 公共 API 返回 `AppResult` | `StorageIoError` / `InvalidArgument` / `Internal` |
+| `pg-interaction` | `ActionError` | `InvalidArgument` |
+| `pg-workflow` | `WorkflowError` | `UnknownNode` / `NodeTypeNotFound` / `InvalidArgument` / `CommandRejected` |
 
-## 4. 目标错误模型 [设计中]
+`CommandEngine::submit` 契约保持不变（返回 `EngineError`），在跨层处通过 `From<EngineError> for AppError` 转换；插件校验失败与文档冲突分离。
 
-### 4.1 错误码
+### 3.3 UI 投影：`UiError`
 
-```rust
-pub struct ErrorCode(&'static str);
-```
-
-错误码用于：
-
-- UI 本地化键
-- 日志关联
-- 测试断言
-- 插件和 Agent 稳定的错误处理
-
-命名规则见 [04-API_PRINCIPLES.md](04-API_PRINCIPLES.md)。
-
-### 4.2 严重级别
+定义于 `crates/pg-app/src/ui_error.rs`。UI 状态只保存轻量、可克隆的投影，不保存 `AppError` 的技术消息或 source 链：
 
 ```rust
-pub enum ErrorSeverity {
-    Info,
-    Warning,
-    Error,
-    Fatal,
+pub(crate) struct UiError {
+    pub(crate) code: ErrorCode,
+    pub(crate) severity: ErrorSeverity,
+    pub(crate) subject: Option<String>,
 }
 ```
 
-使用规则：
+- `UiError::from_app(&AppError)`：经 `pg_log::log_error` 记录一次完整结构化错误，再复制错误码、严重级别和安全主题字段（按顺序取 `file_name` / `canvas_name` / `project_name` / `plugin` / `path`；`path` 只保留文件名，避免展示完整路径）
+- `UiError::local(code)` / `with_subject`：UI 侧校验错误（空名称、空输入、凭据缺失等），不依赖底层错误
+- `UiError::message()`：`i18n::error_message(code)` 加可选 `: {subject}`；不展示技术消息
+- `UiError::into_app_error()`：把本地 UI 校验错误转回 `AppError`，使其能通过 `AppResult` 辅助函数传递
+- UI 错误状态已全部改为 `Option<UiError>`：`Workspace.error`、`HomeCanvases.error`、`AppState.edit_error`、`AppState.plugin_error`、`Editor.error`、`UpdatePhase::Error`
 
-| 级别 | 含义 | 示例 |
-| --- | --- | --- |
-| `Info` | 可恢复的提示 | 使用默认配置 |
-| `Warning` | 功能可能受限 | 插件禁用 |
-| `Error` | 当前操作失败 | 保存失败 |
-| `Fatal` | 应用无法继续 | 关键运行时初始化失败 |
+### 3.4 本地化
 
-### 4.3 目标 `AppError`
+- 11 个语言文件（`crates/pg-app/assets/i18n/*.toml`）均包含 27 个 `error_<code_snake_lower>` 文案键
+- `crates/pg-app/src/i18n/keys.rs` 的 `keys!` 宏是唯一键清单，测试强制所有语言文件键集完全一致且非空
+- `i18n::error_message(ErrorCode)` 穷尽匹配全部错误码，测试 `every_error_code_has_a_localized_message` 遍历 `Language::ALL × ErrorCode::ALL` 校验
+- 错误码新增或改名时，编译器与上述测试会同时迫使补齐文案
 
-```rust
-pub struct AppError {
-    pub code: ErrorCode,
-    pub severity: ErrorSeverity,
-    pub message: String,
-    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
-}
-```
-
-`message` 是开发用英文技术信息，不直接给用户展示。
-
-## 5. 分层转换 [设计中]
+## 4. 分层转换 [已实现]
 
 ```text
-pg-model       Conflict / EngineError / ValidationError
-pg-storage     String（待升级为结构化错误）
-pg-config      String（经 pg-error 结构化）
-pg-agent-core  AgentError（已实现）
-                  ↓ 跨公共边界
-              AppError（code + severity + source）
+pg-model      Conflict / EngineError / ValidationError / CompositeError / GroupError
+pg-storage    AppResult（error.rs 集中映射 IO / SQLite / 版本 / 损坏）
+pg-config     AppResult（保留 source + path）
+pg-agent-core AgentError / PortError（StructuredError）
+pg-updater    TransportError / VerifyError / CacheError（StructuredError）
+                  ↓ 跨公共边界 From<NativeError>
+              AppError（code + severity + message + fields + source + context）
                   ↓
-          UI 本地化提示 + 日志
+      UiError（本地化文案 + 安全 subject） + pg_log::log_error（完整链与字段）
 ```
 
 转换规则：
 
-1. 底层错误保留语义。
-2. 公共 API 只返回 `AppResult<T>`。
-3. 转换时设置稳定错误码。
-4. `source` 保留原始错误链。
-5. 不允许把底层错误字符串直接当 UI 文案。
+1. 底层错误保留语义，不提前拍平成字符串。
+2. 公共 API 只返回 `AppResult<T>` 或明确的 `Option<T>`。
+3. 转换时设置稳定错误码，并尽量携带可检索字段（`path`、`canvas_id`、`project_id`、`tool` 等）。
+4. `source` 保留原始错误链；构造 `AppError` 时使用 `.with_source(error)` 或 `from_structured`。
+5. 不允许把底层错误字符串直接当 UI 文案；UI 只按错误码取本地化文本。
 
-## 6. 错误码清单 [已实现 + 设计中]
+`crates/pg-storage/src/error.rs` 提供内部辅助构造器集中处理常见映射：
 
-以下错误码已在 `pg-error::ErrorCode` 实现：
+- `io_at(path, source)` → `StorageIoError`，消息固定、带 `path` 字段与 `source`
+- `sqlite(context, error)` → 数据库损坏特征映射 `ProjectCorrupted`，其余映射 `StorageIoError`
+- `json(context, error)` / `corrupt(...)` → `ProjectCorrupted`
+- `invalid(...)` → `InvalidArgument`，`stale(...)` → `StaleData`，`not_found(...)` → `ProjectNotFound`
 
-| 错误码 | 含义 |
-| --- | --- |
-| `CONFIG_PARSE_FAILED` | 配置解析失败 |
-| `CONFIG_READ_FAILED` | 配置读取失败 |
-| `CONFIG_WRITE_FAILED` | 配置写入失败 |
-| `PROJECT_NOT_FOUND` | 工程不存在 |
-| `PROJECT_VERSION_UNSUPPORTED` | 工程版本不支持 |
-| `PROJECT_CORRUPTED` | 工程内容损坏 |
-| `STORAGE_IO_ERROR` | 存储 IO 失败 |
-| `NODE_TYPE_NOT_FOUND` | 节点类型未注册 |
-| `UNKNOWN_NODE` | 节点不存在 |
-| `UNKNOWN_EDGE` | 连线不存在 |
-| `PLUGIN_LOAD_FAILED` | 插件加载失败 |
-| `PERMISSION_DENIED` | 权限不足 |
-| `COMMAND_REJECTED` | 命令被拒绝（插件 / ABAC） |
-| `INVALID_ARGUMENT` | 参数无效 |
-| `INTERNAL` | 内部错误（Fatal） |
+## 5. 错误码清单 [已实现]
 
-以下为 Agent 错误码 [已实现]：
+以下错误码位于 `pg-error::ErrorCode`（顺序与 `ErrorCode::ALL` 一致）：
 
-| 错误码 | 含义 |
-| --- | --- |
-| `AGENT_HTTP_ERROR` | Agent HTTP 请求失败 |
-| `AGENT_STREAM_ERROR` | Agent 流解析失败 |
+| 错误码 | 含义 | 默认级别 |
+| --- | --- | --- |
+| `CONFIG_PARSE_FAILED` | 配置解析失败 | Error |
+| `CONFIG_READ_FAILED` | 配置读取失败 | Error |
+| `CONFIG_WRITE_FAILED` | 配置写入失败 | Error |
+| `PROJECT_NOT_FOUND` | 工程或画布不存在 | Error |
+| `PROJECT_VERSION_UNSUPPORTED` | 工程 / 复合块版本不支持 | Error |
+| `PROJECT_CORRUPTED` | 工程内容或持久化数据损坏 | Error |
+| `STORAGE_IO_ERROR` | 存储 IO 失败 | Error |
+| `NODE_TYPE_NOT_FOUND` | 节点类型未注册 | Error |
+| `UNKNOWN_NODE` | 节点不存在 | Error |
+| `UNKNOWN_EDGE` | 连线不存在 | Error |
+| `PLUGIN_LOAD_FAILED` | 插件加载 / 实例化失败 | Error |
+| `PERMISSION_DENIED` | 权限不足 | Error |
+| `COMMAND_REJECTED` | 命令被拒绝（插件 / ABAC / 冲突） | Error |
+| `INVALID_ARGUMENT` | 参数无效 | Error |
+| `AGENT_HTTP_ERROR` | Agent HTTP 请求失败 | Error |
+| `AGENT_STREAM_ERROR` | Agent 流解析失败 | Error |
+| `INVALID_NAME` | 名称无效 | Error |
+| `REQUIRED_INPUT` | 必填输入缺失 | Error |
+| `INVALID_CREDENTIAL` | API Key 等凭据无效或缺失 | Error |
+| `CREDENTIAL_FAILED` | 凭据读写 / 删除失败 | Error |
+| `INVALID_SHORTCUT` | 快捷键解析或绑定无效 | Error |
+| `CLIPBOARD_EMPTY` | 剪贴板为空 | Error |
+| `INVALID_FILE` | 文件或媒体内容无效 | Error |
+| `STALE_DATA` | 数据已过期（身份或列表已变化） | Error |
+| `NO_OPEN_CANVAS` | 当前没有打开的画布 | Error |
+| `UPDATE_FAILED` | 更新检查 / 下载 / 校验 / 安装失败 | Error |
+| `INTERNAL` | 内部错误（如序列化失败） | Fatal |
 
-新增错误码必须同步更新本表。
+`AppError::operation_failed` 用于只失败当前操作的内部错误，级别为 `Error` 而非 `Fatal`。
 
-## 7. UI 与日志分工 [设计中]
+新增错误码必须同步更新：`ErrorCode::ALL`、`as_str`、`default_severity`、`i18n::error_message`、11 个语言文件、本表。
 
-### 7.1 UI
+## 6. UI 与日志分工 [已实现]
+
+### 6.1 UI
 
 UI 只展示：
 
-- 错误码对应的本地化标题
-- 可操作建议
-- 必要时显示文件名
+- 错误码对应的本地化文案（`i18n::error_message`）
+- 可选的单个安全主题（文件名 / 画布名 / 工程名 / 插件名 / 路径的文件名）
 
 禁止直接展示：
 
@@ -199,42 +181,40 @@ UI 只展示：
 - Rust 类型名
 - 完整请求体
 - API Key
-- 完整路径
+- 技术消息与 `source` 链
 
-### 7.2 日志
+### 6.2 日志
 
-日志必须包含：
+`pg_log::log_error(&AppError)` 写入一条 `Error` 级别结构化日志：
+
+- `target = "pg_error"`
+- `message = "[{CODE}] {message}"`
+- `fields` 包含原字段 `code`、`severity`、`chain`（`chain()` 以 ` -> ` 连接）
+- 同时支持普通 `log` 宏与结构化 `LogEntry` JSON 行（`to_json_line` / `from_json_line`）
+
+示例（字段示意）：
 
 ```text
-timestamp level target error_code message key=value ...
+timestamp=2026-12-11T10:00:00.000+08:00 level=ERROR target=pg_error
+message=[STORAGE_IO_ERROR] storage I/O failed: ~/demo.graphite
+fields: code=STORAGE_IO_ERROR severity=ERROR chain=storage I/O failed: ~/demo.graphite -> permission denied path=~/demo.graphite
 ```
 
-示例：
+## 7. 验收现状
 
-```text
-2026-12-11T10:00:00.000+08:00 ERROR graphite STORAGE_IO_ERROR failed to save document path=~/demo.graphite error=permission denied
-```
+- [x] 公共 API 不静默失败，返回 `AppResult` 或明确 `Option`
+- [x] 每个公共错误都有稳定错误码；不再使用 `Result<_, String>` 与 `From<String>`
+- [x] 底层错误实现 `StructuredError` 并保留 `source` 链
+- [x] UI 错误状态使用 `UiError`，按错误码本地化，覆盖 11 种语言
+- [x] `pg_log::log_error` 记录错误码、级别、字段与错误链
+- [x] 保存 / 打开 / 配置 / 更新 / 凭据 / 插件 / 快捷键失败可通过 UI 和日志同时确认
+- [x] `cargo clippy --all-targets -- -D warnings` 与目标测试通过
 
-## 8. 第一阶段 [第一阶段]
-
-1. ~~新增 `ErrorCode` 和 `ErrorSeverity`。~~（已实现）
-2. ~~为保存、打开、配置、工程版本定义错误码。~~（已实现）
-3. 把保存 / 打开失败从"只写日志"改为"日志 + UI 提示"（依赖宿主集成）。
-4. 消费 `DocumentHistory` / `CommandEngine` 返回的 `Conflict`，不再忽略。
-5. 删除 UI 路径中可直接触发的 `unwrap()`。
-6. 为跨层错误转换补测试。
-
-## 9. 暂不实现 [未来]
+## 8. 暂不实现 [未来]
 
 - 跨错误类型的自动聚合
 - 错误上报服务
-- 用户可复制的完整诊断包
+- 用户可复制的完整诊断包（含脱敏错误链）
 - 插件错误自动恢复策略
-
-## 10. 验收标准
-
-- 公共 API 不静默失败。
-- 每个公共错误都有稳定错误码。
-- 同一错误码有中英文 UI 文案。
-- 日志中不含密钥或完整家目录路径。
-- 保存 / 打开失败可通过 UI 和日志同时确认。
+- Agent 对话转录行的多语言化（当前仍为界面内展示文案，不进入错误状态）
+- 为每个错误码配置独立的可操作建议（当前为统一按错误码文案 + 安全主题）

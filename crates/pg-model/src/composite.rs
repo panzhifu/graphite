@@ -135,6 +135,51 @@ pub enum CompositeError {
     AssetMismatch(BlockId),
 }
 
+impl std::fmt::Display for CompositeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedVersion(version) => {
+                write!(f, "unsupported composite blocks version: {version}")
+            }
+            Self::DuplicateBlock(id) => write!(f, "duplicate block id: {id}"),
+            Self::UnknownBlock(id) => write!(f, "unknown block id: {id}"),
+            Self::AssetMismatch(id) => write!(f, "asset mismatch for block: {id}"),
+        }
+    }
+}
+
+impl std::error::Error for CompositeError {}
+
+impl pg_error::StructuredError for CompositeError {
+    fn code(&self) -> pg_error::ErrorCode {
+        match self {
+            Self::UnsupportedVersion(_) => pg_error::ErrorCode::ProjectVersionUnsupported,
+            Self::DuplicateBlock(_) | Self::UnknownBlock(_) | Self::AssetMismatch(_) => {
+                pg_error::ErrorCode::InvalidArgument
+            }
+        }
+    }
+
+    fn fields(&self) -> std::collections::BTreeMap<String, String> {
+        let mut fields = std::collections::BTreeMap::new();
+        match self {
+            Self::UnsupportedVersion(version) => {
+                fields.insert("version".into(), version.to_string());
+            }
+            Self::DuplicateBlock(id) | Self::UnknownBlock(id) | Self::AssetMismatch(id) => {
+                fields.insert("block".into(), id.to_string());
+            }
+        }
+        fields
+    }
+}
+
+impl From<CompositeError> for pg_error::AppError {
+    fn from(error: CompositeError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
+}
+
 fn current_version() -> u32 {
     BLOCKS_VERSION
 }

@@ -116,7 +116,7 @@ fn now_timestamp() -> String {
 }
 
 /// Install the global logger. Returns a handle for structured queries.
-pub fn init(config: &LogConfig) -> Result<LoggerHandle, String> {
+pub fn init(config: &LogConfig) -> pg_error::AppResult<LoggerHandle> {
     let file_sink = FileSink::open(config)?;
     let ring_sink = RingSink::new(1000);
     let ring = ring_sink.handle();
@@ -135,7 +135,9 @@ pub fn init(config: &LogConfig) -> Result<LoggerHandle, String> {
         seq: Arc::clone(&logger.seq),
         sinks,
     };
-    log::set_boxed_logger(Box::new(logger)).map_err(|error| error.to_string())?;
+    log::set_boxed_logger(Box::new(logger)).map_err(|error| {
+        pg_error::AppError::operation_failed("installing log logger").with_source(error)
+    })?;
     log::set_max_level(config.level.to_log_level_filter());
     install_panic_hook();
     let _ = HANDLE.set(handle.clone());

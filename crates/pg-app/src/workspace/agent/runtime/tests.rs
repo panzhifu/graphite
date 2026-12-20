@@ -5,7 +5,7 @@ use pg_model::{KindId, NodeId};
 
 fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
     let (events, rx) = async_channel::bounded(8);
-    let snapshot = state.document.clone();
+    let snapshot = state.engine.document().clone();
     let version = snapshot.change_count();
     let input = input.to_owned();
     let worker = std::thread::spawn(move || {
@@ -36,7 +36,10 @@ fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
             Event::Apply(edit, reply) => {
                 assert!(asked && allow);
                 reply
-                    .send(edit.apply(state, version).map(|_| state.document.clone()))
+                    .send(
+                        edit.apply(state, version)
+                            .map(|_| state.engine.document().clone()),
+                    )
                     .unwrap();
             }
             _ => {}
@@ -58,7 +61,7 @@ fn user_node(state: &mut AppState) -> NodeId {
         KindId::from_u128(crate::node_registry::RECT),
         Point2D::ORIGIN,
     );
-    assert!(state.document.nodes().contains(id));
+    assert!(state.engine.nodes().contains(id));
     id
 }
 
@@ -72,23 +75,23 @@ fn agent_node(state: &mut AppState) -> NodeId {
 #[test]
 fn approved_creation_is_one_shared_undo_unit() {
     let mut state = test_state();
-    let before = state.document.nodes().len();
+    let before = state.engine.nodes().len();
     let id = agent_node(&mut state);
-    assert_eq!(state.document.text_of(id), "测试");
+    assert_eq!(state.engine.text_of(id), "测试");
     assert_eq!(
-        state.document.event_log().entries().last().unwrap().actor,
+        state.engine.event_log().entries().last().unwrap().actor,
         agent_id()
     );
     assert_ne!(state.actor, agent_id());
     assert!(state.dirty);
-    assert_eq!(state.document.nodes().len(), before + 1);
+    assert_eq!(state.engine.nodes().len(), before + 1);
     state.drain_external_edits();
     assert!(state.undo());
-    assert_eq!(state.document.nodes().len(), before);
-    assert!(!state.history.can_undo(&state.document));
+    assert_eq!(state.engine.nodes().len(), before);
+    assert!(!state.history.can_undo(&state.engine));
     assert!(state.redo());
     assert!(turn(&mut state, "撤销", true).0);
-    assert_eq!(state.document.nodes().len(), before);
+    assert_eq!(state.engine.nodes().len(), before);
 }
 
 #[test]
@@ -97,31 +100,31 @@ fn mixed_edits_undo_and_redo_in_canvas_order() {
     let first = user_node(&mut state);
     let second = agent_node(&mut state);
     state.set_node_text(second, "用户修改");
-    assert_eq!(state.document.text_of(second), "用户修改");
+    assert_eq!(state.engine.text_of(second), "用户修改");
     state.drain_external_edits();
 
     let (ok, output) = turn(&mut state, "撤销", true);
     assert!(ok, "{output}");
-    assert_eq!(state.document.text_of(second), "测试");
-    assert!(state.document.nodes().contains(first));
+    assert_eq!(state.engine.text_of(second), "测试");
+    assert!(state.engine.nodes().contains(first));
     assert!(state.undo());
     assert!(
-        !state.document.nodes().contains(second),
+        !state.engine.nodes().contains(second),
         "应先撤销 Agent 创建"
     );
-    assert!(state.document.nodes().contains(first));
+    assert!(state.engine.nodes().contains(first));
     assert!(state.undo());
-    assert!(!state.document.nodes().contains(first));
-    assert!(!state.history.can_undo(&state.document));
+    assert!(!state.engine.nodes().contains(first));
+    assert!(!state.history.can_undo(&state.engine));
 
     assert!(state.redo());
-    assert!(state.document.nodes().contains(first));
-    assert!(!state.document.nodes().contains(second));
+    assert!(state.engine.nodes().contains(first));
+    assert!(!state.engine.nodes().contains(second));
     assert!(state.redo());
-    assert_eq!(state.document.text_of(second), "测试");
+    assert_eq!(state.engine.text_of(second), "测试");
     assert!(state.redo());
-    assert_eq!(state.document.text_of(second), "用户修改");
-    assert!(!state.history.can_redo(&state.document));
+    assert_eq!(state.engine.text_of(second), "用户修改");
+    assert!(!state.history.can_redo(&state.engine));
 }
 
 #[test]
@@ -130,25 +133,25 @@ fn rejected_creation_and_undo_preserve_both_history_branches() {
     let first = user_node(&mut state);
     let second = user_node(&mut state);
     assert!(state.undo());
-    assert!(state.history.can_undo(&state.document));
-    assert!(state.history.can_redo(&state.document));
+    assert!(state.history.can_undo(&state.engine));
+    assert!(state.history.can_redo(&state.engine));
     state.dirty = false;
-    let before = state.document.clone();
+    let before = state.engine.document().clone();
     for input in ["新建 不应写入", "撤销"] {
         assert_eq!(
             turn(&mut state, input, false),
             (false, "permission denied".into())
         );
-        assert_eq!(state.document, before);
+        assert_eq!(state.engine.document(), &before);
         assert!(!state.dirty);
     }
     assert!(state.redo());
-    assert!(state.document.nodes().contains(second));
+    assert!(state.engine.nodes().contains(second));
     assert!(state.undo());
-    assert!(!state.document.nodes().contains(second));
-    assert!(state.document.nodes().contains(first));
+    assert!(!state.engine.nodes().contains(second));
+    assert!(state.engine.nodes().contains(first));
     assert!(state.undo());
-    assert!(!state.document.nodes().contains(first));
+    assert!(!state.engine.nodes().contains(first));
 }
 
 #[test]
@@ -157,16 +160,16 @@ fn mixed_transactions_keep_user_and_agent_identities_distinct() {
     let user = state.actor;
     let agent = agent_id();
     assert_ne!(user, agent);
-    let editor = state.document.principals()[&user.get().as_u128()].clone();
-    let start = state.document.event_log().len();
+    let editor = state.engine.principals()[&user.get().as_u128()].clone();
+    let start = state.engine.event_log().len();
     let first = user_node(&mut state);
-    let agent_start = state.document.event_log().len();
+    let agent_start = state.engine.event_log().len();
     agent_node(&mut state);
     assert_eq!(state.actor, user);
-    assert_eq!(state.document.local_actor(), user);
-    let user_start = state.document.event_log().len();
+    assert_eq!(state.engine.local_actor(), user);
+    let user_start = state.engine.event_log().len();
     state.set_node_text(first, "编辑者");
-    let events = state.document.event_log().entries();
+    let events = state.engine.event_log().entries();
     for (batch, actor) in [
         (&events[start..agent_start], user),
         (&events[agent_start..user_start], agent),
@@ -178,7 +181,7 @@ fn mixed_transactions_keep_user_and_agent_identities_distinct() {
             assert_eq!(event.revision.peer(), actor);
         }
     }
-    let principals = state.document.principals();
+    let principals = state.engine.principals();
     assert_eq!(principals[&user.get().as_u128()], editor);
     let registered = &principals[&agent.get().as_u128()];
     assert_eq!(registered.id, agent);
@@ -192,10 +195,10 @@ fn mixed_transactions_keep_user_and_agent_identities_distinct() {
 #[test]
 fn stale_approval_cannot_undo_a_newer_edit() {
     let mut state = test_state();
-    let version = state.document.change_count();
+    let version = state.engine.change_count();
     assert!(turn(&mut state, "新建", true).0);
     assert!(Edit::Undo.apply(&mut state, version).is_err());
-    assert!(state.history.can_undo(&state.document));
+    assert!(state.history.can_undo(&state.engine));
 }
 
 #[test]
@@ -203,10 +206,10 @@ fn approval_does_not_override_editor_only_delete() {
     let mut state = test_state();
     let (ok, args) = turn(&mut state, "新建", true);
     assert!(ok, "{args}");
-    let before = state.document.change_count();
+    let before = state.engine.change_count();
     let (ok, output) = turn(&mut state, &format!("canvas.delete_node {args}"), true);
     assert!(!ok && output.contains("permission denied"), "{output}");
-    assert_eq!(state.document.change_count(), before);
+    assert_eq!(state.engine.change_count(), before);
 }
 
 #[test]
@@ -215,7 +218,7 @@ fn approved_query_checks_node_read_access() {
     assert!(turn(&mut state, "新建 秘密", true).0);
     let (ok, output) = turn(&mut state, "查询", true);
     assert!(!ok && !output.contains("秘密"));
-    state.document.policies_mut().add(pg_model::Policy {
+    state.engine.policies_mut().add(pg_model::Policy {
         id: "test-read".into(),
         effect: pg_model::Decision::Allow,
         resource: Default::default(),
@@ -229,14 +232,14 @@ fn approved_query_checks_node_read_access() {
 #[test]
 fn denied_calls_do_not_reach_canvas_or_return_graph() {
     let mut state = test_state();
-    let before = state.document.change_count();
+    let before = state.engine.change_count();
     for input in ["新建 hello", "查询", "撤销"] {
         assert_eq!(
             turn(&mut state, input, false),
             (false, "permission denied".into())
         );
     }
-    assert_eq!(state.document.change_count(), before);
+    assert_eq!(state.engine.change_count(), before);
 }
 
 #[test]
@@ -252,7 +255,7 @@ fn invalid_arguments_and_disconnected_ui_are_recoverable() {
         Turn::default()
             .run(
                 "新建".into(),
-                state.document,
+                state.engine.document().clone(),
                 Point2D::ORIGIN,
                 &events,
                 &mut Session::new(SessionId::generate()),
@@ -266,7 +269,7 @@ fn invalid_arguments_and_disconnected_ui_are_recoverable() {
 fn approved_agent_edits_sync_with_history_without_entering_remote_stack() {
     use pg_storage::{CloudStore, InMemoryCloud};
     let mut state = test_state();
-    let mut peer = state.document.clone();
+    let mut peer = state.engine.document().clone();
     peer.set_local_actor(ActorId::new());
     let mut cloud = InMemoryCloud::new();
     let (ok, output) = turn(&mut state, "新建 跨端验收", true);
@@ -279,16 +282,16 @@ fn approved_agent_edits_sync_with_history_without_entering_remote_stack() {
         } else if step == 2 {
             assert!(state.redo());
         }
-        let delta = state.document.changes_since_vv(peer.version_vector());
+        let delta = state.engine.changes_since_vv(peer.version_vector());
         assert!(!delta.is_empty());
-        cloud.push(state.document.local_actor(), &delta).unwrap();
+        cloud.push(state.engine.local_actor(), &delta).unwrap();
         let incoming = cloud.pull_since_vv(peer.version_vector()).unwrap();
         let bytes = serde_json::to_vec(&incoming).unwrap();
         let decoded = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(peer.apply_changes(&decoded).unwrap(), delta.events.len());
         assert_eq!(peer.apply_changes(&decoded).unwrap(), 0);
-        assert_eq!(peer.nodes(), state.document.nodes());
-        assert_eq!(peer.frontiers(), state.document.frontiers());
+        assert_eq!(peer.nodes(), state.engine.nodes());
+        assert_eq!(peer.frontiers(), state.engine.frontiers());
         assert!(!peer.undo_manager().can_undo());
         if step != 1 {
             assert_eq!(peer.text_of(id), "跨端验收");
@@ -346,8 +349,8 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
         bodies
     });
     let mut state = test_state();
-    let before = state.document.nodes().len();
-    let snapshot = state.document.clone();
+    let before = state.engine.nodes().len();
+    let snapshot = state.engine.document().clone();
     let mut version = snapshot.change_count();
     let (events, rx) = async_channel::bounded(8);
     let worker = std::thread::spawn(move || {
@@ -381,8 +384,8 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
             }
             Event::Apply(edit, reply) => {
                 edit.apply(&mut state, version).unwrap();
-                version = state.document.change_count();
-                reply.send(Ok(state.document.clone())).unwrap();
+                version = state.engine.change_count();
+                reply.send(Ok(state.engine.document().clone())).unwrap();
             }
             _ => {}
         }
@@ -390,7 +393,7 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
     let session = worker.join().unwrap();
     let requests = server.join().unwrap();
     assert_eq!(approvals, 2);
-    assert_eq!(state.document.nodes().len(), before + 2);
+    assert_eq!(state.engine.nodes().len(), before + 2);
     assert!(!session.to_jsonl().unwrap().contains("local-test-only"));
     let messages = &requests[2]["messages"];
     for i in [2, 4] {
@@ -410,7 +413,7 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
 
 #[test]
 fn denied_child_edit_is_reported_without_mutating_canvas() {
-    let snapshot = test_state().document;
+    let snapshot = test_state().engine.document().clone();
     let (events, rx) = async_channel::bounded(8);
     let worker = std::thread::spawn(move || {
         let mut parent = Session::new(SessionId::generate());
@@ -471,7 +474,7 @@ fn cancelled_token_rejects_turn_before_work() {
     token.cancel();
     let result = Turn::default().run(
         "新建 不应执行".into(),
-        state.document,
+        state.engine.document().clone(),
         Point2D::ORIGIN,
         &events,
         &mut Session::new(SessionId::generate()),
@@ -485,7 +488,7 @@ fn port_refuses_writes_after_cancel() {
     let (events, _rx) = async_channel::bounded(8);
     let token = CancellationToken::default();
     let mut port = Port {
-        snapshot: test_state().document,
+        snapshot: test_state().engine.document().clone(),
         events,
         cancel: token.clone(),
     };
@@ -555,7 +558,7 @@ fn turn_registers_plugin_tools_without_error() {
         }
         .run(
             "查询".into(),
-            state.document,
+            state.engine.document().clone(),
             Point2D::ORIGIN,
             &events,
             &mut session,

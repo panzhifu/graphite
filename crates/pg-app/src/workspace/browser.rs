@@ -1,4 +1,5 @@
 use super::{operations::Pick, *};
+use crate::ui_error::UiError;
 use gpui_kit::{
     AnyElement, ClipboardItem, CursorStyle, MouseButton, MouseDownEvent,
     assets::IconName,
@@ -10,6 +11,7 @@ use gpui_kit::{
         v_flex,
     },
 };
+use pg_error::{AppError, AppResult, ErrorCode};
 use std::path::Path;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -62,21 +64,23 @@ impl Workspace {
         let mut already_open = false;
         self.error = self
             .state
-            .update(cx, |s, ctx| -> Result<(), String> {
+            .update(cx, |s, ctx| -> AppResult<()> {
                 ctx.notify();
                 s.catalog.selected = path.clone();
                 if let Some(id) = s.catalog.id_for(&path) {
                     if open {
                         already_open = s.tab_for(id).is_some();
                         s.open_canvas(id)?;
-                        opened_canvas = Some((s.document.clone(), s.document_title.clone()));
+                        opened_canvas =
+                            Some((s.engine.document().clone(), s.document_title.clone()));
                     }
                 } else if !s.catalog.expanded.remove(&path) {
                     s.catalog.expanded.insert(path);
                 }
                 Ok(())
             })
-            .err();
+            .err()
+            .map(UiError::from);
         let did_open = opened_canvas.is_some();
         if let Some((doc, title)) = opened_canvas
             && !already_open
@@ -99,7 +103,7 @@ impl Workspace {
         }
         self.error = self
             .state
-            .update(cx, |s, ctx| -> Result<(), String> {
+            .update(cx, |s, ctx| -> AppResult<()> {
                 s.project_store.move_entry(source, &dest)?;
                 s.refresh_project()?;
                 s.catalog.selected = dest;
@@ -107,7 +111,8 @@ impl Workspace {
                 ctx.notify();
                 Ok(())
             })
-            .err();
+            .err()
+            .map(UiError::from);
         cx.notify();
     }
 
@@ -233,7 +238,7 @@ impl Workspace {
             let dirty = id
                 .and_then(|id| s.tab_for(id))
                 .is_some_and(|index| s.tab_dirty(index));
-            let active = id == Some(s.document.id);
+            let active = id == Some(s.engine.document().id);
             let indent = if query.is_empty() {
                 (path.components().count() - 1) as f32 * 14.
             } else {
@@ -347,7 +352,8 @@ impl Workspace {
                                         ctx.notify();
                                         s.refresh_project()
                                     })
-                                    .err();
+                                    .err()
+                                    .map(UiError::from);
                                 cx.notify();
                             })),
                     )
@@ -564,17 +570,21 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, _, cx| {
                         w.error = w
                             .state
-                            .update(cx, |s, ctx| {
+                            .update(cx, |s, ctx| -> AppResult<()> {
                                 ctx.notify();
                                 if s.tabs.is_empty() {
-                                    return Err(crate::i18n::ui().open_canvas_first.into());
+                                    return Err(AppError::new(
+                                        ErrorCode::NoOpenCanvas,
+                                        "no canvas is open",
+                                    ));
                                 }
                                 s.place_asset(pg_model::AssetRef {
                                     hash: hash.clone(),
                                     mime: mime.clone(),
                                 })
                             })
-                            .err();
+                            .err()
+                            .map(UiError::from);
                         cx.notify();
                     })),
             );

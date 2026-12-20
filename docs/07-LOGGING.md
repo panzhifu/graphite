@@ -53,14 +53,12 @@ LogConfig {
 
 ### 2.4 当前日志格式
 
-```text
-{timestamp} {level} {target} {message}
-```
+日志条目 `LogEntry` 含 `seq` / `timestamp` / `level` / `target` / `message` / `fields`，落盘为 JSON 行（`LogEntry::to_json_line`）；错误通过 `pg_log::log_error(&AppError)` 写入，`target = "pg_error"`，`fields` 含 `code` / `severity` / `chain` 及错误自带字段。
 
 示例：
 
-```text
-2026-12-11T10:00:00.000+08:00 INFO graphite document saved; path=~/demo.graphite
+```json
+{"seq":12,"timestamp":"2026-12-11T10:00:00.000+08:00","level":"ERROR","target":"pg_error","message":"[STORAGE_IO_ERROR] storage I/O failed: ~/demo.graphite","fields":{"code":"STORAGE_IO_ERROR","severity":"ERROR","chain":"storage I/O failed: ~/demo.graphite -> permission denied","path":"~/demo.graphite"}}
 ```
 
 ### 2.5 当前差距
@@ -68,7 +66,6 @@ LogConfig {
 | 问题 | 位置 | 目标 |
 | --- | --- | --- |
 | 个别配置日志使用完整路径 | `pg-config/src/store.rs` | 使用 `safe_path()` |
-| 错误日志没有统一错误码 | 多处 | 带 `ErrorCode` |
 | 日志格式不是结构化 key=value | `pg-log` 当前 formatter | 第一阶段逐步加入 |
 | target 不规范 | 主要 `pg_app` / `pg_config` | 按模块分区 |
 | 日志文件轮转后没有索引 | 当前日志面板 | 未来增加日志查看器 |
@@ -130,26 +127,21 @@ C:\Users\Alice\project\a.pg.json → ~/project/a.pg.json
 
 文件名可以保留。用户目录名不得保留。
 
-## 6. 错误关联 [设计中]
+## 6. 错误关联 [已实现]
 
-错误日志格式：
+`pg_log::log_error(&AppError)` 统一记录跨层错误：
 
-```text
-{timestamp} {level} {target} {error_code} {message} key=value ...
-```
-
-示例：
-
-```text
-2026-12-11T10:00:00.000+08:00 ERROR pg_storage STORAGE_IO_ERROR failed to save document path=~/demo.graphite error=permission denied
-```
+- `target = "pg_error"`，`level = ERROR`
+- `message = "[{ErrorCode}] {AppError.message}"`
+- `fields` 包含 `code`、`severity`、`chain`（从顶层上下文到根因，` -> ` 连接）以及 `AppError` 的结构化字段
+- UI 由 `UiError::from_app` 调用 `log_error` 一次，自身只保留错误码、严重级别与安全主题，不重复记录技术链
 
 规则：
 
-1. `error_code` 来自 [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md)。
+1. `code` 来自 [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md) 的 `ErrorCode`。
 2. 不包含错误码的失败日志视为不完整。
-3. UI 提示使用错误码，不复制整条日志。
-4. 同一操作在多层记录时，应共享同一个 operation id。
+3. UI 提示使用错误码对应的本地化文案，不复制整条日志。
+4. 同一操作在多层记录时，应共享同一个 operation id（后续接入）。
 
 ## 7. 第一阶段 [第一阶段]
 

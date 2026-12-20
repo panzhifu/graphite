@@ -43,7 +43,7 @@ impl CanvasPanel {
         if !self.focus_handle.is_focused(window) || state.show_welcome || state.tabs.is_empty() {
             return;
         }
-        let document = state.document.id;
+        let document = state.engine.document().id;
         if state.tool.is_moving_subtree() {
             self.state.update(cx, |s, _| s.cancel_drag());
         }
@@ -92,7 +92,7 @@ impl CanvasPanel {
             return;
         }
         let state = self.state.read(cx);
-        if find.document != state.document.id || matches!(action, Action::Close) {
+        if find.document != state.engine.document().id || matches!(action, Action::Close) {
             self.find = None;
             self.focus_handle.focus(window, cx);
             cx.notify();
@@ -106,10 +106,10 @@ impl CanvasPanel {
             results.search(
                 find.input.read(cx).value().as_str(),
                 &layout,
-                &state.plugins,
+                state.plugins(),
             );
         } else {
-            results.refresh(&layout, &state.plugins);
+            results.refresh(&layout, state.plugins());
         }
         match action {
             Action::Next => results.step(true),
@@ -149,7 +149,7 @@ impl CanvasPanel {
         let (width, height) = state.viewport;
         let ui = crate::i18n::ui();
         let results = &mut find.results;
-        results.refresh(layout, &state.plugins);
+        results.refresh(layout, state.plugins());
         let total = results.len();
 
         let position = if total == 0 { 0 } else { results.current + 1 };

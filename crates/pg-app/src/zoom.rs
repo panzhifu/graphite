@@ -19,10 +19,10 @@ impl AppState {
     /// Fit the canvas content with a margin, up to 100% scale.
     pub fn fit_to_content(&mut self) {
         let mut nodes = self
-            .document
+            .engine
             .nodes()
             .iter()
-            .filter(|(key, _)| !self.document.is_branch_hidden(NodeId::from_u128(**key)))
+            .filter(|(key, _)| !self.engine.is_branch_hidden(NodeId::from_u128(**key)))
             .map(|(_, node)| {
                 let t = node.transform;
                 let x = t.position.x.to_f64();

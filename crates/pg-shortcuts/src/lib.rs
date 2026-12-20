@@ -6,7 +6,7 @@ pub mod key;
 pub mod keymap;
 pub mod resolver;
 
-pub use key::{Chord, KeyCode, KeyCombo, Modifiers};
+pub use key::{Chord, KeyCode, KeyCombo, KeyParseError, Modifiers};
 pub use keymap::{
     ActionId, BindConflict, Binding, ContextId, Keymap, ShortcutError, actions, contexts,
 };

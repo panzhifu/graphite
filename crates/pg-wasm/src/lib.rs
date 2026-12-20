@@ -8,6 +8,7 @@
 //! trap or state mutation in one call cannot affect another call. This is why
 //! `WasmPlugin` is `Send + Sync` even though `wasmi::Store` is not.
 
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{
     Action, ActorId, ComponentSchema, KindId, NodeView, Plugin, RenderDescriptor, ResolvedCommand,
     ValidationError,
@@ -38,58 +39,74 @@ pub struct WasmPlugin {
 }
 
 impl WasmPlugin {
-    pub fn from_wasm(
-        id: impl Into<String>,
-        wasm: &[u8],
-        kinds: Vec<KindId>,
-    ) -> Result<Self, String> {
+    pub fn from_wasm(id: impl Into<String>, wasm: &[u8], kinds: Vec<KindId>) -> AppResult<Self> {
+        let id = id.into();
         let engine = Engine::default();
-        Module::new(&engine, wasm)
-            .map_err(|error| format!("invalid wasm plugin module: {error}"))?;
+        Module::new(&engine, wasm).map_err(|error| {
+            AppError::new(ErrorCode::PluginLoadFailed, "invalid wasm plugin module")
+                .with_source(error)
+                .with_field("plugin", &id)
+        })?;
         Ok(Self {
-            id: id.into(),
+            id,
             module_bytes: wasm.to_vec(),
             kinds,
         })
     }
 
-    pub fn from_wat(id: impl Into<String>, wat: &str, kinds: Vec<KindId>) -> Result<Self, String> {
-        let wasm = wat::parse_str(wat).map_err(|error| error.to_string())?;
+    pub fn from_wat(id: impl Into<String>, wat: &str, kinds: Vec<KindId>) -> AppResult<Self> {
+        let id = id.into();
+        let wasm = wat::parse_str(wat).map_err(|error| {
+            AppError::new(ErrorCode::PluginLoadFailed, "invalid wasm plugin text")
+                .with_source(error)
+                .with_field("plugin", &id)
+        })?;
         Self::from_wasm(id, &wasm, kinds)
     }
 
     /// Call a guest function with a bincode-encoded input buffer and read back
     /// a bincode-encoded output. Returns `None` when the guest returns 0.
-    fn call_guest(&self, func_name: &str, input: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    fn call_guest(&self, func_name: &str, input: &[u8]) -> AppResult<Option<Vec<u8>>> {
+        let plugin_error = |message: String| {
+            AppError::new(ErrorCode::PluginLoadFailed, message).with_field("plugin", &self.id)
+        };
         let engine = Engine::default();
-        let module = Module::new(&engine, &self.module_bytes).map_err(|error| error.to_string())?;
+        let module = Module::new(&engine, &self.module_bytes).map_err(|error| {
+            plugin_error("invalid wasm plugin module".into()).with_source(error)
+        })?;
         let mut store = Store::new(&engine, ());
         let instance = Linker::new(&engine)
             .instantiate_and_start(&mut store, &module)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                plugin_error("failed to instantiate wasm plugin".into()).with_source(error)
+            })?;
 
         let alloc = instance
             .get_typed_func::<i32, i32>(&store, "alloc")
-            .map_err(|_| "plugin does not export alloc(i32)->i32".to_string())?;
+            .map_err(|_| plugin_error("plugin does not export alloc(i32)->i32".into()))?;
         let ptr = alloc
             .call(&mut store, input.len() as i32)
-            .map_err(|error| format!("plugin alloc trapped: {error}"))?;
+            .map_err(|error| plugin_error("plugin alloc trapped".into()).with_source(error))?;
 
         let memory = instance
             .get_memory(&mut store, "memory")
-            .ok_or_else(|| "plugin does not export memory".to_string())?;
+            .ok_or_else(|| plugin_error("plugin does not export memory".into()))?;
         memory
             .write(&mut store, ptr as usize, input)
-            .map_err(|error| format!("plugin memory write failed: {error}"))?;
+            .map_err(|error| {
+                plugin_error("plugin memory write failed".into()).with_source(error)
+            })?;
 
         let function = instance
             .get_typed_func::<(i32, i32), i32>(&store, func_name)
-            .map_err(|_| format!("plugin does not export {func_name}(i32,i32)->i32"))?;
+            .map_err(|_| {
+                plugin_error(format!("plugin does not export {func_name}(i32,i32)->i32"))
+            })?;
         let out_len = function
             .call(&mut store, (ptr, input.len() as i32))
             .map_err(|error| {
                 log::error!(target: "pg_wasm", "plugin '{}' {} trapped: {}", self.id, func_name, error);
-                format!("plugin {func_name} trapped: {error}")
+                plugin_error(format!("plugin {func_name} trapped")).with_source(error)
             })?;
         if out_len <= 0 {
             return Ok(None);
@@ -100,7 +117,7 @@ impl WasmPlugin {
         let bytes = memory
             .data(&store)
             .get(start..end)
-            .ok_or_else(|| "plugin returned an out-of-bounds length".to_string())?;
+            .ok_or_else(|| plugin_error("plugin returned an out-of-bounds length".into()))?;
         Ok(Some(bytes.to_vec()))
     }
 }

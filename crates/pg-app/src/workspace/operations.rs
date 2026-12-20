@@ -1,5 +1,9 @@
 use super::*;
-use crate::home_canvases::{CanvasTarget, Edit};
+use crate::{
+    home_canvases::{CanvasTarget, Edit},
+    ui_error::{UiError, no_open_canvas},
+};
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{DocumentId, ProjectManifest};
 use pg_storage::SqliteProjectStore;
 use std::path::Path;
@@ -50,10 +54,14 @@ pub(crate) enum Pick {
     Plugin,
 }
 
-pub(crate) fn canvas_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn canvas_path(dir: &Path, name: &str) -> AppResult<PathBuf> {
     let name = name.trim().strip_suffix(".graphite").unwrap_or(name.trim());
     if name.is_empty() || name.contains(['/', '\\']) {
-        return Err(crate::i18n::ui().enter_valid_canvas_name.into());
+        let mut error = AppError::new(ErrorCode::InvalidName, "invalid canvas name");
+        if !name.is_empty() {
+            error = error.with_field("file_name", name);
+        }
+        return Err(error);
     }
     Ok(dir.join(format!("{name}.graphite")))
 }
@@ -74,18 +82,18 @@ impl Workspace {
             crate::theme::tune_contrast(cx);
         }
     }
-    pub(super) fn store_keys(&mut self, map: Keymap) -> Result<(), String> {
-        let json = map.to_json().map_err(|e| e.to_string())?;
-        let prefs = pg_config::update(&pg_config::FileConfigStore::with_default_directory(), |c| {
-            c.shortcuts.custom_bindings = Some(json)
-        })
-        .map_err(|e| e.to_string())?;
+    pub(super) fn store_keys(&mut self, map: Keymap) -> AppResult<()> {
+        let json = map.to_json()?;
+        let prefs =
+            pg_config::update(&pg_config::FileConfigStore::with_default_directory(), |c| {
+                c.shortcuts.custom_bindings = Some(json)
+            })?;
         self.config.shortcuts = prefs.shortcuts;
         self.keymap = map;
         self.pending_chord = None;
         Ok(())
     }
-    pub(crate) fn persist_preferences(&mut self) -> Result<(), String> {
+    pub(crate) fn persist_preferences(&mut self) -> AppResult<()> {
         let updated = save_preferences(
             &pg_config::FileConfigStore::with_default_directory(),
             &self.config,
@@ -97,7 +105,7 @@ impl Workspace {
     /// Called by every settings field on change so settings take effect and
     /// survive a restart without an explicit confirm button.
     pub(crate) fn apply_preferences(&mut self, cx: &mut gpui_kit::App) {
-        self.error = self.persist_preferences().err();
+        self.error = self.persist_preferences().err().map(UiError::from);
         if self.error.is_some() {
             cx.refresh_windows();
             return;
@@ -125,15 +133,15 @@ impl Workspace {
         {
             p.favorite = !p.favorite;
         }
-        self.error = self.persist_preferences().err();
+        self.error = self.persist_preferences().err().map(UiError::from);
         cx.notify();
     }
     pub(crate) fn forget(&mut self, path: &str, cx: &mut Context<Self>) {
         self.config.recent_projects.retain(|p| p.path != path);
-        self.error = self.persist_preferences().err();
+        self.error = self.persist_preferences().err().map(UiError::from);
         cx.notify();
     }
-    pub(crate) fn remember(&mut self, cx: &Context<Self>) -> Result<(), String> {
+    pub(crate) fn remember(&mut self, cx: &Context<Self>) -> AppResult<()> {
         let s = self.state.read(cx);
         let Some(project) = &s.project else {
             return Ok(());
@@ -178,11 +186,13 @@ impl Workspace {
                     Ok(Ok(Some(paths))) => paths.into_iter().next(),
                     Ok(Ok(None)) => None,
                     Ok(Err(e)) => {
-                        w.error = Some(e.to_string());
+                        log::warn!(target: "graphite", "path picker failed: {e}");
+                        w.error = Some(UiError::local(ErrorCode::StorageIoError));
                         None
                     }
                     Err(e) => {
-                        w.error = Some(e.to_string());
+                        log::warn!(target: "graphite", "path picker failed: {e}");
+                        w.error = Some(UiError::local(ErrorCode::StorageIoError));
                         None
                     }
                 };
@@ -207,7 +217,7 @@ impl Workspace {
                             if w.state.read(cx).project_id != project {
                                 return;
                             }
-                            let result = w.state.update(cx, |s, ctx| -> Result<(), String> {
+                            let result = w.state.update(cx, |s, ctx| -> AppResult<()> {
                                 if files && matches!(pick, Pick::Import) {
                                     let source = SqliteProjectStore::read_canvas_file(&path)?;
                                     let dir = s.catalog.directory();
@@ -218,12 +228,11 @@ impl Workspace {
                                     let name = s.catalog.unique_name(&dir, base);
                                     s.add_file(&canvas_path(&dir, &name)?, Some(&source))?;
                                 } else {
-                                    let asset = s
-                                        .project_store
-                                        .import_asset(s.project_id.ok_or("No project")?, &path)?;
-                                    s.catalog.assets = s
-                                        .project_store
-                                        .list_assets(s.project_id.ok_or("No project")?)?;
+                                    let project = s
+                                        .project_id
+                                        .ok_or_else(|| no_open_canvas().into_app_error())?;
+                                    let asset = s.project_store.import_asset(project, &path)?;
+                                    s.catalog.assets = s.project_store.list_assets(project)?;
                                     if !s.tabs.is_empty() {
                                         s.place_asset(asset)?;
                                     }
@@ -231,9 +240,9 @@ impl Workspace {
                                 ctx.notify();
                                 Ok(())
                             });
-                            w.error = result.err();
+                            w.error = result.err().map(UiError::from);
                             if w.error.is_none() {
-                                w.error = w.remember(cx).err();
+                                w.error = w.remember(cx).err().map(UiError::from);
                             }
                         }
                         Pick::Plugin => {
@@ -264,7 +273,8 @@ impl Workspace {
                 ctx.notify();
                 s.try_save_tab(s.active_tab)
             })
-            .err();
+            .err()
+            .map(UiError::from);
         cx.notify();
     }
     pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) {
@@ -278,7 +288,8 @@ impl Workspace {
                 ctx.notify();
                 s.resolve_tabs(&s.dirty_tabs(), true)
             })
-            .err();
+            .err()
+            .map(UiError::from);
         cx.notify();
     }
     pub(crate) fn request(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -317,7 +328,7 @@ impl Workspace {
                     .update(cx, |v, ctx| v.set_value("", window, ctx));
                 self.focus_body(window, cx);
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.error = Some(UiError::from(error)),
         }
         cx.notify();
     }
@@ -326,12 +337,12 @@ impl Workspace {
         action: Action,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         if !matches!(action, Action::Close(_) | Action::Trash(_))
             && let Err(e) = self.state.read(cx).persist_workspace()
         {
             // A missing project folder must not prevent reopening its new location.
-            self.error = Some(e);
+            self.error = Some(UiError::from(e));
         }
         match action {
             Action::Exit => {
@@ -347,7 +358,7 @@ impl Workspace {
                     s.project_store = self.home_store.clone();
                     s.catalog = Default::default();
                     s.active_tab = 0;
-                    s.document = crate::seed::seed_document().0;
+                    s.engine.replace_document(crate::seed::seed_document().0);
                     s.reset_canvas_state();
                     ctx.notify();
                 });
@@ -361,14 +372,14 @@ impl Workspace {
                         s.close_tab(i);
                     }
                     if !s.tabs.is_empty() {
-                        s.catalog.reveal(s.document.id);
+                        s.catalog.reveal(s.engine.document().id);
                     }
                     ctx.notify();
                     s.persist_workspace()
                 })?;
             }
             Action::Trash(path) => {
-                self.state.update(cx, |s, ctx| -> Result<(), String> {
+                self.state.update(cx, |s, ctx| -> AppResult<()> {
                     let affected: Vec<_> = s
                         .catalog
                         .files
@@ -405,7 +416,7 @@ impl Workspace {
         (store, project): (SqliteProjectStore, ProjectManifest),
         target: Option<&CanvasTarget>,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         self.state.update(cx, |s, ctx| {
             ctx.notify();
             let restore = self.config.workspace.restore_tabs;
@@ -417,7 +428,7 @@ impl Workspace {
         self.collapse_project();
         self.section = browser::Section::Files;
         self.info = None;
-        self.error = self.remember(cx).err();
+        self.error = self.remember(cx).err().map(UiError::from);
         Ok(())
     }
     pub(crate) fn answer(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -448,7 +459,7 @@ impl Workspace {
             {
                 for id in ids {
                     if let Err(e) = store.clear_recovery(project, id) {
-                        self.error = Some(e);
+                        self.error = Some(UiError::from(e));
                         break;
                     }
                 }
@@ -459,7 +470,7 @@ impl Workspace {
             ctx.notify();
             s.resolve_tabs(&indices, save)
         }) {
-            self.error = Some(e);
+            self.error = Some(UiError::from(e));
             cx.notify();
             return;
         }
@@ -477,14 +488,19 @@ impl Workspace {
                 || name.contains([std::path::MAIN_SEPARATOR, '/'])
                 || name.contains(char::from(92)))
         {
-            self.error = Some(crate::i18n::ui().enter_single_name.into());
+            let error = UiError::local(ErrorCode::InvalidName);
+            self.error = Some(if name.is_empty() {
+                error
+            } else {
+                error.with_subject(name.clone())
+            });
             cx.notify();
             return;
         }
         if matches!(form, Dialog::Project) {
             let parent = PathBuf::from(value(1));
             if !parent.is_absolute() {
-                self.error = Some(crate::i18n::ui().choose_parent_folder.into());
+                self.error = Some(UiError::local(ErrorCode::RequiredInput));
                 cx.notify();
                 return;
             }
@@ -510,22 +526,24 @@ impl Workspace {
         }
         if let Dialog::Shortcut(binding) = form {
             let mut map = self.keymap.clone();
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> AppResult<()> {
                 let chord = name
                     .parse::<pg_shortcuts::Chord>()
-                    .map_err(|_| crate::i18n::ui().invalid_shortcut)?;
+                    .map_err(AppError::from)?;
                 if chord.is_empty() || chord.0.len() > 2 {
-                    return Err(crate::i18n::ui().enter_one_or_two_keys.into());
+                    return Err(AppError::new(
+                        ErrorCode::InvalidShortcut,
+                        "a shortcut must contain one or two key combinations",
+                    ));
                 }
                 map.unbind(&binding.chord, &binding.context);
-                map.bind(chord, binding.action, binding.context)
-                    .map_err(|e| e.to_string())?;
+                map.bind(chord, binding.action, binding.context)?;
                 self.store_keys(map)
             })();
             match result {
                 Ok(()) => self.dialog(Dialog::Settings, window, cx),
                 Err(e) => {
-                    self.error = Some(e);
+                    self.error = Some(UiError::from(e));
                     cx.notify();
                 }
             }
@@ -535,25 +553,29 @@ impl Workspace {
             self.apply_preferences(cx);
         } else {
             let mut created_canvas: Option<(pg_model::Document, String)> = None;
-            let result = self.state.update(cx, |s, ctx| -> Result<(), String> {
+            let result = self.state.update(cx, |s, ctx| -> AppResult<()> {
                 ctx.notify();
                 let dir = s.catalog.directory();
                 match form {
                     Dialog::Canvas => {
                         s.add_file(&canvas_path(&dir, &name)?, None)?;
-                        created_canvas = Some((s.document.clone(), s.document_title.clone()));
+                        created_canvas =
+                            Some((s.engine.document().clone(), s.document_title.clone()));
                     }
                     Dialog::Copy(id) => {
-                        let source = if s.document.id == id {
-                            s.document.clone()
+                        let source = if s.engine.document().id == id {
+                            s.engine.document().clone()
                         } else if let Some(i) = s.tab_for(id) {
                             s.tabs[i].document.clone()
                         } else {
-                            s.project_store
-                                .load_canvas(s.project_id.ok_or("No project")?, id)?
+                            let project = s
+                                .project_id
+                                .ok_or_else(|| no_open_canvas().into_app_error())?;
+                            s.project_store.load_canvas(project, id)?
                         };
                         s.add_file(&canvas_path(&dir, &name)?, Some(&source))?;
-                        created_canvas = Some((s.document.clone(), s.document_title.clone()));
+                        created_canvas =
+                            Some((s.engine.document().clone(), s.document_title.clone()));
                     }
                     Dialog::Folder => {
                         let path = dir.join(&name);
@@ -570,7 +592,10 @@ impl Workspace {
                     }
                     Dialog::Rename(ref from) | Dialog::Move(ref from) => {
                         let dest = if matches!(form, Dialog::Move(_)) {
-                            PathBuf::from(&name).join(from.file_name().ok_or("No file")?)
+                            let file = from.file_name().ok_or_else(|| {
+                                AppError::new(ErrorCode::InvalidArgument, "missing file name")
+                            })?;
+                            PathBuf::from(&name).join(file)
                         } else if s.catalog.id_for(from).is_some() {
                             canvas_path(from.parent().unwrap_or(Path::new("")), &name)?
                         } else {
@@ -588,13 +613,13 @@ impl Workspace {
                 }
                 Ok(())
             });
-            self.error = result.err();
+            self.error = result.err().map(UiError::from);
             if self.error.is_none() {
                 if let Some((doc, title)) = created_canvas {
                     self.add_document_panel(doc, title, window, cx);
                 }
                 self.cancel_modal(window, cx);
-                self.error = self.remember(cx).err();
+                self.error = self.remember(cx).err().map(UiError::from);
                 cx.notify();
                 return;
             }
@@ -618,7 +643,7 @@ impl Workspace {
 fn save_preferences(
     store: &impl pg_config::ConfigStore,
     config: &pg_config::AppConfig,
-) -> Result<pg_config::AppConfig, String> {
+) -> AppResult<pg_config::AppConfig> {
     pg_config::update(store, |c| {
         c.recent_projects.clone_from(&config.recent_projects);
         c.workspace.clone_from(&config.workspace);
@@ -631,7 +656,6 @@ fn save_preferences(
             .clone_from(&config.appearance.theme_variant);
         c.plugins.clone_from(&config.plugins);
     })
-    .map_err(|e| e.to_string())
 }
 
 #[test]

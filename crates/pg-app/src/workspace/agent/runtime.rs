@@ -103,7 +103,7 @@ impl pg_agent_core::Tool for CheckedQuery {
 
 impl Edit {
     pub(super) fn apply(self, state: &mut AppState, version: u64) -> Result<(), PortError> {
-        if state.document.change_count() != version {
+        if state.engine.change_count() != version {
             return Err(rejected("画布已更改，请重新发送指令"));
         }
         let Self::Submit(mut tx) = self else {
@@ -123,7 +123,7 @@ impl Edit {
             .ok_or_else(|| rejected("空事务"))?
             .revision
             .lamport();
-        pg_model::group::append_fit_commands(&state.document, &mut tx.commands);
+        pg_model::group::append_fit_commands(&state.engine, &mut tx.commands);
         // ToolContext may already have reserved revisions for text or command IDs.
         for cmd in &mut tx.commands[original..] {
             last = last
@@ -142,21 +142,21 @@ impl Edit {
                 _ => Action::Write,
             };
             state
-                .plugins
+                .plugins()
                 .validate(agent_id(), action, &command.payload)
                 .map_err(|e| PortError::Rejected(EngineError::Plugin(e)))?;
         }
         if !state
-            .document
+            .engine
             .principals()
             .contains_key(&agent_id().get().as_u128())
         {
-            state.document.register_principal(principal());
+            state.engine.register_principal(principal());
         }
         state
-            .history
-            .record_approved_agent(&mut state.document, state.actor, tx)
-            .map_err(|e| PortError::Rejected(EngineError::Document(e)))?;
+            .engine
+            .submit_approved_agent_silent(state.actor, tx)
+            .map_err(PortError::Rejected)?;
         state.transaction_recorded();
         Ok(())
     }

@@ -25,7 +25,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         cx.notify();
         [root, topic, child, leaf]
     });
-    let before = state.read_with(cx, |s, _| s.document.clone());
+    let before = state.read_with(cx, |s, _| s.engine.document().clone());
     let positions = |doc: &Document| {
         [root, topic, child, leaf].map(|id| doc.nodes().get(id).unwrap().transform.position)
     };
@@ -126,7 +126,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
     up(cx, end);
     key(cx, "escape");
     state.read_with(cx, |s, _| {
-        assert_eq!(s.document, before);
+        assert_eq!(s.engine.document(), &before);
         assert!(s.preview_transforms.is_empty());
         assert!(!s.dirty);
     });
@@ -137,19 +137,19 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         *p = *p + delta;
     }
     state.read_with(cx, |s, _| {
-        assert_eq!(s.document, before);
+        assert_eq!(s.engine.document(), &before);
         assert_eq!(s.preview_transforms.len(), 3);
         for (id, position) in [topic, child, leaf].into_iter().zip(&moved[1..]) {
             assert_eq!(s.preview_transforms[&id].position, *position);
         }
     });
     up(cx, end);
-    let current = |cx: &AsyncApp| state.read_with(cx, |s, _| positions(&s.document));
+    let current = |cx: &AsyncApp| state.read_with(cx, |s, _| positions(&s.engine));
     assert_eq!(current(cx), moved);
     state.read_with(cx, |s, _| {
         assert!(s.preview_transforms.is_empty());
         assert_eq!(
-            s.document.undo_manager().len(),
+            s.engine.undo_manager().len(),
             before.undo_manager().len() + 1
         );
         assert_eq!(s.selection.to_vec(), [topic]);
@@ -184,14 +184,14 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
         });
         s.dirty = false;
         cx.notify();
-        s.document.clone()
+        s.engine.document().clone()
     });
     drag(cx, Modifiers::control());
     assert!(state.read_with(cx, |s, _| !s.tool.is_dragging()
         && s.preview_transforms.is_empty()));
     up(cx, end);
     state.read_with(cx, |s, _| {
-        assert_eq!(s.document, locked);
+        assert_eq!(s.engine.document(), &locked);
         assert!(!s.dirty);
     });
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pg_error::{ErrorCode, StructuredError};
+use pg_error::{AppError, ErrorCode, StructuredError};
 use thiserror::Error;
 
 use crate::port::PortError;
@@ -54,7 +54,7 @@ impl StructuredError for AgentError {
         match self {
             Self::Http(_) => ErrorCode::AgentHttpError,
             Self::Stream(_) => ErrorCode::AgentStreamError,
-            Self::MissingApiKey => ErrorCode::PermissionDenied,
+            Self::MissingApiKey => ErrorCode::InvalidCredential,
             Self::UnknownTool(_) | Self::InvalidArguments(_) => ErrorCode::InvalidArgument,
             Self::ToolFailed { .. } | Self::Port(_) | Self::Cancelled => ErrorCode::CommandRejected,
             Self::MaxStepsExceeded(_)
@@ -80,8 +80,22 @@ impl StructuredError for AgentError {
             Self::Http(status) => {
                 fields.insert("http".into(), status.clone());
             }
-            _ => {}
+            Self::MissingApiKey => {
+                fields.insert("credential".into(), "api_key".into());
+            }
+            Self::Stream(_) | Self::InvalidArguments(_) | Self::InvalidEvent(_) => {}
+            Self::Io(_) | Self::Json(_) => {}
+            Self::Port(_) | Self::Cancelled => {}
+            Self::DelegationLimitExceeded(limit) => {
+                fields.insert("limit".into(), limit.to_string());
+            }
         }
         fields
+    }
+}
+
+impl From<AgentError> for AppError {
+    fn from(error: AgentError) -> Self {
+        AppError::from_structured(error)
     }
 }

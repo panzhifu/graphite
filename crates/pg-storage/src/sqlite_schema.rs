@@ -6,7 +6,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pg_error::{AppError, AppResult, ErrorCode};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::error;
 
 pub const SCHEMA_VERSION: u32 = 1;
 const MIN_SUPPORTED: u32 = 1;
@@ -19,36 +22,37 @@ fn now_secs() -> u64 {
 }
 
 /// Open a database, enable WAL / foreign keys / busy timeout, and migrate it.
-pub fn open_and_migrate(path: &std::path::Path) -> Result<Connection, String> {
-    let mut connection = Connection::open(path).map_err(|e| e.to_string())?;
+pub fn open_and_migrate(path: &std::path::Path) -> AppResult<Connection> {
+    let mut connection =
+        Connection::open(path).map_err(|e| error::sqlite("opening project database", e))?;
     configure(&connection)?;
     migrate(&mut connection)?;
     Ok(connection)
 }
 
 /// Configure a connection for single-process use with external readers.
-pub fn configure(connection: &Connection) -> Result<(), String> {
+pub fn configure(connection: &Connection) -> AppResult<()> {
     connection
         .pragma_update(None, "foreign_keys", "ON")
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| error::sqlite("configuring project database", e))?;
     connection
         .pragma_update(None, "journal_mode", "WAL")
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| error::sqlite("configuring project database", e))?;
     connection
         .pragma_update(None, "busy_timeout", 5000)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| error::sqlite("configuring project database", e))?;
     Ok(())
 }
 
-fn user_version(connection: &Connection) -> Result<u32, String> {
+fn user_version(connection: &Connection) -> AppResult<u32> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| error::sqlite("reading database schema version", e))?;
     Ok(version as u32)
 }
 
 /// Bring the database to `SCHEMA_VERSION` using ordered transactions.
-pub fn migrate(connection: &mut Connection) -> Result<(), String> {
+pub fn migrate(connection: &mut Connection) -> AppResult<()> {
     let mut version = user_version(connection)?;
     let mut fresh = version == 0;
     // A brand-new database reports user_version = 0; migrate from v1.
@@ -56,35 +60,46 @@ pub fn migrate(connection: &mut Connection) -> Result<(), String> {
         version = 1;
     }
     if version > SCHEMA_VERSION {
-        return Err(format!(
-            "database schema version {version} is newer than supported {SCHEMA_VERSION}"
-        ));
+        return Err(AppError::new(
+            ErrorCode::ProjectVersionUnsupported,
+            format!("database schema version {version} is newer than supported {SCHEMA_VERSION}"),
+        )
+        .with_field("schema_version", version.to_string())
+        .with_field("supported_version", SCHEMA_VERSION.to_string()));
     }
     if version < MIN_SUPPORTED {
-        return Err(format!("database schema version {version} is too old"));
+        return Err(AppError::new(
+            ErrorCode::ProjectVersionUnsupported,
+            format!("database schema version {version} is too old"),
+        )
+        .with_field("schema_version", version.to_string()));
     }
     while version < SCHEMA_VERSION || fresh {
         let target = if fresh { 1 } else { version + 1 };
-        let tx = connection.transaction().map_err(|e| e.to_string())?;
+        let tx = connection
+            .transaction()
+            .map_err(|e| error::sqlite("starting schema migration", e))?;
         apply(&tx, target)?;
         tx.execute(
             "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
             params![target, format!("schema-v{target}"), now_secs() as i64],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| error::sqlite("recording schema migration", e))?;
         tx.pragma_update(None, "user_version", target as i32)
-            .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+            .map_err(|e| error::sqlite("updating schema version", e))?;
+        tx.commit()
+            .map_err(|e| error::sqlite("committing schema migration", e))?;
         version = target;
         fresh = false;
     }
     Ok(())
 }
 
-fn apply(tx: &Transaction<'_>, version: u32) -> Result<(), String> {
+fn apply(tx: &Transaction<'_>, version: u32) -> AppResult<()> {
     match version {
         1 => {
-            tx.execute_batch(SCHEMA_V1).map_err(|e| e.to_string())?;
+            tx.execute_batch(SCHEMA_V1)
+                .map_err(|e| error::sqlite("applying schema v1", e))?;
             tx.execute(
                 "INSERT INTO schema_meta(singleton, schema_version, min_supported, app_version, created_at, updated_at)
                  VALUES (1, ?1, ?2, ?3, ?4, ?4)",
@@ -95,10 +110,12 @@ fn apply(tx: &Transaction<'_>, version: u32) -> Result<(), String> {
                     now_secs() as i64
                 ],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| error::sqlite("recording schema metadata", e))?;
             Ok(())
         }
-        other => Err(format!("unknown schema migration {other}")),
+        other => Err(AppError::operation_failed(format!(
+            "unknown schema migration {other}"
+        ))),
     }
 }
 
@@ -219,7 +236,7 @@ CREATE TABLE IF NOT EXISTS canvas_metadata (
 "#;
 
 /// Read the current schema version, if the meta table exists.
-pub fn current_schema_version(connection: &Connection) -> Result<Option<u32>, String> {
+pub fn current_schema_version(connection: &Connection) -> AppResult<Option<u32>> {
     connection
         .query_row(
             "SELECT schema_version FROM schema_meta WHERE singleton = 1",
@@ -227,7 +244,7 @@ pub fn current_schema_version(connection: &Connection) -> Result<Option<u32>, St
             |row| row.get::<_, i32>(0).map(|v| v as u32),
         )
         .optional()
-        .map_err(|e| e.to_string())
+        .map_err(|e| error::sqlite("reading schema meta", e))
 }
 
 #[cfg(test)]

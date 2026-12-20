@@ -2,6 +2,7 @@
 //! size-limited so a hostile endpoint cannot exhaust memory.
 
 use crate::model::{MANIFEST_SCHEMA_VERSION, UpdateManifest};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Manifest responses larger than this are rejected.
@@ -28,6 +29,51 @@ pub enum TransportError {
     HttpStatus(u16),
     #[error("network error: {0}")]
     Network(String),
+}
+
+impl pg_error::StructuredError for TransportError {
+    fn code(&self) -> pg_error::ErrorCode {
+        pg_error::ErrorCode::UpdateFailed
+    }
+
+    fn fields(&self) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        match self {
+            Self::InsecureUrl => {
+                fields.insert("kind".into(), "insecure_url".into());
+            }
+            Self::ManifestTooLarge => {
+                fields.insert("kind".into(), "manifest_too_large".into());
+            }
+            Self::InvalidManifest(message) => {
+                fields.insert("kind".into(), "invalid_manifest".into());
+                fields.insert("message".into(), message.clone());
+            }
+            Self::UnsupportedSchema(found, supported) => {
+                fields.insert("kind".into(), "unsupported_schema".into());
+                fields.insert("schema_version".into(), found.to_string());
+                fields.insert("supported_version".into(), supported.to_string());
+            }
+            Self::DownloadTooLarge => {
+                fields.insert("kind".into(), "download_too_large".into());
+            }
+            Self::HttpStatus(status) => {
+                fields.insert("kind".into(), "http_status".into());
+                fields.insert("status".into(), status.to_string());
+            }
+            Self::Network(message) => {
+                fields.insert("kind".into(), "network".into());
+                fields.insert("message".into(), message.clone());
+            }
+        }
+        fields
+    }
+}
+
+impl From<TransportError> for pg_error::AppError {
+    fn from(error: TransportError) -> Self {
+        pg_error::AppError::from_structured(error)
+    }
 }
 
 /// Fetch and parse an update manifest.

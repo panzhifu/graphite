@@ -82,9 +82,9 @@ impl AppState {
     /// Group membership is structural (`parent/children`), so creation needs
     /// an explicit target instead of guessing from later hit testing.
     pub(crate) fn group_at(&self, at: Point2D) -> Option<NodeId> {
-        let tree = pg_model::build_render_tree(&self.document, &self.plugins);
+        let tree = pg_model::build_render_tree(&self.engine, self.plugins());
         tree.visible()
-            .filter(|node| pg_model::is_group_id(&self.document, node.id))
+            .filter(|node| pg_model::is_group_id(&self.engine, node.id))
             .filter(|node| node.world_bounds.contains(at))
             .max_by_key(|node| node.depth)
             .map(|node| node.id)
@@ -99,10 +99,10 @@ impl AppState {
         attributes: impl IntoIterator<Item = (&'static str, &'a str)>,
     ) -> Option<NodeId> {
         let local = {
-            let group_node = self.document.nodes().get(group)?;
+            let group_node = self.engine.nodes().get(group)?;
             if !pg_model::is_group(group_node)
                 || group_node.flags.contains(pg_model::NodeFlags::LOCKED)
-                || !self.document.is_node_visible(group)
+                || !self.engine.is_node_visible(group)
             {
                 return None;
             }
@@ -117,7 +117,7 @@ impl AppState {
             id,
             kind,
             parent: Some(group),
-            position: self.document.nodes().get(group)?.children.len() as u8,
+            position: self.engine.nodes().get(group)?.children.len() as u8,
             transform: local,
         }];
         if mode == SizeAdjust::Manual {
@@ -152,7 +152,7 @@ impl AppState {
             child.port_layout_size(local.size)
         };
         commands.extend(group_fit_commands(
-            &self.document,
+            &self.engine,
             group,
             id,
             Transform2D {
@@ -161,6 +161,6 @@ impl AppState {
             },
         ));
         self.submit_payloads(commands);
-        self.document.nodes().contains(id).then_some(id)
+        self.engine.nodes().contains(id).then_some(id)
     }
 }

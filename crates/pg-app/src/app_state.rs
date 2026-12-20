@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use pg_history::DocumentHistory;
 use pg_interaction::{Selection, ToolKind, ToolState, dispatch_action};
 use pg_model::{
-    ActorId, Camera, Command, Document, PluginRegistry, ProjectId, ProjectManifest,
+    ActorId, Camera, Command, CommandEngine, Document, PluginRegistry, ProjectId, ProjectManifest,
     ResolvedCommand, Transaction,
 };
 use pg_plugin_host::{InstalledPlugin, PluginCatalog};
@@ -41,19 +41,21 @@ pub(crate) const MIN_CREATE_DRAG_PX: f64 = 4.0;
 
 /// Mutable state shared by the canvas and every dock panel.
 pub struct AppState {
-    pub document: Document,
+    /// Single write entry: owns the document and validates every transaction
+    /// through plugins before it reaches the kernel. Reads go through `Deref`
+    /// to [`Document`].
+    pub engine: CommandEngine,
     pub history: DocumentHistory,
     pub store: FileSystemStore,
-    pub plugins: Arc<PluginRegistry>,
     /// On-disk plugin catalog and display snapshot for the settings page.
     pub plugin_catalog: Arc<PluginCatalog>,
     pub installed_plugins: Vec<InstalledPlugin>,
-    pub plugin_error: Option<String>,
+    pub plugin_error: Option<crate::ui_error::UiError>,
     pub selection: Selection,
     pub tool: ToolState,
     pub(crate) resize: Option<pg_interaction::resize::ResizeDrag>,
     pub(crate) slider: Option<crate::node_ui::SliderDrag>,
-    pub(crate) edit_error: Option<String>,
+    pub(crate) edit_error: Option<crate::ui_error::UiError>,
     pub wiring: pg_interaction::wires::Wiring,
     pub create_kind: CreateKind,
     pub create_start: Option<pg_model::Point2D>,
@@ -99,6 +101,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Plugin registry shared with the write engine.
+    pub fn plugins(&self) -> &Arc<PluginRegistry> {
+        self.engine.plugins_arc()
+    }
+
     pub fn new() -> Self {
         Self::new_with_config_dir(pg_config::FileConfigStore::default_directory())
     }
@@ -119,10 +126,12 @@ impl AppState {
     /// actor id so edits from both panes can be attributed unambiguously.
     pub fn fork_for_pane(&self, actor: ActorId) -> Self {
         let mut forked = Self {
-            document: self.document.clone(),
+            engine: CommandEngine::with_plugins(
+                self.engine.document().clone(),
+                Arc::clone(self.engine.plugins_arc()),
+            ),
             history: self.history.clone(),
             store: self.store.clone(),
-            plugins: self.plugins.clone(),
             plugin_catalog: self.plugin_catalog.clone(),
             installed_plugins: self.installed_plugins.clone(),
             plugin_error: self.plugin_error.clone(),
@@ -161,7 +170,7 @@ impl AppState {
             preview_transforms: Default::default(),
             show_welcome: self.show_welcome,
         };
-        forked.document.set_local_actor(actor);
+        forked.engine.set_local_actor(actor);
         forked
     }
 
@@ -171,12 +180,13 @@ impl AppState {
         let (document, plugins) = crate::seed::seed_with_font(font.clone());
         let plugin_catalog = Arc::new(PluginCatalog::new(PluginCatalog::default_directory()));
         let actor = ActorId::from_u128(1);
-        let document_title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
+        let document_id = document.id;
+        let document_title = format!("Untitled · {}", short_document_id(&document_id.to_string()));
+        let engine = CommandEngine::with_plugins(document, Arc::new(plugins));
         let mut state = Self {
-            document,
+            engine,
             history: DocumentHistory::new(),
             store: FileSystemStore::new(PathBuf::from(STORE_DIRECTORY)),
-            plugins: Arc::new(plugins),
             plugin_catalog,
             installed_plugins: Vec::new(),
             plugin_error: None,
@@ -241,52 +251,6 @@ impl AppState {
         self.font.set(font_size);
     }
 
-    /// Rebuild the plugin registry from disk so enabled/disabled and installed
-    /// plugins take effect immediately. The canvas observes `AppState` and
-    /// redraws with the new registry on the next frame.
-    pub(crate) fn reload_plugins(&mut self) {
-        match self.plugin_catalog.list() {
-            Ok(plugins) => self.installed_plugins = plugins,
-            Err(error) => {
-                self.plugin_error = Some(error.to_string());
-                return;
-            }
-        }
-        let base = crate::seed::seed_with_font(self.font.clone()).1;
-        match self.plugin_catalog.build_registry(base) {
-            Ok(registry) => {
-                self.plugins = Arc::new(registry);
-                self.plugin_error = None;
-            }
-            Err(error) => self.plugin_error = Some(error.to_string()),
-        }
-    }
-
-    pub(crate) fn install_plugin(&mut self, path: &std::path::Path, name: &str) {
-        let result = self.plugin_catalog.install(path, name);
-        if let Err(error) = result {
-            self.plugin_error = Some(error.to_string());
-            return;
-        }
-        self.reload_plugins();
-    }
-
-    pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) {
-        if let Err(error) = self.plugin_catalog.set_enabled(id, enabled) {
-            self.plugin_error = Some(error.to_string());
-            return;
-        }
-        self.reload_plugins();
-    }
-
-    pub(crate) fn remove_plugin(&mut self, id: &str) {
-        if let Err(error) = self.plugin_catalog.remove(id) {
-            self.plugin_error = Some(error.to_string());
-            return;
-        }
-        self.reload_plugins();
-    }
-
     pub(crate) fn tool_pointer_down(
         &mut self,
         layout: &Document,
@@ -333,7 +297,7 @@ impl AppState {
     /// Persist the active tab and restore `index` as the active one.
     pub fn switch_tab(&mut self, index: usize) {
         if index == self.active_tab {
-            self.catalog.reveal(self.document.id);
+            self.catalog.reveal(self.engine.document().id);
             return;
         }
         if index >= self.tab_count() {
@@ -343,7 +307,7 @@ impl AppState {
         let next = self.tabs[index].clone();
         next.restore_into(self);
         self.active_tab = index;
-        self.catalog.reveal(self.document.id);
+        self.catalog.reveal(self.engine.document().id);
     }
 
     /// Test convenience for both the project and scratch states.
@@ -387,7 +351,7 @@ impl AppState {
         if index == self.active_tab {
             self.catalog
                 .cameras
-                .insert(self.document.id, self.camera.clone());
+                .insert(self.engine.document().id, self.camera.clone());
             self.tabs.remove(index);
             if self.tabs.is_empty() {
                 self.reset_active_canvas();
@@ -412,11 +376,11 @@ impl AppState {
     fn reset_active_canvas(&mut self) {
         let (mut document, _) = seed_document();
         document.set_local_actor(self.actor);
-        self.document = document;
+        self.engine = CommandEngine::new(document);
         self.reset_canvas_state();
         self.document_title = format!(
             "Untitled · {}",
-            short_document_id(&self.document.id.to_string())
+            short_document_id(&self.engine.document().id.to_string())
         );
         self.active_tab = 0;
         if self.project_id.is_none() {
@@ -476,7 +440,7 @@ impl AppState {
 
     /// The single write path for canvas commands.
     pub fn commit_commands(&mut self, mut commands: Vec<Command>) {
-        pg_model::group::append_fit_commands(&self.document, &mut commands);
+        pg_model::group::append_fit_commands(self.engine.document(), &mut commands);
         self.commit_exact_commands(commands);
     }
 
@@ -487,11 +451,13 @@ impl AppState {
         };
         self.cancel_drag();
         let tx = Transaction::new(first.transaction, self.actor, commands);
-        match self.history.record(&mut self.document, tx) {
+        match self.engine.submit_silent(tx) {
             Ok(()) => self.transaction_recorded(),
             Err(error) => {
-                self.edit_error = Some(format!("{error:?}"));
                 log::warn!(target: "graphite", "commit rejected: {error:?}");
+                self.edit_error = Some(crate::ui_error::UiError::from(pg_error::AppError::from(
+                    error,
+                )));
             }
         }
     }
@@ -502,12 +468,12 @@ impl AppState {
         self.wiring.selected = self
             .wiring
             .selected
-            .filter(|id| self.document.is_edge_visible(*id));
+            .filter(|id| self.engine.is_edge_visible(*id));
     }
 
     fn clear_folded_selection(&mut self) {
         for id in self.selection.to_vec() {
-            if self.document.is_branch_hidden(id) {
+            if self.engine.is_branch_hidden(id) {
                 self.selection.remove(id);
             }
         }
@@ -518,7 +484,7 @@ impl AppState {
     pub fn set_node_text(&mut self, node: pg_model::NodeId, text: &str) {
         use pg_model::{CharId, EventId, TextBuffer, TextOp};
         let (live, existing) = {
-            let doc = &self.document;
+            let doc = self.engine.document();
             (
                 doc.text_buffer(node)
                     .map(TextBuffer::live_chars)
@@ -530,7 +496,7 @@ impl AppState {
         // replacement gets fresh CharIds. Previously this revision was hardcoded
         // to 1, so successive edits generated identical ids and inserts were
         // silently dropped by the CRDT (leaving only deletes = empty text).
-        let base = self.document.revision_for(self.actor);
+        let base = self.engine.revision_for(self.actor);
         let anchor: Option<CharId> = live.last().map(|(id, _)| *id);
         let mut ops: Vec<TextOp> = live
             .iter()
@@ -583,7 +549,7 @@ impl AppState {
                     EventId::new(),
                     tx,
                     self.actor,
-                    Revision::new(self.document.lamport() + i as u64 + 1, self.actor),
+                    Revision::new(self.engine.lamport() + i as u64 + 1, self.actor),
                     vec![],
                     p,
                 )
@@ -609,7 +575,7 @@ impl AppState {
             }
             other => {
                 let kind = self
-                    .document
+                    .engine
                     .nodes()
                     .get(node)
                     .map(|node| node.kind)
@@ -625,8 +591,7 @@ impl AppState {
     }
 
     pub fn drain_external_edits(&mut self) {
-        for edit in self.document.drain_pending_edits() {
-            self.history.record_committed(&mut self.document, edit);
+        if !self.engine.drain_pending_edits().is_empty() {
             self.transaction_recorded();
         }
     }
@@ -634,7 +599,13 @@ impl AppState {
     pub fn undo(&mut self) -> bool {
         self.cancel_drag();
         self.wiring.selected = None;
-        let changed = self.history.undo(&mut self.document);
+        let changed = match self.engine.undo() {
+            Ok(state) => state.is_some(),
+            Err(error) => {
+                log::error!(target: "pg-app", "undo replay failed: {error:?}");
+                false
+            }
+        };
         self.clear_folded_selection();
         self.dirty |= changed;
         changed
@@ -643,7 +614,13 @@ impl AppState {
     pub fn redo(&mut self) -> bool {
         self.cancel_drag();
         self.wiring.selected = None;
-        let changed = self.history.redo(&mut self.document);
+        let changed = match self.engine.redo() {
+            Ok(state) => state.is_some(),
+            Err(error) => {
+                log::error!(target: "pg-app", "redo replay failed: {error:?}");
+                false
+            }
+        };
         self.clear_folded_selection();
         self.dirty |= changed;
         changed
@@ -651,12 +628,12 @@ impl AppState {
 
     pub fn save(&mut self) {
         if let Err(error) = self.try_save_tab(self.active_tab) {
-            self.edit_error = Some(error);
+            self.edit_error = Some(crate::ui_error::UiError::from(error));
         }
     }
 
     #[cfg(test)]
-    pub fn create_project(&mut self, name: &str) -> Result<(), String> {
+    pub fn create_project(&mut self, name: &str) -> pg_error::AppResult<()> {
         let doc = seed_document().0;
         let (store, manifest) = SqliteProjectStore::create_folder_with_canvas(
             self.project_store.projects_root(),
@@ -668,10 +645,11 @@ impl AppState {
     }
 
     #[cfg(test)]
-    pub fn open_project(&mut self, id: ProjectId) -> Result<(), String> {
-        let (store, manifest) = SqliteProjectStore::open_folder(
-            self.project_store.folder_root().ok_or("Missing project")?,
-        )?;
+    pub fn open_project(&mut self, id: ProjectId) -> pg_error::AppResult<()> {
+        let root = self.project_store.folder_root().ok_or_else(|| {
+            pg_error::AppError::new(pg_error::ErrorCode::NoOpenCanvas, "no project open")
+        })?;
+        let (store, manifest) = SqliteProjectStore::open_folder(root)?;
         assert_eq!(manifest.id, id);
         self.attach_folder(store, manifest, true)
     }
@@ -740,7 +718,7 @@ impl AppState {
         let mut sequence = 0u64;
         let outcome = dispatch_action(
             action,
-            &self.document,
+            self.engine.document(),
             &self.selection,
             self.actor,
             pg_model::TransactionId::new(),

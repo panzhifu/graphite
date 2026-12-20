@@ -107,7 +107,7 @@ impl InspectorPanel {
                     if !state.selection.contains(id) {
                         return;
                     }
-                    let Some(node) = state.document.nodes().get(id) else {
+                    let Some(node) = state.engine.nodes().get(id) else {
                         return;
                     };
                     let mut ports = node.ports().to_vec();
@@ -130,7 +130,7 @@ impl InspectorPanel {
             }),
             EditTarget::Position(id) => {
                 let x = value.parse::<f64>().unwrap_or(0.0);
-                if let Some(node) = self.state.read(cx).document.nodes().get(id) {
+                if let Some(node) = self.state.read(cx).engine.nodes().get(id) {
                     let mut transform = node.transform;
                     transform.position.x = pg_model::Fixed::from_f64(x);
                     self.state.update(cx, |state, _| {
@@ -184,7 +184,7 @@ impl InspectorPanel {
                 let mut values = self
                     .state
                     .read(cx)
-                    .document
+                    .engine
                     .components()
                     .get(id, component)
                     .cloned()
@@ -235,7 +235,7 @@ impl Render for InspectorPanel {
             });
         }
         let selected: Vec<NodeId> = self.state.read(cx).selection.ids().collect();
-        let schemas = self.state.read(cx).plugins.component_schemas();
+        let schemas = self.state.read(cx).plugins().component_schemas();
         let this = cx.entity();
 
         let mut content = div()
@@ -257,7 +257,7 @@ impl Render for InspectorPanel {
             );
         if let Some(id) = self.state.read(cx).wiring.selected
             && selected.is_empty()
-            && let Some(edge) = self.state.read(cx).document.edges().get(id).cloned()
+            && let Some(edge) = self.state.read(cx).engine.edges().get(id).cloned()
         {
             let label = edge
                 .attributes
@@ -333,7 +333,7 @@ impl Render for InspectorPanel {
         }
         if selected
             .iter()
-            .any(|&id| pg_model::is_group_id(&self.state.read(cx).document, id))
+            .any(|&id| pg_model::is_group_id(&self.state.read(cx).engine, id))
         {
             let state = self.state.clone();
             content = content.child(Button::new(crate::i18n::ui().ungroup).small().on_click(
@@ -356,14 +356,14 @@ fn node_section(
 ) -> gpui_kit::AnyElement {
     let (node, name, ops) = {
         let state = state.read(cx);
-        let node = state.document.nodes().get(id).cloned();
-        let name = super::display_names(&state.document)
+        let node = state.engine.nodes().get(id).cloned();
+        let name = super::display_names(&state.engine)
             .get(&id)
             .cloned()
             .unwrap_or_default();
         let ops = node
             .as_ref()
-            .map(|node| state.plugins.operations_for(node.kind))
+            .map(|node| state.plugins().operations_for(node.kind))
             .unwrap_or_default();
         (node, name, ops)
     };
@@ -376,7 +376,7 @@ fn node_section(
             let state = state.read(cx);
             crate::canvas_view::auto_size(
                 &state.font,
-                &state.document,
+                &state.engine,
                 id,
                 &node,
                 &mut |text, font_size| crate::canvas_view::measure_text(window, text, font_size),
@@ -436,7 +436,7 @@ fn node_section(
     for schema in schemas.iter().filter(|schema| schema.kind == node.kind) {
         let values = state
             .read(cx)
-            .document
+            .engine
             .components()
             .get(id, schema.id)
             .cloned()
@@ -639,7 +639,7 @@ fn port_section(
                     .child(title)
                     .on_click(move |_, _, cx| {
                         state.update(cx, |state, ctx| {
-                            let Some(node) = state.document.nodes().get(id) else {
+                            let Some(node) = state.engine.nodes().get(id) else {
                                 return;
                             };
                             let mut ports = node.ports().to_vec();
@@ -656,7 +656,7 @@ fn port_section(
             );
         }
         rows = rows.child(sides);
-        let connected = state.read(cx).document.edges().iter().any(|(_, edge)| {
+        let connected = state.read(cx).engine.edges().iter().any(|(_, edge)| {
             edge.port_pair().is_some_and(|pair| {
                 (edge.source == id && pair.source == port.id)
                     || (edge.target == id && pair.target == port.id)
@@ -675,7 +675,7 @@ fn port_section(
                     .child(crate::i18n::ui().port_direction(direction))
                     .on_click(move |_, _, cx| {
                         state.update(cx, |state, ctx| {
-                            let Some(node) = state.document.nodes().get(id) else {
+                            let Some(node) = state.engine.nodes().get(id) else {
                                 return;
                             };
                             let mut ports = node.ports().to_vec();
@@ -712,7 +712,7 @@ fn port_section(
                     .child(text)
                     .on_click(move |_, _, cx| {
                         state.update(cx, |state, ctx| {
-                            let Some(node) = state.document.nodes().get(id) else {
+                            let Some(node) = state.engine.nodes().get(id) else {
                                 return;
                             };
                             let mut ports = node.ports().to_vec();
@@ -741,7 +741,7 @@ fn port_section(
                 .child(title)
                 .on_click(move |_, _, cx| {
                     state.update(cx, |state, ctx| {
-                        let Some(node) = state.document.nodes().get(id) else {
+                        let Some(node) = state.engine.nodes().get(id) else {
                             return;
                         };
                         let mut ports = node.ports().to_vec();

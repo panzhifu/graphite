@@ -34,7 +34,7 @@ impl Entry {
     }
 
     pub fn locate(&self, state: &mut AppState) {
-        if !state.document.is_node_visible(self.id) {
+        if !state.engine.is_node_visible(self.id) {
             return;
         }
         state.selection.select(self.id);

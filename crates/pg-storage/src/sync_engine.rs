@@ -1,6 +1,7 @@
 //! Cloud sync abstraction and the engine that reconciles local documents
 //! with a remote change log.
 
+use pg_error::AppResult;
 use pg_model::{ActorId, ChangeSet, Document, DocumentId, OpId, SyncCursor, VersionVector};
 
 use crate::DocumentStore;
@@ -12,14 +13,14 @@ pub trait SyncCursorStore {
         &self,
         document: DocumentId,
         direction: SyncCursorDirection,
-    ) -> Result<Option<SyncCursor>, String>;
+    ) -> AppResult<Option<SyncCursor>>;
 
     fn set_sync_cursor(
         &self,
         document: DocumentId,
         direction: SyncCursorDirection,
         cursor: SyncCursor,
-    ) -> Result<(), String>;
+    ) -> AppResult<()>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,13 +40,13 @@ impl SyncCursorDirection {
 
 pub trait CloudStore {
     /// Changes authored by other peers since the given cursor.
-    fn pull_since(&self, cursor: Option<SyncCursor>) -> Result<ChangeSet, String>;
+    fn pull_since(&self, cursor: Option<SyncCursor>) -> AppResult<ChangeSet>;
     /// VV-based pull. Defaults to the legacy cursor path for compatibility.
-    fn pull_since_vv(&self, _vv: &VersionVector) -> Result<ChangeSet, String> {
+    fn pull_since_vv(&self, _vv: &VersionVector) -> AppResult<ChangeSet> {
         self.pull_since(None)
     }
     /// Legacy stores expose their progress through a full cursor pull.
-    fn version_vector(&self) -> Result<VersionVector, String> {
+    fn version_vector(&self) -> AppResult<VersionVector> {
         let mut known = VersionVector::new();
         for event in self.pull_since(None)?.events {
             known.observe(event.revision);
@@ -53,7 +54,7 @@ pub trait CloudStore {
         Ok(known)
     }
     /// Upload a batch of changes authored by `origin`.
-    fn push(&mut self, origin: ActorId, changes: &ChangeSet) -> Result<(), String>;
+    fn push(&mut self, origin: ActorId, changes: &ChangeSet) -> AppResult<()>;
 }
 
 #[derive(Debug)]
@@ -82,16 +83,16 @@ impl InMemoryCloud {
 }
 
 impl CloudStore for InMemoryCloud {
-    fn pull_since(&self, _cursor: Option<SyncCursor>) -> Result<ChangeSet, String> {
+    fn pull_since(&self, _cursor: Option<SyncCursor>) -> AppResult<ChangeSet> {
         // A single cursor can skip concurrent edits from another actor.
         Ok(self.log.clone())
     }
 
-    fn version_vector(&self) -> Result<VersionVector, String> {
+    fn version_vector(&self) -> AppResult<VersionVector> {
         Ok(self.known.clone())
     }
 
-    fn pull_since_vv(&self, vv: &VersionVector) -> Result<ChangeSet, String> {
+    fn pull_since_vv(&self, vv: &VersionVector) -> AppResult<ChangeSet> {
         let mut delta = ChangeSet::new(self.log.origin, Vec::new());
         for event in &self.log.events {
             if vv.contains(event.revision) {
@@ -106,7 +107,7 @@ impl CloudStore for InMemoryCloud {
         Ok(delta)
     }
 
-    fn push(&mut self, _origin: ActorId, changes: &ChangeSet) -> Result<(), String> {
+    fn push(&mut self, _origin: ActorId, changes: &ChangeSet) -> AppResult<()> {
         for event in &changes.events {
             self.known.observe(event.revision);
         }
@@ -144,7 +145,7 @@ impl<'a> SyncEngine<'a> {
         document: &Document,
         direction: SyncCursorDirection,
         fallback: Option<SyncCursor>,
-    ) -> Result<Option<SyncCursor>, String> {
+    ) -> AppResult<Option<SyncCursor>> {
         let Some(cursors) = self.cursors else {
             return Ok(fallback);
         };
@@ -161,7 +162,7 @@ impl<'a> SyncEngine<'a> {
         document: &Document,
         direction: SyncCursorDirection,
         cursor: SyncCursor,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         if let Some(cursors) = self.cursors {
             cursors.set_sync_cursor(document.id, direction, cursor)?;
         }
@@ -174,7 +175,7 @@ impl<'a> SyncEngine<'a> {
         &mut self,
         document: &mut Document,
         cloud: &mut dyn CloudStore,
-    ) -> Result<SyncReport, String> {
+    ) -> AppResult<SyncReport> {
         let local_changes = document.changes_since_vv(&cloud.version_vector()?);
         if !local_changes.is_empty() {
             cloud.push(document.local_actor(), &local_changes)?;
@@ -198,7 +199,7 @@ impl<'a> SyncEngine<'a> {
         &mut self,
         document: &mut Document,
         cloud: &mut dyn CloudStore,
-    ) -> Result<SyncReport, String> {
+    ) -> AppResult<SyncReport> {
         let stored_pull = self.cursor(
             document,
             SyncCursorDirection::Pull,
@@ -321,7 +322,7 @@ mod tests {
             &self,
             _document: DocumentId,
             direction: SyncCursorDirection,
-        ) -> Result<Option<SyncCursor>, String> {
+        ) -> AppResult<Option<SyncCursor>> {
             Ok(match direction {
                 SyncCursorDirection::Pull => self.pull.get(),
                 SyncCursorDirection::Push => self.push.get(),
@@ -333,7 +334,7 @@ mod tests {
             _document: DocumentId,
             direction: SyncCursorDirection,
             cursor: SyncCursor,
-        ) -> Result<(), String> {
+        ) -> AppResult<()> {
             match direction {
                 SyncCursorDirection::Pull => self.pull.set(Some(cursor)),
                 SyncCursorDirection::Push => self.push.set(Some(cursor)),
@@ -351,12 +352,12 @@ mod tests {
         }
 
         impl CloudStore for CursorCloud {
-            fn pull_since(&self, cursor: Option<SyncCursor>) -> Result<ChangeSet, String> {
+            fn pull_since(&self, cursor: Option<SyncCursor>) -> AppResult<ChangeSet> {
                 self.pulls.borrow_mut().push(cursor);
                 Ok(ChangeSet::new(ActorId::from_u128(0), self.events.clone()))
             }
 
-            fn push(&mut self, _: ActorId, changes: &ChangeSet) -> Result<(), String> {
+            fn push(&mut self, _: ActorId, changes: &ChangeSet) -> AppResult<()> {
                 self.events.extend_from_slice(&changes.events);
                 Ok(())
             }
@@ -543,11 +544,11 @@ mod tests {
             uploads: Vec<usize>,
         }
         impl CloudStore for LegacyCloud {
-            fn pull_since(&self, cursor: Option<SyncCursor>) -> Result<ChangeSet, String> {
+            fn pull_since(&self, cursor: Option<SyncCursor>) -> AppResult<ChangeSet> {
                 assert!(cursor.is_none());
                 Ok(ChangeSet::new(ActorId::from_u128(0), self.events.clone()))
             }
-            fn push(&mut self, _: ActorId, changes: &ChangeSet) -> Result<(), String> {
+            fn push(&mut self, _: ActorId, changes: &ChangeSet) -> AppResult<()> {
                 self.uploads.push(changes.events.len());
                 self.events.extend_from_slice(&changes.events);
                 Ok(())

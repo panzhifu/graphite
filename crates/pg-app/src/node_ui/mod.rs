@@ -290,8 +290,8 @@ pub(crate) fn set_cell_text(
     id: NodeId,
     key: &str,
     value: String,
-) -> Result<(), String> {
-    let Some(node) = state.document.nodes().get(id) else {
+) -> pg_error::AppResult<()> {
+    let Some(node) = state.engine.nodes().get(id) else {
         return Ok(());
     };
     if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
@@ -325,8 +325,8 @@ pub(crate) fn set_block_text(
     id: NodeId,
     block: BlockId,
     value: String,
-) -> Result<(), String> {
-    let Some(node) = state.document.nodes().get(id) else {
+) -> pg_error::AppResult<()> {
+    let Some(node) = state.engine.nodes().get(id) else {
         return Ok(());
     };
     if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
@@ -342,16 +342,14 @@ pub(crate) fn set_block_text(
     if target.text == value {
         return Ok(());
     }
-    blocks
-        .set_block_text(block, value)
-        .map_err(|err| format!("{err:?}"))?;
+    blocks.set_block_text(block, value)?;
     state.submit_payload(blocks.command(id));
     Ok(())
 }
 
 /// Append an empty code block to a composite note in one undoable command.
 pub(crate) fn insert_code_block(state: &mut AppState, id: NodeId) -> Option<BlockId> {
-    let node = state.document.nodes().get(id)?;
+    let node = state.engine.nodes().get(id)?;
     if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
         return None;
     }
@@ -379,7 +377,7 @@ pub(crate) fn apply_media_asset(
     asset: pg_model::AssetRef,
     target: MediaTarget,
 ) {
-    let Some(node) = state.document.nodes().get(id) else {
+    let Some(node) = state.engine.nodes().get(id) else {
         return;
     };
     if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
@@ -421,9 +419,8 @@ pub(crate) fn paste_clipboard_image(
         return;
     }
     let asset = state
-        .document
-        .assets_mut()
-        .put(image.format().mime_type(), image.bytes());
+        .engine
+        .put_asset(image.format().mime_type(), image.bytes());
     if kind == pg_model::COMPOSITE_KIND {
         apply_media_asset(state, id, BlockKind::Image, asset, MediaTarget::Append);
         return;

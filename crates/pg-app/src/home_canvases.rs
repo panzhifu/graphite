@@ -2,9 +2,13 @@
 mod tests;
 mod view;
 
-use crate::workspace::{Workspace, operations::canvas_path};
+use crate::{
+    ui_error::UiError,
+    workspace::{Workspace, operations::canvas_path},
+};
 use gpui_kit::{Context, Window};
 use pg_config::RecentProjectRef;
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{DocumentId, ProjectId, ProjectManifest};
 use pg_storage::SqliteProjectStore;
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +18,7 @@ use std::rc::Rc;
 pub(crate) struct HomeCanvases {
     project: Option<Rc<RecentProjectRef>>,
     files: Vec<(DocumentId, PathBuf)>,
-    error: Option<String>,
+    error: Option<UiError>,
 }
 
 #[derive(Clone)]
@@ -31,36 +35,37 @@ pub(crate) enum Edit {
     Trash,
 }
 
-fn open_project(
-    project: &RecentProjectRef,
-) -> Result<(SqliteProjectStore, ProjectManifest), String> {
+fn stale_import() -> AppError {
+    AppError::new(ErrorCode::StaleData, "home canvas is no longer available")
+}
+
+fn open_project(project: &RecentProjectRef) -> AppResult<(SqliteProjectStore, ProjectManifest)> {
     let root = Path::new(&project.path);
-    let changed = crate::i18n::ui().home_canvas_changed;
     if !root.is_absolute() || root.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(changed.into());
+        return Err(stale_import());
     }
-    let id = ProjectId::parse(&project.id).map_err(|_| changed)?;
+    let id = ProjectId::parse(&project.id).map_err(|_| stale_import())?;
     let (store, manifest) = SqliteProjectStore::open_folder(root)?;
     if manifest.id != id || store.folder_root() != Some(root) {
-        return Err(changed.into());
+        return Err(stale_import());
     }
     Ok((store, manifest))
 }
 
 impl CanvasTarget {
-    pub(crate) fn open(&self) -> Result<(SqliteProjectStore, ProjectManifest), String> {
+    pub(crate) fn open(&self) -> AppResult<(SqliteProjectStore, ProjectManifest)> {
         let (store, manifest) = open_project(&self.project)?;
         if !store
             .canvas_files(manifest.id)?
             .iter()
             .any(|(id, path)| *id == self.id && path == &self.path)
         {
-            return Err(crate::i18n::ui().home_canvas_changed.into());
+            return Err(stale_import());
         }
         Ok((store, manifest))
     }
 
-    fn apply(&self, edit: Edit, name: &str) -> Result<(), String> {
+    fn apply(&self, edit: Edit, name: &str) -> AppResult<()> {
         let (store, project) = self.open()?;
         let destination = || canvas_path(self.path.parent().unwrap_or(Path::new("")), name);
         match edit {
@@ -89,7 +94,7 @@ impl HomeCanvases {
                 files.sort_by(|a, b| a.1.cmp(&b.1));
                 list.files = files;
             }
-            Err(error) => list.error = Some(error),
+            Err(error) => list.error = Some(UiError::from_app(&error)),
         }
         list
     }
@@ -147,7 +152,7 @@ impl Workspace {
             .home_canvases
             .update_count(&mut self.config.recent_projects)
         {
-            self.error = self.persist_preferences().err();
+            self.error = self.persist_preferences().err().map(UiError::from);
         }
         cx.notify();
     }
@@ -163,7 +168,7 @@ impl Workspace {
         if !self.state.read(cx).show_welcome
             || self.home_canvases.project.as_ref() != Some(&target.project)
         {
-            self.error = Some(crate::i18n::ui().home_canvas_changed.into());
+            self.error = Some(UiError::local(ErrorCode::StaleData));
             cx.notify();
             return;
         }
@@ -175,7 +180,7 @@ impl Workspace {
         }
         self.load_home_canvases(&target.project, cx);
         if let Err(error) = result {
-            self.error = Some(error);
+            self.error = Some(UiError::from(error));
         }
     }
 }

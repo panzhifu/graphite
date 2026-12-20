@@ -46,13 +46,13 @@ impl ResourcesPanel {
     fn entries(&self, cx: &App) -> Vec<(String, String)> {
         let state = self.state.read(cx);
         state
-            .document
+            .engine
             .assets()
             .hashes()
             .into_iter()
             .map(|hash| {
                 let kind = state
-                    .document
+                    .engine
                     .assets()
                     .mime_of(&hash)
                     .map(pg_storage::AssetKind::from_mime)
@@ -79,7 +79,7 @@ impl ResourcesPanel {
             .screen_to_world(p.x.as_f32(), p.y.as_f32());
         self.state.update(cx, |s, cx| {
             let mime = s
-                .document
+                .engine
                 .assets()
                 .mime_of(&hash)
                 .unwrap_or("application/octet-stream")

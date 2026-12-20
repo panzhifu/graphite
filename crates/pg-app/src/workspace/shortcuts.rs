@@ -63,9 +63,11 @@ impl Workspace {
                     cx,
                 ),
                 keys::SAVE_ALL => self.save_all(cx),
-                keys::SAVE_AS => {
-                    self.dialog(Dialog::Copy(self.state.read(cx).document.id), window, cx)
-                }
+                keys::SAVE_AS => self.dialog(
+                    Dialog::Copy(self.state.read(cx).engine.document().id),
+                    window,
+                    cx,
+                ),
                 keys::SAVE => self.save_current(cx),
                 keys::COPY => {
                     let json = self.state.update(cx, |state, _| {

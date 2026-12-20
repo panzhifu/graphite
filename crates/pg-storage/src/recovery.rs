@@ -5,33 +5,18 @@
 //! validated on load and can be listed/cleared independently.
 
 use std::{
-    fmt, fs,
+    fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::sqlite_store::folder::paths::{prepare_file, regular_entry};
+use crate::{
+    error,
+    sqlite_store::folder::paths::{prepare_file, regular_entry},
+};
+use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{Document, DocumentId, ProjectId};
-
-#[derive(Debug)]
-pub enum RecoveryReadError {
-    Read(String),
-    InvalidSnapshot(String),
-    CanvasIdMismatch,
-}
-
-impl fmt::Display for RecoveryReadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Read(detail) => write!(f, "could not read recovery snapshot: {detail}"),
-            Self::InvalidSnapshot(detail) => write!(f, "invalid recovery snapshot: {detail}"),
-            Self::CanvasIdMismatch => f.write_str("recovery snapshot canvas ID mismatch"),
-        }
-    }
-}
-
-impl std::error::Error for RecoveryReadError {}
 
 /// A recovery snapshot and its write time (seconds since Unix epoch).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,9 +62,11 @@ pub struct PendingSnapshot {
     entry: RecoveryEntry,
 }
 impl PendingSnapshot {
-    pub fn publish(self) -> Result<RecoveryEntry, String> {
+    pub fn publish(self) -> AppResult<RecoveryEntry> {
         regular_entry(&self.target)?;
-        self.temp.persist(self.target).map_err(|e| e.to_string())?;
+        self.temp
+            .persist(&self.target)
+            .map_err(|e| error::io_at(&self.target, e.error))?;
         Ok(self.entry)
     }
 }
@@ -93,7 +80,7 @@ impl AutosaveStore {
         &self.root
     }
 
-    fn path_for(&self, project: ProjectId, canvas: DocumentId) -> Result<PathBuf, String> {
+    fn path_for(&self, project: ProjectId, canvas: DocumentId) -> AppResult<PathBuf> {
         regular_entry(&self.root)?;
         let directory = self.root.join(project.to_string());
         regular_entry(&directory)?;
@@ -108,23 +95,24 @@ impl AutosaveStore {
         project: ProjectId,
         canvas: DocumentId,
         document: &Document,
-    ) -> Result<RecoveryEntry, String> {
+    ) -> AppResult<RecoveryEntry> {
         if document.id != canvas {
-            return Err("Recovery canvas ID mismatch".into());
+            return Err(
+                AppError::new(ErrorCode::InvalidArgument, "recovery canvas ID mismatch")
+                    .with_field("canvas", canvas.to_string())
+                    .with_field("document", document.id.to_string()),
+            );
         }
         self.prepare(project, document)?.publish()
     }
 
     /// Write and sync off the UI thread. The caller decides whether this
     /// snapshot is still needed before replacing an existing recovery file.
-    pub fn prepare(
-        &self,
-        project: ProjectId,
-        document: &Document,
-    ) -> Result<PendingSnapshot, String> {
+    pub fn prepare(&self, project: ProjectId, document: &Document) -> AppResult<PendingSnapshot> {
         let canvas = document.id;
         let target = self.path_for(project, canvas)?;
-        fs::create_dir_all(self.root.join(project.to_string())).map_err(|e| e.to_string())?;
+        let directory = self.root.join(project.to_string());
+        fs::create_dir_all(&directory).map_err(|e| error::io_at(&directory, e))?;
         let bytes = document.to_binary()?;
         let temp = prepare_file(&target, &bytes)?;
         Ok(PendingSnapshot {
@@ -140,15 +128,13 @@ impl AutosaveStore {
     }
 
     /// Load and validate a recovery snapshot. Corrupt files are rejected.
-    pub fn load_recovery(
-        &self,
-        project: ProjectId,
-        canvas: DocumentId,
-    ) -> Result<Document, String> {
-        self.preview_recovery(project, canvas)
-            .map_err(|error| error.to_string())?
+    pub fn load_recovery(&self, project: ProjectId, canvas: DocumentId) -> AppResult<Document> {
+        self.preview_recovery(project, canvas)?
             .map(|(_, doc)| doc)
-            .ok_or_else(|| "recovery snapshot not found".into())
+            .ok_or_else(|| {
+                error::not_found("recovery snapshot not found")
+                    .with_field("canvas", canvas.to_string())
+            })
     }
 
     /// Keep the preview metadata and contents tied to the same file even
@@ -157,29 +143,31 @@ impl AutosaveStore {
         &self,
         project: ProjectId,
         canvas: DocumentId,
-    ) -> Result<Option<(RecoveryEntry, Document)>, RecoveryReadError> {
-        let path = self
-            .path_for(project, canvas)
-            .map_err(RecoveryReadError::Read)?;
-        let read_error =
-            |error: std::io::Error| RecoveryReadError::Read(format!("{}: {error}", path.display()));
+    ) -> AppResult<Option<(RecoveryEntry, Document)>> {
+        let path = self.path_for(project, canvas)?;
         let mut file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(read_error(e)),
+            Err(e) => return Err(error::io_at(&path, e)),
         };
-        let metadata = file.metadata().map_err(read_error)?;
+        let metadata = file.metadata().map_err(|e| error::io_at(&path, e))?;
         if !metadata.is_file() {
-            return Err(RecoveryReadError::Read(format!(
-                "not a regular file: {}",
-                path.display()
-            )));
+            return Err(
+                AppError::new(ErrorCode::StorageIoError, "not a regular file")
+                    .with_field("path", path.display().to_string()),
+            );
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(read_error)?;
-        let document = Document::from_bytes(&bytes).map_err(RecoveryReadError::InvalidSnapshot)?;
+        file.read_to_end(&mut bytes)
+            .map_err(|e| error::io_at(&path, e))?;
+        let document = Document::from_bytes(&bytes)?;
         if document.id != canvas {
-            return Err(RecoveryReadError::CanvasIdMismatch);
+            return Err(AppError::new(
+                ErrorCode::ProjectCorrupted,
+                "recovery snapshot canvas ID mismatch",
+            )
+            .with_field("expected_canvas", canvas.to_string())
+            .with_field("actual_canvas", document.id.to_string()));
         }
         Ok(Some((
             RecoveryEntry::from_metadata(project, canvas, metadata),
@@ -188,16 +176,16 @@ impl AutosaveStore {
     }
 
     /// List all valid recovery snapshots with their timestamps.
-    pub fn list_recovery(&self) -> Result<Vec<RecoveryEntry>, String> {
+    pub fn list_recovery(&self) -> AppResult<Vec<RecoveryEntry>> {
         regular_entry(&self.root)?;
         let projects = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error::io_at(&self.root, error)),
         };
         let mut result = Vec::new();
         for project_dir in projects {
-            let project_dir = project_dir.map_err(|e| e.to_string())?;
+            let project_dir = project_dir.map_err(|e| error::io_at(&self.root, e))?;
             let Ok(project) = ProjectId::parse(
                 project_dir
                     .file_name()
@@ -207,9 +195,10 @@ impl AutosaveStore {
                 continue;
             };
             regular_entry(&project_dir.path())?;
-            let files = fs::read_dir(project_dir.path()).map_err(|e| e.to_string())?;
+            let files = fs::read_dir(project_dir.path())
+                .map_err(|e| error::io_at(&project_dir.path(), e))?;
             for file in files {
-                let file = file.map_err(|e| e.to_string())?;
+                let file = file.map_err(|e| error::io_at(&project_dir.path(), e))?;
                 let path = file.path();
                 if path.extension().and_then(|v| v.to_str()) != Some("graphite") {
                     continue;
@@ -221,7 +210,7 @@ impl AutosaveStore {
                     continue;
                 };
                 regular_entry(&path)?;
-                let metadata = file.metadata().map_err(|e| e.to_string())?;
+                let metadata = file.metadata().map_err(|e| error::io_at(&path, e))?;
                 result.push(RecoveryEntry::from_metadata(project, canvas, metadata));
             }
         }
@@ -230,11 +219,12 @@ impl AutosaveStore {
     }
 
     /// Remove a recovery snapshot after the user saved or discarded it.
-    pub fn clear_recovery(&self, project: ProjectId, canvas: DocumentId) -> Result<(), String> {
-        match fs::remove_file(self.path_for(project, canvas)?) {
+    pub fn clear_recovery(&self, project: ProjectId, canvas: DocumentId) -> AppResult<()> {
+        let path = self.path_for(project, canvas)?;
+        match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error::io_at(&path, error)),
         }
     }
 }
@@ -286,22 +276,22 @@ mod tests {
         let path = store.path_for(project, canvas).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"not a graphite snapshot").unwrap();
-        assert!(matches!(
-            store.preview_recovery(project, canvas),
-            Err(RecoveryReadError::InvalidSnapshot(_))
-        ));
+        assert_eq!(
+            store.preview_recovery(project, canvas).unwrap_err().code,
+            ErrorCode::ProjectCorrupted
+        );
 
         fs::write(&path, document().to_binary().unwrap()).unwrap();
-        assert!(matches!(
-            store.preview_recovery(project, canvas),
-            Err(RecoveryReadError::CanvasIdMismatch)
-        ));
+        assert_eq!(
+            store.preview_recovery(project, canvas).unwrap_err().code,
+            ErrorCode::ProjectCorrupted
+        );
 
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
-        assert!(matches!(
-            store.preview_recovery(project, canvas),
-            Err(RecoveryReadError::Read(_))
-        ));
+        assert_eq!(
+            store.preview_recovery(project, canvas).unwrap_err().code,
+            ErrorCode::StorageIoError
+        );
     }
 }

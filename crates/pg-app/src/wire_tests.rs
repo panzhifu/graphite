@@ -16,7 +16,7 @@ fn setup() -> (AppState, [NodeId; 3]) {
             None,
         );
         state
-            .document
+            .engine
             .spatial()
             .query_point(P::from_f64(x + 1., y + 1.))[0]
     });
@@ -33,22 +33,22 @@ fn drag(s: &mut AppState, from: &Endpoint, to: &Endpoint) -> bool {
     let (doc, w) = layout(s);
     assert!(s.wire_press(&doc, &w, w.ports[from], false, false));
     let at = w.ports[to] + pg_model::Vector2D::from_f64(3., 1.);
-    s.wiring.update(&s.document, &w, at);
+    s.wiring.update(&s.engine, &w, at);
     let preview = s.wiring.preview(&w);
     assert_eq!(preview.candidate.as_ref(), Some(to));
-    let cmds = s.wiring.release(&s.document, &w, at);
+    let cmds = s.wiring.release(&s.engine, &w, at);
     assert_eq!(!cmds.is_empty(), preview.valid);
     s.submit_wires(cmds);
     preview.valid
 }
 
 fn only(s: &AppState) -> EdgeId {
-    assert_eq!(s.document.edges().len(), 1);
-    EdgeId::from_u128(*s.document.edges().iter().next().unwrap().0)
+    assert_eq!(s.engine.edges().len(), 1);
+    EdgeId::from_u128(*s.engine.edges().iter().next().unwrap().0)
 }
 
 fn wire(s: &AppState, id: EdgeId) -> Connection {
-    s.document.edges().get(id).unwrap().connection().unwrap()
+    s.engine.edges().get(id).unwrap().connection().unwrap()
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn snap_reverse_reconnect_invalid_drop_cancel_delete_and_history() {
     assert_eq!(wire(&s, id), original);
     let (doc, w) = layout(&s);
     assert!(s.wire_press(&doc, &w, w.ports[&bi], false, false));
-    s.wiring.update(&s.document, &w, w.ports[&ci]);
+    s.wiring.update(&s.engine, &w, w.ports[&ci]);
     s.cancel_drag();
     assert_eq!(wire(&s, id), original);
     assert!(drag(&mut s, &bi, &ci));
@@ -84,7 +84,7 @@ fn snap_reverse_reconnect_invalid_drop_cancel_delete_and_history() {
     assert!(drag(&mut s, &ao, &pin(b, "out")));
     assert_eq!(wire(&s, id).source, pin(b, "out"));
     s.run_action(pg_interaction::action_names::DELETE);
-    assert!(s.document.edges().is_empty());
+    assert!(s.engine.edges().is_empty());
     assert!(s.undo());
     assert_eq!(only(&s), id);
 }
@@ -110,7 +110,7 @@ fn split_and_multi_cut_are_atomic() {
         false,
         true
     ));
-    assert_eq!(s.document.edges().len(), 2);
+    assert_eq!(s.engine.edges().len(), 2);
     assert_eq!(wire(&s, id).target.node, c);
     assert!(s.undo());
     assert_eq!(only(&s), id);
@@ -120,9 +120,9 @@ fn split_and_multi_cut_are_atomic() {
     let commands = s.wiring.release(&doc, &w, P::from_f64(400., 70.));
     assert_eq!(commands.len(), 2);
     s.submit_wires(commands);
-    assert!(s.document.edges().is_empty());
+    assert!(s.engine.edges().is_empty());
     assert!(s.undo());
-    assert_eq!(s.document.edges().len(), 2);
+    assert_eq!(s.engine.edges().len(), 2);
 }
 
 #[test]
@@ -144,9 +144,9 @@ fn typed_ports_and_presentation_survive_copy_and_project_reload() {
     ));
     assert!(drag(&mut s, &from, &to));
     let id = only(&s);
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     s.submit_payload(Cmd::set_ports(a, vec![]));
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
     port.label = "结果".into();
     s.submit_payload(Cmd::set_ports(a, vec![port.clone()]));
     for (key, value) in [("label", "传递文本"), (STYLE, "orthogonal")] {
@@ -159,14 +159,14 @@ fn typed_ports_and_presentation_survive_copy_and_project_reload() {
     s.selection.set(vec![a, b]);
     let payload = s.copy_selection().unwrap();
     s.paste_payload(&payload).unwrap();
-    assert_eq!(s.document.edges().len(), 2);
+    assert_eq!(s.engine.edges().len(), 2);
     let project = s.project_id.unwrap();
     s.save();
     assert!(!s.dirty);
     s.open_project(project).unwrap();
-    assert_eq!(s.document.edges().len(), 2);
-    assert_eq!(s.document.port(&from), Some(&port));
-    for (key, e) in s.document.edges().iter() {
+    assert_eq!(s.engine.edges().len(), 2);
+    assert_eq!(s.engine.port(&from), Some(&port));
+    for (key, e) in s.engine.edges().iter() {
         let c = e.connection().unwrap();
         assert_eq!(c.source.port, "result");
         assert_eq!(c.target.port, "prompt");
@@ -183,7 +183,7 @@ fn typed_ports_and_presentation_survive_copy_and_project_reload() {
             assert_ne!(c.target.node, b);
         }
         assert!(
-            s.document
+            s.engine
                 .validate_connection(&c, Some(EdgeId::from_u128(*key)))
                 .is_ok()
         );
@@ -193,7 +193,7 @@ fn typed_ports_and_presentation_survive_copy_and_project_reload() {
 #[test]
 fn invalid_second_connection_cannot_leave_partial_graph() {
     let (mut s, [a, b, c]) = setup();
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     let commands = [a, c].map(|source| Cmd::ConnectPorts {
         id: EdgeId::new(),
         kind: KindId::from_u128(1),
@@ -203,7 +203,7 @@ fn invalid_second_connection_cannot_leave_partial_graph() {
         },
     });
     s.submit_wires(commands.to_vec());
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
 }
 
 #[test]
@@ -244,18 +244,18 @@ fn multiple_outputs_dynamic_inputs_and_cascade_undo() {
     let output = Endpoint::new(a, "out");
     assert!(drag(&mut s, &output, &Endpoint::new(b, "in")));
     assert!(drag(&mut s, &output, &Endpoint::new(c, "in")));
-    let mut ports = s.document.nodes().get(a).unwrap().ports().to_vec();
+    let mut ports = s.engine.nodes().get(a).unwrap().ports().to_vec();
     ports[1].multiple = false;
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     s.submit_payload(Cmd::set_ports(a, ports));
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
     let duplicate = Port::new("x", Dir::Input, "*");
     s.submit_payload(Cmd::set_ports(a, vec![duplicate.clone(), duplicate]));
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
     s.submit_payload(Cmd::RemoveNode { id: a });
-    assert!(s.document.edges().is_empty());
+    assert!(s.engine.edges().is_empty());
     assert!(s.undo());
-    assert_eq!(s.document.edges(), before.edges());
+    assert_eq!(s.engine.edges(), before.edges());
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn custom_node_creation_and_plain_edge_coexist() {
     s.paste_plain_text("Graphite");
     let id = s.selection.anchor().unwrap();
     assert_eq!(
-        s.document
+        s.engine
             .nodes()
             .get(id)
             .unwrap()
@@ -274,7 +274,7 @@ fn custom_node_creation_and_plain_edge_coexist() {
         "text"
     );
     assert!(s.undo());
-    assert!(!s.document.nodes().contains(id));
+    assert!(!s.engine.nodes().contains(id));
     let edge = EdgeId::new();
     s.submit_payload(Cmd::AddEdge {
         id: edge,
@@ -288,7 +288,7 @@ fn custom_node_creation_and_plain_edge_coexist() {
         &Endpoint::new(a, "out"),
         &Endpoint::new(b, "in")
     ));
-    assert_eq!(s.document.edges().len(), 2);
+    assert_eq!(s.engine.edges().len(), 2);
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn node_drag_moves_wire_anchor_and_hidden_nodes_hide_wires() {
     assert!(drag(&mut s, &out, &Endpoint::new(b, "in")));
     let id = only(&s);
     let (_, before) = layout(&s);
-    let mut t = s.document.nodes().get(a).unwrap().transform;
+    let mut t = s.engine.nodes().get(a).unwrap().transform;
     t.position = P::from_f64(60., 30.);
     s.preview_transforms.insert(a, t);
     let (_, preview) = layout(&s);
@@ -348,7 +348,7 @@ fn vertical_and_mixed_connections_preview_reconnect_and_persist() {
     let left = Endpoint::new(b, "in");
     assert!(drag(&mut s, &top, &left));
     assert_eq!(wire(&s, id).target, left);
-    let mut ports = s.document.nodes().get(a).unwrap().ports().to_vec();
+    let mut ports = s.engine.nodes().get(a).unwrap().ports().to_vec();
     ports.iter_mut().find(|p| p.id == bottom.port).unwrap().side = PortSide::Left;
     s.submit_payload(Cmd::set_ports(a, ports));
     let (doc, w) = layout(&s);
@@ -359,7 +359,7 @@ fn vertical_and_mixed_connections_preview_reconnect_and_persist() {
     assert_ne!(w.ports[&bottom], w.ports[&Endpoint::new(a, "in")]);
     assert_eq!(wire(&s, id).source, bottom);
     assert!(s.undo());
-    assert_eq!(s.document.port(&bottom).unwrap().side, PortSide::Bottom);
+    assert_eq!(s.engine.port(&bottom).unwrap().side, PortSide::Bottom);
     assert!(s.redo());
     s.selection.set(vec![a, b]);
     let payload = s.copy_selection().unwrap();
@@ -368,10 +368,10 @@ fn vertical_and_mixed_connections_preview_reconnect_and_persist() {
         .unwrap();
     s.save();
     s.open_project(s.project_id.unwrap()).unwrap();
-    assert_eq!(s.document.edges().len(), 2);
-    for (_, edge) in s.document.edges().iter() {
+    assert_eq!(s.engine.edges().len(), 2);
+    for (_, edge) in s.engine.edges().iter() {
         let conn = edge.connection().unwrap();
-        assert_eq!(s.document.port(&conn.source).unwrap().side, PortSide::Left);
+        assert_eq!(s.engine.port(&conn.source).unwrap().side, PortSide::Left);
         assert_eq!(conn.source.port, "out_bottom");
         assert_eq!(conn.target.port, "in");
     }
@@ -449,7 +449,7 @@ fn slice_recomputes_the_final_line_and_undoes_nodes_and_edges_together() {
     assert_eq!(preview.points, [start, end]);
     assert_eq!(preview.cut_nodes, [c].into());
     assert_eq!(preview.cut, [edge].into());
-    assert!(s.document.nodes().contains(c));
+    assert!(s.engine.nodes().contains(c));
     assert_eq!(only(&s), edge);
     s.wiring.update(&doc, &w, P::from_f64(400., -20.));
     let preview = s.wiring.preview(&w);
@@ -457,14 +457,14 @@ fn slice_recomputes_the_final_line_and_undoes_nodes_and_edges_together() {
     s.finish_slice(&doc, &w, end);
     assert!(!s.wiring.active());
     assert_eq!(s.selection.to_vec(), [a]);
-    assert!(!s.document.nodes().contains(c));
-    assert!(s.document.edges().is_empty());
+    assert!(!s.engine.nodes().contains(c));
+    assert!(s.engine.edges().is_empty());
     assert!(s.undo());
-    assert!(s.document.nodes().contains(c));
+    assert!(s.engine.nodes().contains(c));
     assert_eq!(only(&s), edge);
     assert!(s.redo());
-    assert!(!s.document.nodes().contains(c));
-    assert!(s.document.edges().is_empty());
+    assert!(!s.engine.nodes().contains(c));
+    assert!(s.engine.edges().is_empty());
 }
 
 #[test]
@@ -481,7 +481,7 @@ fn slice_cancellation_jitter_and_protected_nodes_do_not_delete() {
         });
     }
     let (doc, w) = layout(&s);
-    let before = s.document.clone();
+    let before = s.engine.document().clone();
     assert!(s.begin_slice(&doc, &w, P::from_f64(-20., 10.)));
     s.finish_slice(&doc, &w, P::from_f64(400., 10.));
     assert!(!s.begin_slice(&doc, &w, w.ports[&Endpoint::new(c, "in_top")]));
@@ -493,7 +493,7 @@ fn slice_cancellation_jitter_and_protected_nodes_do_not_delete() {
     assert!(s.wiring.preview(&w).cut_nodes.contains(&c));
     s.cancel_drag();
     s.finish_slice(&doc, &w, end);
-    assert_eq!(s.document, before);
+    assert_eq!(s.engine.document(), &before);
 }
 
 #[test]
@@ -511,12 +511,12 @@ fn slice_previews_cascade_and_removes_incident_edge_only_once() {
     s.wiring.update(&doc, &w, end);
     assert!(s.wiring.preview(&w).cut.contains(&edge));
     s.finish_slice(&doc, &w, end);
-    assert!(!s.document.nodes().contains(a));
-    assert!(s.document.nodes().contains(b));
-    assert!(s.document.edges().is_empty());
+    assert!(!s.engine.nodes().contains(a));
+    assert!(s.engine.nodes().contains(b));
+    assert!(s.engine.edges().is_empty());
     assert!(s.undo());
     assert_eq!(only(&s), edge);
-    assert!(s.document.nodes().contains(a));
+    assert!(s.engine.nodes().contains(a));
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn each_side_accepts_both_flow_directions_and_survives_history() {
     for side in PortSide::ALL {
         let endpoint = |id, direction| {
             let port = s
-                .document
+                .engine
                 .nodes()
                 .get(id)
                 .unwrap()
@@ -550,7 +550,7 @@ fn each_side_accepts_both_flow_directions_and_survives_history() {
             }
         );
         assert!(s.undo());
-        assert!(s.document.edges().is_empty());
+        assert!(s.engine.edges().is_empty());
         assert!(s.redo());
         assert_eq!(only(&s), edge);
         assert!(s.undo());
