@@ -253,4 +253,52 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
     }
+
+    #[test]
+    fn historical_version_one_database_migrates_to_current_version() {
+        let root = std::env::temp_dir().join(format!(
+            "graphite-schema-fixture-{}-{}",
+            std::process::id(),
+            pg_model::ProjectId::new()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("graphite.db");
+        let connection = Connection::open(&path).unwrap();
+        configure(&connection).unwrap();
+        connection.execute_batch(SCHEMA_V1).unwrap();
+        connection
+            .execute(
+                "INSERT INTO schema_meta(singleton, schema_version, min_supported, app_version, created_at, updated_at)
+                 VALUES (1, 1, 1, 'fixture', 0, 0)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (1, 'schema-v1', 0)",
+                [],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 1).unwrap();
+        connection.close().unwrap();
+
+        let mut connection = Connection::open(&path).unwrap();
+        configure(&connection).unwrap();
+        migrate(&mut connection).unwrap();
+        assert_eq!(user_version(&connection).unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            current_schema_version(&connection).unwrap(),
+            Some(SCHEMA_VERSION)
+        );
+        let tables_remain: i32 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('projects', 'canvases', 'canvas_sync_cursors', 'recent_projects')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables_remain, 4);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
