@@ -15,6 +15,20 @@ pub(crate) fn test_state() -> AppState {
 }
 
 #[test]
+fn default_store_uses_an_on_disk_database() {
+    let root = std::env::temp_dir().join(format!(
+        "graphite-app-default-{}-{}",
+        std::process::id(),
+        pg_model::ProjectId::new()
+    ));
+    let state = AppState::new_with_config_dir(&root);
+
+    assert_eq!(state.project_store.db_path(), root.join("graphite.db"));
+    assert!(state.project_store.db_path().is_file());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn fork_for_split_pane_is_independent_and_uses_distinct_actor() {
     let mut original = test_state();
     original.new_tab();

@@ -100,9 +100,14 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> Self {
-        let home = pg_config::FileConfigStore::default_directory();
-        let store = SqliteProjectStore::open(":memory:", home).unwrap_or_else(|error| {
-            log::error!(target: "graphite", "failed to open SQLite store: {error}");
+        Self::new_with_config_dir(pg_config::FileConfigStore::default_directory())
+    }
+
+    pub(crate) fn new_with_config_dir(config_dir: impl Into<PathBuf>) -> Self {
+        let config_dir = config_dir.into();
+        let db_path = config_dir.join("graphite.db");
+        let store = SqliteProjectStore::open(&db_path, &config_dir).unwrap_or_else(|error| {
+            log::error!(target: "graphite", "failed to open SQLite store at {}: {error}", db_path.display());
             panic!("failed to open SQLite store")
         });
         Self::new_with_store(store)

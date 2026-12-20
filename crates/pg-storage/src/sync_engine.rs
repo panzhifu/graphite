@@ -5,6 +5,38 @@ use pg_model::{ActorId, ChangeSet, Document, DocumentId, OpId, SyncCursor, Versi
 
 use crate::DocumentStore;
 
+/// Persisted progress for one canvas. Implementations may back this with
+/// SQLite or another durable metadata store.
+pub trait SyncCursorStore {
+    fn sync_cursor(
+        &self,
+        document: DocumentId,
+        direction: SyncCursorDirection,
+    ) -> Result<Option<SyncCursor>, String>;
+
+    fn set_sync_cursor(
+        &self,
+        document: DocumentId,
+        direction: SyncCursorDirection,
+        cursor: SyncCursor,
+    ) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncCursorDirection {
+    Pull,
+    Push,
+}
+
+impl SyncCursorDirection {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pull => "pull",
+            Self::Push => "push",
+        }
+    }
+}
+
 pub trait CloudStore {
     /// Changes authored by other peers since the given cursor.
     fn pull_since(&self, cursor: Option<SyncCursor>) -> Result<ChangeSet, String>;
@@ -86,11 +118,54 @@ impl CloudStore for InMemoryCloud {
 /// Coordinates a local document, its on-disk snapshot and a remote log.
 pub struct SyncEngine<'a> {
     store: &'a mut dyn DocumentStore,
+    cursors: Option<&'a dyn SyncCursorStore>,
 }
 
 impl<'a> SyncEngine<'a> {
     pub fn new(store: &'a mut dyn DocumentStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            cursors: None,
+        }
+    }
+
+    pub fn with_cursor_store(
+        store: &'a mut dyn DocumentStore,
+        cursors: &'a dyn SyncCursorStore,
+    ) -> Self {
+        Self {
+            store,
+            cursors: Some(cursors),
+        }
+    }
+
+    fn cursor(
+        &self,
+        document: &Document,
+        direction: SyncCursorDirection,
+        fallback: Option<SyncCursor>,
+    ) -> Result<Option<SyncCursor>, String> {
+        let Some(cursors) = self.cursors else {
+            return Ok(fallback);
+        };
+        let persisted = cursors.sync_cursor(document.id, direction)?;
+        Ok(match (persisted, fallback) {
+            (Some(persisted), Some(fallback)) => Some(persisted.max(fallback)),
+            (Some(cursor), None) | (None, Some(cursor)) => Some(cursor),
+            (None, None) => None,
+        })
+    }
+
+    fn save_cursor(
+        &self,
+        document: &Document,
+        direction: SyncCursorDirection,
+        cursor: SyncCursor,
+    ) -> Result<(), String> {
+        if let Some(cursors) = self.cursors {
+            cursors.set_sync_cursor(document.id, direction, cursor)?;
+        }
+        Ok(())
     }
 
     /// Version-vector based sync: computes the delta per actor instead of
@@ -124,19 +199,36 @@ impl<'a> SyncEngine<'a> {
         document: &mut Document,
         cloud: &mut dyn CloudStore,
     ) -> Result<SyncReport, String> {
+        let stored_pull = self.cursor(
+            document,
+            SyncCursorDirection::Pull,
+            document.remote_cursor(),
+        )?;
         let local_cursor = document.remote_cursor();
         let local_changes = document.changes_since(local_actor_cursor(document, local_cursor));
         if !local_changes.is_empty() {
             cloud.push(document.local_actor(), &local_changes)?;
         }
+        let pushed_cursor = local_changes
+            .events
+            .iter()
+            .map(|event| SyncCursor::new(event.revision))
+            .max()
+            .or(local_cursor);
+        if let Some(cursor) = pushed_cursor {
+            self.save_cursor(document, SyncCursorDirection::Push, cursor)?;
+        }
 
-        let remote = cloud.pull_since(document.remote_cursor())?;
+        let remote = cloud.pull_since(stored_pull)?;
         let applied = if remote.is_empty() {
             0
         } else {
             document.apply_changes(&remote)?
         };
         self.store.save(document)?;
+        if let Some(cursor) = document.remote_cursor() {
+            self.save_cursor(document, SyncCursorDirection::Pull, cursor)?;
+        }
         Ok(SyncReport {
             document: document.id,
             pushed: if local_changes.is_empty() {
@@ -216,6 +308,84 @@ mod tests {
             )],
         ))
         .unwrap();
+    }
+
+    #[derive(Default)]
+    struct CursorMemory {
+        pull: std::cell::Cell<Option<SyncCursor>>,
+        push: std::cell::Cell<Option<SyncCursor>>,
+    }
+
+    impl SyncCursorStore for CursorMemory {
+        fn sync_cursor(
+            &self,
+            _document: DocumentId,
+            direction: SyncCursorDirection,
+        ) -> Result<Option<SyncCursor>, String> {
+            Ok(match direction {
+                SyncCursorDirection::Pull => self.pull.get(),
+                SyncCursorDirection::Push => self.push.get(),
+            })
+        }
+
+        fn set_sync_cursor(
+            &self,
+            _document: DocumentId,
+            direction: SyncCursorDirection,
+            cursor: SyncCursor,
+        ) -> Result<(), String> {
+            match direction {
+                SyncCursorDirection::Pull => self.pull.set(Some(cursor)),
+                SyncCursorDirection::Push => self.push.set(Some(cursor)),
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn persisted_cursors_survive_a_new_sync_engine() {
+        #[derive(Default)]
+        struct CursorCloud {
+            events: Vec<Event>,
+            pulls: std::cell::RefCell<Vec<Option<SyncCursor>>>,
+        }
+
+        impl CloudStore for CursorCloud {
+            fn pull_since(&self, cursor: Option<SyncCursor>) -> Result<ChangeSet, String> {
+                self.pulls.borrow_mut().push(cursor);
+                Ok(ChangeSet::new(ActorId::from_u128(0), self.events.clone()))
+            }
+
+            fn push(&mut self, _: ActorId, changes: &ChangeSet) -> Result<(), String> {
+                self.events.extend_from_slice(&changes.events);
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut store = crate::FileSystemStore::new(root.path());
+        let cursors = CursorMemory::default();
+        let mut cloud = CursorCloud::default();
+        let actor = ActorId::from_u128(1);
+        let mut doc = peer_document(actor, 512);
+        add_node(&mut doc, actor, 1, 1);
+
+        let report = SyncEngine::with_cursor_store(&mut store, &cursors)
+            .synchronize(&mut doc, &mut cloud)
+            .unwrap();
+        assert_eq!(report.pushed, 1);
+        assert_eq!(cursors.push.get().map(|cursor| cursor.lamport), Some(1));
+        assert_eq!(cursors.pull.get().map(|cursor| cursor.lamport), Some(1));
+
+        add_node(&mut doc, actor, 2, 2);
+        SyncEngine::with_cursor_store(&mut store, &cursors)
+            .synchronize(&mut doc, &mut cloud)
+            .unwrap();
+        assert_eq!(cursors.push.get().map(|cursor| cursor.lamport), Some(2));
+        assert_eq!(cloud.pulls.borrow().len(), 2);
+        let last_pull = cloud.pulls.borrow().last().copied().flatten().unwrap();
+        assert_eq!(last_pull.lamport, 2);
+        assert_eq!(last_pull.actor, actor);
     }
 
     #[test]

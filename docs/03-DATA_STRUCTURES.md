@@ -245,7 +245,7 @@ pub struct ChangeSet {
 ```
 
 - `pg-storage::sync_engine`：`SyncEngine` + `CloudStore` trait + `InMemoryCloud` [已实现]，增量 / 冲突报告逻辑具备（`SyncReport`）
-- `canvas_sync_cursors` 表已随 schema v1 建立但未读写；游标持久化与真实云后端 [设计中]，见 [12-SQLITE_STORAGE.md](12-SQLITE_STORAGE.md) 第 12 节
+- `canvas_sync_cursors` 表已随 schema v1 建立并由 `SqliteProjectStore::sync_cursor` / `set_sync_cursor` 读写；`SyncEngine::with_cursor_store` 在传统游标同步路径持久化 pull / push 游标，VV 同步仍以 OpLog / VersionVector 为准。真实云后端 [设计中]，见 [12-SQLITE_STORAGE.md](12-SQLITE_STORAGE.md) 第 12 节
 - 多人协同编辑明确为 [未来]（第一阶段非目标），OpLog / VersionVector 为其预留数据基础
 
 ---
@@ -308,5 +308,5 @@ cargo test -p pg-history -p pg-storage
 1. pg-app 写入完整切换 CommandEngine，UI 消费 EventLog 事件流（见 05-CANVAS_API.md §0 差距表）
 2. 只读查询 API 稳定化为公开契约
 3. CanvasApi 第一阶段最小集（需按 pg-model 现有类型重映射，见 05-CANVAS_API.md §13）
-4. 同步游标持久化与 SQLite DB 落盘（见 12-SQLITE_STORAGE.md §12 剩余工作）
+4. 错误类型统一、磁盘完整性校验与更完整的 SQLite 测试覆盖（见 12-SQLITE_STORAGE.md §12 剩余工作）
 ```

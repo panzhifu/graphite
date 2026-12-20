@@ -17,7 +17,9 @@ pub use sqlite_schema::{
 };
 pub use sqlite_store::SqliteProjectStore;
 pub use store::{DocumentStore, EXTENSION, FileSystemStore};
-pub use sync_engine::{CloudStore, InMemoryCloud, SyncEngine, SyncReport};
+pub use sync_engine::{
+    CloudStore, InMemoryCloud, SyncCursorDirection, SyncCursorStore, SyncEngine, SyncReport,
+};
 
 /// Read an image selected through the desktop file picker.
 pub fn read_image(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {

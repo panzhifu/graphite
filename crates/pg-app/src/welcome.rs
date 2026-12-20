@@ -14,12 +14,21 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
     div,
     prelude::*,
     px,
 };
+
+type ManageMenuBuilder = std::rc::Rc<
+    dyn Fn(
+        gpui_kit::component::menu::PopupMenu,
+        &mut gpui_kit::Window,
+        &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu,
+>;
 
 impl Workspace {
     pub(crate) fn home(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -209,8 +218,85 @@ impl Workspace {
             let path = p.path.clone();
             let fav = path.clone();
             let project = p.clone();
+            let cx_entity = cx.entity();
             let expanded = self.project_expanded(p);
+            let self_project_expanded = expanded;
             let star = if p.favorite { "★" } else { "☆" };
+            let manage_menu: ManageMenuBuilder = std::rc::Rc::new(
+                move |menu: gpui_kit::component::menu::PopupMenu,
+                      _window: &mut gpui_kit::Window,
+                      _cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>| {
+                let reveal = project.clone();
+                let rename = project.clone();
+                let forget = project.clone();
+                let delete = project.clone();
+                let manage = project.clone();
+                menu.item(
+                    PopupMenuItem::new(if self_project_expanded {
+                        ui.home_project_collapse
+                    } else {
+                        ui.home_project_manage
+                    })
+                    .icon(IconName::EllipsisVertical)
+                    .on_click({
+                        let this = cx_entity.clone();
+                        move |_, window, cx| {
+                            this.clone().update(cx, |w, cx| {
+                                w.toggle_project(&manage, window, cx)
+                            });
+                        }
+                    }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(ui.home_project_reveal)
+                        .icon(IconName::FolderOpen)
+                        .on_click({
+                            let this = cx_entity.clone();
+                            move |_, _, cx| {
+                                this.clone()
+                                    .update(cx, |w, cx| w.reveal_project(&reveal, cx));
+                            }
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(ui.rename_project)
+                        .icon(IconName::Pencil)
+                        .on_click({
+                            let this = cx_entity.clone();
+                            move |_, window, cx| {
+                                this.clone().update(cx, |w, cx| {
+                                    w.dialog(Dialog::HomeRename(rename.clone()), window, cx)
+                                });
+                            }
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(ui.remove_from_list_only).on_click({
+                        let this = cx_entity.clone();
+                        move |_, _, cx| {
+                            this.clone().update(cx, |w, cx| {
+                                w.collapse_project();
+                                w.forget(&forget.path, cx);
+                            });
+                        }
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new(ui.home_project_delete)
+                        .icon(IconName::Trash)
+                        .danger()
+                        .on_click({
+                            let this = cx_entity.clone();
+                            move |_, window, cx| {
+                                this.clone().update(cx, |w, cx| {
+                                    w.dialog(Dialog::HomeDelete(delete.clone()), window, cx)
+                                });
+                            }
+                        }),
+                )
+            });
             let age = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -228,62 +314,69 @@ impl Workspace {
                 p.canvases,
                 crate::i18n::ui().canvas_count
             );
-            list = list.child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .py_2()
-                    .child(
-                        h_flex()
-                            .id(("recent", index))
-                            .flex_1()
-                            .min_w_0()
-                            .gap_3()
-                            .p_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(hover))
-                            .child(Icon::new(IconName::FolderOpen).text_color(accent))
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .gap_1()
-                                    .child(div().truncate().child(p.name.clone()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .truncate()
-                                            .text_color(muted)
-                                            .child(subtitle),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |w, _, window, cx| {
-                                w.open_recent(&path, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(("favorite", index))
-                            .ghost()
-                            .child(star)
-                            .tooltip(crate::i18n::ui().toggle_favorite)
-                            .on_click(cx.listener(move |w, _, _, cx| w.favorite(&fav, cx))),
-                    )
-                    .child(
-                        Button::new(("manage-project", index))
-                            .ghost()
-                            .child(if expanded {
-                                ui.home_project_collapse
-                            } else {
-                                ui.home_project_manage
-                            })
-                            .on_click(cx.listener(move |w, _, window, cx| {
-                                w.toggle_project(&project, window, cx)
-                            })),
-                    ),
-            );
+            list =
+                list.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(border)
+                        .py_2()
+                        .child(
+                            h_flex()
+                                .id(("recent", index))
+                                .flex_1()
+                                .min_w_0()
+                                .gap_3()
+                                .p_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(hover))
+                                .child(Icon::new(IconName::FolderOpen).text_color(accent))
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .gap_1()
+                                        .child(div().truncate().child(p.name.clone()))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .truncate()
+                                                .text_color(muted)
+                                                .child(subtitle),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |w, _, window, cx| {
+                                    w.open_recent(&path, window, cx)
+                                }))
+                                .context_menu({
+                                    let manage_menu = manage_menu.clone();
+                                    move |menu, window, cx| manage_menu(menu, window, cx)
+                                }),
+                        )
+                        .child(
+                            Button::new(("favorite", index))
+                                .ghost()
+                                .child(star)
+                                .tooltip(crate::i18n::ui().toggle_favorite)
+                                .on_click(cx.listener(move |w, _, _, cx| w.favorite(&fav, cx))),
+                        )
+                        .child(
+                            Button::new(("manage-project", index))
+                                .ghost()
+                                .icon(IconName::EllipsisVertical)
+                                .tooltip(if expanded {
+                                    ui.home_project_collapse
+                                } else {
+                                    ui.home_project_manage
+                                })
+                                .dropdown_menu({
+                                    let manage_menu = manage_menu.clone();
+                                    move |menu, window, cx| manage_menu(menu, window, cx)
+                                }),
+                        ),
+                );
             if expanded {
                 list = list.child(self.project_management(p, cx));
             }

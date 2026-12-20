@@ -97,6 +97,13 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn reveal_project(&mut self, project: &RecentProjectRef, cx: &mut Context<Self>) {
+        self.error = location(&project.path)
+            .map(|root| cx.reveal_path(root))
+            .err();
+        cx.notify();
+    }
+
     pub(crate) fn collapse_project(&mut self) {
         self.home_projects.expanded = None;
     }

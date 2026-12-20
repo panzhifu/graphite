@@ -9,11 +9,14 @@ use std::{
 };
 
 use pg_model::{
-    AssetRef, BINARY_VERSION, Document, DocumentId, DocumentSnapshot, ProjectId, ProjectManifest,
+    ActorId, AssetRef, BINARY_VERSION, Document, DocumentId, DocumentSnapshot, ProjectId,
+    ProjectManifest, SyncCursor,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{project::CANVAS_DIR, sqlite_schema::open_and_migrate};
+use crate::{
+    project::CANVAS_DIR, sqlite_schema::open_and_migrate, sync_engine::SyncCursorDirection,
+};
 
 #[path = "folder/mod.rs"]
 pub(crate) mod folder;
@@ -147,6 +150,72 @@ impl SqliteProjectStore {
 
     pub(crate) fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    fn require_project(&self, project: ProjectId) -> Result<(), String> {
+        if self.folder_project.is_some_and(|id| id != project) {
+            return Err("Project identity mismatch".into());
+        }
+        Ok(())
+    }
+
+    /// Read a persisted pull or push cursor for one canvas.
+    pub fn sync_cursor(
+        &self,
+        project: ProjectId,
+        canvas: DocumentId,
+        direction: SyncCursorDirection,
+    ) -> Result<Option<SyncCursor>, String> {
+        self.require_project(project)?;
+        let row: Option<(i64, String)> = self
+            .connection()
+            .query_row(
+                "SELECT lamport, actor FROM canvas_sync_cursors
+                 WHERE project_id=?1 AND canvas_id=?2 AND direction=?3",
+                params![project.to_string(), canvas.to_string(), direction.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((lamport, actor)) = row else {
+            return Ok(None);
+        };
+        let actor = ActorId::parse(&actor)
+            .map_err(|e| format!("invalid persisted sync cursor actor: {e}"))?;
+        Ok(Some(SyncCursor {
+            lamport: lamport as u64,
+            actor,
+        }))
+    }
+
+    /// Persist a pull or push cursor, replacing any previous value.
+    pub fn set_sync_cursor(
+        &self,
+        project: ProjectId,
+        canvas: DocumentId,
+        direction: SyncCursorDirection,
+        cursor: SyncCursor,
+    ) -> Result<(), String> {
+        self.require_project(project)?;
+        self.connection()
+            .execute(
+                "INSERT INTO canvas_sync_cursors(
+                    project_id, canvas_id, direction, lamport, actor, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(project_id, canvas_id, direction) DO UPDATE SET
+                    lamport=excluded.lamport, actor=excluded.actor,
+                    updated_at=excluded.updated_at",
+                params![
+                    project.to_string(),
+                    canvas.to_string(),
+                    direction.as_str(),
+                    cursor.lamport as i64,
+                    cursor.actor.to_string(),
+                    now_secs() as i64
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Load a manifest by project id and refresh recent-projects timestamp.
@@ -657,100 +726,5 @@ fn name_of(connection: &Connection, id: ProjectId) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pg_model::ActorId;
-
-    fn temp_store(name: &str) -> (SqliteProjectStore, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "graphite-sqlite-{}-{}-{name}",
-            std::process::id(),
-            ProjectId::new()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        let store =
-            SqliteProjectStore::open(root.join("graphite.db"), root.join("projects")).unwrap();
-        (store, root)
-    }
-
-    #[test]
-    fn project_canvas_and_asset_round_trip() {
-        let (store, root) = temp_store("roundtrip");
-        let project = store.create("漫剧").unwrap();
-        assert!(store.list().unwrap().iter().any(|p| p.id == project.id));
-
-        let mut doc = Document::new(DocumentId::new());
-        doc.set_local_actor(ActorId::from_u128(1));
-        let manifest = store.add_canvas(project.id, &doc).unwrap();
-        assert_eq!(manifest.canvas_ids.len(), 1);
-        let loaded = store.load_canvas(project.id, doc.id).unwrap();
-        assert_eq!(loaded.id, doc.id);
-        store.save_canvas(project.id, &loaded).unwrap();
-
-        let reference = store.put_asset(project.id, "image/png", b"abc").unwrap();
-        assert_eq!(store.get_asset(project.id, &reference).unwrap(), b"abc");
-
-        let manifest = store.remove_canvas(project.id, doc.id).unwrap();
-        assert!(manifest.canvas_ids.is_empty());
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn asset_library_lists_records_and_reports_orphans() {
-        let (store, root) = temp_store("assets");
-        let project = store.create("资源测试").unwrap();
-        let mut doc = Document::new(DocumentId::new());
-        doc.set_local_actor(ActorId::from_u128(1));
-        let manifest = store.add_canvas(project.id, &doc).unwrap();
-        let canvas = manifest.canvas_ids[0];
-
-        let video = store.put_asset(project.id, "video/mp4", b"video").unwrap();
-        let audio = store.put_asset(project.id, "audio/mpeg", b"audio").unwrap();
-        store
-            .record_canvas_assets(project.id, canvas, std::slice::from_ref(&video.hash))
-            .unwrap();
-
-        let entries = store.list_assets(project.id).unwrap();
-        assert_eq!(entries.len(), 2);
-        let video_entry = entries.iter().find(|e| e.hash == video.hash).unwrap();
-        assert_eq!(video_entry.canvas_ids, vec![canvas.to_string()]);
-        let audio_entry = entries.iter().find(|e| e.hash == audio.hash).unwrap();
-        assert!(audio_entry.canvas_ids.is_empty());
-
-        // Assets are linked to the project, so none are orphans yet.
-        assert!(store.orphan_assets().unwrap().is_empty());
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn directory_import_and_export_round_trip() {
-        let root = std::env::temp_dir().join(format!(
-            "graphite-sqlite-import-{}-{}",
-            std::process::id(),
-            ProjectId::new()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        let dir_root = root.join("directory");
-        let mut dir_store = crate::ProjectStore::new(&dir_root);
-        let project = dir_store.create("导入测试").unwrap();
-        let mut doc = Document::new(DocumentId::new());
-        doc.set_local_actor(ActorId::from_u128(1));
-        dir_store.add_canvas(project.id, &doc).unwrap();
-
-        let sqlite =
-            SqliteProjectStore::open(root.join("graphite.db"), root.join("projects")).unwrap();
-        let imported = sqlite
-            .import_directory_project(&dir_store, project.id)
-            .unwrap();
-        assert_eq!(imported.name, "导入测试");
-        assert_eq!(sqlite.load_canvas(project.id, doc.id).unwrap().id, doc.id);
-
-        let export_root = root.join("export");
-        let mut export_store = crate::ProjectStore::new(&export_root);
-        sqlite
-            .export_directory_project(project.id, &mut export_store)
-            .unwrap();
-        assert_eq!(export_store.open(project.id).unwrap().canvas_ids.len(), 1);
-        let _ = fs::remove_dir_all(&root);
-    }
-}
+#[path = "sqlite_store_tests.rs"]
+mod tests;
