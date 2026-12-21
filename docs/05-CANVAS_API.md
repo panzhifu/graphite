@@ -195,15 +195,15 @@ pub(super) const PANEL: Panel = Panel {
 
 ### 端口与连线 [已实现]
 
-直接在仓库中开发节点。定义与校验见 [ports.rs](../crates/pg-model/src/ports.rs)，应用创建入口为 `AppState::create_node`。在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `ports_for_kind` 中按节点类型返回初始端口。返回 `None` 时采用默认的四侧端口，返回 `Some(vec![])` 时不显示端口。`Port::new` 默认把输入放在左侧、输出放在右侧。持久化时每个端口必须包含 `side` 和 `direction`，不迁移旧工程。
+Graphite 有两种连线模式。所有内置内容节点默认没有端口：在节点主体上按下并拖到另一个节点即可创建普通边，箭头表示 source → target，节点类型决定语义。思维导图分支沿用同一无端口路径，按中心连接绘制。普通边没有 `graphite.endpoints` 属性，用 `Document::has_plain_edge(source, target)` 检查重复。
 
-在画布中新建的内置节点（分组除外）四边各有一对端口。将鼠标移到节点内或选中节点，即可看到空心输入端和实心输出端。可以从任一端开始拖动，连接到另一节点类型兼容的相反端口。默认输入接收一条连接，输出可连接多条。旧画布沿用已保存的端口布局。
+高级端口模式供插件和工作流节点显式启用。节点必须声明非空端口列表才会显示端口并参与类型化连线；未声明或空列表都表示无端口。只在连线进行中或悬停到具体端口时显示端口圆点。定义与校验见 [ports.rs](../crates/pg-model/src/ports.rs)，应用创建入口为 `AppState::create_node`。插件通过 `NodeTypeDescriptor.ports` 声明端口；仓库内节点仍可通过 `seed::ports_for_kind` 返回初始端口。`Port::new` 默认把输入放在左侧、输出放在右侧。持久化时每个端口必须包含 `side` 和 `direction`，不迁移旧工程。
 
-在属性面板可切换空闲端口的输入或输出方向，也可以修改所在边。已有连接的端口需要先断开才能切换方向，移动端口时原连线会跟随。笔记预览优先使用自身图片，其次从左、上、右、下四个默认输入端口读取图片。
+在属性面板的端口区域仅对显式声明端口的节点显示；可切换空闲端口的输入或输出方向，也可以修改所在边。已有连接的端口需要先断开才能切换方向，移动端口时原连线会跟随。笔记预览优先使用自身图片，其次从左、上、右、下四个输入端口读取图片。
 
 其他应用可以调用 `pg_model::ports::four_sided_ports("text", "image")` 创建两组输入输出，也可用 `Port::new("result", D::Output, "image").on(pg_model::PortSide::Top)` 将输出放到上侧。位置独立于输入输出方向。移动端口时保留 ID，用 `ResolvedCommand::set_ports` 提交端口列表。Agent 的 `canvas.query_graph` 返回每个端口的 `side` 和 `direction` 字段。
 
-例如，在 `ports_for_kind` 的 `match` 中为项目自己的类型 42 增加一个分支。节点外观仍由项目的节点渲染代码定义。
+例如，在插件的 `NodeTypeDescriptor.ports` 中声明自己的端口。节点外观仍由项目的节点渲染代码定义。
 
 ```rust
 42 => {

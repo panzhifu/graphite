@@ -6,6 +6,17 @@ use pg_model::{
     PortDirection as Dir, ResolvedCommand as Cmd,
 };
 
+fn default_ports() -> Vec<Port> {
+    let mut ports = pg_model::ports::four_sided_ports("*", "*").to_vec();
+    ports.extend([
+        Port::new("out_left", Dir::Output, "*").on(pg_model::PortSide::Left),
+        Port::new("in_right", Dir::Input, "*").on(pg_model::PortSide::Right),
+        Port::new("out_top", Dir::Output, "*").on(pg_model::PortSide::Top),
+        Port::new("in_bottom", Dir::Input, "*").on(pg_model::PortSide::Bottom),
+    ]);
+    ports
+}
+
 fn setup() -> (AppState, [NodeId; 3]) {
     let mut state = test_state();
     state.create_project("wire test").unwrap();
@@ -15,10 +26,12 @@ fn setup() -> (AppState, [NodeId; 3]) {
             pg_model::Transform2D::at(x, y, 80., 50.),
             None,
         );
-        state
+        let id = state
             .engine
             .spatial()
-            .query_point(P::from_f64(x + 1., y + 1.))[0]
+            .query_point(P::from_f64(x + 1., y + 1.))[0];
+        state.submit_payload(Cmd::set_ports(id, default_ports()));
+        id
     });
     (state, ids)
 }
@@ -31,7 +44,10 @@ fn layout(s: &AppState) -> (Document, WireLayout) {
 
 fn drag(s: &mut AppState, from: &Endpoint, to: &Endpoint) -> bool {
     let (doc, w) = layout(s);
-    assert!(s.wire_press(&doc, &w, w.ports[from], false, false));
+    let Some(&at) = w.ports.get(from) else {
+        return false;
+    };
+    assert!(s.wire_press(&doc, &w, at, false, false));
     let at = w.ports[to] + pg_model::Vector2D::from_f64(3., 1.);
     s.wiring.update(&s.engine, &w, at);
     let preview = s.wiring.preview(&w);
@@ -320,7 +336,7 @@ fn vertical_and_mixed_connections_preview_reconnect_and_persist() {
     let (doc, w) = layout(&s);
     for (pin, side) in [(&bottom, PortSide::Bottom), (&top, PortSide::Top)] {
         let r = doc.spatial().bounds_of(pin.node).unwrap().rect;
-        assert!(w.ports[pin].x > r.min().x && w.ports[pin].x < r.center().x);
+        assert!(w.ports[pin].x > r.min().x && w.ports[pin].x < r.max().x);
         assert_eq!(
             w.ports[pin].y,
             if side == PortSide::Bottom {
@@ -481,8 +497,8 @@ fn slice_cancellation_jitter_and_protected_nodes_do_not_delete() {
     assert!(s.begin_slice(&doc, &w, P::from_f64(-20., 10.)));
     s.finish_slice(&doc, &w, P::from_f64(400., 10.));
     assert!(!s.begin_slice(&doc, &w, w.ports[&Endpoint::new(c, "in_top")]));
-    assert!(s.begin_slice(&doc, &w, P::from_f64(170., 99.)));
-    s.finish_slice(&doc, &w, P::from_f64(170., 101.));
+    assert!(s.begin_slice(&doc, &w, P::from_f64(270., 99.)));
+    s.finish_slice(&doc, &w, P::from_f64(270., 101.));
     let end = P::from_f64(170., 110.);
     assert!(s.begin_slice(&doc, &w, P::from_f64(170., 60.)));
     s.wiring.update(&doc, &w, end);
@@ -520,22 +536,23 @@ fn each_side_accepts_both_flow_directions_and_survives_history() {
     use pg_model::PortSide;
     let (mut s, [a, b, _]) = setup();
     for side in PortSide::ALL {
-        let endpoint = |id, direction| {
-            let port = s
-                .engine
+        let port_id = |id, direction| {
+            s.engine
                 .nodes()
                 .get(id)
                 .unwrap()
                 .ports()
                 .iter()
                 .find(|p| p.side == side && p.direction == direction)
-                .unwrap();
-            Endpoint::new(id, &port.id)
+                .map(|p| p.id.clone())
         };
+        let endpoint = |id, direction| Endpoint::new(id, port_id(id, direction).unwrap());
         let src = endpoint(a, Dir::Output);
         let dst = endpoint(b, Dir::Input);
         let (_, wires) = layout(&s);
-        assert_ne!(wires.ports[&src], wires.ports[&endpoint(a, Dir::Input)]);
+        if let Some(other) = port_id(a, Dir::Input) {
+            assert_ne!(wires.ports[&src], wires.ports[&Endpoint::new(a, other)]);
+        }
         assert!(drag(&mut s, &src, &dst));
         let edge = only(&s);
         assert_eq!(

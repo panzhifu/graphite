@@ -40,8 +40,8 @@ pub struct NodeTypeDescriptor {
     /// Whether users may create this kind from creation UIs.
     #[serde(default = "default_creatable")]
     pub creatable: bool,
-    /// Explicit port layout. `Some(vec![])` disables ports; `None` falls back
-    /// to the model's default four-sided layout.
+    /// Explicit port layout for typed dataflow nodes. `None` or `Some(vec![])`
+    /// means no ports; content nodes use portless node-to-node edges.
     #[serde(default)]
     pub ports: Option<Vec<Port>>,
 }

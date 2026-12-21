@@ -1,11 +1,13 @@
 //! Port gestures and edge picking share the paths used by the painter.
-use crate::wire_path::{crosses, curve, distance, route, segment_distance};
+use crate::wire_path::{crosses, distance, route, segment_distance};
 use pg_model::{
-    AttrValue, Connection, Document, EdgeId, Endpoint, Fixed, KindId, NodeId, Point2D as P,
-    PortDirection as Dir, PortSide as Side, ResolvedCommand as Cmd,
+    AttrValue, Connection, Document, EdgeId, Endpoint, Fixed, NodeId, Point2D as P,
+    PortDirection as Dir, PortSide as Side, Rect, ResolvedCommand as Cmd, has_declared_ports,
+    is_group_id,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod node_connect;
 mod slice;
 
 pub const STYLE: &str = "wire.style";
@@ -30,29 +32,33 @@ impl WireLayout {
                 continue;
             };
             let r = bounds.rect;
-            for side in Side::ALL {
-                let group = n.ports().iter().filter(|p| p.side == side);
-                let count = group.clone().count();
-                for (i, port) in group.enumerate() {
-                    let offset = |length: Fixed| {
-                        if count == 2 {
-                            let gap = (length.to_f64() * 0.25).min(11.);
-                            Fixed::from_f64(length.to_f64() * 0.5 + if i == 0 { -gap } else { gap })
-                        } else {
-                            length * Fixed::from_f64((i + 1) as f64 / (count + 1) as f64)
-                        }
-                    };
-                    let x = r.min().x + offset(r.size.width);
-                    let y = r.min().y + offset(r.size.height);
-                    let pos = match side {
-                        Side::Left => P::new(r.min().x, y),
-                        Side::Right => P::new(r.max().x, y),
-                        Side::Top => P::new(x, r.min().y),
-                        Side::Bottom => P::new(x, r.max().y),
-                    };
-                    let pin = Endpoint::new(id, &port.id);
-                    sides.insert(pin.clone(), side);
-                    ports.insert(pin, pos);
+            if has_declared_ports(n) {
+                for side in Side::ALL {
+                    let group = n.ports().iter().filter(|p| p.side == side);
+                    let count = group.clone().count();
+                    for (i, port) in group.enumerate() {
+                        let offset = |length: Fixed| {
+                            if count == 2 {
+                                let gap = (length.to_f64() * 0.25).min(11.);
+                                Fixed::from_f64(
+                                    length.to_f64() * 0.5 + if i == 0 { -gap } else { gap },
+                                )
+                            } else {
+                                length * Fixed::from_f64((i + 1) as f64 / (count + 1) as f64)
+                            }
+                        };
+                        let x = r.min().x + offset(r.size.width);
+                        let y = r.min().y + offset(r.size.height);
+                        let pos = match side {
+                            Side::Left => P::new(r.min().x, y),
+                            Side::Right => P::new(r.max().x, y),
+                            Side::Top => P::new(x, r.min().y),
+                            Side::Bottom => P::new(x, r.max().y),
+                        };
+                        let pin = Endpoint::new(id, &port.id);
+                        sides.insert(pin.clone(), side);
+                        ports.insert(pin, pos);
+                    }
                 }
             }
         }
@@ -72,7 +78,15 @@ impl WireLayout {
                 let (Some(a), Some(b)) = (center(e.source), center(e.target)) else {
                     continue;
                 };
-                (a, b, [Side::Right, Side::Left])
+                if e.kind == pg_model::mindmap::BRANCH || e.port_pair().is_none() {
+                    (a, b, [Side::Right, Side::Left])
+                } else {
+                    let a = anchor(a, b, doc.spatial().bounds_of(e.source).map(|b| b.rect));
+                    let b = anchor(b, a, doc.spatial().bounds_of(e.target).map(|b| b.rect));
+                    let sa = side_of(e.source, a, doc).unwrap_or(Side::Right);
+                    let sb = side_of(e.target, b, doc).unwrap_or(Side::Left);
+                    (a, b, [sa, sb])
+                }
             };
             let style = e
                 .attributes
@@ -106,6 +120,25 @@ impl WireLayout {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(p, _)| p)
     }
+    /// Find a visible, non-group node whose world bounds contain `at`.
+    /// Prefers the topmost (last-indexed) then smallest node so nested nodes
+    /// win over their containers.
+    pub fn node_at(&self, doc: &Document, at: P) -> Option<NodeId> {
+        doc.spatial()
+            .query_point(at)
+            .into_iter()
+            .filter(|&id| doc.is_node_visible(id) && !is_group_id(doc, id))
+            .filter_map(|id| Some((id, doc.spatial().bounds_of(id)?.rect)))
+            .filter(|(_, r)| r.contains(at))
+            .max_by(|(a, ra), (b, rb)| {
+                a.cmp(b).then_with(|| {
+                    let area = |r: Rect| r.size.width * r.size.height;
+                    area(*rb).cmp(&area(*ra))
+                })
+            })
+            .map(|(id, _)| id)
+    }
+
     pub fn edge_at(&self, at: P) -> Option<EdgeId> {
         self.paths
             .iter()
@@ -119,17 +152,55 @@ impl WireLayout {
     }
 }
 
+/// Intersection of the center-to-center ray with a node's rectangular
+/// boundary, slightly outside the box so arrows and line caps stay visible.
+pub(super) fn anchor(from: P, to: P, rect: Option<Rect>) -> P {
+    let Some(rect) = rect else {
+        return from;
+    };
+    let center = rect.center();
+    let delta = center.vector_to(to);
+    let dx = delta.x.to_f64();
+    let dy = delta.y.to_f64();
+    if dx == 0. && dy == 0. {
+        return from;
+    }
+    let half_w = (rect.size.width.to_f64() * 0.5 + 3.).max(1.);
+    let half_h = (rect.size.height.to_f64() * 0.5 + 3.).max(1.);
+    let scale = (half_w / dx.abs()).min(half_h / dy.abs());
+    P::from_f64(
+        center.x.to_f64() + dx * scale,
+        center.y.to_f64() + dy * scale,
+    )
+}
+
+/// Which side of `rect` an anchored boundary point lies on.
+pub(super) fn side_of(id: NodeId, at: P, doc: &Document) -> Option<Side> {
+    let r = doc.spatial().bounds_of(id)?.rect;
+    let center = r.center();
+    let dx = at.x - center.x;
+    let dy = at.y - center.y;
+    let eps = Fixed::from_f64(1.);
+    if dx.abs() >= dy.abs() {
+        Some(if dx >= Fixed::ZERO {
+            Side::Right
+        } else {
+            Side::Left
+        })
+    } else if dy >= eps {
+        Some(Side::Bottom)
+    } else if dy <= -eps {
+        Some(Side::Top)
+    } else {
+        Some(Side::Right)
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Gesture {
     Slice(slice::Slice),
-    Connect {
-        fixed: Endpoint,
-        output: bool,
-        replacing: Option<EdgeId>,
-        cursor: P,
-        candidate: Option<Endpoint>,
-        valid: bool,
-    },
+    Connect(node_connect::PortConnect),
+    ConnectNodes(node_connect::NodeConnect),
     Cut {
         points: Vec<P>,
         ids: BTreeSet<EdgeId>,
@@ -160,22 +231,11 @@ pub struct Preview {
     pub points: Vec<P>,
     pub candidate: Option<Endpoint>,
     pub valid: bool,
+    pub candidate_node: Option<NodeId>,
     pub cut: BTreeSet<EdgeId>,
     pub cut_nodes: BTreeSet<NodeId>,
     pub replacing: Option<EdgeId>,
     pub cutting: bool,
-}
-
-fn connection(fixed: &Endpoint, output: bool, moving: &Endpoint) -> Connection {
-    let (source, target) = if output {
-        (fixed, moving)
-    } else {
-        (moving, fixed)
-    };
-    Connection {
-        source: source.clone(),
-        target: target.clone(),
-    }
 }
 
 impl Wiring {
@@ -188,38 +248,29 @@ impl Wiring {
     }
     pub fn preview(&self, layout: &WireLayout) -> Preview {
         match &self.gesture {
-            Some(Gesture::Connect {
-                fixed,
-                output,
-                replacing,
-                cursor,
-                candidate,
-                valid,
-            }) => {
-                let Some(&a) = layout.ports.get(fixed) else {
-                    return Preview::default();
-                };
-                let b = candidate
-                    .as_ref()
-                    .and_then(|p| layout.ports.get(p))
-                    .copied()
-                    .unwrap_or(*cursor);
-                let side = layout.sides[fixed];
-                let other = candidate
-                    .as_ref()
-                    .and_then(|p| layout.sides.get(p))
-                    .copied()
-                    .unwrap_or_else(|| side.opposite());
-                Preview {
-                    points: if *output {
-                        curve(a, b, [side, other])
-                    } else {
-                        curve(b, a, [other, side])
-                    },
-                    candidate: candidate.clone(),
-                    valid: *valid,
-                    replacing: *replacing,
-                    ..Default::default()
+            Some(Gesture::ConnectNodes(g)) => Preview {
+                candidate_node: g.candidate_node(),
+                valid: g.is_valid(),
+                ..Default::default()
+            },
+            _ => self.preview_with_doc(None, layout),
+        }
+    }
+
+    /// Preview that also renders node-to-node gestures; pass the current
+    /// document from `pg-app` so boundary anchoring can use node rectangles.
+    pub fn preview_with_doc(&self, doc: Option<&Document>, layout: &WireLayout) -> Preview {
+        match &self.gesture {
+            Some(Gesture::Connect(g)) => g.preview(layout),
+            Some(Gesture::ConnectNodes(g)) => {
+                if let Some(doc) = doc {
+                    g.preview(doc, layout)
+                } else {
+                    Preview {
+                        candidate_node: g.candidate_node(),
+                        valid: g.is_valid(),
+                        ..Default::default()
+                    }
                 }
             }
             Some(Gesture::Slice(slice)) => slice.preview(),
@@ -252,48 +303,12 @@ impl Wiring {
             return Some(vec![]);
         }
         if let Some(pin) = layout.port_at(at, false) {
-            let mut fixed = pin.clone();
-            let mut replacing = None;
-            if let Some(id) = self.selected
-                && let Some(c) = doc.edges().get(id).and_then(|e| e.connection())
-            {
-                if c.source == *pin {
-                    fixed = c.target;
-                    replacing = Some(id);
-                } else if c.target == *pin {
-                    fixed = c.source;
-                    replacing = Some(id);
-                }
-            }
-            if replacing.is_none()
-                && doc
-                    .port(pin)
-                    .is_some_and(|p| p.direction == Dir::Input && !p.multiple)
-            {
-                for (key, e) in doc.edges().iter() {
-                    if let Some(c) = e.connection()
-                        && c.target == *pin
-                        && layout.paths.contains_key(&EdgeId::from_u128(*key))
-                    {
-                        fixed = c.source;
-                        replacing = Some(EdgeId::from_u128(*key));
-                        break;
-                    }
-                }
-            }
-            let output = doc.port(&fixed)?.direction == Dir::Output;
-            self.selected = replacing;
-            self.gesture = Some(Gesture::Connect {
-                fixed,
-                output,
-                replacing,
-                cursor: at,
-                candidate: None,
-                valid: false,
-            });
-            return Some(vec![]);
+            return Some(self.begin_port(doc, layout, pin, at));
         }
         self.selected = None;
+        if node_connect::begin_node_connect(self, doc, layout, at).is_some() {
+            return Some(vec![]);
+        }
         if crate::tool::hit_test(doc, at).is_some() {
             return None;
         }
@@ -323,35 +338,8 @@ impl Wiring {
                     points.push(at);
                 }
             }
-            Some(Gesture::Connect {
-                fixed,
-                output,
-                replacing,
-                cursor,
-                candidate,
-                valid,
-            }) => {
-                *cursor = at;
-                *candidate = layout.port_at(at, true).filter(|p| *p != fixed).cloned();
-                *valid = false;
-                self.hint = None;
-                if let Some(pin) = &candidate {
-                    match doc.validate_connection(&connection(fixed, *output, pin), *replacing) {
-                        Ok(()) => *valid = true,
-                        Err(pg_model::Conflict::Invalid { reason }) => {
-                            self.hint = Some(match reason.as_str() {
-                                "self connection" => WireHint::SelfConnection,
-                                "expected output to input" => WireHint::Direction,
-                                "incompatible port types" => WireHint::Incompatible,
-                                "duplicate connection" => WireHint::Duplicate,
-                                "port already occupied" => WireHint::Occupied,
-                                _ => WireHint::Unavailable,
-                            });
-                        }
-                        Err(_) => self.hint = Some(WireHint::Conflict),
-                    }
-                }
-            }
+            Some(Gesture::Connect(g)) => g.update(doc, layout, at, &mut self.hint),
+            Some(Gesture::ConnectNodes(g)) => g.update(doc, layout, at, &mut self.hint),
             None => {}
         }
     }
@@ -363,33 +351,56 @@ impl Wiring {
             Some(Gesture::Cut { ids, .. }) => {
                 ids.into_iter().map(|id| Cmd::RemoveEdge { id }).collect()
             }
-            Some(Gesture::Connect {
-                fixed,
-                output,
-                replacing,
-                candidate: Some(pin),
-                valid: true,
-                ..
-            }) => {
-                let connection = connection(&fixed, output, &pin);
-                if let Some(id) = replacing {
-                    if doc.edges().get(id).and_then(|e| e.connection()).as_ref()
-                        == Some(&connection)
-                    {
-                        return vec![];
-                    }
-                    vec![Cmd::ReconnectPorts { id, connection }]
-                } else {
-                    let id = EdgeId::new();
-                    vec![Cmd::ConnectPorts {
-                        id,
-                        kind: KindId::from_u128(1),
-                        connection,
-                    }]
+            Some(Gesture::Connect(g)) => g.release(doc),
+            Some(Gesture::ConnectNodes(g)) => g.release(doc),
+            None => vec![],
+        }
+    }
+
+    fn begin_port(
+        &mut self,
+        doc: &Document,
+        layout: &WireLayout,
+        pin: &Endpoint,
+        at: P,
+    ) -> Vec<Cmd> {
+        let mut fixed = pin.clone();
+        let mut replacing = None;
+        if let Some(id) = self.selected
+            && let Some(c) = doc.edges().get(id).and_then(|e| e.connection())
+        {
+            if c.source == *pin {
+                fixed = c.target;
+                replacing = Some(id);
+            } else if c.target == *pin {
+                fixed = c.source;
+                replacing = Some(id);
+            }
+        }
+        if replacing.is_none()
+            && doc
+                .port(pin)
+                .is_some_and(|p| p.direction == Dir::Input && !p.multiple)
+        {
+            for (key, e) in doc.edges().iter() {
+                if let Some(c) = e.connection()
+                    && c.target == *pin
+                    && layout.paths.contains_key(&EdgeId::from_u128(*key))
+                {
+                    fixed = c.source;
+                    replacing = Some(EdgeId::from_u128(*key));
+                    break;
                 }
             }
-            _ => vec![],
         }
+        let Some(output) = doc.port(&fixed).map(|p| p.direction == Dir::Output) else {
+            return vec![];
+        };
+        self.selected = replacing;
+        self.gesture = Some(Gesture::Connect(node_connect::PortConnect::new(
+            fixed, output, replacing, at,
+        )));
+        vec![]
     }
 }
 
@@ -434,4 +445,280 @@ fn split(doc: &Document, id: EdgeId, node: NodeId) -> Option<Vec<Cmd>> {
         });
     }
     Some(commands)
+}
+
+#[cfg(test)]
+mod node_connect_tests {
+    use super::*;
+    use crate::wires::node_connect::NodeConnect;
+    use pg_model::{
+        ActorId, AttrValue, Command, DEFAULT_EDGE_KIND, Decision, DocumentId, EventId, KindId,
+        Policy, Principal, PrincipalKind, ResolvedCommand, Revision, Transaction, TransactionId,
+        Transform2D,
+    };
+
+    fn doc_with_nodes() -> (Document, [NodeId; 3]) {
+        let mut doc = Document::new(DocumentId::new());
+        let actor = ActorId::from_u128(1);
+        let mut principal = Principal::new(actor, PrincipalKind::Agent);
+        principal
+            .attributes
+            .insert("role", AttrValue::Str("test".into()));
+        doc.register_principal(principal);
+        doc.policies_mut().add(Policy {
+            id: "allow".into(),
+            effect: Decision::Allow,
+            resource: pg_model::Attributes::new(),
+            actor: pg_model::Attributes::new(),
+            actions: vec![pg_model::Action::Create, pg_model::Action::Write],
+        });
+        let ids = [NodeId::new(), NodeId::new(), NodeId::new()];
+        let tx = TransactionId::new();
+        let mut commands = Vec::new();
+        for (i, &id) in ids.iter().enumerate() {
+            commands.push((
+                ResolvedCommand::AddNode {
+                    id,
+                    kind: KindId::from_u128(1),
+                    parent: None,
+                    position: i as u8,
+                    transform: Transform2D::at(i as f64 * 300., 0., 100., 60.),
+                },
+                vec![],
+            ));
+            // Built-in nodes opt out of ports with an explicit empty list.
+            commands.push((ResolvedCommand::set_ports(id, vec![]), vec![]));
+        }
+        let commands = commands
+            .into_iter()
+            .enumerate()
+            .map(|(i, (payload, reads))| {
+                Command::new(
+                    EventId::new(),
+                    tx,
+                    actor,
+                    Revision::new(i as u64 + 1, actor),
+                    reads,
+                    payload,
+                )
+            })
+            .collect();
+        doc.commit(Transaction::new(tx, actor, commands)).unwrap();
+        (doc, ids)
+    }
+
+    fn commit(doc: &mut Document, payload: ResolvedCommand) {
+        let actor = ActorId::from_u128(1);
+        let tx = TransactionId::new();
+        doc.commit(Transaction::new(
+            tx,
+            actor,
+            vec![Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(1000, actor),
+                vec![],
+                payload,
+            )],
+        ))
+        .unwrap();
+    }
+
+    fn center(doc: &Document, id: NodeId) -> P {
+        doc.spatial().bounds_of(id).unwrap().rect.center()
+    }
+
+    #[test]
+    fn node_body_gesture_creates_default_edge_on_release() {
+        let (doc, [a, b, _]) = doc_with_nodes();
+        let layout = WireLayout::new(&doc, Fixed::ONE);
+        assert!(layout.ports.is_empty());
+        let mut wiring = Wiring::default();
+        assert!(
+            wiring
+                .press(&doc, &layout, center(&doc, a), false, None)
+                .is_some()
+        );
+        assert!(wiring.active());
+        let target = center(&doc, b);
+        wiring.update(&doc, &layout, target);
+        let preview = wiring.preview_with_doc(Some(&doc), &layout);
+        assert_eq!(preview.candidate_node, Some(b));
+        assert!(preview.valid);
+        assert_eq!(preview.points.len(), 49);
+        let commands = wiring.release(&doc, &layout, target);
+        assert!(!wiring.active());
+        let [
+            Cmd::AddEdge {
+                kind,
+                source,
+                target: to,
+                ..
+            },
+        ] = commands.as_slice()
+        else {
+            panic!("expected one AddEdge command, got {commands:?}");
+        };
+        assert_eq!(*kind, DEFAULT_EDGE_KIND);
+        assert_eq!(*source, a);
+        assert_eq!(*to, b);
+    }
+
+    #[test]
+    fn node_gesture_rejects_self_and_duplicate_edges() {
+        let (mut doc, [a, b, c]) = doc_with_nodes();
+        commit(
+            &mut doc,
+            Cmd::AddEdge {
+                id: EdgeId::new(),
+                kind: DEFAULT_EDGE_KIND,
+                source: a,
+                target: b,
+            },
+        );
+        let layout = WireLayout::new(&doc, Fixed::ONE);
+        let mut wiring = Wiring::default();
+        wiring.press(&doc, &layout, center(&doc, a), false, None);
+        wiring.update(&doc, &layout, center(&doc, a));
+        assert_eq!(wiring.hint, Some(WireHint::SelfConnection));
+        assert!(wiring.release(&doc, &layout, center(&doc, a)).is_empty());
+        assert_eq!(doc.edges().len(), 1);
+
+        wiring.press(&doc, &layout, center(&doc, a), false, None);
+        wiring.update(&doc, &layout, center(&doc, b));
+        assert_eq!(wiring.hint, Some(WireHint::Duplicate));
+        assert!(wiring.release(&doc, &layout, center(&doc, b)).is_empty());
+        assert_eq!(doc.edges().len(), 1);
+
+        // The reverse direction is a different edge (not applied to the test
+        // document here; use the returned command to check it).
+        wiring.press(&doc, &layout, center(&doc, b), false, None);
+        wiring.update(&doc, &layout, center(&doc, a));
+        assert_eq!(wiring.release(&doc, &layout, center(&doc, a)).len(), 1);
+
+        // Still valid against the third node.
+        wiring.press(&doc, &layout, center(&doc, a), false, None);
+        wiring.update(&doc, &layout, center(&doc, c));
+        let commands = wiring.release(&doc, &layout, center(&doc, c));
+        assert_eq!(commands.len(), 1);
+    }
+
+    #[test]
+    fn port_gesture_prefers_port_over_node_body() {
+        let (mut doc, [a, b, _]) = doc_with_nodes();
+        commit(
+            &mut doc,
+            Cmd::set_ports(
+                a,
+                vec![pg_model::Port::new(
+                    "out",
+                    pg_model::PortDirection::Output,
+                    "*",
+                )],
+            ),
+        );
+        commit(
+            &mut doc,
+            Cmd::set_ports(
+                b,
+                vec![pg_model::Port::new(
+                    "in",
+                    pg_model::PortDirection::Input,
+                    "*",
+                )],
+            ),
+        );
+        let layout = WireLayout::new(&doc, Fixed::ONE);
+        let pin = Endpoint::new(a, "out");
+        let mut wiring = Wiring::default();
+        wiring.press(&doc, &layout, layout.ports[&pin], false, None);
+        wiring.update(&doc, &layout, layout.ports[&Endpoint::new(b, "in")]);
+        let preview = wiring.preview(&layout);
+        assert_eq!(preview.candidate, Some(Endpoint::new(b, "in")));
+        let commands = wiring.release(&doc, &layout, layout.ports[&Endpoint::new(b, "in")]);
+        assert_eq!(commands.len(), 1);
+        assert!(matches!(commands[0], Cmd::ConnectPorts { .. }));
+    }
+
+    #[test]
+    fn node_at_prefers_smallest_visible_node_and_skips_groups() {
+        let (mut doc, [a, _b, _c]) = doc_with_nodes();
+        let group = NodeId::new();
+        let inner = NodeId::new();
+        let actor = ActorId::from_u128(1);
+        let tx = TransactionId::new();
+        let commands = vec![
+            Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(2000, actor),
+                vec![],
+                ResolvedCommand::AddNode {
+                    id: group,
+                    kind: pg_model::GROUP_KIND,
+                    parent: None,
+                    position: 3,
+                    transform: Transform2D::at(500., 0., 400., 300.),
+                },
+            ),
+            Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(2001, actor),
+                vec![],
+                ResolvedCommand::AddNode {
+                    id: inner,
+                    kind: KindId::from_u128(1),
+                    parent: Some(group),
+                    position: 0,
+                    transform: Transform2D::identity(),
+                },
+            ),
+            Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(2002, actor),
+                vec![],
+                ResolvedCommand::ResizeNode {
+                    id: inner,
+                    transform: Transform2D::at(0., 0., 50., 30.),
+                    mode: pg_model::SizeAdjust::Manual,
+                },
+            ),
+        ];
+        doc.commit(Transaction::new(tx, actor, commands)).unwrap();
+        let layout = WireLayout::new(&doc, Fixed::ONE);
+        let at = center(&doc, a);
+        assert_eq!(layout.node_at(&doc, at), Some(a));
+        let inside = center(&doc, group);
+        assert_ne!(layout.node_at(&doc, inside), Some(group));
+        assert_eq!(layout.node_at(&doc, center(&doc, inner)), Some(inner));
+    }
+
+    #[test]
+    fn preview_with_doc_renders_node_candidate_and_legacy_preview_has_no_geometry() {
+        let (doc, [a, b, _c]) = doc_with_nodes();
+        let layout = WireLayout::new(&doc, Fixed::ONE);
+        let mut gesture = NodeConnect::new(a, P::from_f64(0., 0.));
+        gesture.update(&doc, &layout, center(&doc, b), &mut None);
+        let wiring = Wiring {
+            gesture: Some(Gesture::ConnectNodes(gesture)),
+            ..Default::default()
+        };
+        let preview = wiring.preview_with_doc(Some(&doc), &layout);
+        assert_eq!(preview.candidate_node, Some(b));
+        assert!(preview.valid);
+        assert_eq!(preview.points.len(), 49);
+
+        // The legacy preview API cannot resolve node anchors, so callers that
+        // paint node-to-node gestures must use `preview_with_doc`.
+        let preview = wiring.preview(&layout);
+        assert_eq!(preview.candidate_node, Some(b));
+        assert!(preview.valid);
+        assert!(preview.points.is_empty());
+    }
 }

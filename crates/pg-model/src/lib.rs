@@ -33,7 +33,10 @@ pub mod oplog;
 pub mod plugin;
 pub mod ports;
 pub mod principal;
-pub use ports::{Connection, Endpoint, PORTS, Port, PortDirection, PortPair, PortSide};
+pub use ports::{
+    Connection, DEFAULT_EDGE_KIND, Endpoint, PORTS, Port, PortDirection, PortPair, PortSide,
+    has_declared_ports,
+};
 pub mod project;
 pub mod render_tree;
 pub mod rtree;

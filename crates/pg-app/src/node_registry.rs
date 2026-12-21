@@ -45,7 +45,6 @@ pub(crate) enum Body {
     Workflow,
 }
 
-type PortDefaults = (&'static str, &'static str, &'static str, Option<[u8; 3]>);
 #[derive(Clone, Copy)]
 pub(crate) struct NodeKindEntry {
     pub id: u128,
@@ -55,7 +54,6 @@ pub(crate) struct NodeKindEntry {
     pub category: Category,
     pub aliases: &'static str,
     panel: Option<fn() -> &'static crate::node_ui::Panel>,
-    ports: Option<PortDefaults>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,33 +83,10 @@ impl NodeKindEntry {
     pub fn panel(self) -> Option<&'static crate::node_ui::Panel> {
         self.panel.map(|f| f())
     }
+    /// Built-in kinds are content containers and use portless node-to-node
+    /// edges. Plugins may opt into port connections via `NodeTypeDescriptor`.
     pub fn ports(&self) -> Option<Vec<pg_model::Port>> {
-        if self.body == Body::Group || self.body == Body::Composite {
-            return Some(vec![]);
-        }
-        use pg_model::{
-            Port,
-            PortDirection::{Input, Output},
-            PortSide,
-        };
-        let (input, output, label, color) = self.ports.unwrap_or(("*", "*", "", None));
-        let mut ports = Vec::from(pg_model::ports::four_sided_ports(input, output));
-        ports.extend([
-            Port::new("out_left", Output, output).on(PortSide::Left),
-            Port::new("in_right", Input, input).on(PortSide::Right),
-            Port::new("out_top", Output, output).on(PortSide::Top),
-            Port::new("in_bottom", Input, input).on(PortSide::Bottom),
-        ]);
-        for port in &mut ports {
-            if port.direction == Output && !label.is_empty() {
-                port.label = label.into();
-                port.color = color;
-            } else if input == "image" {
-                port.label = "参考图".into();
-                port.color = Some([177, 119, 232]);
-            }
-        }
-        Some(ports)
+        Some(Vec::new())
     }
 }
 
@@ -174,7 +149,6 @@ const ENTRIES: &[NodeKindEntry] = {
         category: Basic,
         aliases: "image picture 图片 图像",
         panel: None,
-        ports: Some(("*", "image", "图像", Some([177, 119, 232]))),
     };
     &[
         BASIC,
@@ -186,7 +160,6 @@ const ENTRIES: &[NodeKindEntry] = {
             category: Story,
             aliases: "composite note memo math formula 复合 笔记 公式",
             panel: Some(crate::node_ui::composite_panel),
-            ports: None,
         },
         NodeKindEntry {
             id: GROUP,
@@ -201,7 +174,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Video,
             category: Media,
             aliases: "video 视频",
-            ports: Some(("*", "video", "视频", Some([240, 160, 80]))),
             ..BASIC
         },
         NodeKindEntry {
@@ -210,7 +182,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Audio,
             category: Media,
             aliases: "audio 音频",
-            ports: Some(("*", "audio", "音频", Some([120, 200, 140]))),
             ..BASIC
         },
         #[cfg(feature = "workflow")]
@@ -220,7 +191,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Workflow,
             category: Workflow,
             aliases: "workflow start 工作流开始",
-            ports: Some(("*", "*", "", None)),
             ..BASIC
         },
         #[cfg(feature = "workflow")]
@@ -230,7 +200,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Workflow,
             category: Workflow,
             aliases: "workflow info 说明",
-            ports: Some(("*", "*", "", None)),
             ..BASIC
         },
         #[cfg(feature = "workflow")]
@@ -240,7 +209,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Workflow,
             category: Workflow,
             aliases: "workflow condition branch 条件分支",
-            ports: Some(("*", "*", "", None)),
             ..BASIC
         },
         #[cfg(feature = "workflow")]
@@ -250,7 +218,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Workflow,
             category: Workflow,
             aliases: "workflow end 结束",
-            ports: Some(("*", "*", "", None)),
             ..BASIC
         },
         #[cfg(feature = "workflow")]
@@ -260,7 +227,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Workflow,
             category: Workflow,
             aliases: "workflow llm step prompt 大模型 步骤",
-            ports: Some(("*", "text", "文本", Some([66, 149, 240]))),
             ..BASIC
         },
         #[cfg(feature = "workflow")]
@@ -270,7 +236,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Workflow,
             category: Workflow,
             aliases: "workflow tool 工具调用",
-            ports: Some(("*", "*", "", None)),
             ..BASIC
         },
         #[cfg(feature = "workflow")]
@@ -280,7 +245,6 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::Workflow,
             category: Workflow,
             aliases: "workflow subgraph 子流程 子图",
-            ports: Some(("*", "*", "", None)),
             ..BASIC
         },
     ]
@@ -402,10 +366,10 @@ mod tests {
     }
 
     #[test]
-    fn composite_is_registered_without_ports() {
-        let entry = NodeKindRegistry::entry(pg_model::COMPOSITE_KIND).unwrap();
-        assert!(matches!(entry.body, Body::Composite));
-        assert_eq!(entry.ports().unwrap(), Vec::new());
+    fn builtin_kinds_have_no_ports() {
+        for entry in NodeKindRegistry::all() {
+            assert_eq!(entry.ports().unwrap(), Vec::new());
+        }
     }
 
     #[cfg(feature = "workflow")]
@@ -423,7 +387,7 @@ mod tests {
             let entry = NodeKindRegistry::entry(KindId::from_u128(id)).unwrap();
             assert_eq!(entry.body, Body::Workflow);
             assert_eq!(entry.category, Category::Workflow);
-            assert_eq!(entry.ports().unwrap().len(), 8);
+            assert_eq!(entry.ports().unwrap(), Vec::new());
         }
     }
 

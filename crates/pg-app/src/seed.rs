@@ -15,8 +15,8 @@ pub fn kind_name(kind: pg_model::KindId) -> &'static str {
     crate::node_registry::NodeKindRegistry::kind_name(kind)
 }
 
-/// Project-specific defaults for newly created nodes. None uses the model's
-/// four-sided layout. An empty list explicitly disables all ports.
+/// Project-specific port defaults. Built-in content nodes are portless; a
+/// plugin can opt into typed port connections through `NodeTypeDescriptor`.
 pub(crate) fn ports_for_kind(
     kind: pg_model::KindId,
     plugins: &pg_model::PluginRegistry,

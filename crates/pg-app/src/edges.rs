@@ -205,19 +205,12 @@ pub(super) fn paint_ports(
         }
         let active = preview.candidate.as_ref() == Some(pin);
         let hovered = hover == Some(pin);
-        let reveal = s.selection.contains(pin.node)
-            || s.document
-                .spatial()
-                .bounds_of(pin.node)
-                .is_some_and(|b| b.rect.contains(s.cursor));
-        if !active && !hovered && !reveal {
+        // Advanced port nodes reveal handles only while wiring or hovering
+        // the exact port; content nodes declare no ports and stay clean.
+        if !active && !hovered && !s.wiring_active {
             continue;
         }
-        let r = if active || hovered {
-            6.
-        } else {
-            (4.5 * s.camera.scale.to_f32()).clamp(2., 4.5)
-        };
+        let r = if active || hovered { 6. } else { 4. };
         let tint = if active {
             color
         } else if let Some([r, g, b]) = port.color {
@@ -234,16 +227,6 @@ pub(super) fn paint_ports(
                 .border_widths(px(1.))
                 .border_color(cx.theme().colors.background),
         );
-        if port.direction == PortDirection::Input && !active {
-            let inner = px(r * 0.5);
-            window.paint_quad(
-                fill(
-                    Bounds::new(center - point(inner, inner), size(inner * 2., inner * 2.)),
-                    cx.theme().background,
-                )
-                .corner_radii(inner),
-            );
-        }
         if hovered && s.wire_hint.is_none() {
             let ui = crate::i18n::ui();
             let side = ui.side(port.side);

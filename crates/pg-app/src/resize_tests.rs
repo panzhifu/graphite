@@ -2,7 +2,10 @@ use super::*;
 use crate::app_state::tests::test_state;
 use gpui_kit::size;
 use pg_interaction::wires::WireLayout;
-use pg_model::{Connection, EdgeId, Endpoint, KindId, ResolvedCommand as Cmd, Vector2D};
+use pg_model::{
+    Connection, EdgeId, Endpoint, KindId, Port, PortDirection as Dir, ResolvedCommand as Cmd,
+    Vector2D,
+};
 
 fn layout(s: &AppState) -> Document {
     canvas_layout(s, |_, _| (0., 18.))
@@ -16,9 +19,17 @@ fn setup() -> (AppState, [NodeId; 3]) {
             pg_model::Transform2D::at(x, 0., 160., 100.),
             None,
         );
-        layout(&s)
+        let id = layout(&s)
             .spatial()
-            .query_point(Point2D::from_f64(x + 5., 5.))[0]
+            .query_point(Point2D::from_f64(x + 5., 5.))[0];
+        s.submit_payload(Cmd::set_ports(
+            id,
+            vec![
+                Port::new("out", Dir::Output, "*"),
+                Port::new("in", Dir::Input, "*"),
+            ],
+        ));
+        id
     });
     s.selection.select(ids[0]);
     (s, ids)

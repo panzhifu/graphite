@@ -602,7 +602,7 @@ fn grouped_media_retains_world_bounds_ports_and_render_descriptors() {
     assert!(bounds(&layout, group).contains(before[0].min()));
     assert!(bounds(&layout, group).contains(before[1].max()));
     assert!(layout.nodes().get(group).unwrap().ports().is_empty());
-    assert_eq!(layout.nodes().get(video).unwrap().ports().len(), 8);
+    assert!(layout.nodes().get(video).unwrap().ports().is_empty());
     assert!(matches!(
         tree.get(video).unwrap().descriptor,
         RenderDescriptor::Video { .. }

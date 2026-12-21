@@ -220,6 +220,7 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) document: Arc<Document>,
     pub(crate) wires: Arc<WireLayout>,
     pub(crate) wire_preview: Preview,
+    pub(crate) wiring_active: bool,
     pub(crate) edge: Option<pg_model::EdgeId>,
     pub(crate) wire_hint: Option<String>,
     pub(crate) cursor: pg_model::Point2D,

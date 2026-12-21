@@ -53,7 +53,8 @@ impl Render for CanvasPanel {
             card_menu: self.editor.menu,
             wires: Arc::clone(&wires),
             edge: state.wiring.selected,
-            wire_preview: state.wiring.preview(&wires),
+            wire_preview: state.wiring.preview_with_doc(Some(&state.engine), &wires),
+            wiring_active: state.wiring.active(),
             wire_hint: self
                 .editor
                 .error

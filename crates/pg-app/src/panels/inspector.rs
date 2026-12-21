@@ -609,6 +609,9 @@ fn port_section(
     cx: &mut Context<InspectorPanel>,
 ) -> impl IntoElement {
     use pg_model::{Port, PortDirection as D, ResolvedCommand};
+    if !node.has_ports() {
+        return div();
+    }
     let mut rows = div().v_flex().gap_1().child(crate::i18n::ui().ports);
     for port in node.ports() {
         let title = crate::i18n::ui().port_direction(port.direction);

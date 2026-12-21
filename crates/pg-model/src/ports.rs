@@ -4,11 +4,16 @@ use crate::{
     KindId, Node, NodeId, ResolvedCommand, Revision,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::LazyLock};
+use std::collections::BTreeSet;
 
 pub const PORTS: &str = "graphite.ports";
 pub const ENDPOINTS: &str = "graphite.endpoints";
 pub const PORT_VALUES: &str = "graphite.port_values";
+
+/// Edge kind for ordinary node-to-node relationships. Unlike port
+/// connections, it stores only `source` and `target`; direction is rendered
+/// by the arrow and semantics come from the endpoint node kinds.
+pub const DEFAULT_EDGE_KIND: KindId = KindId::from_u128(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PortDirection {
@@ -90,7 +95,23 @@ pub fn four_sided_ports(input_type: &str, output_type: &str) -> [Port; 4] {
     ]
 }
 
-static DEFAULT_PORTS: LazyLock<[Port; 4]> = LazyLock::new(|| four_sided_ports("*", "*"));
+/// Whether a node explicitly declares ports. An empty or missing port list
+/// opts the node out of port connections and uses ordinary node-to-node edges.
+pub fn has_declared_ports(node: &Node) -> bool {
+    matches!(
+        node.attributes.get(PORTS),
+        Some(AttrValue::Ports(ports)) if !ports.is_empty()
+    )
+}
+
+/// Ports visible on a node. Only an explicit, non-empty list opts a node into
+/// port connections; the old implicit four-sided fallback is not used.
+pub(super) fn effective_ports(node: &Node) -> &[Port] {
+    match node.attributes.get(PORTS) {
+        Some(AttrValue::Ports(ports)) => ports,
+        _ => &[],
+    }
+}
 
 impl Node {
     pub fn port_layout_size(&self, mut size: crate::Size2D) -> crate::Size2D {
@@ -109,13 +130,16 @@ impl Node {
         size
     }
     pub fn ports(&self) -> &[Port] {
-        match self.attributes.get(PORTS) {
-            Some(AttrValue::Ports(p)) => p,
-            _ => &*DEFAULT_PORTS,
-        }
+        effective_ports(self)
     }
     pub fn port(&self, id: &str) -> Option<&Port> {
         self.ports().iter().find(|p| p.id == id)
+    }
+
+    /// Whether this node participates in port connections rather than
+    /// ordinary node-to-node (`DEFAULT_EDGE_KIND`) connections.
+    pub fn has_ports(&self) -> bool {
+        has_declared_ports(self)
     }
 
     /// Last computed values for this node's ports. Absent means the node has
@@ -241,6 +265,15 @@ impl Document {
     pub fn port(&self, endpoint: &Endpoint) -> Option<&Port> {
         self.nodes.get(endpoint.node)?.port(&endpoint.port)
     }
+
+    /// Whether an ordinary (non-port) edge already connects `source` to
+    /// `target` in this direction. Port edges are ignored.
+    pub fn has_plain_edge(&self, source: NodeId, target: NodeId) -> bool {
+        self.edges
+            .iter()
+            .any(|(_, e)| e.source == source && e.target == target && e.port_pair().is_none())
+    }
+
     /// Validate a candidate against current edges. When reconnecting, exclude
     /// exactly that edge from duplicate and capacity checks.
     pub fn validate_connection(
@@ -302,7 +335,7 @@ impl Document {
         };
         let ports: &[Port] = match value {
             Some(AttrValue::Ports(p)) if key == PORTS => p,
-            None => &*DEFAULT_PORTS,
+            None => &[],
             _ => return Err(invalid("invalid port list")),
         };
         let mut ids = BTreeSet::new();

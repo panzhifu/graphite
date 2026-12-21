@@ -100,7 +100,7 @@ pub struct NodeTypeDescriptor {
     #[serde(default = "default_creatable")] // 默认 true
     pub creatable: bool,
     #[serde(default)]
-    pub ports: Option<Vec<Port>>, // None 时用模型默认四边端口，Some(vec![]) 表示无端口
+    pub ports: Option<Vec<Port>>, // None/Some(vec![]) 表示无端口；非空列表启用高级端口模式
 }
 ```
 
