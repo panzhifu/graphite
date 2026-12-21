@@ -316,6 +316,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables_remain, 4);
+        connection.close().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }
