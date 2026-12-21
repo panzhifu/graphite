@@ -48,3 +48,4 @@ ts	phase	decision	why	evidence	result
 2026-12-18T07:10:39Z	push	pushed commit 6de4f10 to main, feature/mindmap and feature/group-child-text	the user asked to publish and reinstall after the clipboard image fix	git ls-remote --heads origin main feature/mindmap feature/group-child-text	all three refs resolve to 6de4f10
 2026-12-18T08:11:24Z	push	提交并推送本次改动，构建 release 替换本机 GraphiteMindmap	用户要求推送并安装软件	git ls-remote --heads origin main feature/mindmap feature/group-child-text; sha256sum	三个远端分支一致；安装哈希一致
 2026-12-18T08:51:20Z	push	提交并推送自动更新功能，构建 release 重新安装到本机 GraphiteMindmap	用户要求推送并重新安装	git ls-remote --heads origin main feature/mindmap feature/group-child-text; sha256sum	三个远端分支一致；安装哈希一致
+2026-12-21T02:36:57Z	push	提交并推送本次改动，构建 release 替换本机 GraphiteMindmap	用户要求推送并安装软件	git ls-remote --heads origin main feature/mindmap feature/group-child-text; sha256sum	三个远端分支一致：22ad734；安装哈希一致：2e9f1536...
