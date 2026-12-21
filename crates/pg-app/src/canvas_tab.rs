@@ -3,7 +3,7 @@
 use crate::app_state::{AppState, CreateKind};
 use pg_history::DocumentHistory;
 use pg_interaction::{Selection, ToolKind};
-use pg_model::{Camera, Document};
+use pg_model::{Camera, Document, SyncCursor};
 
 /// A saved snapshot of one canvas tab. The active tab's fields are mirrored
 /// directly on `AppState` so the existing canvas/panel code needs no change.
@@ -17,6 +17,7 @@ pub struct CanvasTabSnapshot {
     pub camera: Camera,
     pub title: String,
     pub dirty: bool,
+    pub event_cursor: Option<SyncCursor>,
 }
 
 impl CanvasTabSnapshot {
@@ -30,6 +31,7 @@ impl CanvasTabSnapshot {
             camera: state.camera.clone(),
             title: state.document_title.clone(),
             dirty: state.dirty,
+            event_cursor: state.event_cursor,
         }
     }
 
@@ -43,5 +45,6 @@ impl CanvasTabSnapshot {
 
         state.document_title = self.title;
         state.dirty = self.dirty;
+        state.event_cursor = self.event_cursor;
     }
 }

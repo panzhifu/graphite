@@ -125,8 +125,8 @@ pub struct ApplyReport {
 }
 
 impl Document {
-    /// Events produced locally since the given cursor, in deterministic order.
-    pub fn changes_since(&self, cursor: Option<SyncCursor>) -> ChangeSet {
+    /// Events after the given cursor, in deterministic order.
+    pub fn events_since(&self, cursor: Option<SyncCursor>) -> Vec<Event> {
         let mut events: Vec<Event> = self
             .event_log()
             .entries()
@@ -135,7 +135,12 @@ impl Document {
             .cloned()
             .collect();
         events.sort_by_key(|event| SyncCursor::new(event.revision));
-        ChangeSet::new(self.local_actor(), events).with_deps(self)
+        events
+    }
+
+    /// Events produced locally since the given cursor, in deterministic order.
+    pub fn changes_since(&self, cursor: Option<SyncCursor>) -> ChangeSet {
+        ChangeSet::new(self.local_actor(), self.events_since(cursor)).with_deps(self)
     }
 
     /// Version-vector based delta: events not yet observed by the peer. Unlike
@@ -644,6 +649,62 @@ mod tests {
         let bytes = bincode::serialize(&(second.origin, &second.events, &second.deps)).unwrap();
         assert_eq!(bincode::serialize(&second).unwrap(), bytes);
         assert_eq!(bincode::deserialize::<ChangeSet>(&bytes).unwrap(), second);
+    }
+
+    #[test]
+    fn events_since_filters_orders_and_keeps_undo_markers() {
+        let a_id = ActorId::from_u128(1);
+        let b_id = ActorId::from_u128(2);
+        let mut doc = peer(1);
+        add(&mut doc, a_id, 1, 1, 10.0);
+        add(&mut doc, b_id, 1, 2, 20.0);
+        add(&mut doc, a_id, 2, 3, 30.0);
+
+        let cursor = SyncCursor::new(Revision::new(1, a_id));
+        let events = doc.events_since(Some(cursor));
+        let cursors: Vec<_> = events
+            .iter()
+            .map(|event| SyncCursor::new(event.revision))
+            .collect();
+        assert_eq!(
+            cursors,
+            vec![
+                SyncCursor::new(Revision::new(1, b_id)),
+                SyncCursor::new(Revision::new(2, a_id)),
+            ]
+        );
+
+        let reverse = doc.events_since(None);
+        let reverse_cursors: Vec<_> = reverse
+            .iter()
+            .map(|event| SyncCursor::new(event.revision))
+            .collect();
+        assert!(reverse_cursors.windows(2).all(|pair| pair[0] < pair[1]));
+
+        let undo = Event::new_undo_marker(
+            OpId::from_revision(Revision::new(1, b_id)),
+            TransactionId::from_u128(1001),
+            4,
+            ResolvedCommand::SetTransform {
+                id: crate::NodeId::from_u128(1),
+                transform: Transform2D::at(10.0, 0.0, 10.0, 10.0),
+            },
+        );
+        doc.append_event(undo.clone());
+        doc.sort_event_log_global();
+        let events = doc.events_since(Some(cursor));
+        assert_eq!(events.len(), 3);
+        let marker_index = events
+            .iter()
+            .position(|event| event.sequence == 0 && event.id == undo.id)
+            .expect("undo marker must be returned");
+        assert!(marker_index < events.len());
+        assert_eq!(
+            SyncCursor::new(events[marker_index].revision),
+            SyncCursor::new(undo.revision)
+        );
+        assert_eq!(events.last().unwrap().revision, Revision::new(2, a_id));
+        assert!(events.iter().any(|event| event.revision.peer() == b_id));
     }
 
     #[test]

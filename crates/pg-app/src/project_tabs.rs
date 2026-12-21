@@ -360,6 +360,7 @@ fn make_tab(document: Document, title: String, camera: Camera) -> CanvasTabSnaps
         camera,
         title,
         dirty: false,
+        event_cursor: None,
     }
 }
 

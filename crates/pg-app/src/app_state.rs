@@ -6,7 +6,7 @@ use pg_history::DocumentHistory;
 use pg_interaction::{Selection, ToolKind, ToolState, dispatch_action};
 use pg_model::{
     ActorId, Camera, Command, CommandEngine, Document, PluginRegistry, ProjectId, ProjectManifest,
-    ResolvedCommand, Transaction,
+    ResolvedCommand, SyncCursor, Transaction,
 };
 use pg_plugin_host::{InstalledPlugin, PluginCatalog};
 use pg_storage::{FileSystemStore, SqliteProjectStore};
@@ -97,6 +97,7 @@ pub struct AppState {
     pub preview_transforms: std::collections::BTreeMap<pg_model::NodeId, pg_model::Transform2D>,
     /// Whether the start-up navigation overlay is visible.
     pub show_welcome: bool,
+    pub(crate) event_cursor: Option<SyncCursor>,
 }
 
 impl AppState {
@@ -168,6 +169,7 @@ impl AppState {
             internal_clipboard: self.internal_clipboard.clone(),
             preview_transforms: Default::default(),
             show_welcome: self.show_welcome,
+            event_cursor: self.event_cursor,
         };
         forked.engine.set_local_actor(actor);
         forked
@@ -223,6 +225,7 @@ impl AppState {
             internal_clipboard: None,
             preview_transforms: std::collections::BTreeMap::new(),
             show_welcome: true,
+            event_cursor: None,
         };
         state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
         state
@@ -331,6 +334,7 @@ impl AppState {
             camera: Camera::default(),
             title,
             dirty: false,
+            event_cursor: None,
         };
         let new_index = self.active_tab + 1;
         self.tabs.insert(new_index, snapshot);
@@ -377,6 +381,7 @@ impl AppState {
         document.set_local_actor(self.actor);
         self.engine = CommandEngine::new(document);
         self.reset_canvas_state();
+        self.event_cursor = None;
         self.document_title = format!(
             "Untitled · {}",
             short_document_id(&self.engine.document().id.to_string())
@@ -404,6 +409,7 @@ impl AppState {
             camera: Camera::default(),
             title,
             dirty: false,
+            event_cursor: None,
         };
         self.active_tab = self.tabs.len();
         self.tabs.push(snapshot.clone());
@@ -435,6 +441,15 @@ impl AppState {
             self.canvas_point(x, y),
             pg_model::Size2D::from_f64(self.viewport.0 as f64, self.viewport.1 as f64),
         )
+    }
+
+    #[allow(dead_code)]
+    fn consume_events_since(&mut self) -> Vec<pg_model::Event> {
+        let events = self.engine.document().events_since(self.event_cursor);
+        if let Some(event) = events.last() {
+            self.event_cursor = Some(SyncCursor::new(event.revision));
+        }
+        events
     }
 
     /// The single write path for canvas commands.
