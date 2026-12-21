@@ -3,6 +3,8 @@ mod runtime;
 #[cfg(feature = "workflow")]
 mod workflow_executors;
 #[cfg(feature = "workflow")]
+mod workflow_panel;
+#[cfg(feature = "workflow")]
 mod workflow_tools;
 
 use super::{AppState, Workspace};
@@ -84,6 +86,10 @@ pub(super) struct Panel {
     workflow_host: Arc<WorkflowHost>,
     #[cfg(feature = "workflow")]
     workflow_services: Arc<Mutex<workflow_executors::WorkflowServices>>,
+    #[cfg(feature = "workflow")]
+    workflow_runs: Vec<workflow_panel::WorkflowRunView>,
+    #[cfg(feature = "workflow")]
+    workflow_selected: Option<String>,
 }
 
 impl Panel {
@@ -154,6 +160,10 @@ impl Workspace {
                 workflow_host,
                 #[cfg(feature = "workflow")]
                 workflow_services,
+                #[cfg(feature = "workflow")]
+                workflow_runs: vec![],
+                #[cfg(feature = "workflow")]
+                workflow_selected: None,
             });
             self.restore_agent(None, cx);
         }
@@ -298,6 +308,16 @@ impl Workspace {
             }
             Event::Stream(AgentStreamEvent::TurnEnd(_)) => (),
             Event::Stream(AgentStreamEvent::WorkflowEvent { run_id, event }) => {
+                #[cfg(feature = "workflow")]
+                {
+                    if let Some(id) = workflow_panel::handle_event(
+                        &mut panel.workflow_runs,
+                        &event,
+                        &panel.workflow_host,
+                    ) {
+                        panel.workflow_selected = Some(id);
+                    }
+                }
                 panel.lines.push(format!("工作流 · {run_id} · {event}"));
             }
             Event::Ask(reply) => {
@@ -352,6 +372,91 @@ impl Workspace {
             panel.scroll.scroll_to_bottom();
             cx.notify();
         }
+    }
+
+    #[cfg(feature = "workflow")]
+    fn selected_workflow_run(&self) -> Option<String> {
+        let panel = self.agent.as_ref()?;
+        panel
+            .workflow_selected
+            .clone()
+            .or_else(|| panel.workflow_runs.first().map(|r| r.run_id.clone()))
+    }
+
+    #[cfg(feature = "workflow")]
+    fn workflow_start(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(entry) = state.selection.anchor() else {
+            let Some(panel) = &mut self.agent else { return };
+            panel.lines.push("请先在工作流画布中选中入口节点".into());
+            panel.scroll.scroll_to_bottom();
+            cx.notify();
+            return;
+        };
+        let document = state.engine.document().clone();
+        let Some(panel) = &mut self.agent else { return };
+        match workflow_panel::start(
+            &mut panel.workflow_runs,
+            &panel.workflow_host,
+            &document,
+            entry,
+        ) {
+            Ok(run_id) => {
+                panel.workflow_selected = Some(run_id.clone());
+                panel.lines.push(format!("工作流 · {run_id} · 已启动"));
+            }
+            Err(error) => panel.lines.push(format!("工作流启动失败 · {error}")),
+        }
+        panel.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    #[cfg(feature = "workflow")]
+    fn workflow_step(&mut self, cx: &mut Context<Self>) {
+        let Some(run_id) = self.selected_workflow_run() else {
+            return;
+        };
+        let Some(panel) = &mut self.agent else { return };
+        match workflow_panel::step(&mut panel.workflow_runs, &panel.workflow_host, &run_id) {
+            Ok(()) => panel.lines.push(format!("工作流 · {run_id} · 单步完成")),
+            Err(error) => panel.lines.push(format!("工作流 · {run_id} · {error}")),
+        }
+        panel.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    #[cfg(feature = "workflow")]
+    fn workflow_run_to_completion(&mut self, cx: &mut Context<Self>) {
+        let Some(run_id) = self.selected_workflow_run() else {
+            return;
+        };
+        let Some(panel) = &mut self.agent else { return };
+        match workflow_panel::run_to_completion(
+            &mut panel.workflow_runs,
+            &panel.workflow_host,
+            &run_id,
+        ) {
+            Ok(()) => panel
+                .lines
+                .push(format!("工作流 · {run_id} · 运行到底完成")),
+            Err(error) => panel.lines.push(format!("工作流 · {run_id} · {error}")),
+        }
+        panel.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    #[cfg(feature = "workflow")]
+    fn workflow_cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(run_id) = self.selected_workflow_run() else {
+            return;
+        };
+        let Some(panel) = &mut self.agent else { return };
+        match workflow_panel::cancel(&mut panel.workflow_runs, &panel.workflow_host, &run_id) {
+            Ok(()) => panel.lines.push(format!("工作流 · {run_id} · 已取消")),
+            Err(error) => panel.lines.push(format!("工作流 · {run_id} · {error}")),
+        }
+        panel.scroll.scroll_to_bottom();
+        cx.notify();
     }
 
     fn resolve_agent(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -459,6 +564,20 @@ impl Workspace {
                 )
                 .when(!panel.task_state.is_active(), |v| {
                     v.child(self.agent_controls(panel, cx))
+                })
+                .when(cfg!(feature = "workflow"), |v| {
+                    #[cfg(feature = "workflow")]
+                    {
+                        v.child(workflow_panel::view(
+                            &panel.workflow_runs,
+                            panel.workflow_selected.as_deref(),
+                            cx,
+                        ))
+                    }
+                    #[cfg(not(feature = "workflow"))]
+                    {
+                        v
+                    }
                 })
                 .child(
                     div()

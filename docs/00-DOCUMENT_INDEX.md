@@ -39,6 +39,7 @@
 | --- | --- | --- | --- |
 | DOC-040 | `docs/08-EXTENSIBILITY.md` | 扩展与插件 | 已实现 + 设计中 |
 | DOC-041 | `docs/09-AGENT_CORE.md` | Agent 核心 | 已实现 |
+| DOC-060 | `docs/15-WORKFLOW_RUNTIME.md` | 图工作流运行时 | 已实现 |
 
 ## 规范
 
