@@ -1,6 +1,7 @@
 //! Per-tab canvas state snapshot.
 
 use crate::app_state::{AppState, CreateKind};
+use crate::event_feed::EventFeedLine;
 use pg_history::DocumentHistory;
 use pg_interaction::{Selection, ToolKind};
 use pg_model::{Camera, Document, SyncCursor};
@@ -18,6 +19,8 @@ pub struct CanvasTabSnapshot {
     pub title: String,
     pub dirty: bool,
     pub event_cursor: Option<SyncCursor>,
+    pub event_feed: Vec<EventFeedLine>,
+    pub last_event_change_count: u64,
 }
 
 impl CanvasTabSnapshot {
@@ -32,6 +35,8 @@ impl CanvasTabSnapshot {
             title: state.document_title.clone(),
             dirty: state.dirty,
             event_cursor: state.event_cursor,
+            event_feed: state.event_feed.clone(),
+            last_event_change_count: state.last_event_change_count,
         }
     }
 
@@ -46,5 +51,7 @@ impl CanvasTabSnapshot {
         state.document_title = self.title;
         state.dirty = self.dirty;
         state.event_cursor = self.event_cursor;
+        state.event_feed = self.event_feed;
+        state.last_event_change_count = self.last_event_change_count;
     }
 }

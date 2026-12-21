@@ -233,6 +233,9 @@ impl AppState {
         } else {
             self.engine.replace_document(seed_document().0);
             self.reset_canvas_state();
+            self.event_cursor = None;
+            self.event_feed.clear();
+            self.last_event_change_count = 0;
         }
         self.catalog.tree_open = settings["tree_open"].as_bool().unwrap_or(true);
         self.show_welcome = false;
@@ -361,6 +364,8 @@ fn make_tab(document: Document, title: String, camera: Camera) -> CanvasTabSnaps
         title,
         dirty: false,
         event_cursor: None,
+        event_feed: Vec::new(),
+        last_event_change_count: 0,
     }
 }
 

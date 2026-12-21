@@ -64,6 +64,9 @@ impl Workspace {
         state.document_title = title;
         state.selection = pg_interaction::Selection::new();
         state.history = pg_history::DocumentHistory::new();
+        state.event_cursor = None;
+        state.event_feed.clear();
+        state.last_event_change_count = 0;
         state.dirty = false;
         let state = cx.new(|_| state);
         let canvas = cx.new(|cx| CanvasPanel::new(state.clone(), window, cx));

@@ -12,6 +12,7 @@ use pg_plugin_host::{InstalledPlugin, PluginCatalog};
 use pg_storage::{FileSystemStore, SqliteProjectStore};
 
 use crate::canvas_tab::CanvasTabSnapshot;
+use crate::event_feed::EventFeedLine;
 use crate::pan_keys::PanKeys;
 use crate::seed::seed_document;
 
@@ -98,6 +99,8 @@ pub struct AppState {
     /// Whether the start-up navigation overlay is visible.
     pub show_welcome: bool,
     pub(crate) event_cursor: Option<SyncCursor>,
+    pub(crate) event_feed: Vec<EventFeedLine>,
+    pub(crate) last_event_change_count: u64,
 }
 
 impl AppState {
@@ -170,6 +173,8 @@ impl AppState {
             preview_transforms: Default::default(),
             show_welcome: self.show_welcome,
             event_cursor: self.event_cursor,
+            event_feed: self.event_feed.clone(),
+            last_event_change_count: self.last_event_change_count,
         };
         forked.engine.set_local_actor(actor);
         forked
@@ -226,6 +231,8 @@ impl AppState {
             preview_transforms: std::collections::BTreeMap::new(),
             show_welcome: true,
             event_cursor: None,
+            event_feed: Vec::new(),
+            last_event_change_count: 0,
         };
         state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
         state
@@ -335,6 +342,8 @@ impl AppState {
             title,
             dirty: false,
             event_cursor: None,
+            event_feed: Vec::new(),
+            last_event_change_count: 0,
         };
         let new_index = self.active_tab + 1;
         self.tabs.insert(new_index, snapshot);
@@ -382,6 +391,8 @@ impl AppState {
         self.engine = CommandEngine::new(document);
         self.reset_canvas_state();
         self.event_cursor = None;
+        self.event_feed.clear();
+        self.last_event_change_count = 0;
         self.document_title = format!(
             "Untitled · {}",
             short_document_id(&self.engine.document().id.to_string())
@@ -410,6 +421,8 @@ impl AppState {
             title,
             dirty: false,
             event_cursor: None,
+            event_feed: Vec::new(),
+            last_event_change_count: 0,
         };
         self.active_tab = self.tabs.len();
         self.tabs.push(snapshot.clone());
@@ -443,8 +456,7 @@ impl AppState {
         )
     }
 
-    #[allow(dead_code)]
-    fn consume_events_since(&mut self) -> Vec<pg_model::Event> {
+    pub(crate) fn consume_events_since(&mut self) -> Vec<pg_model::Event> {
         let events = self.engine.document().events_since(self.event_cursor);
         if let Some(event) = events.last() {
             self.event_cursor = Some(SyncCursor::new(event.revision));
@@ -771,6 +783,10 @@ impl AppState {
 #[cfg(test)]
 #[path = "app_state_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "app_state_event_feed_tests.rs"]
+mod event_feed_tests;
 
 #[cfg(test)]
 #[path = "app_state_composite_tests.rs"]

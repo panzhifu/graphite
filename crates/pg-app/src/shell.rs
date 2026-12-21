@@ -168,6 +168,11 @@ pub(super) fn floating_status_bar(
             ),
         )
     };
+    let event_feed = state
+        .read(cx)
+        .event_feed
+        .last()
+        .map(|line| format!("事件 · r{} · {}", line.revision, line.summary));
     let muted = cx.theme().muted_foreground;
     let (node_count, selected_count) = crate::i18n::current().counts(nodes, selected);
 
@@ -199,6 +204,14 @@ pub(super) fn floating_status_bar(
                 } else {
                     crate::i18n::ui().saved
                 }),
+        )
+        .child(
+            div()
+                .max_w(px(240.))
+                .truncate()
+                .text_xs()
+                .text_color(muted)
+                .children(event_feed),
         )
         .child(div().flex_1())
         .child(

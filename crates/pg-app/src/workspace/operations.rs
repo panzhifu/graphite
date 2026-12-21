@@ -359,6 +359,9 @@ impl Workspace {
                     s.active_tab = 0;
                     s.engine.replace_document(crate::seed::seed_document().0);
                     s.reset_canvas_state();
+                    s.event_cursor = None;
+                    s.event_feed.clear();
+                    s.last_event_change_count = 0;
                     ctx.notify();
                 });
                 self.screen = Screen::Home;

@@ -141,6 +141,9 @@ impl Workspace {
                 s.camera = tab.camera.clone();
                 s.document_title = tab.title.clone();
                 s.dirty = tab.dirty;
+                s.event_cursor = tab.event_cursor;
+                s.event_feed = tab.event_feed.clone();
+                s.last_event_change_count = tab.last_event_change_count;
                 s
             })
             .collect();
@@ -391,6 +394,12 @@ impl Render for Workspace {
         if self.window_title != title {
             window.set_window_title(&title);
             self.window_title = title;
+        }
+        if !show_welcome && !state.read(cx).tabs.is_empty() {
+            let refreshed = state.update(cx, |s, _| s.refresh_event_feed());
+            if refreshed {
+                cx.notify();
+            }
         }
         let language = crate::i18n::current();
         if language != self.language {

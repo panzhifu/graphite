@@ -5,6 +5,7 @@
 
 mod actions;
 mod app_state;
+mod app_state_event_feed;
 mod app_state_plugins;
 mod app_state_recovery;
 mod autosave;
@@ -15,6 +16,7 @@ mod context_menu;
 mod creation;
 mod dock_skin;
 mod edges;
+mod event_feed;
 mod formula;
 mod home_canvases;
 mod i18n;
