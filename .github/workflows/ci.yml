@@ -43,6 +43,9 @@ jobs:
       - name: Check file line limits
         run: python3 -I scripts/check_file_lines.py
 
+      - name: Check workspace targets
+        run: cargo check --workspace --all-targets
+
       - name: Install Linux dependencies for GPUI
         run: |
           sudo apt-get update
@@ -53,8 +56,23 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Check optional features
+        run: |
+          cargo check -p pg-app --all-targets --features workflow
+          cargo check -p pg-updater --all-targets --features sign
+
+      - name: Clippy optional features
+        run: |
+          cargo clippy -p pg-app --all-targets --features workflow -- -D warnings
+          cargo clippy -p pg-updater --all-targets --features sign -- -D warnings
+
       - name: Run tests
         run: cargo test --workspace --all-targets
+
+      - name: Run optional feature tests
+        run: |
+          cargo test -p pg-app --features workflow
+          cargo test -p pg-updater --features sign
 
       - name: Build all targets
         run: cargo build --workspace --all-targets
