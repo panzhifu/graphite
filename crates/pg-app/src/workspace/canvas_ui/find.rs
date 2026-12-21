@@ -9,7 +9,7 @@ use std::{cell::RefCell, rc::Rc};
 fn setup(s: &mut AppState) {
     for x in [1000., 2000.] {
         let id = s.create_kind_at(
-            KindId::from_u128(crate::node_registry::RECT),
+            KindId::from_u128(crate::node_registry::IMAGE),
             Point2D::from_f64(x, 0.),
         );
         s.set_node_text(id, "word 你好");
@@ -21,7 +21,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
     state.update(cx, |s, cx| {
         for x in [1000., 2000.] {
             let id = s.create_kind_at(
-                KindId::from_u128(crate::node_registry::RECT),
+                KindId::from_u128(crate::node_registry::IMAGE),
                 Point2D::from_f64(x, 0.),
             );
             s.set_node_text(id, "word 你好");

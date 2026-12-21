@@ -2,7 +2,7 @@ use crate::{app_state::AppState, node_registry::NodeKindRegistry, panels::displa
 use pg_model::{AttrValue, Document, NodeId, PluginRegistry, Point2D, RenderDescriptor};
 use std::sync::Arc;
 
-pub(super) struct Entry {
+pub(crate) struct Entry {
     pub id: NodeId,
     pub name: String,
     pub kind: String,
@@ -53,7 +53,7 @@ struct Index {
 
 impl Index {
     fn new(layout: &Arc<Document>, plugins: &Arc<PluginRegistry>) -> Self {
-        let mut names = display_names(layout);
+        let mut names = display_names(layout, plugins);
         let tree = pg_model::build_render_tree(layout, plugins);
         let entries = tree
             .visible()
@@ -63,12 +63,10 @@ impl Index {
                 let node = layout.nodes().get(id)?;
                 let name = names.remove(&id)?;
                 let (kind, aliases) = match NodeKindRegistry::entry(node.kind) {
-                    Some(entry) => ((entry.name)(), entry.aliases),
-                    None => (
-                        plugins
-                            .node_type(node.kind)
-                            .map_or(crate::i18n::ui().node, |desc| desc.display_name.as_str()),
-                        "",
+                    Some(entry) => ((entry.name)().to_owned(), entry.aliases.to_owned()),
+                    None => plugins.node_type(node.kind).map_or_else(
+                        || (crate::i18n::ui().node.to_owned(), String::new()),
+                        |desc| (desc.display_name.clone(), desc.aliases.join(" ")),
                     ),
                 };
                 let mut text = layout.text_of(id);
@@ -96,7 +94,7 @@ impl Index {
                 Some(Entry {
                     id,
                     name,
-                    kind: kind.to_owned(),
+                    kind: kind.clone(),
                     text,
                     searchable,
                     center: item.world_bounds.center(),
@@ -112,7 +110,7 @@ impl Index {
 }
 
 #[derive(Default)]
-pub(super) struct Results {
+pub(crate) struct Results {
     index: Option<Index>,
     pub query: String,
     hits: Vec<usize>,

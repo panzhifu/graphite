@@ -6,7 +6,6 @@ mod note;
 pub(crate) use composite::{FORMULA_KEY, composite_panel};
 pub(crate) use layout::View;
 use layout::{Cell, Length};
-pub(crate) use note::{NOTE, note_panel};
 mod number;
 mod paint;
 pub(crate) use number::{Number, SliderDrag};
@@ -21,6 +20,15 @@ use pg_model::{
     Point2D, Rect, ResolvedCommand as Cmd, Size2D,
 };
 
+/// Panel layout DSL. Production composite panels currently build only
+/// `Text` / `Choice` / `BlockStrip`; `Group`, `Number`, `Preview`, `Toggle`
+/// and the structural variants are still exercised by layout unit tests that
+/// construct local `Panel` fixtures. Drop a variant together with its
+/// layout / paint / hit-test arms when no test or panel needs it.
+#[allow(
+    dead_code,
+    reason = "layout DSL superset covered by node_ui unit tests"
+)]
 #[derive(Clone, Copy)]
 pub(crate) enum Row {
     /// A horizontal group of rows. Children share one vertical band and are
@@ -90,14 +98,6 @@ pub(crate) enum Row {
     },
 }
 impl Row {
-    /// Validate bounds at compile time for static panel definitions.
-    const fn number(n: Number) -> Self {
-        assert!(n.min < n.max && n.step > 0);
-        assert!(n.min <= n.default && n.default <= n.max);
-        assert!((n.max as i64 - n.min as i64) % n.step as i64 == 0);
-        assert!((n.default as i64 - n.min as i64) % n.step as i64 == 0);
-        Self::Number(n)
-    }
     fn key(self) -> Option<&'static str> {
         match self {
             Self::Text { key, .. } | Self::Choice { key, .. } | Self::Toggle { key, .. } => {

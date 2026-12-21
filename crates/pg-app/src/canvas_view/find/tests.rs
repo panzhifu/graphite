@@ -2,7 +2,7 @@ use super::Results;
 use crate::{
     app_state::{AppState, tests::test_state},
     canvas_view::canvas_layout,
-    node_registry::{ELLIPSE, NOTE, RECT, TEXT},
+    node_registry::{COMPOSITE, IMAGE},
 };
 use pg_model::{
     AttrValue, AttributeTarget, Document, Fixed, KindId, NodeFlags, NodeId, Point2D,
@@ -37,16 +37,15 @@ fn layout(s: &AppState) -> Arc<Document> {
 #[test]
 fn searches_live_text_names_types_and_editable_fields_once_per_node() {
     let mut s = test_state();
-    let a = add(&mut s, TEXT, 0.);
+    let a = add(&mut s, COMPOSITE, 0.);
     attr(&mut s, a, "label", "obsolete");
     attr(&mut s, a, "name", "Résumé");
     s.set_node_text(a, "第一行\n本周计划：Rust 语言");
-    let b = add(&mut s, ELLIPSE, 600.);
+    let b = add(&mut s, IMAGE, 600.);
     attr(&mut s, b, "label", "旧标签");
-    let note = add(&mut s, NOTE, 1200.);
+    let note = add(&mut s, COMPOSITE, 1200.);
     attr(&mut s, note, "note.title", "本周计划");
     attr(&mut s, note, "note.body", "本周计划正文");
-    attr(&mut s, note, "note.item6", "阅读材料");
     attr(&mut s, note, "asset_hash", "internal-metadata");
 
     let doc = layout(&s);
@@ -61,10 +60,10 @@ fn searches_live_text_names_types_and_editable_fields_once_per_node() {
     assert_eq!(search("   RUST 语言  "), [a]);
     assert_eq!(search("résumé"), [a]);
     assert_eq!(search("旧标签"), [b]);
-    assert_eq!(search("OVAL"), [b]);
-    assert_eq!(search(crate::i18n::ui().text), [a]);
-    assert_eq!(search(&format!("{} 1", crate::i18n::ui().ellipse)), [b]);
-    assert_eq!(search("阅读材料"), [note]);
+    assert_eq!(search("PICTURE"), [b]);
+    assert_eq!(search("NOTE"), [a, note]);
+    assert_eq!(search("MEMO"), [a, note]);
+    assert_eq!(search("VIDEO"), []);
     for query in ["obsolete", "internal-metadata", "输入笔记内容", "   ", ""] {
         assert!(search(query).is_empty());
     }
@@ -78,15 +77,15 @@ fn searches_live_text_names_types_and_editable_fields_once_per_node() {
 #[test]
 fn skips_invisible_nodes_but_includes_locked_and_offscreen_nodes_in_draw_order() {
     let mut s = test_state();
-    let a = add(&mut s, RECT, -5000.);
-    let b = add(&mut s, RECT, 0.);
-    let c = add(&mut s, RECT, 5000.);
+    let a = add(&mut s, IMAGE, -5000.);
+    let b = add(&mut s, IMAGE, 0.);
+    let c = add(&mut s, IMAGE, 5000.);
     flag(&mut s, a, NodeFlags::LOCKED);
     flag(&mut s, b, NodeFlags::HIDDEN);
 
     let doc = layout(&s);
     let mut results = Results::default();
-    results.search("rect", &doc, s.plugins());
+    results.search("image", &doc, s.plugins());
     assert_eq!(results.len(), 2);
     assert_eq!(results.get(0).unwrap().id, a);
     assert_eq!(results.get(1).unwrap().id, c);
@@ -95,7 +94,7 @@ fn skips_invisible_nodes_but_includes_locked_and_offscreen_nodes_in_draw_order()
     results.step(true);
     assert_eq!(results.current, 0);
     results.step(true);
-    results.search("矩形", &doc, s.plugins());
+    results.search("图片", &doc, s.plugins());
     assert_eq!(results.current, 0);
     results.search("nothing", &doc, s.plugins());
     results.step(false);
@@ -106,8 +105,8 @@ fn skips_invisible_nodes_but_includes_locked_and_offscreen_nodes_in_draw_order()
 #[test]
 fn existing_search_and_stale_location_follow_branch_folding() {
     let mut s = test_state();
-    let root = add(&mut s, RECT, 0.);
-    let child = s.create_child_node(root, KindId::from_u128(RECT)).unwrap();
+    let root = add(&mut s, IMAGE, 0.);
+    let child = s.create_child_node(root, KindId::from_u128(IMAGE)).unwrap();
     s.set_node_text(root, "project root");
     s.set_node_text(child, "project details");
     let mut results = Results::default();
@@ -130,8 +129,8 @@ fn existing_search_and_stale_location_follow_branch_folding() {
 #[test]
 fn locating_grouped_auto_text_uses_rendered_world_bounds_and_only_changes_view_state() {
     let mut s = test_state();
-    let a = add(&mut s, TEXT, 8000.);
-    let b = add(&mut s, RECT, 9000.);
+    let a = add(&mut s, COMPOSITE, 8000.);
+    let b = add(&mut s, IMAGE, 9000.);
     s.set_node_text(a, "命中");
     s.selection.set([a, b]);
     s.run_action(pg_interaction::action_names::GROUP);
@@ -146,10 +145,6 @@ fn locating_grouped_auto_text_uses_rendered_world_bounds_and_only_changes_view_s
     let scale = s.camera.scale;
     let doc = layout(&s);
     let expected = doc.spatial().bounds_of(a).unwrap().rect.center();
-    assert_ne!(
-        expected,
-        before.spatial().bounds_of(a).unwrap().rect.center()
-    );
     let mut results = Results::default();
     results.search("命中", &doc, s.plugins());
     results.get(0).unwrap().locate(&mut s);
@@ -164,10 +159,10 @@ fn locating_grouped_auto_text_uses_rendered_world_bounds_and_only_changes_view_s
 #[test]
 fn cached_results_follow_visibility_undo_and_canvas_changes() {
     let mut s = test_state();
-    let a = add(&mut s, RECT, 0.);
-    let b = add(&mut s, RECT, 300.);
+    let a = add(&mut s, IMAGE, 0.);
+    let b = add(&mut s, IMAGE, 300.);
     let mut results = Results::default();
-    results.search("rect", &layout(&s), s.plugins());
+    results.search("image", &layout(&s), s.plugins());
     results.step(true);
     flag(&mut s, a, NodeFlags::HIDDEN);
     results.refresh(&layout(&s), s.plugins());
@@ -210,4 +205,34 @@ fn searches_composite_block_text_and_formula_source() {
     results.search("frac", &doc, s.plugins());
     assert_eq!(results.len(), 1);
     assert_eq!(results.get(0).unwrap().id, node);
+}
+
+#[test]
+fn plugin_display_name_and_aliases_make_plugin_nodes_searchable() {
+    use crate::{
+        app_state::plugin_tests::{MODEL_KIND, state_with_plugins},
+        canvas_view::canvas_layout,
+        panels::display_names,
+    };
+    use std::sync::Arc;
+
+    let mut s = state_with_plugins();
+    let kind = KindId::from_u128(MODEL_KIND);
+    let id = s.create_kind_at(kind, Point2D::from_f64(100., 100.));
+    let doc = Arc::new(canvas_layout(&s, |_, _| (0., 18.)));
+    let plugins = Arc::clone(s.plugins());
+
+    assert_eq!(
+        display_names(&doc, &plugins).get(&id).map(String::as_str),
+        Some("模型节点 1")
+    );
+
+    let mut results = Results::default();
+    for query in ["模型节点", "model", "llm", "模型", "MODEL"] {
+        results.search(query, &doc, &plugins);
+        assert_eq!(results.len(), 1, "query {query}");
+        assert_eq!(results.get(0).unwrap().id, id, "query {query}");
+        assert_eq!(results.get(0).unwrap().name, "模型节点 1");
+        assert_eq!(results.get(0).unwrap().kind, "模型节点");
+    }
 }

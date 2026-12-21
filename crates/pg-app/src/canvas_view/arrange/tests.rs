@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    app_state::tests::test_state,
-    canvas_view::canvas_layout,
-    node_registry::{NOTE, RECT, TEXT},
-};
+use crate::{app_state::tests::test_state, canvas_view::canvas_layout, node_registry::IMAGE};
 use pg_interaction::{ToolOutcome, action_names};
 use pg_model::{
     Action, ActorId, AttrValue, AttributeTarget, Decision, Fixed, KindId, NodeFlags, NodeId,
@@ -11,7 +7,7 @@ use pg_model::{
 };
 
 fn add(state: &mut AppState, x: f64, y: f64) -> NodeId {
-    state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(x, y))
+    state.create_kind_at(KindId::from_u128(IMAGE), Point2D::from_f64(x, y))
 }
 
 fn layout(state: &AppState) -> Document {
@@ -94,7 +90,7 @@ fn selected_group_moves_once_and_includes_protruding_measured_children() {
     let mut state = test_state();
     let first = add(&mut state, 0., 0.);
     let text = state.create_node(
-        KindId::from_u128(TEXT),
+        KindId::from_u128(IMAGE),
         Transform2D::at(400., 200., 60., 40.),
         Some("wide"),
     );
@@ -180,7 +176,7 @@ fn an_inaccessible_group_protects_its_members_even_when_only_the_member_is_selec
 #[test]
 fn a_collapsed_panel_reserves_only_its_displayed_height() {
     let mut state = test_state();
-    let note = state.create_kind_at(KindId::from_u128(NOTE), Point2D::ORIGIN);
+    let note = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::ORIGIN);
     let shape = add(&mut state, 500., 800.);
     flag(&mut state, note, NodeFlags::COLLAPSED);
     state.selection.set([shape, note]);
@@ -198,7 +194,7 @@ fn a_collapsed_panel_reserves_only_its_displayed_height() {
 fn measured_text_drives_spacing_without_overwriting_authored_size() {
     let mut state = test_state();
     let text = state.create_node(
-        KindId::from_u128(TEXT),
+        KindId::from_u128(IMAGE),
         Transform2D::at(10., 60., 60., 32.),
         Some("wide"),
     );

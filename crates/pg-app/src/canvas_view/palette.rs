@@ -1,5 +1,5 @@
 use super::CanvasPanel;
-use crate::node_registry::{NodeKindEntry, NodeKindRegistry};
+use crate::node_registry::{KindEntryRef, NodeKindRegistry};
 use gpui_kit::{
     AnyElement, Context, Entity, Focusable, Window,
     component::{
@@ -13,7 +13,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use pg_model::{DocumentId, KindId, Point2D};
+use pg_model::{DocumentId, KindId, PluginRegistry, Point2D};
 
 pub(super) struct Palette {
     input: Entity<InputState>,
@@ -22,12 +22,12 @@ pub(super) struct Palette {
     document: DocumentId,
 }
 
-fn matches(query: &str) -> Vec<&'static NodeKindEntry> {
+pub(crate) fn matches(query: &str, plugins: &PluginRegistry) -> Vec<KindEntryRef> {
     let query = query.trim().to_lowercase();
-    NodeKindRegistry::creatable()
+    NodeKindRegistry::creatable_with(plugins)
+        .into_iter()
         .filter(|e| {
-            let text =
-                format!("{} {} {}", (e.name)(), e.aliases, e.category.label()).to_lowercase();
+            let text = format!("{} {} {}", e.name(), e.aliases(), e.category()).to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
         })
         .collect()
@@ -53,15 +53,16 @@ impl CanvasPanel {
                 state.camera.center
             };
         let document = state.engine.document().id;
+        let plugins = state.plugins().clone();
         let prompt = crate::i18n::ui().palette_prompt;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(prompt));
         cx.subscribe_in(
             &input,
             window,
-            |this, source, event: &InputEvent, window, cx| match event {
+            move |this, source, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
-                    let result = matches(source.read(cx).value().as_ref());
+                    let result = matches(source.read(cx).value().as_ref(), &plugins);
                     if let Some(entry) = result.first() {
                         this.choose(entry.kind(), window, cx);
                     }
@@ -86,7 +87,7 @@ impl CanvasPanel {
         };
         self.state.update(cx, |s, ctx| {
             if s.engine.document().id == palette.document {
-                let id = s.create_kind_at_window(kind, palette.world, window);
+                let id = s.create_registered_kind(kind, palette.world);
                 if s.engine.nodes().contains(id) {
                     s.selection.select(id);
                 }
@@ -103,7 +104,7 @@ impl CanvasPanel {
         if palette.document != state.engine.document().id {
             return None;
         }
-        let results = matches(palette.input.read(cx).value().as_ref());
+        let results = matches(palette.input.read(cx).value().as_ref(), state.plugins());
         let (w, h) = state.viewport;
         let width = w.min(262.);
         let height = (64. + results.len().max(1) as f32 * 34.).min((h - 74.).max(60.));
@@ -119,21 +120,21 @@ impl CanvasPanel {
         for (index, entry) in results.into_iter().enumerate() {
             let kind = entry.kind();
             list = list.child(
-                Button::new(format!("quick-kind-{}", entry.id))
+                Button::new(format!("quick-kind-{}", entry.id()))
                     .ghost()
                     .w_full()
                     .child(
                         h_flex()
                             .w_full()
                             .justify_between()
-                            .child((entry.name)())
+                            .child(entry.name().into_owned())
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format!(
                                         "{}{}",
-                                        entry.category.label(),
+                                        entry.category(),
                                         if index == 0 { "  ↵" } else { "" }
                                     )),
                             ),
@@ -198,10 +199,37 @@ mod tests {
     use super::*;
     #[test]
     fn searches_english_and_chinese_and_ignores_ineligible_groups() {
-        assert_eq!(matches("矩形")[0].id, crate::node_registry::RECT);
-        assert_eq!(matches("RECTANGLE")[0].id, crate::node_registry::RECT);
-        assert_eq!(matches("rect")[0].id, crate::node_registry::RECT);
-        assert!(matches("group").is_empty());
-        assert_eq!(matches("").len(), NodeKindRegistry::creatable().count());
+        let empty = PluginRegistry::new();
+        assert_eq!(
+            matches("笔记", &empty)[0].id(),
+            crate::node_registry::COMPOSITE
+        );
+        assert_eq!(
+            matches("NOTE", &empty)[0].id(),
+            crate::node_registry::COMPOSITE
+        );
+        assert_eq!(
+            matches("memo", &empty)[0].id(),
+            crate::node_registry::COMPOSITE
+        );
+        assert!(matches("group", &empty).is_empty());
+        assert_eq!(
+            matches("", &empty).len(),
+            NodeKindRegistry::creatable().count()
+        );
+    }
+
+    #[test]
+    fn plugin_node_types_are_searchable_by_name_and_aliases() {
+        let plugins = crate::app_state::plugin_tests::TestPlugin::registry();
+        let kind = KindId::from_u128(crate::app_state::plugin_tests::MODEL_KIND);
+        for query in ["模型节点", "model", "llm", "模型", "MODEL"] {
+            let hits = matches(query, &plugins);
+            assert!(
+                hits.iter().any(|entry| entry.kind() == kind),
+                "query {query}"
+            );
+        }
+        assert!(matches("内部模型", &plugins).is_empty());
     }
 }

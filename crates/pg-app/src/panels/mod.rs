@@ -10,7 +10,7 @@ pub mod style_editor;
 
 use std::collections::HashMap;
 
-use pg_model::{Document, NodeId};
+use pg_model::{Document, NodeId, PluginRegistry};
 
 /// Depth-first (node, depth) rows for the whole forest.
 pub(crate) fn flatten(document: &Document, ids: &[NodeId], depth: usize) -> Vec<(NodeId, usize)> {
@@ -26,15 +26,18 @@ pub(crate) fn flatten(document: &Document, ids: &[NodeId], depth: usize) -> Vec<
 
 /// Name shown for each node in the outline and inspector, numbered per kind
 /// in outline order ("Rectangle 1", "Ellipse 2").
-pub(crate) fn display_names(document: &Document) -> HashMap<NodeId, String> {
-    let mut seen_per_kind: HashMap<&'static str, usize> = HashMap::new();
+pub(crate) fn display_names(
+    document: &Document,
+    plugins: &PluginRegistry,
+) -> HashMap<NodeId, String> {
+    let mut seen_per_kind: HashMap<String, usize> = HashMap::new();
     flatten(document, document.roots(), 0)
         .into_iter()
         .filter_map(|(id, _)| {
             let node = document.nodes().get(id)?;
             let kind = node.kind;
-            let name = crate::seed::kind_name(kind);
-            let seen = seen_per_kind.entry(name).or_default();
+            let name = crate::seed::kind_name_with(kind, plugins);
+            let seen = seen_per_kind.entry(name.clone()).or_default();
             *seen += 1;
             let title = node
                 .attributes

@@ -58,7 +58,7 @@ fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
 
 fn user_node(state: &mut AppState) -> NodeId {
     let id = state.create_kind_at(
-        KindId::from_u128(crate::node_registry::RECT),
+        KindId::from_u128(crate::node_registry::IMAGE),
         Point2D::ORIGIN,
     );
     assert!(state.engine.nodes().contains(id));

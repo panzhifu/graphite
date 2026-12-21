@@ -210,7 +210,7 @@ mod tests {
     fn grow_and_navigate_a_branch_from_the_keyboard() {
         let mut state = test_state();
         let root = state.create_kind_at(
-            KindId::from_u128(crate::node_registry::RECT),
+            KindId::from_u128(crate::node_registry::IMAGE),
             Point2D::ORIGIN,
         );
         state.selection.select(root);
@@ -234,7 +234,7 @@ mod tests {
     fn only_pan_for_offscreen_targets_and_require_a_single_selection() {
         let mut state = test_state();
         let root = state.create_kind_at(
-            KindId::from_u128(crate::node_registry::RECT),
+            KindId::from_u128(crate::node_registry::IMAGE),
             Point2D::ORIGIN,
         );
         state.selection.select(root);
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn layout_shortcut_uses_measured_sizes_and_one_history_entry_from_a_leaf() {
         let mut state = test_state();
-        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let kind = KindId::from_u128(crate::node_registry::IMAGE);
         let root = state.create_kind_at(kind, Point2D::from_f64(100., 50.));
         let upper = state.create_child_node(root, kind).unwrap();
         let lower = state.create_child_node(root, kind).unwrap();
@@ -382,7 +382,7 @@ mod tests {
         use pg_model::Vector2D;
 
         let mut state = test_state();
-        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let kind = KindId::from_u128(crate::node_registry::IMAGE);
         let root = state.create_kind_at(kind, Point2D::ORIGIN);
         let selected = state.create_child_node(root, kind).unwrap();
         let sibling = state.create_child_node(root, kind).unwrap();
@@ -478,7 +478,7 @@ mod tests {
     #[test]
     fn layout_skips_multiple_selection_previews_and_locked_siblings_without_edits() {
         let mut state = test_state();
-        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let kind = KindId::from_u128(crate::node_registry::IMAGE);
         let root = state.create_kind_at(kind, Point2D::ORIGIN);
         let sibling = state.create_child_node(root, kind).unwrap();
         let current = state.create_child_node(root, kind).unwrap();

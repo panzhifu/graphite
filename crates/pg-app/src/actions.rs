@@ -74,14 +74,6 @@ pub struct ToggleBottomDock;
 #[action(namespace = graphite, no_json)]
 pub struct ToggleGrid;
 
-#[derive(Clone, PartialEq, Default, Debug, Action)]
-#[action(namespace = graphite, no_json)]
-pub struct CreateRect;
-
-#[derive(Clone, PartialEq, Default, Debug, Action)]
-#[action(namespace = graphite, no_json)]
-pub struct CreateEllipse;
-
 /// Create a node of a registered kind, used by data-driven menus and the
 /// right-click quick-create menu.
 #[derive(Clone, PartialEq, Eq, Debug, Action)]

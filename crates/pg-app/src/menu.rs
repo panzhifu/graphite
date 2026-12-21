@@ -11,13 +11,13 @@ use gpui_kit::{App, Menu, MenuItem};
 
 /// Register the native menu bar. Actions are handled by the focused view's
 /// `on_action` listeners (GPUI dispatches them through the focus chain).
-pub fn register(cx: &mut App) {
+pub fn register_with_plugins(cx: &mut App, plugins: &pg_model::PluginRegistry) {
     let ui = crate::i18n::ui();
     let mut create = vec![];
-    for entry in crate::node_registry::NodeKindRegistry::creatable() {
+    for entry in crate::node_registry::NodeKindRegistry::creatable_with(plugins) {
         create.push(MenuItem::action(
-            (entry.name)(),
-            CreateNode { kind: entry.id },
+            entry.name().into_owned(),
+            CreateNode { kind: entry.id() },
         ));
     }
     cx.set_menus([

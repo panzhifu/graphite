@@ -11,7 +11,7 @@ mod mindmap;
 mod paint;
 pub(crate) mod palette;
 mod render;
-pub(crate) use layout::{TEXT_PADDING, auto_size, canvas_layout, measure_text, text_box_size};
+pub(crate) use layout::{TEXT_PADDING, auto_size, canvas_layout, measure_text};
 pub(crate) use paint::label;
 use std::sync::Arc;
 
@@ -125,7 +125,7 @@ impl CanvasPanel {
         cx: &mut Context<Self>,
     ) -> bool {
         if let crate::context_menu::Action::InsertBlock(kind) = item.action
-            && let Some(menu) = self.context_menu
+            && let Some(menu) = self.context_menu.as_ref()
             && let Some(node) = menu.node
             && self.state.read(cx).engine.is_node_visible(node)
         {
@@ -214,7 +214,6 @@ pub(crate) struct CanvasSnapshot {
     pub(crate) card_view: crate::node_ui::View,
     pub(crate) context_menu: Option<crate::context_menu::State>,
     pub(crate) context_menu_hovered: Option<crate::context_menu::Item>,
-    pub(crate) editing_node: Option<NodeId>,
     pub(crate) camera: Camera,
     font: crate::seed::CanvasFont,
     pub(crate) plugins: Arc<PluginRegistry>,

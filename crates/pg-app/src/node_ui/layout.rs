@@ -39,6 +39,13 @@ impl View {
     }
 }
 
+/// Horizontal track size for a container row. `Fill` is the default for
+/// non-container rows; `Fixed` / `Percent` / `Auto` are exercised by layout
+/// unit tests that build local panel fixtures.
+#[allow(
+    dead_code,
+    reason = "layout DSL superset covered by node_ui unit tests"
+)]
 #[derive(Clone, Copy)]
 pub(crate) enum Length {
     Fixed(f64),

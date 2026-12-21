@@ -71,12 +71,6 @@ pub(super) fn floating_top_bar(
         )
         .when(!s.tabs.is_empty(), |bar| {
             bar.child(
-                Button::new("recover-canvas")
-                    .ghost()
-                    .label(crate::i18n::ui().recover_snapshot)
-                    .on_click(cx.listener(|w, _, window, cx| w.preview_snapshot(window, cx))),
-            )
-            .child(
                 Button::new("toggle-agent")
                     .ghost()
                     .label("Agent")

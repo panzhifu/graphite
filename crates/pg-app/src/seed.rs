@@ -7,14 +7,21 @@ use std::sync::{
 };
 
 /// Display name of a node kind registered by [`seed_document`].
+pub(crate) fn kind_name_with(kind: pg_model::KindId, plugins: &pg_model::PluginRegistry) -> String {
+    crate::node_registry::NodeKindRegistry::kind_name_with(kind, plugins)
+}
+
 pub fn kind_name(kind: pg_model::KindId) -> &'static str {
     crate::node_registry::NodeKindRegistry::kind_name(kind)
 }
 
 /// Project-specific defaults for newly created nodes. None uses the model's
 /// four-sided layout. An empty list explicitly disables all ports.
-pub(crate) fn ports_for_kind(kind: pg_model::KindId) -> Option<Vec<pg_model::Port>> {
-    crate::node_registry::NodeKindRegistry::entry(kind)?.ports()
+pub(crate) fn ports_for_kind(
+    kind: pg_model::KindId,
+    plugins: &pg_model::PluginRegistry,
+) -> Option<Vec<pg_model::Port>> {
+    crate::node_registry::NodeKindRegistry::ports(kind, plugins)
 }
 
 pub(crate) fn seed_document() -> (Document, PluginRegistry) {
@@ -47,13 +54,13 @@ impl CanvasFont {
     }
 }
 
-pub(crate) fn seed_with_font(font: CanvasFont) -> (Document, PluginRegistry) {
+pub(crate) fn seed_with_font(_font: CanvasFont) -> (Document, PluginRegistry) {
     use pg_model::{
         AttrValue, ComponentSchema, Decision, FieldDef, FieldType, KindId, Plugin, Policy,
         Principal, PrincipalKind, RenderDescriptor,
     };
 
-    struct ShapePlugin(CanvasFont);
+    struct ShapePlugin;
     impl Plugin for ShapePlugin {
         fn id(&self) -> &str {
             "builtin-shape"
@@ -65,19 +72,35 @@ pub(crate) fn seed_with_font(font: CanvasFont) -> (Document, PluginRegistry) {
         }
         fn node_type(&self, kind: KindId) -> Option<pg_model::NodeTypeDescriptor> {
             let name = kind_name(kind).to_string();
-            let size = crate::node_registry::NodeKindRegistry::default_size(kind);
+            let size = {
+                let panel = crate::node_registry::NodeKindRegistry::entry(kind)
+                    .and_then(|entry| entry.panel());
+                panel.map_or_else(
+                    || {
+                        let (w, h) = crate::app_state::DEFAULT_SHAPE_SIZE;
+                        pg_model::Size2D::from_f64(w, h)
+                    },
+                    |panel| panel.size(false),
+                )
+            };
+            let entry = crate::node_registry::NodeKindRegistry::entry(kind);
             Some(pg_model::NodeTypeDescriptor {
                 kind,
                 display_name: name,
                 icon: None,
                 default_size: (size.width.to_f64(), size.height.to_f64()),
+                aliases: entry.map_or_else(Vec::new, |e| {
+                    e.aliases.split_whitespace().map(str::to_owned).collect()
+                }),
+                creatable: entry.is_some_and(|e| e.body != crate::node_registry::Body::Group),
+                ports: entry.and_then(|e| e.ports()),
             })
         }
         fn operations(&self) -> Vec<pg_model::NodeOperationDescriptor> {
             vec![pg_model::NodeOperationDescriptor {
                 id: "shape.set_label".into(),
                 label: "编辑标签".into(),
-                kind: Some(KindId::from_u128(crate::node_registry::TEXT)),
+                kind: Some(KindId::from_u128(crate::node_registry::COMPOSITE)),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {"label": {"type": "string"}},
@@ -88,7 +111,7 @@ pub(crate) fn seed_with_font(font: CanvasFont) -> (Document, PluginRegistry) {
         fn component_schemas(&self) -> Vec<ComponentSchema> {
             vec![ComponentSchema {
                 id: pg_model::ComponentId::from_u128(1),
-                kind: KindId::from_u128(crate::node_registry::RECT),
+                kind: KindId::from_u128(crate::node_registry::COMPOSITE),
                 version: 1,
                 fields: vec![FieldDef {
                     name: "label".into(),
@@ -103,34 +126,7 @@ pub(crate) fn seed_with_font(font: CanvasFont) -> (Document, PluginRegistry) {
             let body = NodeKindRegistry::entry(kind)?.body;
             let style = pg_model::resolve_style_from_attributes(&view.attributes);
             let fallback = pg_model::default_style_for_kind(kind);
-            let font_size = self.0.resolve(&style);
-            let fill = style.fill.or(fallback.fill);
-            let stroke = style
-                .stroke
-                .or(fallback.stroke)
-                .map(|color| pg_model::Stroke {
-                    color,
-                    width: style.stroke_width,
-                });
-            if body == Body::Ellipse {
-                Some(RenderDescriptor::Ellipse { fill, stroke })
-            } else if body == Body::Text {
-                Some(RenderDescriptor::Text {
-                    body: view
-                        .attributes
-                        .get("label")
-                        .and_then(|value| match value {
-                            pg_model::AttrValue::Str(text) => Some(text.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| crate::i18n::ui().text.into()),
-                    size: font_size,
-                    color: style
-                        .text_color
-                        .or(fallback.text_color)
-                        .unwrap_or_else(|| pg_model::Color::rgba(230, 230, 235, 255)),
-                })
-            } else if body == Body::Image {
+            if body == Body::Image {
                 let attr = |key: &str| {
                     view.attributes
                         .get(key)
@@ -176,8 +172,14 @@ pub(crate) fn seed_with_font(font: CanvasFont) -> (Document, PluginRegistry) {
             } else {
                 Some(RenderDescriptor::Rect {
                     corner_radius: style.corner_radius.max(fallback.corner_radius),
-                    fill,
-                    stroke,
+                    fill: style.fill.or(fallback.fill),
+                    stroke: style
+                        .stroke
+                        .or(fallback.stroke)
+                        .map(|color| pg_model::Stroke {
+                            color,
+                            width: style.stroke_width,
+                        }),
                 })
             }
         }
@@ -209,7 +211,7 @@ pub(crate) fn seed_with_font(font: CanvasFont) -> (Document, PluginRegistry) {
     });
 
     let mut plugins = PluginRegistry::new();
-    plugins.register(Box::new(ShapePlugin(font)));
+    plugins.register(Box::new(ShapePlugin));
     (document, plugins)
 }
 

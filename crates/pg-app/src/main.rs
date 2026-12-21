@@ -145,15 +145,22 @@ fn main() {
             let mode = theme::mode_from_config(&theme_mode, cx.window_appearance());
             theme::apply_theme(&theme_variant, mode, cx);
 
-            i18n::activate(language, cx);
+            let catalog = std::sync::Arc::new(pg_plugin_host::PluginCatalog::new(
+                pg_plugin_host::PluginCatalog::default_directory(),
+            ));
+            let plugins = catalog
+                .build_registry(crate::seed::seed_document().1)
+                .unwrap_or_else(|error| {
+                    log::warn!(target: "graphite", "plugin catalog unavailable at startup: {error}");
+                    crate::seed::seed_document().1
+                });
+            i18n::activate_with_plugins(language, &plugins, cx);
             cx.bind_keys([
                 // Editing/save/zoom shortcuts are owned by pg-shortcuts and
                 // dispatched through AppState::run_action; only the actions
                 // with no keymap binding remain here.
                 KeyBinding::new("v", SetToolSelect, Some("canvas")),
                 KeyBinding::new("h", SetToolHand, Some("canvas")),
-                KeyBinding::new("r", CreateRect, Some("canvas")),
-                KeyBinding::new("o", CreateEllipse, Some("canvas")),
                 KeyBinding::new("shift-v", CreateVideo, Some("canvas")),
                 KeyBinding::new("shift-a", CreateAudio, Some("canvas")),
                 KeyBinding::new("f", FitView, Some("canvas")),

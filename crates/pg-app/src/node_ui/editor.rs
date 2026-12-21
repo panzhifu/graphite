@@ -23,8 +23,6 @@ struct Draft {
     row: Row,
     /// Code tiles identify a block instead of a fixed panel field.
     block: Option<BlockId>,
-    /// Direct shape drafts commit to the CRDT text buffer.
-    direct: bool,
 }
 
 impl Draft {
@@ -76,13 +74,6 @@ impl Editor {
     /// Whether a text draft is currently active in this editor.
     pub(crate) fn is_editing(&self) -> bool {
         self.draft.is_some()
-    }
-
-    /// Node whose original canvas text is currently hidden by an editor.
-    pub(crate) fn editing_node(&self) -> Option<NodeId> {
-        self.draft
-            .filter(|draft| draft.direct)
-            .map(|draft| draft.id)
     }
 
     fn editor_style(&self, align: TextAlign, font_size: f32, height: f32) -> impl IntoElement {
@@ -207,18 +198,7 @@ impl Editor {
             if s.engine.document().id != d.doc {
                 return None;
             }
-            if d.direct {
-                // Mind-map / panel-less nodes store their text in the canonical
-                // CRDT buffer so editing and rendering share one source.
-                if let Some(node) = s.engine.nodes().get(d.id)
-                    && !node.flags.contains(NodeFlags::LOCKED)
-                    && crate::node_paint::shape_text(&s.engine, d.id, node) != value.as_ref()
-                {
-                    s.set_node_text(d.id, &value);
-                }
-                ctx.notify();
-                None
-            } else if let Some(block) = d.block {
+            if let Some(block) = d.block {
                 let error = set_block_text(s, d.id, block, value.to_string())
                     .err()
                     .map(crate::ui_error::UiError::from);
@@ -281,7 +261,6 @@ impl Editor {
                     key,
                     row,
                     block: None,
-                    direct: false,
                 };
                 self.draft = Some(d);
                 if d.multiline() {
@@ -299,32 +278,7 @@ impl Editor {
             }
             return false;
         }
-        if !matches!(
-            node.kind.get().as_u128(),
-            crate::node_registry::RECT | crate::node_registry::ELLIPSE | crate::node_registry::TEXT
-        ) {
-            return false;
-        }
-        let text = crate::node_paint::shape_text(layout, id, node);
-        self.draft = Some(Draft {
-            doc: layout.id,
-            id,
-            key: "label",
-            row: Row::Text {
-                key: "label",
-                placeholder: "",
-                lines: 1,
-            },
-            block: None,
-            direct: true,
-        });
-        self.input.update(cx, |input, ctx| {
-            input.set_value(text, window, ctx);
-            input.select_all(window, ctx);
-        });
-        self.input.focus_handle(cx).focus(window, cx);
-        cx.notify();
-        true
+        false
     }
 
     pub(crate) fn press(
@@ -403,7 +357,6 @@ impl Editor {
                     key: "composite.code",
                     row,
                     block: Some(block),
-                    direct: false,
                 };
                 self.draft = Some(d);
                 self.state.update(cx, |s, ctx| {
@@ -434,7 +387,6 @@ impl Editor {
                     key,
                     row,
                     block: None,
-                    direct: false,
                 };
                 self.draft = Some(d);
                 if d.multiline() {
@@ -516,6 +468,8 @@ impl Editor {
             gpui_kit::ScrollDelta::Pixels(d) => {
                 f64::from(d.y.as_f32()) / state.camera.scale.to_f64()
             }
+            // A page is about ten text rows at the panel's default 18-unit line height.
+            gpui_kit::ScrollDelta::Pages(d) => f64::from(d.y) * 180.,
         };
         if self
             .view
@@ -541,9 +495,6 @@ impl Editor {
         }
         let state = self.state.read(cx);
         let node = layout.nodes().get(id)?;
-        if draft.direct {
-            return self.direct_overlay(layout, id, state, cx);
-        }
         let r = if let Some(block) = draft.block {
             super::block_tile_rect(layout, id, block, &self.view)?
         } else {
@@ -591,43 +542,6 @@ impl Editor {
                     self.editor_style(TextAlign::Left, 16., height)
                         .into_any_element()
                 })
-                .into_any_element(),
-        )
-    }
-
-    /// Overlay for a direct attribute draft (e.g. a rectangle's `label`).
-    /// Positions the input over the node's body rectangle.
-    fn direct_overlay(
-        &self,
-        layout: &Document,
-        id: NodeId,
-        state: &AppState,
-        cx: &Context<CanvasPanel>,
-    ) -> Option<AnyElement> {
-        let bounds = layout.spatial().bounds_of(id)?.rect;
-        let node = layout.nodes().get(id)?;
-        let style = pg_model::resolve_style_from_attributes(&node.attributes);
-        let scale = state.camera.scale.to_f32();
-        let font_size = state.font.resolve(&style) as f32 * scale;
-        let pad = crate::canvas_view::TEXT_PADDING as f32 * scale;
-        let view = Size2D::from_f64(state.viewport.0 as f64, state.viewport.1 as f64);
-        let p = state.camera.world_to_screen(bounds.origin, view);
-        let width = (bounds.size.width.to_f64() * scale as f64).max(72.) as f32;
-        let height = (bounds.size.height.to_f64() * scale as f64).max(32.) as f32;
-        Some(
-            div()
-                .absolute()
-                .left(px(p.x.to_f32() + pad))
-                .top(px(p.y.to_f32()))
-                .w(px((width - pad * 2.).max(1.)))
-                .h(px(height))
-                .occlude()
-                .capture_action(cx.listener(Self::cancel))
-                .on_key_down(|_, _, cx| cx.stop_propagation())
-                .child(
-                    self.editor_style(TextAlign::Center, font_size, height)
-                        .into_any_element(),
-                )
                 .into_any_element(),
         )
     }

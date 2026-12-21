@@ -80,8 +80,7 @@ pub(super) fn paint_canvas(
                 node.descriptor,
                 pg_model::RenderDescriptor::Rect { .. }
                     | pg_model::RenderDescriptor::Ellipse { .. }
-            ) && snapshot.editing_node != Some(node.id)
-                && let Some(shape) = snapshot.document.nodes().get(node.id)
+            ) && let Some(shape) = snapshot.document.nodes().get(node.id)
             {
                 let text = crate::node_paint::shape_text(&snapshot.document, node.id, shape);
                 if !text.is_empty() {
@@ -128,7 +127,14 @@ pub(super) fn paint_canvas(
     }
     crate::node_ui::paint_menu(bounds, snapshot, viewport, window, cx);
     if let Some(menu) = snapshot.context_menu.as_ref() {
-        crate::context_menu::paint(menu, bounds, snapshot.context_menu_hovered, window, cx);
+        crate::context_menu::paint(
+            menu,
+            bounds,
+            snapshot.context_menu_hovered,
+            &snapshot.plugins,
+            window,
+            cx,
+        );
     }
 }
 

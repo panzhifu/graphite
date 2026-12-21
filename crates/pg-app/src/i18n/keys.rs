@@ -83,9 +83,6 @@ keys! {
     nothing;
 
     // --- Node kinds ---
-    rectangle;
-    ellipse;
-    text;
     image;
     video;
     audio;
@@ -103,6 +100,7 @@ keys! {
     category_basic;
     category_media;
     category_story;
+    category_plugin;
 
     // --- Style editor ---
     style;
@@ -118,6 +116,7 @@ keys! {
     placeholder;
     click_edit;
     label;
+    text;
     edit_label;
 
     // --- Wires ---
@@ -262,9 +261,6 @@ keys! {
     smart_snapping;
     show_minimap;
     reverse_zoom;
-    recover_snapshot;
-    snapshot_copy_hint;
-    snapshot_copy_refresh_failed;
     autosave_snapshots;
     zoom_sensitivity;
     snapshot_interval;
@@ -369,7 +365,6 @@ keys! {
     update_status;
     update_release_notes;
 
-    composite_note;
 
     // --- Note panel literals ---
     note_panel_title;

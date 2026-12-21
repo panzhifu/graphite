@@ -5,7 +5,10 @@
 //! conflict with the existing right-drag wire slicing gesture.
 
 use gpui_kit::{App, Bounds, Pixels, Window, component::ActiveTheme, fill, point, px, size};
-use pg_model::{BlockKind, Document, KindId, NodeFlags, NodeId, ResolvedCommand, mindmap};
+use pg_model::{
+    BlockKind, Document, KindId, NodeFlags, NodeId, PluginRegistry, ResolvedCommand, mindmap,
+};
+use std::borrow::Cow;
 
 /// Screen-pixel size of one menu row.
 const ROW_H: f32 = 28.;
@@ -51,7 +54,7 @@ pub(crate) struct Item {
     pub action: Action,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct State {
     /// Canvas-local screen position of the menu's top-left corner.
     pub at: (f32, f32),
@@ -59,7 +62,7 @@ pub(crate) struct State {
     pub world: pg_model::Point2D,
     /// Target node for node actions, if the right-click hit a node.
     pub node: Option<pg_model::NodeId>,
-    pub items: &'static [Item],
+    pub items: Cow<'static, [Item]>,
     width: f32,
     row_height: f32,
 }
@@ -74,17 +77,34 @@ impl State {
                 .get(id)
                 .is_some_and(|n| n.kind == pg_model::COMPOSITE_KIND)
         });
-        self.items = match self
+        if let Some(items) = match self
             .node
             .and_then(|id| mindmap::branch_collapsed(document, id))
         {
-            Some(false) if composite => COMPOSITE_EXPAND_ITEMS,
-            Some(true) if composite => COMPOSITE_COLLAPSE_ITEMS,
-            Some(false) => COLLAPSE_ITEMS,
-            Some(true) => EXPAND_ITEMS,
-            None if composite => COMPOSITE_ITEMS,
-            None => self.items,
-        };
+            Some(false) if composite => Some(COMPOSITE_EXPAND_ITEMS),
+            Some(true) if composite => Some(COMPOSITE_COLLAPSE_ITEMS),
+            Some(false) => Some(COLLAPSE_ITEMS),
+            Some(true) => Some(EXPAND_ITEMS),
+            None if composite => Some(COMPOSITE_ITEMS),
+            None => None,
+        } {
+            self.items = Cow::Borrowed(items);
+        }
+        self
+    }
+
+    /// Rebuild the blank-canvas quick-create list from live plugin metadata.
+    pub fn with_plugins(mut self, plugins: &PluginRegistry) -> Self {
+        if self.node.is_none() {
+            self.items = Cow::Owned(
+                crate::node_registry::NodeKindRegistry::creatable_with(plugins)
+                    .into_iter()
+                    .map(|entry| Item {
+                        action: Action::Create(entry.id()),
+                    })
+                    .collect(),
+            );
+        }
         self
     }
 
@@ -96,9 +116,9 @@ impl State {
             width: MENU_W,
             row_height: ROW_H,
             items: if node.is_some() {
-                NODE_ITEMS
+                Cow::Borrowed(NODE_ITEMS)
             } else {
-                &BLANK_ITEMS
+                Cow::Borrowed(BLANK_ITEMS.as_slice())
             },
         }
     }
@@ -225,11 +245,11 @@ static BLANK_ITEMS: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(||
 });
 
 /// Localized label of a menu item.
-pub(crate) fn label(item: Item) -> String {
+pub(crate) fn label(item: Item, plugins: &PluginRegistry) -> String {
     let ui = crate::i18n::ui();
     match item.action {
         Action::Create(id) => {
-            crate::node_registry::NodeKindRegistry::kind_name(KindId::from_u128(id)).to_owned()
+            crate::node_registry::NodeKindRegistry::kind_name_with(KindId::from_u128(id), plugins)
         }
         Action::InsertBlock(BlockKind::Code) => ui.insert_code.to_owned(),
         Action::InsertBlock(BlockKind::Image) => ui.insert_image.to_owned(),
@@ -250,7 +270,7 @@ pub(crate) fn activate(
     state: &mut crate::app_state::AppState,
     menu: State,
     item: Item,
-    window: &Window,
+    _window: &Window,
 ) {
     if menu
         .node
@@ -261,15 +281,7 @@ pub(crate) fn activate(
     match item.action {
         Action::Create(id) => {
             let kind = KindId::from_u128(id);
-            let group = menu
-                .node
-                .filter(|&node| pg_model::is_group_id(&state.engine, node))
-                .or_else(|| state.group_at(menu.world));
-            let node = if let Some(group) = group {
-                state.create_grouped_at_window(kind, menu.world, window, group)
-            } else {
-                state.create_kind_at_window(kind, menu.world, window)
-            };
+            let node = state.create_registered_kind(kind, menu.world);
             if state.engine.nodes().contains(node) {
                 state.selection.select(node);
             }
@@ -335,6 +347,7 @@ pub(crate) fn paint(
     menu: &State,
     bounds: Bounds<Pixels>,
     hovered: Option<Item>,
+    plugins: &PluginRegistry,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -368,7 +381,7 @@ pub(crate) fn paint(
             window.paint_quad(fill(row, accent.alpha(0.22)).corner_radii(px(4.)));
         }
         crate::canvas_view::label(
-            &label(*item),
+            &label(*item, plugins),
             point(row.origin.x + px(8.), row.origin.y + px(5.)),
             ink,
             window,
@@ -393,12 +406,8 @@ mod tests {
             })
             .collect();
         let expected: Vec<_> = [
-            crate::node_registry::RECT,
-            crate::node_registry::ELLIPSE,
-            crate::node_registry::TEXT,
             crate::node_registry::IMAGE,
             crate::node_registry::COMPOSITE,
-            crate::node_registry::NOTE,
             crate::node_registry::MEDIA_VIDEO,
             crate::node_registry::MEDIA_AUDIO,
         ]
@@ -476,7 +485,9 @@ mod tests {
             KindId::from_u128(crate::node_registry::COMPOSITE),
             Point2D::ORIGIN,
         );
-        let menu = State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_node_actions(&state.engine);
+        let menu = State::new((0., 0.), Point2D::ORIGIN, Some(id))
+            .with_node_actions(&state.engine)
+            .with_plugins(state.plugins());
         let inserts: Vec<_> = menu
             .items
             .iter()
@@ -501,9 +512,12 @@ mod tests {
             BlockKind::Audio,
         ] {
             assert!(
-                !label(Item {
-                    action: Action::InsertBlock(kind)
-                })
+                !label(
+                    Item {
+                        action: Action::InsertBlock(kind)
+                    },
+                    state.plugins()
+                )
                 .is_empty()
             );
         }
@@ -529,7 +543,7 @@ mod tests {
         use pg_model::{EdgeId, Endpoint, Fixed, Point2D, mindmap::Direction};
 
         let mut state = crate::app_state::tests::test_state();
-        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let kind = KindId::from_u128(crate::node_registry::IMAGE);
         let root = state.create_kind_at(kind, Point2D::ORIGIN);
         let child = state.create_child_node(root, kind).unwrap();
         let leaf = state.create_child_node(child, kind).unwrap();
@@ -555,16 +569,16 @@ mod tests {
             .rect
             .center();
         assert_eq!(hit_test(&state.engine, leaf_center), Some(leaf));
-        assert_eq!(menu(&state.engine, outside).items, NODE_ITEMS);
-        assert_eq!(menu(&state.engine, leaf).items, NODE_ITEMS);
-        assert_eq!(menu(&state.engine, root).items, COLLAPSE_ITEMS);
+        assert_eq!(menu(&state.engine, outside).items.as_ref(), NODE_ITEMS);
+        assert_eq!(menu(&state.engine, leaf).items.as_ref(), NODE_ITEMS);
+        assert_eq!(menu(&state.engine, root).items.as_ref(), COLLAPSE_ITEMS);
 
         let edges = state.engine.edges().clone();
         set_branch_collapsed(&mut state, child, true);
         let history = state.engine.undo_manager().len();
         set_branch_collapsed(&mut state, root, true);
         assert_eq!(state.engine.undo_manager().len(), history + 1);
-        assert_eq!(menu(&state.engine, root).items, EXPAND_ITEMS);
+        assert_eq!(menu(&state.engine, root).items.as_ref(), EXPAND_ITEMS);
         assert_eq!(
             mindmap::navigate(&state.engine, root, Direction::Right),
             None
@@ -593,12 +607,12 @@ mod tests {
         assert!(state.redo());
         assert!(state.selection.is_empty());
         let reloaded = Document::from_bytes(&state.engine.to_bytes().unwrap()).unwrap();
-        assert_eq!(menu(&reloaded, root).items, EXPAND_ITEMS);
+        assert_eq!(menu(&reloaded, root).items.as_ref(), EXPAND_ITEMS);
         assert!(!reloaded.is_node_visible(child));
         assert!(!reloaded.is_node_visible(leaf));
 
         set_branch_collapsed(&mut state, root, false);
-        assert_eq!(menu(&state.engine, child).items, EXPAND_ITEMS);
+        assert_eq!(menu(&state.engine, child).items.as_ref(), EXPAND_ITEMS);
         assert!(!state.engine.is_node_visible(leaf));
         set_branch_collapsed(&mut state, child, false);
         assert_eq!(hit_test(&state.engine, leaf_center), Some(leaf));
@@ -616,16 +630,17 @@ mod tests {
         let center = pg_model::Point2D::from_f64(123., 456.);
         let before = state.engine.nodes().len();
         let id = state.create_kind_at(
-            pg_model::KindId::from_u128(crate::node_registry::RECT),
+            pg_model::KindId::from_u128(crate::node_registry::IMAGE),
             center,
         );
         assert_eq!(state.engine.nodes().len(), before + 1);
         let node = state.engine.nodes().get(id).unwrap();
         assert_eq!(
             node.kind,
-            pg_model::KindId::from_u128(crate::node_registry::RECT)
+            pg_model::KindId::from_u128(crate::node_registry::IMAGE)
         );
-        let expected = crate::node_registry::NodeKindRegistry::default_size(node.kind);
+        let expected =
+            crate::node_registry::NodeKindRegistry::default_size_with(node.kind, state.plugins());
         assert_eq!(node.transform.size, expected);
         let actual_center = node.transform.position
             + pg_model::Vector2D::from_f64(

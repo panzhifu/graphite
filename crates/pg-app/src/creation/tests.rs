@@ -26,8 +26,11 @@ fn text_created_inside_group_becomes_a_structural_child() {
         },
     ]);
     let center = Point2D::from_f64(180., 140.);
-    let child =
-        state.create_measured_grouped(KindId::from_u128(crate::node_registry::TEXT), center, group);
+    let child = state.create_measured_grouped(
+        KindId::from_u128(crate::node_registry::IMAGE),
+        center,
+        group,
+    );
     assert_eq!(state.engine.nodes().get(child).unwrap().parent, Some(group));
     assert!(
         pg_model::group_members(&state.engine, group)
@@ -104,7 +107,7 @@ fn group_child_creation_and_fit_undo_as_one_step() {
     ]);
     let before = state.engine.nodes().get(group).unwrap().transform;
     let child = state.create_measured_grouped(
-        KindId::from_u128(crate::node_registry::TEXT),
+        KindId::from_u128(crate::node_registry::IMAGE),
         Point2D::from_f64(350., 240.),
         group,
     );
@@ -139,7 +142,7 @@ fn media_placement_preserves_ports_and_undoes_the_whole_node() {
     assert_eq!(tree.get(id).unwrap().world_bounds.center(), center);
     assert_eq!(
         state.engine.nodes().get(id).unwrap().ports(),
-        crate::seed::ports_for_kind(kind).unwrap()
+        crate::seed::ports_for_kind(kind, state.plugins()).unwrap()
     );
     assert!(state.undo());
     assert!(!state.engine.nodes().contains(id));
@@ -150,13 +153,13 @@ fn media_placement_preserves_ports_and_undoes_the_whole_node() {
 #[test]
 fn reverse_drag_matches_preview_and_undo_removes_whole_creation() {
     let mut s = test_state();
-    s.set_create_kind(CreateKind::Rect);
-    let start = Point2D::from_f64(300., 250.);
-    let end = Point2D::from_f64(105., 140.);
+    s.set_create_kind(CreateKind::Note);
+    let start = Point2D::from_f64(700., 600.);
+    let end = Point2D::from_f64(300., 100.);
     s.begin_create(start, 1);
-    s.cursor_world = (105., 140.);
+    s.cursor_world = (300., 100.);
     let expected = preview(&s).unwrap().0;
-    assert_eq!(expected, Rect::new(end, Size2D::from_f64(195., 110.)));
+    assert_eq!(expected, Rect::new(end, Size2D::from_f64(400., 500.)));
     s.finish_create_drag(end);
     let id = s.selection.anchor().unwrap();
     let layout = canvas_layout(&s, |_, _| (0., 18.));
@@ -199,7 +202,7 @@ fn keyboard_card_uses_live_pointer_after_pan_zoom_and_docking() {
     s.cursor_world = (999., -333.);
     for _ in 0..2 {
         let center = s.screen_to_world(550., 285.);
-        let id = s.create_kind_at(KindId::from_u128(crate::node_registry::NOTE), center);
+        let id = s.create_kind_at(pg_model::COMPOSITE_KIND, center);
         let layout = canvas_layout(&s, |_, _| (0., 18.));
         assert_eq!(
             layout.spatial().bounds_of(id).unwrap().rect.center(),
@@ -237,7 +240,7 @@ fn every_quick_create_item_is_visible_and_pickable_at_the_click() {
 fn mindmap_branch_survives_history_and_reload() {
     use pg_model::mindmap::{Direction, navigate, parent};
     let mut state = test_state();
-    let kind = KindId::from_u128(crate::node_registry::RECT);
+    let kind = KindId::from_u128(crate::node_registry::IMAGE);
     let root = state.create_kind_at(kind, Point2D::ORIGIN);
     assert_eq!(state.create_sibling_node(root, kind), None);
     let first = state.create_child_node(root, kind).unwrap();
@@ -261,7 +264,7 @@ fn mindmap_branch_survives_history_and_reload() {
 #[test]
 fn ordinary_wires_are_not_mindmap_branches() {
     let mut state = test_state();
-    let kind = KindId::from_u128(crate::node_registry::RECT);
+    let kind = KindId::from_u128(crate::node_registry::IMAGE);
     let root = state.create_kind_at(kind, Point2D::ORIGIN);
     let target = state.create_kind_at(kind, Point2D::from_f64(500., 0.));
     state.submit_payload(Cmd::AddEdge {
@@ -281,7 +284,7 @@ fn project_reopens_with_fold_and_child_creation_expands_in_one_edit() {
     let mut state = test_state();
     state.create_project("Folded mind map").unwrap();
     let project = state.project_id.unwrap();
-    let kind = KindId::from_u128(crate::node_registry::RECT);
+    let kind = KindId::from_u128(crate::node_registry::IMAGE);
     let root = state.create_kind_at(kind, Point2D::from_f64(4000., 100.));
     let child = state.create_child_node(root, kind).unwrap();
     state.submit_payload(Cmd::SetNodeFlag {

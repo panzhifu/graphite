@@ -186,7 +186,7 @@ fn releasing_a_pan_key_stops_its_share_of_the_pan() {
 #[test]
 fn double_click_drops_one_default_sized_shape_centred_on_the_point() {
     let mut state = test_state();
-    state.set_create_kind(CreateKind::Rect);
+    state.set_create_kind(CreateKind::Note);
     let before = state.engine.nodes().len();
 
     state.create_shape_at(pg_model::Point2D::from_f64(300.0, 120.0));
@@ -197,17 +197,20 @@ fn double_click_drops_one_default_sized_shape_centred_on_the_point() {
         .last()
         .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
-    assert_eq!(created.kind, pg_model::KindId::from_u128(1));
+    assert_eq!(created.kind, pg_model::COMPOSITE_KIND);
+    let expected = crate::node_registry::NodeKindRegistry::default_size_with(
+        pg_model::COMPOSITE_KIND,
+        state.plugins(),
+    );
     assert_eq!(
         created.transform.position.x.to_f64(),
-        300.0 - DEFAULT_SHAPE_SIZE.0 / 2.0
+        300.0 - expected.width.to_f64() / 2.0
     );
     assert_eq!(
         created.transform.position.y.to_f64(),
-        120.0 - DEFAULT_SHAPE_SIZE.1 / 2.0
+        120.0 - expected.height.to_f64() / 2.0
     );
-    assert_eq!(created.transform.size.width.to_f64(), DEFAULT_SHAPE_SIZE.0);
-    assert_eq!(created.transform.size.height.to_f64(), DEFAULT_SHAPE_SIZE.1);
+    assert_eq!(created.transform.size, expected);
 }
 
 #[test]
@@ -226,14 +229,14 @@ fn default_shape_can_be_created_without_arming_a_tool() {
         .last()
         .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
-    assert_eq!(created.kind, pg_model::KindId::from_u128(1));
+    assert_eq!(created.kind, pg_model::COMPOSITE_KIND);
     assert_eq!(state.create_kind, CreateKind::None);
 }
 
 #[test]
 fn double_click_in_creation_tool_places_one_shape() {
     let mut state = test_state();
-    state.set_create_kind(CreateKind::Rect);
+    state.set_create_kind(CreateKind::Note);
     let before = state.engine.nodes().len();
     let pressed = pg_model::Point2D::from_f64(40.0, 50.0);
 
@@ -248,7 +251,7 @@ fn double_click_in_creation_tool_places_one_shape() {
 #[test]
 fn the_create_click_threshold_is_measured_in_screen_pixels() {
     let mut state = test_state();
-    state.set_create_kind(CreateKind::Rect);
+    state.set_create_kind(CreateKind::Note);
     let before = state.engine.nodes().len();
     let pressed = pg_model::Point2D::from_f64(0.0, 0.0);
     let barely_moved = pg_model::Point2D::from_f64(3.0, 0.0);
@@ -267,7 +270,7 @@ fn the_create_click_threshold_is_measured_in_screen_pixels() {
 #[test]
 fn copy_paste_and_undo_round_trip() {
     let mut state = test_state();
-    state.set_create_kind(CreateKind::Rect);
+    state.set_create_kind(CreateKind::Note);
     state.create_shape_at(pg_model::Point2D::from_f64(0.0, 0.0));
     let original_id = *state.engine.roots().last().unwrap();
     state.selection.set(vec![original_id]);
@@ -429,15 +432,19 @@ fn measured_layout_drives_picking_drag_and_one_undo_unit() {
 
 #[test]
 fn wide_text_is_pickable_and_cancel_discards_preview() {
-    use pg_model::Point2D;
+    use pg_model::{KindId, Point2D, Transform2D};
     let mut state = test_state();
-    state.paste_plain_text("wide label");
+    let id = state.create_node(
+        KindId::from_u128(crate::node_registry::IMAGE),
+        Transform2D::at(-80., -20., 160., 40.),
+        Some("wide label"),
+    );
     let layout = crate::canvas_view::canvas_layout(&state, |s, _| {
         assert_eq!(s, "wide label");
         (300., 18.)
     });
     let pos = Point2D::from_f64(200., 0.);
-    let id = pg_interaction::tool::hit_test(&layout, pos).unwrap();
+    assert_eq!(pg_interaction::tool::hit_test(&layout, pos), Some(id));
     let before = state.engine.nodes().get(id).unwrap().transform;
     state
         .tool
@@ -478,7 +485,7 @@ fn created_shape_is_visually_centered_after_pan_zoom_and_docking() {
 #[test]
 fn ellipse_tool_responds_to_one_click() {
     let mut s = test_state();
-    s.set_create_kind(CreateKind::Ellipse);
+    s.set_create_kind(CreateKind::Note);
     let at = pg_model::Point2D::from_f64(95., -48.);
     s.begin_create(at, 1);
     s.finish_create_drag(at);
@@ -486,10 +493,7 @@ fn ellipse_tool_responds_to_one_click() {
     let id = s.engine.roots()[0];
     let doc = crate::canvas_view::canvas_layout(&s, |_, _| (0., 18.));
     assert_eq!(doc.spatial().bounds_of(id).unwrap().rect.center(), at);
-    assert_eq!(
-        doc.nodes().get(id).unwrap().kind,
-        pg_model::KindId::from_u128(2)
-    );
+    assert_eq!(doc.nodes().get(id).unwrap().kind, pg_model::COMPOSITE_KIND);
 }
 
 #[test]
@@ -618,7 +622,7 @@ fn grouped_media_retains_world_bounds_ports_and_render_descriptors() {
 
 #[test]
 fn configured_snapping_tracks_zoom_and_survives_a_canvas_reset() {
-    use crate::node_registry::RECT;
+    use crate::node_registry::IMAGE;
     use pg_interaction::ToolOutcome;
     use pg_model::{KindId, Point2D};
     let mut state = test_state();
@@ -630,8 +634,8 @@ fn configured_snapping_tracks_zoom_and_survives_a_canvas_reset() {
     };
     state.configure_editor(&editor);
     state.close_tab(0);
-    let id = state.create_kind_at(KindId::from_u128(RECT), Point2D::ORIGIN);
-    state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(260., 0.));
+    let id = state.create_kind_at(KindId::from_u128(IMAGE), Point2D::ORIGIN);
+    state.create_kind_at(KindId::from_u128(IMAGE), Point2D::from_f64(260., 0.));
     let layout = state.engine.document().clone();
     let drag = |state: &mut AppState, dx| {
         state.tool_pointer_down(&layout, Point2D::ORIGIN, false);
@@ -663,11 +667,11 @@ fn configured_snapping_tracks_zoom_and_survives_a_canvas_reset() {
 
 #[test]
 fn moving_a_group_and_refitting_one_member_preserves_other_members() {
-    use crate::node_registry::RECT;
+    use crate::node_registry::IMAGE;
     use pg_model::{KindId, Point2D, ResolvedCommand, Vector2D};
     let mut state = test_state();
-    let a = state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(100., 200.));
-    let b = state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(400., 300.));
+    let a = state.create_kind_at(KindId::from_u128(IMAGE), Point2D::from_f64(100., 200.));
+    let b = state.create_kind_at(KindId::from_u128(IMAGE), Point2D::from_f64(400., 300.));
     state.selection.set([a, b]);
     state.run_action(action_names::GROUP);
     let group = state.selection.anchor().unwrap();
@@ -713,7 +717,7 @@ fn moving_a_group_and_refitting_one_member_preserves_other_members() {
 fn create_child_node_links_parent_to_child_in_one_undo_step() {
     let mut state = test_state();
     let parent = state.create_node(
-        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::KindId::from_u128(crate::node_registry::IMAGE),
         pg_model::Transform2D::at(100.0, 100.0, 160.0, 100.0),
         None,
     );
@@ -724,7 +728,7 @@ fn create_child_node_links_parent_to_child_in_one_undo_step() {
     let child = state
         .create_child_node(
             parent,
-            pg_model::KindId::from_u128(crate::node_registry::RECT),
+            pg_model::KindId::from_u128(crate::node_registry::IMAGE),
         )
         .expect("child should be created");
 
@@ -757,7 +761,7 @@ fn create_child_node_links_parent_to_child_in_one_undo_step() {
 fn node_text_replacement_uses_fresh_crdt_ids() {
     let mut state = test_state();
     let node = state.create_node(
-        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::KindId::from_u128(crate::node_registry::IMAGE),
         pg_model::Transform2D::at(100.0, 100.0, 160.0, 100.0),
         None,
     );

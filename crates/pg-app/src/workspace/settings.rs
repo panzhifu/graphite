@@ -106,7 +106,10 @@ impl Workspace {
                     let _ = weak.update(cx, |w, cx| match result {
                         Ok(updated) => {
                             w.config.appearance.locale = updated.appearance.locale;
-                            crate::i18n::activate(next, cx);
+                            let _ = weak.update(cx, |w, cx| {
+                                let plugins = w.state.read(cx).plugins().clone();
+                                crate::i18n::activate_with_plugins(next, &plugins, cx);
+                            });
                         }
                         Err(e) => w.error = Some(crate::ui_error::UiError::from(e)),
                     });

@@ -2,8 +2,8 @@ use super::test_state;
 use crate::{app_state::AppState, canvas_view::canvas_layout};
 use pg_interaction::wires::{STYLE, WireLayout};
 use pg_model::{
-    AttrValue, AttributeTarget, Connection, Document, EdgeId, Endpoint, KindId, NodeId,
-    Point2D as P, Port, PortDirection as Dir, ResolvedCommand as Cmd,
+    AttrValue, AttributeTarget, Connection, Document, EdgeId, Endpoint, NodeId, Point2D as P, Port,
+    PortDirection as Dir, ResolvedCommand as Cmd,
 };
 
 fn setup() -> (AppState, [NodeId; 3]) {
@@ -11,7 +11,7 @@ fn setup() -> (AppState, [NodeId; 3]) {
     state.create_project("wire test").unwrap();
     let ids = [(0., 0.), (300., 0.), (150., 100.)].map(|(x, y)| {
         state.create_node(
-            pg_model::KindId::from_u128(1),
+            crate::node_registry::IMAGE_ID,
             pg_model::Transform2D::at(x, y, 80., 50.),
             None,
         );
@@ -196,7 +196,7 @@ fn invalid_second_connection_cannot_leave_partial_graph() {
     let before = s.engine.document().clone();
     let commands = [a, c].map(|source| Cmd::ConnectPorts {
         id: EdgeId::new(),
-        kind: KindId::from_u128(1),
+        kind: crate::node_registry::IMAGE_ID,
         connection: Connection {
             source: Endpoint::new(source, "out"),
             target: Endpoint::new(b, "in"),
@@ -263,22 +263,18 @@ fn custom_node_creation_and_plain_edge_coexist() {
     let (mut s, [a, b, _]) = setup();
     s.paste_plain_text("Graphite");
     let id = s.selection.anchor().unwrap();
+    let node = s.engine.nodes().get(id).unwrap();
+    assert_eq!(node.kind, pg_model::COMPOSITE_KIND);
     assert_eq!(
-        s.engine
-            .nodes()
-            .get(id)
-            .unwrap()
-            .port("out")
-            .unwrap()
-            .data_type,
-        "text"
+        pg_model::blocks_of(node).unwrap().blocks[0].text,
+        "Graphite"
     );
     assert!(s.undo());
     assert!(!s.engine.nodes().contains(id));
     let edge = EdgeId::new();
     s.submit_payload(Cmd::AddEdge {
         id: edge,
-        kind: KindId::from_u128(1),
+        kind: crate::node_registry::IMAGE_ID,
         source: a,
         target: b,
     });

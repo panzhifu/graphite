@@ -6,8 +6,12 @@ use pg_model::{
     SizeAdjust, Transform2D, Vector2D,
 };
 
-pub(super) fn default_transform(kind: KindId, center: Point2D) -> Transform2D {
-    let size = crate::node_registry::NodeKindRegistry::default_size(kind);
+pub(super) fn default_transform(
+    kind: KindId,
+    center: Point2D,
+    plugins: &pg_model::PluginRegistry,
+) -> Transform2D {
+    let size = crate::node_registry::NodeKindRegistry::default_size_with(kind, plugins);
     Transform2D {
         position: center - Vector2D::from_f64(size.width.to_f64() / 2., size.height.to_f64() / 2.),
         size,
@@ -127,7 +131,7 @@ impl AppState {
                 mode,
             });
         }
-        let ports = crate::seed::ports_for_kind(kind);
+        let ports = crate::seed::ports_for_kind(kind, self.plugins());
         if let Some(ports) = ports.clone() {
             commands.push(Cmd::set_ports(id, ports));
         }

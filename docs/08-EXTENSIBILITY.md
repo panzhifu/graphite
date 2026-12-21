@@ -38,7 +38,9 @@ Agent 工具
 pub struct KindId(Uuid);
 ```
 
-类型语义由插件声明（`Plugin::node_kinds`）并注册组件 schema，核心不维护类型枚举。
+类型语义由插件声明（`Plugin::node_types` / `Plugin::node_type`）并注册组件 schema；核心不维护插件类型枚举。
+
+内置节点类型集中在 `pg-app::node_registry`：当前 ID 仅保留 `IMAGE=4`、`GROUP=6`、`MEDIA_AUDIO=7`、`MEDIA_VIDEO=8`、`COMPOSITE=10`（笔记），以及 `workflow` feature 下的 7 个 kind；`1..3`、`5`、`9` 已退役。`NodeKindRegistry::creatable_with(&PluginRegistry)` 动态生成可创建列表：内置可创建列表（不含 Group）加上插件描述符，剔除 `creatable=false`、与内置已占用 ID 冲突以及重复 ID 的项；插件类型默认 `SizeAdjust::Manual`，分类显示为插件分类（i18n `category_plugin`）。
 
 ### 2.2 组件与属性
 
@@ -59,7 +61,8 @@ ResolvedCommand::SetAttribute { target, key, value }
 | 能力 | 当前状态 |
 | --- | --- |
 | 节点类型 / 组件 schema 注册 | 已实现（`PluginRegistry` + `ComponentStore`） |
-| 内置节点类型统一注册中心 | 已实现（`pg-app::node_registry`：ID、显示名、默认尺寸、可创建列表；菜单、快捷键、创建、默认端口均从此读取） |
+| 内置节点类型统一注册中心 | 已实现（`pg-app::node_registry`：内置 ID、显示名、默认尺寸、可创建列表；菜单、快捷键、创建、默认端口均从此读取） |
+| 插件可注册并在 UI 中创建新节点类型 | 已实现（`NodeTypeDescriptor` 投影到快捷创建面板、右键空白菜单、原生 Create 菜单、创建路径与搜索/命名；插件自定义面板 UI 未实现） |
 | 声明式渲染描述符 | 已实现（`RenderDescriptor`） |
 | WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas ABI） |
 | `CommandEngine` 统一写入 | 已实现；`pg-app` 真实写路径已接入（`AppState.engine`） |
@@ -78,9 +81,27 @@ KindId  +  ComponentSchema  +  RenderDescriptor
 节点操作由 `NodeTypeDescriptor` / `NodeOperationDescriptor` 声明，通过 `NodeOperationRegistry` 供 Inspector 与 Agent 工具发现：
 
 ```text
-Plugin::node_type(kind) -> NodeTypeDescriptor
-Plugin::operations()    -> Vec<NodeOperationDescriptor>
-Plugin::invoke(...)     -> Option<Value>   // 插件语义校验，宿主仍负责写入
+Plugin::node_types()        -> Vec<NodeTypeDescriptor>   // 默认空，可批量声明节点类型
+Plugin::node_type(kind)     -> Option<NodeTypeDescriptor> // 也可按 kind 单独实现
+Plugin::operations()        -> Vec<NodeOperationDescriptor>
+Plugin::invoke(...)         -> Option<Value>   // 插件语义校验，宿主仍负责写入
+```
+
+`pg_model::NodeTypeDescriptor` 字段：
+
+```rust
+pub struct NodeTypeDescriptor {
+    pub kind: KindId,
+    pub display_name: String,
+    pub icon: Option<String>,
+    pub default_size: (f64, f64),
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default = "default_creatable")] // 默认 true
+    pub creatable: bool,
+    #[serde(default)]
+    pub ports: Option<Vec<Port>>, // None 时用模型默认四边端口，Some(vec![]) 表示无端口
+}
 ```
 
 规则：
@@ -100,6 +121,9 @@ Plugin::invoke(...)     -> Option<Value>   // 插件语义校验，宿主仍负�
 pub trait Plugin: Send + Sync {
     fn id(&self) -> &str;
     fn node_kinds(&self) -> Vec<KindId>;
+    fn node_types(&self) -> Vec<NodeTypeDescriptor> { Vec::new() }
+    fn node_type(&self, kind: KindId) -> Option<NodeTypeDescriptor> { None }
+    fn operations(&self) -> Vec<NodeOperationDescriptor> { Vec::new() }
     fn component_schemas(&self) -> Vec<ComponentSchema>;
     fn validate(&self, actor: ActorId, action: Action, command: &ResolvedCommand)
         -> Result<(), ValidationError>;
@@ -109,7 +133,9 @@ pub trait Plugin: Send + Sync {
 
 注册表职责（`PluginRegistry`，已实现）：
 
+- `register` 汇总 `node_types()` 与按 `node_kinds()` 查得的 `node_type(kind)`，同一 kind 以后者覆盖；未填字段补全默认 `display_name`（plugin id）与 `default_size`（`160x100`）
 - 汇总所有插件的 `node_kinds` 与 `component_schemas`
+- `node_types()` 枚举描述符，`NodeOperationRegistry` 也提供 `node_types()` 与 `node_type(kind)`
 - 在 `CommandEngine::submit` 前逐命令调用 `validate`
 - 提供 `render` 查找
 
@@ -118,6 +144,16 @@ pub trait Plugin: Send + Sync {
 - ID / schema 重复注册必须失败。
 - 未注册类型使用占位类型显示。
 - 注册表不依赖 GPUI，不直接修改文档。
+
+### 4.1 节点类型元数据在 UI 中的投影 [已实现]
+
+插件 `KindId` 的显示名、别名、默认尺寸与端口从 `NodeTypeDescriptor` 投影到各入口：
+
+- 创建入口：`canvas_view/palette.rs`（快捷创建面板）、`context_menu.rs`（右键空白菜单）、`menu.rs`（原生 Create 菜单）。原生菜单在启动、语言切换（`i18n::activate_with_plugins`）与插件重载时刷新。
+- 创建路径：`creation/nodes.rs`、`creation/group.rs`、`clipboard_ui.rs` 使用 `NodeKindRegistry::default_size_with` 取默认尺寸，并通过 `seed::ports_for_kind(kind, plugins)` 取端口。
+- 命名与搜索：`panels/mod.rs::display_names`（大纲/检查器）、`seed::kind_name_with`、`canvas_view/find/results.rs`；插件别名参与查找匹配。
+
+渲染仍由 `Plugin::render(view) -> Option<RenderDescriptor>` 提供；`NodeTypeDescriptor` 本身不提供面板 UI，`node_ui::panel(kind)` 只读取内置面板，插件自定义面板 UI 尚未实现。
 
 ## 5. 渲染描述符 [已实现]
 

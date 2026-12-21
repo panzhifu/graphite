@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::KindId;
+use crate::{KindId, Port};
 
 /// One operation available on a node type. `parameters` is a JSON Schema value
 /// describing the accepted payload of `Custom` commands.
@@ -19,13 +19,31 @@ pub struct NodeOperationDescriptor {
     pub parameters: serde_json::Value,
 }
 
+fn default_creatable() -> bool {
+    true
+}
+
 /// Declarative metadata for a node kind.
+///
+/// Plugins that contribute a node kind through `Plugin::node_type` describe
+/// everything the host needs to surface it in creation UIs: its display name,
+/// search aliases, default size, and optional port layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeTypeDescriptor {
     pub kind: KindId,
     pub display_name: String,
     pub icon: Option<String>,
     pub default_size: (f64, f64),
+    /// Extra search terms (English and localized) for creation palettes.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Whether users may create this kind from creation UIs.
+    #[serde(default = "default_creatable")]
+    pub creatable: bool,
+    /// Explicit port layout. `Some(vec![])` disables ports; `None` falls back
+    /// to the model's default four-sided layout.
+    #[serde(default)]
+    pub ports: Option<Vec<Port>>,
 }
 
 /// Registry of node type metadata and operations contributed by plugins.
@@ -86,6 +104,10 @@ impl NodeOperationRegistry {
     pub fn node_type(&self, kind: KindId) -> Option<&NodeTypeDescriptor> {
         self.types.get(&kind.get().as_u128())
     }
+
+    pub fn node_types(&self) -> impl Iterator<Item = &NodeTypeDescriptor> {
+        self.types.values()
+    }
 }
 
 #[cfg(test)]
@@ -112,5 +134,26 @@ mod tests {
         assert_eq!(ops.len(), 2);
         assert!(ops.iter().any(|op| op.id == "shape.set_label"));
         assert!(ops.iter().any(|op| op.id == "common.delete"));
+    }
+
+    #[test]
+    fn node_type_descriptors_are_listed_in_registration_order() {
+        let mut registry = NodeOperationRegistry::new();
+        for id in [7, 3] {
+            registry.register_type(NodeTypeDescriptor {
+                kind: KindId::from_u128(id),
+                display_name: format!("kind-{id}"),
+                icon: None,
+                default_size: (120.0, 80.0),
+                aliases: vec!["alias".into()],
+                creatable: true,
+                ports: Some(vec![]),
+            });
+        }
+        let names: Vec<_> = registry
+            .node_types()
+            .map(|descriptor| descriptor.display_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["kind-3", "kind-7"]);
     }
 }

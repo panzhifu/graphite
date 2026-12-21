@@ -8,6 +8,9 @@ fn wheel_factor(delta: ScrollDelta) -> Option<f64> {
     let steps = match delta {
         ScrollDelta::Lines(d) => f64::from(d.y) / 3.,
         ScrollDelta::Pixels(d) => f64::from(d.y.as_f32()) / 48.,
+        // One page is several wheel detents; keep the same reciprocal factor
+        // semantics so page-up/page-down zoom in opposite directions.
+        ScrollDelta::Pages(d) => f64::from(d.y) * 5.,
     };
     if !steps.is_finite() || steps == 0. {
         return None;

@@ -27,8 +27,7 @@ pub(crate) fn short_document_id(id: &str) -> &str {
 pub enum CreateKind {
     #[default]
     None,
-    Rect,
-    Ellipse,
+    Note,
     Video,
     Audio,
 }
@@ -761,3 +760,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "app_state_composite_tests.rs"]
 mod composite_tests;
+
+#[cfg(test)]
+#[path = "app_state_plugin_tests.rs"]
+pub(crate) mod plugin_tests;

@@ -1,6 +1,6 @@
 use crate::{
     app_state::AppState,
-    node_registry::RECT,
+    node_registry::IMAGE,
     workspace::{Workspace, ui_test},
 };
 use gpui_kit::{AnyWindowHandle, AsyncApp, Bounds, Entity, Global, Pixels};
@@ -11,7 +11,7 @@ impl Global for Buttons {}
 
 fn setup(state: &mut AppState) {
     for (x, y) in [(-200., -100.), (250., 0.), (0., 140.)] {
-        state.create_kind_at(KindId::from_u128(RECT), Point2D::from_f64(x, y));
+        state.create_kind_at(KindId::from_u128(IMAGE), Point2D::from_f64(x, y));
     }
 }
 

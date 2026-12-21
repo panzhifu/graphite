@@ -87,11 +87,31 @@ impl AppState {
             return;
         }
         let center: Point2D = self.camera.center;
-        let id = self.create_node(
-            pg_model::KindId::from_u128(3),
-            pg_model::Transform2D::at(center.x.to_f64() - 80., center.y.to_f64() - 20., 160., 40.),
-            Some(text),
+        let kind = pg_model::COMPOSITE_KIND;
+        let size = crate::node_registry::NodeKindRegistry::default_size_with(kind, self.plugins());
+        let transform = pg_model::Transform2D::at(
+            center.x.to_f64() - size.width.to_f64() / 2.,
+            center.y.to_f64() - size.height.to_f64() / 2.,
+            size.width.to_f64(),
+            size.height.to_f64(),
         );
+        let id = NodeId::new();
+        let mut blocks = pg_model::CompositeBlocks::with_defaults();
+        if let Some(paragraph) = blocks.blocks.first_mut() {
+            paragraph.text = text.to_owned();
+        }
+        let mut commands = vec![pg_model::ResolvedCommand::AddNode {
+            id,
+            kind,
+            parent: None,
+            position: self.engine.roots().len() as u8,
+            transform,
+        }];
+        if let Some(ports) = crate::seed::ports_for_kind(kind, self.plugins()) {
+            commands.push(pg_model::ResolvedCommand::set_ports(id, ports));
+        }
+        commands.push(blocks.command(id));
+        self.submit_payloads(commands);
         if self.engine.nodes().contains(id) {
             self.wiring.selected = None;
             self.selection.select(id);

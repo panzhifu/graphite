@@ -40,14 +40,14 @@ impl Render for CanvasPanel {
         let origin = state.canvas_origin;
         let menu_hovered = self
             .context_menu
+            .as_ref()
             .and_then(|menu| menu.hit(mouse.x.as_f32() - origin.0, mouse.y.as_f32() - origin.1));
         let snapshot = CanvasSnapshot {
             selection: state.selection.clone(),
             card_view: self.editor.view.clone(),
             creation: crate::creation::preview(state),
-            context_menu: self.context_menu,
+            context_menu: self.context_menu.clone(),
             context_menu_hovered: menu_hovered,
-            editing_node: self.editor.editing_node(),
             handles,
             slider: state.slider,
             card_menu: self.editor.menu,
@@ -241,10 +241,12 @@ impl Render for CanvasPanel {
                             event.position.x.as_f32() - origin.0,
                             event.position.y.as_f32() - origin.1,
                         );
+                        let state = this.state.read(cx);
                         this.context_menu = Some(
                             crate::context_menu::State::new(at, press.world, press.node)
-                                .with_node_actions(&this.state.read(cx).engine)
-                                .fit(this.state.read(cx).viewport),
+                                .with_node_actions(&state.engine)
+                                .with_plugins(state.plugins())
+                                .fit(state.viewport),
                         );
                     }
                     cx.notify();
@@ -267,7 +269,7 @@ impl Render for CanvasPanel {
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     // The right-click menu is canvas-local; consume the click
                     // before any canvas interaction if it lands on an item.
-                    if let Some(menu) = this.context_menu {
+                    if let Some(menu) = this.context_menu.as_ref() {
                         let origin = this.state.read(cx).canvas_origin;
                         let local = (
                             event.position.x.as_f32() - origin.0,

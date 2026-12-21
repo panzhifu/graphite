@@ -496,7 +496,7 @@ autosave tick (editor.autosave_interval_secs, 默认 30s)
 write recovery/<project>/<canvas>.graphite (原子写 + sync_all)
 ```
 
-当前实现由 GPUI 定时器触发自动备份，将独立快照写到 `.graphite/recovery/`。画布顶栏的「恢复快照」可预览当前画布的快照并另存为新画布。操作和错误处理见[恢复当前画布的快照](05-CANVAS_API.md#恢复当前画布的快照)。
+当前实现由 GPUI 定时器触发自动备份，将独立快照写到 `.graphite/recovery/`。每个画布仅保留最新一份快照，后续自动备份会替换它。应用不提供手动恢复入口；如需找回快照，可到项目目录的 `.graphite/recovery/` 中按画布 ID 找到对应 `.graphite` 文件。
 
 ## 12. 配置管理
 

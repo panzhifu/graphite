@@ -97,12 +97,54 @@ fn write_windows_resources(ico_path: &Path, out: &Path) {
     );
     let icon = ico_path.display().to_string().replace('\\', "\\\\");
     let rc = format!(
-        "#pragma code_page(65001)\n#include <windows.h>\n1 ICON \"{icon}\"\n1 VERSIONINFO\nFILEVERSION {numeric}\nPRODUCTVERSION {numeric}\nFILEOS VOS_NT_WINDOWS32\nFILETYPE VFT_APP\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n BLOCK \"040904B0\"\n BEGIN\n VALUE \"ProductName\", \"Graphite\\0\"\n VALUE \"FileDescription\", \"Graphite node graph editor\\0\"\n VALUE \"FileVersion\", \"{version}\\0\"\n VALUE \"ProductVersion\", \"{version}\\0\"\n END\n END\n BLOCK \"VarFileInfo\"\n BEGIN\n VALUE \"Translation\", 0x409, 1200\n END\nEND\n"
+        "#pragma code_page(65001)\n#include <windows.h>\n1 ICON \"{icon}\"\n1 RT_MANIFEST \"gpui.manifest.xml\"\n1 VERSIONINFO\nFILEVERSION {numeric}\nPRODUCTVERSION {numeric}\nFILEOS VOS_NT_WINDOWS32\nFILETYPE VFT_APP\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n BLOCK \"040904B0\"\n BEGIN\n VALUE \"ProductName\", \"Graphite\\0\"\n VALUE \"FileDescription\", \"Graphite node graph editor\\0\"\n VALUE \"FileVersion\", \"{version}\\0\"\n VALUE \"ProductVersion\", \"{version}\\0\"\n END\n END\n BLOCK \"VarFileInfo\"\n BEGIN\n VALUE \"Translation\", 0x409, 1200\n END\nEND\n"
     );
     let rc_path = out.join("app.rc");
     fs::write(&rc_path, rc).unwrap();
+
+    // pg-app is the single owner of RT_MANIFEST. gpui-fast-windows has its
+    // own manifest disabled via its `windows-manifest-provided-by-host`
+    // feature; ratex no longer pulls in gpui-pre. Embed GPUI's canonical
+    // activation manifest here so DPI awareness / Common Controls stay
+    // identical to the framework default while avoiding two `1 RT_MANIFEST`
+    // entries at link time.
+    fs::write(out.join("gpui.manifest.xml"), GPUI_MANIFEST).unwrap();
 
     embed_resource::compile_for(rc_path, ["pg-app"], embed_resource::NONE)
         .manifest_required()
         .expect("compile Windows application resources");
 }
+
+const GPUI_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+    <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+        <security>
+            <requestedPrivileges>
+                <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+            </requestedPrivileges>
+        </security>
+    </trustInfo>
+    <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+        <application>
+            <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+        </application>
+    </compatibility>
+    <application xmlns="urn:schemas-microsoft-com:asm.v3">
+        <windowsSettings>
+            <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+            <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+            <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+        </windowsSettings>
+    </application>
+    <dependency>
+        <dependentAssembly>
+            <assemblyIdentity
+                type="win32"
+                name="Microsoft.Windows.Common-Controls"
+                version="6.0.0.0"
+                processorArchitecture="*"
+                publicKeyToken="6595b64144ccf1df"
+            />
+        </dependentAssembly>
+    </dependency>
+</assembly>
+"#;

@@ -1,19 +1,11 @@
 //! Node creation paths and tools.
 use super::group::{child_center, default_transform};
-use crate::app_state::{AppState, CreateKind, DEFAULT_SHAPE_SIZE, MIN_CREATE_DRAG_PX};
+use crate::app_state::{AppState, CreateKind, MIN_CREATE_DRAG_PX};
 use pg_model::{
     AttrValue, AttributeTarget, EdgeId, Fixed, KindId, NodeId, Point2D, Rect,
-    ResolvedCommand as Cmd, Size2D, SizeAdjust, Transform2D, Vector2D,
+    ResolvedCommand as Cmd, Size2D, SizeAdjust, Transform2D,
 };
 use std::time::{Duration, Instant};
-
-fn centered(center: Point2D) -> Rect {
-    let (w, h) = DEFAULT_SHAPE_SIZE;
-    Rect::new(
-        center - Vector2D::from_f64(w / 2., h / 2.),
-        Size2D::from_f64(w, h),
-    )
-}
 
 fn drawn(start: Point2D, end: Point2D) -> Rect {
     let axis = |a: Fixed, b: Fixed| {
@@ -26,6 +18,7 @@ fn drawn(start: Point2D, end: Point2D) -> Rect {
 }
 
 impl AppState {
+    #[cfg(test)]
     pub fn create_node(
         &mut self,
         kind: KindId,
@@ -46,6 +39,7 @@ impl AppState {
     }
 
     #[cfg(test)]
+    #[cfg(test)]
     pub(crate) fn create_measured_grouped(
         &mut self,
         kind: KindId,
@@ -60,44 +54,26 @@ impl AppState {
         )
     }
 
-    pub fn create_kind_at_window(
-        &mut self,
-        kind: KindId,
-        center: Point2D,
-        window: &gpui_kit::Window,
-    ) -> NodeId {
-        self.create_measured_in_window(kind, center, window)
+    pub(crate) fn create_registered_kind(&mut self, kind: KindId, center: Point2D) -> NodeId {
+        let mode = Self::click_mode(kind);
+        let transform = default_transform(kind, center, self.plugins());
+        let center = child_center(transform);
+        let group = self.group_at(center);
+        let id = if let Some(group) = group {
+            self.add_node_in_group(group, transform, kind, mode, [])
+        } else {
+            Some(self.add_node(kind, transform, mode, []))
+        };
+        if let Some(id) = id.filter(|&id| self.engine.nodes().contains(id)) {
+            self.wiring.selected = None;
+            self.selection.select(id);
+            return id;
+        }
+        NodeId::new()
     }
 
-    pub(crate) fn create_measured_in_window(
-        &mut self,
-        kind: KindId,
-        center: Point2D,
-        window: &gpui_kit::Window,
-    ) -> NodeId {
-        let font_size = self.font.size();
-        self.create_measured(kind, center, |text| {
-            crate::canvas_view::measure_text(window, text, font_size)
-        })
-    }
-
-    pub(crate) fn create_grouped_at_window(
-        &mut self,
-        kind: KindId,
-        center: Point2D,
-        window: &gpui_kit::Window,
-        group: NodeId,
-    ) -> NodeId {
-        let font_size = self.font.size();
-        self.create_measured_in(
-            kind,
-            center,
-            |text| crate::canvas_view::measure_text(window, text, font_size),
-            Some(group),
-        )
-    }
-
-    pub(super) fn create_measured(
+    #[cfg(test)]
+    pub(crate) fn create_measured(
         &mut self,
         kind: KindId,
         center: Point2D,
@@ -106,27 +82,17 @@ impl AppState {
         self.create_measured_in(kind, center, measure, None)
     }
 
+    #[cfg(test)]
     fn create_measured_in(
         &mut self,
         kind: KindId,
         center: Point2D,
-        measure: impl FnOnce(&str) -> (f64, f64),
+        _measure: impl FnOnce(&str) -> (f64, f64),
         group: Option<NodeId>,
     ) -> NodeId {
-        use crate::node_registry::{Body, NodeKindRegistry};
-        let entry = NodeKindRegistry::entry(kind);
-        let mode = entry.map_or(SizeAdjust::Manual, |entry| entry.mode);
-        let mut transform = default_transform(kind, center);
-        if entry.is_some_and(|entry| entry.body == Body::Text) {
-            let (w, h) = measure(crate::i18n::ui().text);
-            let size = crate::canvas_view::text_box_size(w, h);
-            transform.size = size;
-            transform.position = center
-                - Vector2D::new(
-                    size.width / Fixed::from_f64(2.),
-                    size.height / Fixed::from_f64(2.),
-                );
-        }
+        use crate::node_registry::NodeKindRegistry;
+        let mode = NodeKindRegistry::entry(kind).map_or(SizeAdjust::Manual, |entry| entry.mode);
+        let transform = default_transform(kind, center, self.plugins());
         if let Some(group) = group
             && let Some(id) = self.add_node_in_group(group, transform, kind, mode, [])
         {
@@ -149,7 +115,7 @@ impl AppState {
             .chain(poster_hash.map(|poster| ("poster_hash", poster)));
         self.add_node(
             kind,
-            default_transform(kind, center),
+            default_transform(kind, center, self.plugins()),
             SizeAdjust::Manual,
             attributes,
         )
@@ -177,7 +143,7 @@ impl AppState {
                 mode,
             });
         }
-        if let Some(ports) = crate::seed::ports_for_kind(kind) {
+        if let Some(ports) = crate::seed::ports_for_kind(kind, self.plugins()) {
             commands.push(Cmd::set_ports(id, ports));
         }
         commands.extend(
@@ -205,7 +171,7 @@ impl AppState {
         {
             return None;
         }
-        let size = crate::node_registry::NodeKindRegistry::default_size(kind);
+        let size = crate::node_registry::NodeKindRegistry::default_size_with(kind, self.plugins());
         let position = pg_model::mindmap::child_position(&self.engine, parent_id, size)?;
         let transform = Transform2D {
             position,
@@ -236,7 +202,7 @@ impl AppState {
                 enabled: false,
             });
         }
-        if let Some(ports) = crate::seed::ports_for_kind(kind) {
+        if let Some(ports) = crate::seed::ports_for_kind(kind, self.plugins()) {
             commands.push(Cmd::set_ports(id, ports));
         }
         if kind == pg_model::COMPOSITE_KIND {
@@ -248,25 +214,19 @@ impl AppState {
         Some(id)
     }
 
-    fn place_shape(&mut self, kind: CreateKind, r: Rect) {
+    fn place_shape(&mut self, kind: CreateKind, transform: Transform2D, mode: SizeAdjust) {
         let kind = match kind {
             CreateKind::None => return,
-            CreateKind::Rect => KindId::from_u128(crate::node_registry::RECT),
-            CreateKind::Ellipse => KindId::from_u128(crate::node_registry::ELLIPSE),
+            CreateKind::Note => pg_model::COMPOSITE_KIND,
             CreateKind::Video => KindId::from_u128(crate::node_registry::MEDIA_VIDEO),
             CreateKind::Audio => KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
         };
-        let t = Transform2D {
-            position: r.origin,
-            size: r.size,
-            ..Transform2D::identity()
-        };
-        let center = child_center(t);
+        let center = child_center(transform);
         let group = self.group_at(center);
         let id = if let Some(group) = group {
-            self.add_node_in_group(group, t, kind, SizeAdjust::Manual, [])
+            self.add_node_in_group(group, transform, kind, mode, [])
         } else {
-            Some(self.add_node(kind, t, SizeAdjust::Manual, []))
+            Some(self.add_node(kind, transform, mode, []))
         };
         if let Some(id) = id
             && self.engine.nodes().contains(id)
@@ -275,11 +235,32 @@ impl AppState {
             self.selection.select(id);
         }
     }
+
+    fn click_mode(kind: KindId) -> SizeAdjust {
+        crate::node_registry::NodeKindRegistry::entry(kind).map_or(SizeAdjust::Manual, |e| e.mode)
+    }
+
     pub(crate) fn create_default_shape_at(&mut self, center: Point2D) {
-        self.place_shape(CreateKind::Rect, centered(center));
+        let kind = pg_model::COMPOSITE_KIND;
+        self.place_shape(
+            CreateKind::Note,
+            default_transform(kind, center, self.plugins()),
+            Self::click_mode(kind),
+        );
     }
     pub(crate) fn create_shape_at(&mut self, center: Point2D) {
-        self.place_shape(self.create_kind, centered(center));
+        let kind = match self.create_kind {
+            CreateKind::None => return,
+            CreateKind::Note => pg_model::COMPOSITE_KIND,
+            CreateKind::Video => KindId::from_u128(crate::node_registry::MEDIA_VIDEO),
+            CreateKind::Audio => KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
+        };
+        let mode = Self::click_mode(kind);
+        self.place_shape(
+            self.create_kind,
+            default_transform(kind, center, self.plugins()),
+            mode,
+        );
     }
     pub(crate) fn begin_create(&mut self, at: Point2D, click_count: usize) {
         self.cancel_drag();
@@ -309,7 +290,12 @@ impl AppState {
             return;
         };
         if let Some(r) = bounds {
-            self.place_shape(self.create_kind, r);
+            let transform = Transform2D {
+                position: r.origin,
+                size: r.size,
+                ..Transform2D::identity()
+            };
+            self.place_shape(self.create_kind, transform, SizeAdjust::Manual);
         } else {
             self.create_shape_at(start);
         }
@@ -367,12 +353,11 @@ pub(crate) fn preview(state: &AppState) -> Option<(Rect, pg_model::RenderDescrip
         width: 1,
     });
     let shape = match state.create_kind {
-        CreateKind::Rect => RenderDescriptor::Rect {
+        CreateKind::Note => RenderDescriptor::Rect {
             corner_radius: 6,
             fill,
             stroke,
         },
-        CreateKind::Ellipse => RenderDescriptor::Ellipse { fill, stroke },
         CreateKind::Video | CreateKind::Audio => {
             let placeholder = pg_model::Color::rgba(120, 120, 130, 255);
             RenderDescriptor::Rect {

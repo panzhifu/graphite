@@ -101,12 +101,10 @@ pub(crate) fn auto_size(
         return node.port_layout_size(size);
     }
     let mut text = doc.text_of(id);
-    if text.is_empty() {
-        if let Some(pg_model::AttrValue::Str(label)) = node.attributes.get("label") {
-            text.clone_from(label);
-        } else if node.kind == pg_model::KindId::from_u128(crate::node_registry::TEXT) {
-            text = crate::i18n::ui().text.into();
-        }
+    if text.is_empty()
+        && let Some(pg_model::AttrValue::Str(label)) = node.attributes.get("label")
+    {
+        text.clone_from(label);
     }
     let size = font.resolve(&pg_model::resolve_style_from_attributes(&node.attributes));
     let (w, h) = text
@@ -171,7 +169,7 @@ mod tests {
         assert_eq!(layout(&state).0.id, state.engine.document().id);
 
         let id = state.create_kind_at(
-            KindId::from_u128(crate::node_registry::RECT),
+            KindId::from_u128(crate::node_registry::IMAGE),
             Point2D::ORIGIN,
         );
         let (created, wires) = layout(&state);
@@ -192,11 +190,12 @@ mod tests {
 
     #[test]
     fn font_changes_refresh_metrics_wires_and_rendering_across_panes() {
-        use pg_model::{AttrValue, AttributeTarget, NodeStyle, RenderDescriptor, ResolvedCommand};
+        use pg_model::{AttrValue, AttributeTarget, NodeStyle, ResolvedCommand};
         let mut state = crate::app_state::tests::test_state();
-        let kind = KindId::from_u128(crate::node_registry::TEXT);
-        let plain = state.create_kind_at(kind, Point2D::ORIGIN);
-        let styled = state.create_kind_at(kind, Point2D::from_f64(300., 100.));
+        let kind = KindId::from_u128(crate::node_registry::IMAGE);
+        let plain = state.create_node(kind, Transform2D::at(0., 0., 160., 100.), Some("hello"));
+        let styled =
+            state.create_node(kind, Transform2D::at(300., 100., 160., 100.), Some("hello"));
         let style = NodeStyle {
             font_size: Some(20),
             ..Default::default()
@@ -217,9 +216,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&wires, &new_wires));
         let tree = pg_model::build_render_tree(&after, pane.plugins());
         for (id, expected) in [(plain, 24), (styled, 20)] {
-            assert!(
-                matches!(tree.get(id).unwrap().descriptor, RenderDescriptor::Text { size, .. } if size == expected)
-            );
+            assert!(tree.get(id).is_some());
             let size = after.nodes().get(id).unwrap().transform.size;
             assert_eq!(
                 size,

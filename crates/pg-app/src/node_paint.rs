@@ -35,7 +35,7 @@ pub(super) fn paint_node(
             stroke,
         } => {
             if unstyled
-                && node.is_some_and(|n| n.kind.get().as_u128() == crate::node_registry::RECT)
+                && node.is_some_and(|n| n.kind.get().as_u128() == crate::node_registry::COMPOSITE)
             {
                 let tint: gpui_kit::Hsla =
                     gpui_kit::rgb(if dark { 0x83abfa } else { 0x4778d9 }).into();

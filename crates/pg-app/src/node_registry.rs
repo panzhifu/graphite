@@ -5,12 +5,13 @@
 //! plus its panel definition in `node_ui`; menus, shortcuts and creation all
 //! read from this table.
 
-use pg_model::{KindId, Size2D};
+use pg_model::{KindId, PluginRegistry, Size2D};
+use std::borrow::Cow;
 
-pub(crate) const RECT: u128 = 1;
-pub(crate) const ELLIPSE: u128 = 2;
-pub(crate) const TEXT: u128 = 3;
+// Kind IDs 1..3 were the retired rectangle / ellipse / text kinds.
 pub(crate) const IMAGE: u128 = 4;
+#[cfg(test)]
+pub(crate) const IMAGE_ID: KindId = KindId::from_u128(IMAGE);
 pub(crate) const GROUP: u128 = pg_model::GROUP_KIND.get().as_u128();
 pub(crate) const MEDIA_AUDIO: u128 = 7;
 pub(crate) const MEDIA_VIDEO: u128 = 8;
@@ -30,19 +31,15 @@ pub(crate) const WORKFLOW_TOOL: u128 = pg_workflow::WORKFLOW_TOOL_KIND;
 #[cfg(feature = "workflow")]
 pub(crate) const WORKFLOW_SUBGRAPH: u128 = pg_workflow::WORKFLOW_SUBGRAPH_KIND;
 
-pub(crate) const NOTE: u128 = crate::node_ui::NOTE;
+// Kind ID 9 was the retired note card; notes now use COMPOSITE.
 pub(crate) const COMPOSITE: u128 = pg_model::COMPOSITE_KIND.get().as_u128();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Body {
-    Rectangle,
-    Ellipse,
-    Text,
     Image,
     Video,
     Audio,
     Group,
-    Card,
     Composite,
     #[cfg(feature = "workflow")]
     Workflow,
@@ -82,13 +79,13 @@ impl Category {
 }
 
 impl NodeKindEntry {
-    pub fn kind(self) -> KindId {
+    pub fn kind(&self) -> KindId {
         KindId::from_u128(self.id)
     }
     pub fn panel(self) -> Option<&'static crate::node_ui::Panel> {
         self.panel.map(|f| f())
     }
-    pub fn ports(self) -> Option<Vec<pg_model::Port>> {
+    pub fn ports(&self) -> Option<Vec<pg_model::Port>> {
         if self.body == Body::Group || self.body == Body::Composite {
             return Some(vec![]);
         }
@@ -118,68 +115,78 @@ impl NodeKindEntry {
     }
 }
 
+/// UI view of a node type registered by a plugin. Built-in kinds keep their
+/// static entry; plugin kinds are projected from `NodeTypeDescriptor`.
+#[derive(Clone)]
+pub(crate) struct PluginNodeKindEntry {
+    pub id: u128,
+    pub name: String,
+    pub aliases: String,
+    pub category_label: &'static str,
+}
+
+#[derive(Clone)]
+pub(crate) enum KindEntryRef {
+    Builtin(&'static NodeKindEntry),
+    Plugin(std::sync::Arc<PluginNodeKindEntry>),
+}
+
+impl KindEntryRef {
+    pub fn id(&self) -> u128 {
+        match self {
+            Self::Builtin(e) => e.id,
+            Self::Plugin(e) => e.id,
+        }
+    }
+    pub fn kind(&self) -> KindId {
+        KindId::from_u128(self.id())
+    }
+    pub fn name(&self) -> Cow<'_, str> {
+        match self {
+            Self::Builtin(e) => Cow::Borrowed((e.name)()),
+            Self::Plugin(e) => Cow::Borrowed(&e.name),
+        }
+    }
+    pub fn aliases(&self) -> &str {
+        match self {
+            Self::Builtin(e) => e.aliases,
+            Self::Plugin(e) => &e.aliases,
+        }
+    }
+    pub fn category(&self) -> Cow<'_, str> {
+        match self {
+            Self::Builtin(e) => Cow::Borrowed(e.category.label()),
+            Self::Plugin(e) => Cow::Borrowed(e.category_label),
+        }
+    }
+}
+
 const SHAPE_SIZE: (f64, f64) = crate::app_state::DEFAULT_SHAPE_SIZE;
 
 const ENTRIES: &[NodeKindEntry] = {
     use Category::*;
     use pg_model::SizeAdjust::*;
     const BASIC: NodeKindEntry = NodeKindEntry {
-        id: RECT,
-        name: || crate::i18n::ui().rectangle,
-        body: Body::Rectangle,
+        id: IMAGE,
+        name: || crate::i18n::ui().image,
+        body: Body::Image,
         mode: Manual,
         category: Basic,
-        aliases: "rectangle rect 矩形",
+        aliases: "image picture 图片 图像",
         panel: None,
-        ports: None,
+        ports: Some(("*", "image", "图像", Some([177, 119, 232]))),
     };
-    const TEXT_PORTS: Option<PortDefaults> = Some(("*", "text", "文本", Some([66, 149, 240])));
     &[
         BASIC,
         NodeKindEntry {
-            id: ELLIPSE,
-            name: || crate::i18n::ui().ellipse,
-            body: Body::Ellipse,
-            aliases: "ellipse oval 椭圆",
-            ..BASIC
-        },
-        NodeKindEntry {
-            id: TEXT,
-            name: || crate::i18n::ui().text,
-            body: Body::Text,
-            mode: Auto,
-            aliases: "text 文本 文字",
-            ports: TEXT_PORTS,
-            ..BASIC
-        },
-        NodeKindEntry {
-            id: IMAGE,
-            name: || crate::i18n::ui().image,
-            body: Body::Image,
-            category: Media,
-            aliases: "image picture 图片 图像",
-            ports: Some(("*", "image", "图像", Some([177, 119, 232]))),
-            ..BASIC
-        },
-        NodeKindEntry {
             id: COMPOSITE,
-            name: || crate::i18n::ui().composite_note,
+            name: || crate::i18n::ui().note_panel_title,
             body: Body::Composite,
             mode: Auto,
             category: Story,
-            aliases: "composite note math formula 复合 笔记 公式",
+            aliases: "composite note memo math formula 复合 笔记 公式",
             panel: Some(crate::node_ui::composite_panel),
             ports: None,
-        },
-        NodeKindEntry {
-            id: NOTE,
-            name: || crate::i18n::ui().note_panel_title,
-            body: Body::Card,
-            mode: Auto,
-            category: Story,
-            aliases: "note memo 笔记",
-            panel: Some(crate::node_ui::note_panel),
-            ports: TEXT_PORTS,
         },
         NodeKindEntry {
             id: GROUP,
@@ -295,11 +302,65 @@ impl NodeKindRegistry {
     pub fn kind_name(kind: KindId) -> &'static str {
         Self::entry(kind).map_or(crate::i18n::ui().node, |entry| (entry.name)())
     }
-    pub fn default_size(kind: KindId) -> Size2D {
-        Self::entry(kind)
-            .and_then(|e| e.panel())
-            .map(|p| p.size(false))
+    pub fn default_size_with(kind: KindId, plugins: &PluginRegistry) -> Size2D {
+        if let Some(entry) = Self::entry(kind) {
+            return entry
+                .panel()
+                .map(|p| p.size(false))
+                .unwrap_or_else(|| Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1));
+        }
+        plugins
+            .node_type(kind)
+            .map(|d| Size2D::from_f64(d.default_size.0, d.default_size.1))
             .unwrap_or_else(|| Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1))
+    }
+
+    pub fn ports(kind: KindId, plugins: &PluginRegistry) -> Option<Vec<pg_model::Port>> {
+        if let Some(entry) = Self::entry(kind) {
+            return entry.ports();
+        }
+        plugins
+            .node_type(kind)
+            .and_then(|descriptor| descriptor.ports.clone())
+    }
+
+    pub fn creatable_with(plugins: &PluginRegistry) -> Vec<KindEntryRef> {
+        let mut entries: Vec<KindEntryRef> = ENTRIES
+            .iter()
+            .filter(|entry| entry.body != Body::Group)
+            .map(KindEntryRef::Builtin)
+            .collect();
+        for descriptor in plugins.node_types() {
+            if !descriptor.creatable
+                || Self::entry(descriptor.kind).is_some()
+                || entries
+                    .iter()
+                    .any(|e| e.id() == descriptor.kind.get().as_u128())
+            {
+                continue;
+            }
+            entries.push(KindEntryRef::Plugin(std::sync::Arc::new(
+                PluginNodeKindEntry {
+                    id: descriptor.kind.get().as_u128(),
+                    name: descriptor.display_name.clone(),
+                    aliases: descriptor.aliases.join(" "),
+                    category_label: crate::i18n::ui().category_plugin,
+                },
+            )));
+        }
+        entries
+    }
+
+    pub fn kind_name_with(kind: KindId, plugins: &PluginRegistry) -> String {
+        Self::entry(kind).map_or_else(
+            || {
+                plugins.node_type(kind).map_or_else(
+                    || crate::i18n::ui().node.to_owned(),
+                    |d| d.display_name.clone(),
+                )
+            },
+            |e| (e.name)().to_owned(),
+        )
     }
 }
 #[cfg(test)]
@@ -310,25 +371,11 @@ mod tests {
     fn all_builtin_kinds_are_registered_once() {
         let ids: Vec<_> = NodeKindRegistry::all().map(|entry| entry.id).collect();
         #[cfg(not(feature = "workflow"))]
-        let expected = vec![
-            RECT,
-            ELLIPSE,
-            TEXT,
-            IMAGE,
-            COMPOSITE,
-            NOTE,
-            GROUP,
-            MEDIA_VIDEO,
-            MEDIA_AUDIO,
-        ];
+        let expected = vec![IMAGE, COMPOSITE, GROUP, MEDIA_VIDEO, MEDIA_AUDIO];
         #[cfg(feature = "workflow")]
         let expected = vec![
-            RECT,
-            ELLIPSE,
-            TEXT,
             IMAGE,
             COMPOSITE,
-            NOTE,
             GROUP,
             MEDIA_VIDEO,
             MEDIA_AUDIO,
@@ -390,12 +437,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_kind_ids_skip_retired_storyboard() {
-        assert_eq!(RECT, 1);
-        assert_eq!(ELLIPSE, 2);
-        assert_eq!(TEXT, 3);
+    fn legacy_kind_ids_skip_retired_kinds() {
+        // 1..3 were the retired rectangle / ellipse / text kinds; 5 was the
+        // removed storyboard kind; 9 was the retired note card.
         assert_eq!(IMAGE, 4);
-        // 5 was the removed storyboard kind; it stays unassigned.
         assert_eq!(GROUP, 6);
         assert_eq!(MEDIA_AUDIO, 7);
         assert_eq!(MEDIA_VIDEO, 8);
@@ -403,16 +448,22 @@ mod tests {
     }
 
     #[test]
-    fn default_sizes_match_shape_and_panel_kinds() {
+    fn default_sizes_match_media_and_panel_kinds() {
         assert_eq!(
-            NodeKindRegistry::default_size(KindId::from_u128(RECT)),
+            NodeKindRegistry::default_size_with(
+                KindId::from_u128(IMAGE),
+                &pg_model::PluginRegistry::new()
+            ),
             Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1),
         );
-        let note_size = crate::node_ui::panel(KindId::from_u128(NOTE))
+        let note_size = crate::node_ui::panel(pg_model::COMPOSITE_KIND)
             .unwrap()
             .size(false);
         assert_eq!(
-            NodeKindRegistry::default_size(KindId::from_u128(NOTE)),
+            NodeKindRegistry::default_size_with(
+                pg_model::COMPOSITE_KIND,
+                &pg_model::PluginRegistry::new()
+            ),
             note_size,
         );
     }

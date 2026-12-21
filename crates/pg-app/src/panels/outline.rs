@@ -64,7 +64,7 @@ impl Render for OutlinePanel {
                     .filter(|&(id, _)| !state.engine.is_branch_hidden(id))
                     .collect::<Vec<_>>(),
                 state.selection.ids().collect::<Vec<_>>(),
-                super::display_names(&state.engine),
+                super::display_names(&state.engine, state.plugins()),
             )
         };
         let state_entity = self.state.clone();

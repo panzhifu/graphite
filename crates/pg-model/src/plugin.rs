@@ -128,6 +128,12 @@ pub trait Plugin: Send + Sync {
 
     fn node_kinds(&self) -> Vec<KindId>;
 
+    /// Node types contributed by this plugin. Plugins can return descriptors
+    /// here directly or implement `node_type` per kind; both are indexed.
+    fn node_types(&self) -> Vec<NodeTypeDescriptor> {
+        Vec::new()
+    }
+
     /// Metadata for the node types contributed by this plugin.
     fn node_type(&self, _kind: KindId) -> Option<NodeTypeDescriptor> {
         None
@@ -214,10 +220,20 @@ impl PluginRegistry {
     }
 
     pub fn register(&mut self, plugin: Box<dyn Plugin>) {
+        let mut descriptors = plugin.node_types();
         for kind in plugin.node_kinds() {
-            if let Some(descriptor) = plugin.node_type(kind) {
-                self.operations.register_type(descriptor);
+            let Some(descriptor) = plugin.node_type(kind) else {
+                continue;
+            };
+            if let Some(existing) = descriptors.iter_mut().find(|d| d.kind == kind) {
+                *existing = descriptor;
+            } else {
+                descriptors.push(descriptor);
             }
+        }
+        for descriptor in descriptors {
+            let descriptor = self.complete_descriptor(plugin.id(), descriptor);
+            self.operations.register_type(descriptor);
         }
         for operation in plugin.operations() {
             self.operations.register_operation(operation);
@@ -282,6 +298,26 @@ impl PluginRegistry {
 
     pub fn node_type(&self, kind: KindId) -> Option<&NodeTypeDescriptor> {
         self.operations.node_type(kind)
+    }
+
+    /// Fill in UI metadata that a plugin left at its declarative default.
+    fn complete_descriptor(
+        &self,
+        plugin_id: &str,
+        mut descriptor: NodeTypeDescriptor,
+    ) -> NodeTypeDescriptor {
+        if descriptor.display_name.is_empty() {
+            descriptor.display_name = plugin_id.to_owned();
+        }
+        if descriptor.default_size.0 <= 0. || descriptor.default_size.1 <= 0. {
+            descriptor.default_size = (160., 100.);
+        }
+        descriptor
+    }
+
+    /// Node type descriptors contributed by all registered plugins.
+    pub fn node_types(&self) -> impl Iterator<Item = &NodeTypeDescriptor> {
+        self.operations.node_types()
     }
 
     pub fn operations_for(&self, kind: KindId) -> Vec<NodeOperationDescriptor> {
@@ -468,5 +504,101 @@ mod tests {
             .validate(ActorId::from_u128(1), Action::Delete, &command)
             .unwrap_err();
         assert_eq!(error.reason, "blocked");
+    }
+
+    struct DescriptorPlugin {
+        node_types: Vec<NodeTypeDescriptor>,
+        per_kind: Vec<NodeTypeDescriptor>,
+        kinds: Vec<KindId>,
+    }
+
+    impl Plugin for DescriptorPlugin {
+        fn id(&self) -> &str {
+            "descriptor-plugin"
+        }
+        fn node_kinds(&self) -> Vec<KindId> {
+            self.kinds.clone()
+        }
+        fn node_types(&self) -> Vec<NodeTypeDescriptor> {
+            self.node_types.clone()
+        }
+        fn node_type(&self, kind: KindId) -> Option<NodeTypeDescriptor> {
+            self.per_kind.iter().find(|d| d.kind == kind).cloned()
+        }
+        fn component_schemas(&self) -> Vec<ComponentSchema> {
+            Vec::new()
+        }
+    }
+
+    fn descriptor(kind: u128, display_name: &str, default_size: (f64, f64)) -> NodeTypeDescriptor {
+        NodeTypeDescriptor {
+            kind: KindId::from_u128(kind),
+            display_name: display_name.into(),
+            icon: None,
+            default_size,
+            aliases: vec!["model".into()],
+            creatable: true,
+            ports: Some(vec![]),
+        }
+    }
+
+    #[test]
+    fn register_indexes_both_descriptor_sources_and_completes_defaults() {
+        let from_types = KindId::from_u128(0x1234_5678);
+        let from_kind = KindId::from_u128(0x1234_5679);
+        let mut registry = PluginRegistry::new();
+        registry.register(Box::new(DescriptorPlugin {
+            node_types: vec![NodeTypeDescriptor {
+                display_name: String::new(),
+                default_size: (0., 0.),
+                ..descriptor(from_types.get().as_u128(), "", (0., 0.))
+            }],
+            per_kind: vec![NodeTypeDescriptor {
+                aliases: vec!["per-kind".into()],
+                ..descriptor(from_kind.get().as_u128(), "", (0., 0.))
+            }],
+            kinds: vec![from_kind],
+        }));
+
+        let listed: Vec<_> = registry.node_types().collect();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            registry.node_type(from_types).unwrap().display_name,
+            "descriptor-plugin"
+        );
+        assert_eq!(
+            registry.node_type(from_types).unwrap().default_size,
+            (160., 100.)
+        );
+        assert_eq!(
+            registry.node_type(from_kind).unwrap().display_name,
+            "descriptor-plugin"
+        );
+        assert_eq!(
+            registry.node_type(from_kind).unwrap().default_size,
+            (160., 100.)
+        );
+        assert_eq!(
+            registry.node_type(from_kind).unwrap().aliases,
+            vec!["per-kind"]
+        );
+        assert_eq!(registry.node_type(KindId::from_u128(0x9999)), None);
+    }
+
+    #[test]
+    fn node_type_overrides_node_types_entry_for_the_same_kind() {
+        let kind = KindId::from_u128(0x1234_5678);
+        let mut registry = PluginRegistry::new();
+        registry.register(Box::new(DescriptorPlugin {
+            node_types: vec![descriptor(kind.get().as_u128(), "from-list", (100., 50.))],
+            per_kind: vec![descriptor(kind.get().as_u128(), "from-kind", (210., 90.))],
+            kinds: vec![kind],
+        }));
+
+        let listed: Vec<_> = registry.node_types().collect();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].display_name, "from-kind");
+        assert_eq!(listed[0].default_size, (210., 90.));
+        assert_eq!(registry.node_type(kind).unwrap().display_name, "from-kind");
     }
 }

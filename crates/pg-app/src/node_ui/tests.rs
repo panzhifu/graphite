@@ -1,12 +1,11 @@
 use super::*;
 use crate::{app_state::tests::test_state, canvas_view::canvas_layout};
-use pg_interaction::wires::WireLayout;
-use pg_model::{Endpoint, Fixed, KindId, Vector2D};
+use pg_model::{Fixed, Vector2D};
 
 fn setup() -> (AppState, NodeId) {
     let mut s = test_state();
     s.create_project("笔记测试").unwrap();
-    let id = s.create_kind_at(KindId::from_u128(NOTE), Point2D::from_f64(400., 300.));
+    let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(400., 300.));
     (s, id)
 }
 fn layout(s: &AppState) -> Document {
@@ -18,7 +17,7 @@ fn world(s: &AppState, id: NodeId, r: Rect) -> Point2D {
     s.engine.nodes().get(id).unwrap().transform.position + Point2D::ORIGIN.vector_to(r.center())
 }
 fn note() -> &'static Panel {
-    panel(KindId::from_u128(NOTE)).unwrap()
+    panel(pg_model::COMPOSITE_KIND).unwrap()
 }
 fn row(key: &str) -> Rect {
     note()
@@ -26,44 +25,18 @@ fn row(key: &str) -> Rect {
         .find_map(|(row, r)| (row.key() == Some(key)).then_some(r))
         .unwrap_or_else(|| panic!("expected row {key}"))
 }
-fn preview_row() -> Rect {
-    note()
-        .rows()
-        .find_map(|(row, r)| matches!(row, Row::Preview { .. }).then_some(r))
-        .expect("note panel has a preview")
-}
-/// The numbers live on the plan tab; select it in the view used for hit tests.
-fn plan_view(id: NodeId) -> View {
-    let mut v = View::default();
-    v.set(id, "note.tabs", 1);
-    v
-}
 fn hit_view(doc: &Document, at: Point2D, menu: Menu, view: &View) -> Option<Hit> {
     hit_in(doc, at, menu, view, None)
 }
-fn submit_view(s: &mut AppState, id: NodeId, r: Rect, menu: Menu, view: &View) {
-    let Some(Hit::Submit(target, commands)) = hit_view(&layout(s), world(s, id, r), menu, view)
+fn submit(s: &mut AppState, id: NodeId, r: Rect, menu: Menu) {
+    let Some(Hit::Submit(target, commands)) =
+        hit_view(&layout(s), world(s, id, r), menu, &View::default())
     else {
         panic!("expected a control")
     };
     assert_eq!(target, id);
     apply(s, target, commands);
     assert!(!s.tool.is_dragging());
-}
-fn submit(s: &mut AppState, id: NodeId, r: Rect, menu: Menu) {
-    submit_view(s, id, r, menu, &View::default());
-}
-fn plan_cell(id: NodeId, s: &AppState, key: &str) -> (Number, Rect) {
-    let node = s.engine.nodes().get(id).unwrap();
-    let view = plan_view(id);
-    note()
-        .cells(id, node.transform.size, &view)
-        .into_iter()
-        .find_map(|cell| match cell.row {
-            Row::Number(n) if n.key == key => Some((n, cell.bounds)),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("expected number {key}"))
 }
 
 #[test]
@@ -79,17 +52,6 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
         Size2D::from_f64(800., 600.),
     );
     assert_eq!(tree.visible().next().unwrap().world_bounds, bounds);
-    let input = Endpoint::new(id, "in");
-    let wire = WireLayout::new(&doc, Fixed::ONE);
-    assert_eq!(
-        wire.ports[&input].y,
-        bounds.center().y - Fixed::from_f64(11.)
-    );
-    assert_eq!(
-        wire.ports[&Endpoint::new(id, "out_left")].y,
-        bounds.center().y + Fixed::from_f64(11.)
-    );
-    assert!(hit(&doc, wire.ports[&input], None).is_none());
     assert!(matches!(hit(&doc, world(&s, id, row("note.title")), None),
             Some(Hit::Edit(target, "note.title")) if target == id));
     submit(&mut s, id, note().fold(bounds.size.width.to_f64()), None);
@@ -103,22 +65,14 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
         note().size(true)
     );
     assert!(pg_interaction::tool::hit_test(&folded, world(&s, id, row("note.title"))).is_none());
-    assert_eq!(
-        WireLayout::new(&folded, Fixed::ONE).ports[&input].y,
-        bounds.min().y + Fixed::from_f64(10.)
-    );
     assert!(s.undo());
     assert_eq!(layout(&s).spatial().bounds_of(id).unwrap().rect, bounds);
 }
 
 #[test]
-fn preview_paste_is_one_edit_and_keeps_bytes_after_reload() {
+fn paste_into_composite_is_one_edit_and_keeps_bytes_after_reload() {
     let (mut s, id) = setup();
-    let preview = preview_row();
-    assert!(matches!(
-        hit(&layout(&s), world(&s, id, paste_button(preview)), None),
-        Some(Hit::Paste(_))
-    ));
+    s.submit_payload(pg_model::CompositeBlocks::with_defaults().command(id));
     let mut data = std::io::Cursor::new(Vec::new());
     image::RgbaImage::new(2, 1)
         .write_to(&mut data, image::ImageFormat::Png)
@@ -126,25 +80,48 @@ fn preview_paste_is_one_edit_and_keeps_bytes_after_reload() {
     let img = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, data.into_inner());
     let kind = s.engine.nodes().get(id).unwrap().kind;
     crate::node_ui::paste_clipboard_image(&mut s, id, &img, kind);
-    let hash = string(s.engine.nodes().get(id).unwrap(), "asset_hash")
+    let node = s.engine.nodes().get(id).unwrap();
+    let hash = pg_model::blocks_of(node)
         .unwrap()
-        .to_owned();
+        .media()
+        .next()
+        .unwrap()
+        .asset
+        .as_ref()
+        .unwrap()
+        .hash
+        .clone();
     assert!(s.undo());
-    assert!(string(s.engine.nodes().get(id).unwrap(), "asset_hash").is_none());
+    assert!(
+        pg_model::blocks_of(s.engine.nodes().get(id).unwrap())
+            .unwrap()
+            .media()
+            .next()
+            .is_none()
+    );
     assert!(s.redo());
     s.save();
     s.open_project(s.project_id.unwrap()).unwrap();
     assert_eq!(s.engine.assets().get_by_hash(&hash), Some(img.bytes()));
+    let node = s.engine.nodes().get(id).unwrap();
     assert_eq!(
-        string(s.engine.nodes().get(id).unwrap(), "asset_hash"),
-        Some(hash.as_str())
+        pg_model::blocks_of(node)
+            .unwrap()
+            .media()
+            .next()
+            .unwrap()
+            .asset
+            .as_ref()
+            .unwrap()
+            .hash,
+        hash
     );
 }
 
 #[test]
 fn scaled_controls_follow_pan_drag_and_do_not_overlap_new_cards() {
     let (mut s, id) = setup();
-    let other = s.create_kind_at(KindId::from_u128(NOTE), Point2D::from_f64(900., 500.));
+    let other = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(900., 500.));
     let a = s.engine.spatial().bounds_of(id).unwrap().rect;
     let b = s.engine.spatial().bounds_of(other).unwrap().rect;
     assert!(!a.intersects(b));
@@ -249,78 +226,6 @@ fn horizontal_and_nested_groups_share_a_band_without_overlap() {
 }
 
 #[test]
-fn numeric_fields_reject_invalid_values_and_respect_step_limits() {
-    let (mut s, id) = setup();
-    let before = s.engine.document().clone();
-    let view = plan_view(id);
-    for (key, invalid) in [
-        ("note.progress", "-1"),
-        ("note.progress", "105"),
-        ("note.progress", "101"),
-        ("note.hours", "241"),
-        ("note.hours", "NaN"),
-        ("note.hours", ""),
-        ("note.hours", "1.5"),
-        ("note.hours", "文字"),
-    ] {
-        assert!(
-            editor::commit_value(&mut s, id, key, invalid.into()).is_err(),
-            "accepted {invalid}"
-        );
-    }
-    let (progress, progress_rect) = plan_cell(id, &s, "note.progress");
-    let parts = number::parts(progress_rect);
-    submit_view(&mut s, id, parts.minus, None, &view);
-    assert_eq!(s.engine.document(), &before);
-    assert!(matches!(
-        hit_view(&layout(&s), world(&s, id, parts.input), None, &view),
-        Some(Hit::Edit(_, "note.progress"))
-    ));
-    submit_view(&mut s, id, parts.plus, None, &view);
-    assert_eq!(progress.read(s.engine.nodes().get(id).unwrap()), 5);
-    let (hours, hours_rect) = plan_cell(id, &s, "note.hours");
-    editor::commit_value(&mut s, id, hours.key, "29".into()).unwrap();
-    submit_view(&mut s, id, number::parts(hours_rect).plus, None, &view);
-    assert_eq!(hours.read(s.engine.nodes().get(id).unwrap()), 30);
-    assert!(s.undo());
-    assert_eq!(hours.read(s.engine.nodes().get(id).unwrap()), 29);
-}
-
-#[test]
-fn slider_previews_without_committing_then_undoes_in_one_step() {
-    let (mut s, id) = setup();
-    let view = plan_view(id);
-    let (number, rect) = plan_cell(id, &s, "note.progress");
-    let middle = world(&s, id, number::parts(rect).track);
-    let Some(Hit::Slide(drag)) = hit_view(&layout(&s), middle, None, &view) else {
-        panic!("missing slider")
-    };
-    let left = middle + Vector2D::from_f64(-500., 0.);
-    let right = middle + Vector2D::from_f64(500., 0.);
-    let before = s.engine.document().clone();
-    s.slider = Some(drag);
-    assert!(s.move_slider(left));
-    assert_eq!(s.slider.unwrap().value, 0);
-    assert!(s.move_slider(right));
-    assert_eq!(s.slider.unwrap().value, 100);
-    s.cancel_drag();
-    assert!(!s.release_slider(right));
-    assert_eq!(s.engine.document(), &before);
-    s.slider = Some(drag);
-    for x in -100..100 {
-        assert!(s.move_slider(middle + Vector2D::from_f64(f64::from(x), 0.)));
-    }
-    assert_eq!(s.engine.document(), &before);
-    assert!(s.release_slider(right));
-    assert!(s.slider.is_none());
-    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 100);
-    assert!(s.undo());
-    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 0);
-    assert!(s.redo());
-    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 100);
-}
-
-#[test]
 fn decimal_steps_are_exact_for_negative_and_fractional_values() {
     let n = Number {
         key: "test",
@@ -355,7 +260,6 @@ fn resize_reflows_controls_and_preserves_manual_size_across_fold() {
     let size = preview.nodes().get(id).unwrap().transform.size;
     let spec = note();
     let rows: Vec<_> = spec.fitted_rows(size).collect();
-    assert!(rows.iter().any(|(r, _)| matches!(r, Row::Preview { .. })));
     let title = rows
         .iter()
         .find_map(|(r, rect)| (r.key() == Some("note.title")).then_some(*rect))
@@ -490,7 +394,7 @@ fn grouped_previews_resize_as_one_vertical_band() {
 #[test]
 fn note_choice_anchors_to_its_column_and_hit_precedes_node_lookup() {
     let mut state = test_state();
-    let id = state.create_kind_at(KindId::from_u128(NOTE), Point2D::ORIGIN);
+    let id = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::ORIGIN);
     let doc = layout(&state);
     let n = doc.nodes().get(id).unwrap();
     let spec = panel(n.kind).unwrap();
@@ -546,88 +450,6 @@ fn note_choice_anchors_to_its_column_and_hit_precedes_node_lookup() {
         panic!("choice not handled")
     };
     assert_eq!(commands.len(), 1);
-}
-
-#[test]
-fn tabs_section_scroll_and_nested_edits_share_one_geometry() {
-    let mut s = test_state();
-    let id = s.create_kind_at(KindId::from_u128(NOTE), Point2D::ORIGIN);
-    let doc = layout(&s);
-    let node = doc.nodes().get(id).unwrap();
-    let spec = panel(node.kind).unwrap();
-    let size = node.transform.size;
-    let mut view = View::default();
-    let find = |view: &View, key: &str| {
-        spec.cells(id, size, view)
-            .into_iter()
-            .find(|c| c.row.key() == Some(key))
-    };
-    assert!(find(&view, "note.body").is_some());
-    let tabs = spec
-        .cells(id, size, &view)
-        .into_iter()
-        .find(|c| matches!(c.row, Row::Tabs { .. }))
-        .unwrap();
-    let Some(Hit::View(owner, key, index)) =
-        hit_in(&doc, world(&s, id, tabs.bounds), None, &view, None)
-    else {
-        panic!()
-    };
-    assert_eq!(index, 1);
-    view.set(owner, key, index);
-    assert!(find(&view, "note.body").is_none());
-    let field = find(&view, "note.hours").unwrap();
-    let plus = number::parts(field.bounds).plus;
-    let Some(Hit::Submit(_, commands)) = hit_in(&doc, world(&s, id, plus), None, &view, None)
-    else {
-        panic!()
-    };
-    apply(&mut s, id, commands);
-    assert_eq!(
-        s.engine
-            .nodes()
-            .get(id)
-            .unwrap()
-            .attributes
-            .get("note.hours"),
-        Some(&AttrValue::Int(2))
-    );
-    assert!(s.undo());
-    let section = spec
-        .cells(id, size, &view)
-        .into_iter()
-        .find(|c| matches!(c.row, Row::Section { .. }))
-        .unwrap();
-    let Some(Hit::View(_, key, index)) =
-        hit_in(&doc, world(&s, id, section.bounds), None, &view, None)
-    else {
-        panic!()
-    };
-    view.set(id, key, index);
-    assert!(find(&view, "note.hours").is_none());
-    view.set(id, "note.tabs", 2);
-    let list = spec
-        .cells(id, size, &view)
-        .into_iter()
-        .find(|c| matches!(c.row, Row::ScrollArea { .. }))
-        .unwrap();
-    assert!(find(&view, "note.item6").is_none());
-    assert!(view.scroll(spec, id, size, list.bounds.center(), -500.));
-    assert!(find(&view, "note.item1").is_none());
-    let last = find(&view, "note.item6").unwrap();
-    assert!(matches!(
-        hit_in(&doc, world(&s, id, last.bounds), None, &view, None),
-        Some(Hit::Edit(..))
-    ));
-    assert!(!view.scroll(spec, id, size, Point2D::ORIGIN, 30.));
-    editor::commit_value(&mut s, id, "note.item6", "OK".into()).unwrap();
-    assert_eq!(
-        string(s.engine.nodes().get(id).unwrap(), "note.item6"),
-        Some("OK")
-    );
-    assert!(spec.owns("note.item6"));
-    assert!(spec.owns("note.body"));
-    assert!(!spec.owns("note.list"));
 }
 
 #[test]

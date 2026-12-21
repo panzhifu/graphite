@@ -15,7 +15,7 @@ fn subtree_drag_input() {
 fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut AsyncApp) {
     let state = workspace.read_with(cx, |ws, _| ws.state.clone());
     let [root, topic, child, leaf] = state.update(cx, |s, cx| {
-        let kind = KindId::from_u128(crate::node_registry::RECT);
+        let kind = KindId::from_u128(crate::node_registry::IMAGE);
         let root = s.create_kind_at(kind, Point2D::from_f64(-220., 0.));
         let topic = s.create_child_node(root, kind).unwrap();
         let child = s.create_child_node(topic, kind).unwrap();

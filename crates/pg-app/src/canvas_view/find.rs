@@ -1,4 +1,4 @@
-mod results;
+pub(super) mod results;
 #[cfg(test)]
 mod tests;
 

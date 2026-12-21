@@ -168,10 +168,14 @@ pub(crate) fn ui() -> &'static Messages {
 
 /// Switch the session language and refresh the UI. The caller persists the
 /// choice to `config.appearance.locale` first so the next launch matches.
-pub(crate) fn activate(language: Language, cx: &mut App) {
+pub(crate) fn activate_with_plugins(
+    language: Language,
+    plugins: &pg_model::PluginRegistry,
+    cx: &mut App,
+) {
     CURRENT.store(language.index(), Ordering::Relaxed);
     gpui_kit::component::set_locale(language.code());
-    crate::menu::register(cx);
+    crate::menu::register_with_plugins(cx, plugins);
     cx.refresh_windows();
 }
 

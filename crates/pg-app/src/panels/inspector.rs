@@ -357,7 +357,7 @@ fn node_section(
     let (node, name, ops) = {
         let state = state.read(cx);
         let node = state.engine.nodes().get(id).cloned();
-        let name = super::display_names(&state.engine)
+        let name = super::display_names(&state.engine, state.plugins())
             .get(&id)
             .cloned()
             .unwrap_or_default();

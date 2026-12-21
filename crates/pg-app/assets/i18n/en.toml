@@ -50,9 +50,6 @@ empty = "Empty document"
 nothing = "Nothing selected"
 
 # --- Node kinds ---
-rectangle = "Rectangle"
-ellipse = "Ellipse"
-text = "Text"
 image = "Image"
 video = "Video"
 audio = "Audio"
@@ -70,6 +67,7 @@ insert_audio = "Insert audio"
 category_basic = "Basic"
 category_media = "Media"
 category_story = "Story"
+category_plugin = "Plugins"
 
 # --- Style editor ---
 style = "Style"
@@ -85,6 +83,7 @@ reset_style = "Reset style"
 placeholder = "Enter a value and press Enter"
 click_edit = "Edit"
 label = "Label"
+text = "Text"
 edit_label = "Edit label"
 
 # --- Wires ---
@@ -227,9 +226,6 @@ show_grid = "Show grid"
 smart_snapping = "Smart snapping"
 show_minimap = "Show minimap"
 reverse_zoom = "Reverse zoom"
-recover_snapshot = "Recover snapshot"
-snapshot_copy_hint = "Save the snapshot as a separate copy in the same folder. The original stays open and unchanged."
-snapshot_copy_refresh_failed = "The copy was saved to {path}. Refresh the project file tree to find it."
 autosave_snapshots = "Autosave snapshots"
 zoom_sensitivity = "Zoom sensitivity"
 snapshot_interval = "Snapshot interval"
@@ -315,7 +311,6 @@ update_status = "Update status"
 update_release_notes = "Release notes"
 
 # --- Note panel literals (stored Chinese keys mapped for display) ---
-composite_note = "Composite Note"
 note_panel_title = "Note"
 note_title = "Note title"
 note_priority = "Priority"

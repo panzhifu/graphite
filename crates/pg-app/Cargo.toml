@@ -11,8 +11,15 @@ workflow = ["dep:pg-workflow"]
 [dependencies]
 pg-agent-core = { path = "../pg-agent-core" }
 async-channel = "2"
-gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
-ratex-gpui = { version = "0.4.2", default-features = false }
+# GPUI 1.1.0 (gpui-fast) owns the Windows activation manifest. Mark it as
+# host-provided so only pg-app's resource script embeds RT_MANIFEST.
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "test-support"] }
+gpui-fast-platform = { version = "0.1.24", default-features = false, features = ["windows-manifest-provided-by-host"] }
+# RaTeX's GPU-free crates: formula rasterization stays independent of the
+# gpui-pre dependency chain (which would embed a second RT_MANIFEST on Windows).
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
 pg-model.workspace = true
 pg-interaction.workspace = true
 pg-log.workspace = true

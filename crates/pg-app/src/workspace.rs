@@ -6,7 +6,6 @@ mod dialogs;
 mod home_projects;
 pub(crate) mod operations;
 mod panes;
-mod recovery;
 mod settings;
 mod settings_about;
 mod settings_ai;
@@ -116,6 +115,8 @@ impl Workspace {
             state.reload_plugins();
             state
         });
+        let plugins = state.read(cx).plugins().clone();
+        crate::menu::register_with_plugins(cx, &plugins);
         let area = cx.new(|cx| {
             let skin = DockSkin::new(cx);
             let renderer = std::rc::Rc::new(crate::dock_skin::GraphiteDockArea::new(skin));
@@ -518,12 +519,6 @@ impl Render for Workspace {
                 });
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &actions::CreateRect, _, cx| {
-                this.set_create_kind(CreateKind::Rect, cx);
-            }))
-            .on_action(cx.listener(|this, _: &actions::CreateEllipse, _, cx| {
-                this.set_create_kind(CreateKind::Ellipse, cx);
-            }))
             .on_action(
                 cx.listener(|this, action: &actions::CreateNode, window, cx| {
                     if this.state.read(cx).show_welcome
@@ -552,7 +547,7 @@ impl Render for Workspace {
                         } else {
                             s.camera.center
                         };
-                        let id = s.create_kind_at_window(kind, center, window);
+                        let id = s.create_registered_kind(kind, center);
                         if s.engine.nodes().contains(id) {
                             s.selection.select(id);
                         }

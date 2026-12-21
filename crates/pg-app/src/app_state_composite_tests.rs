@@ -5,7 +5,7 @@ use crate::app_state::tests::test_state;
 fn composite_node_blocks_edit_independently_and_survive_undo() {
     let mut state = test_state();
     let root = state.create_kind_at(
-        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::KindId::from_u128(crate::node_registry::IMAGE),
         pg_model::Point2D::from_f64(0., 0.),
     );
     let child = state
@@ -74,7 +74,7 @@ fn media_blocks_survive_project_reload() {
     let mut state = test_state();
     state.create_project("媒体块测试").unwrap();
     let root = state.create_kind_at(
-        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::KindId::from_u128(crate::node_registry::IMAGE),
         Point2D::ORIGIN,
     );
     let node = state
@@ -124,7 +124,7 @@ fn clipboard_image_pastes_into_selected_composite_or_image_node() {
     let composite = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(100., 100.));
     state.submit_payload(pg_model::CompositeBlocks::with_defaults().command(composite));
     let plain = state.create_kind_at(
-        KindId::from_u128(crate::node_registry::RECT),
+        KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
         Point2D::from_f64(400., 100.),
     );
     let image = png_image();
@@ -174,7 +174,7 @@ fn code_block_insertion_is_one_undo_step_and_exposed_to_search() {
 
     let mut state = test_state();
     let root = state.create_kind_at(
-        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::KindId::from_u128(crate::node_registry::IMAGE),
         Point2D::ORIGIN,
     );
     let node = state
@@ -215,7 +215,7 @@ fn empty_code_text_is_a_no_op_not_a_ghost_undo_step() {
 
     let mut state = test_state();
     let root = state.create_kind_at(
-        pg_model::KindId::from_u128(crate::node_registry::RECT),
+        pg_model::KindId::from_u128(crate::node_registry::IMAGE),
         Point2D::ORIGIN,
     );
     let node = state
