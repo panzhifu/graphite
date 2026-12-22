@@ -82,7 +82,9 @@ pub use id::{
 };
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
 pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
-pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
+pub use node_type::{
+    NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor, SIMPLE_NOTE_KIND,
+};
 pub use oplog::{OpEntry, OpLog};
 pub use plugin::{
     AgentToolDescriptor, Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke,

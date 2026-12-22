@@ -20,6 +20,17 @@ impl EventFeedLine {
     }
 }
 
+/// Format feed lines for display, newest first. Storage is oldest first, so
+/// `lines[0]` in the result is the latest event.
+pub(crate) fn format_event_feed_lines(lines: &[EventFeedLine]) -> Vec<String> {
+    lines
+        .iter()
+        .rev()
+        .take(EVENT_FEED_LIMIT)
+        .map(|line| format!("事件 · r{} · {}", line.revision, line.summary))
+        .collect()
+}
+
 fn event_summary(event: &pg_model::Event) -> String {
     let id = |node: pg_model::NodeId| {
         let text = node.to_string();

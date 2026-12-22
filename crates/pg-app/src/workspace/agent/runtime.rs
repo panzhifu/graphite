@@ -8,8 +8,8 @@ use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, AgentStreamEvent, ApprovalResolver, CancellationToken,
     CanvasPort, ContextBudget, LocalSubAgentSpawner, MockModelAdapter, ModelAdapter,
     ModelProviderConfig, ModelRequest, ModelResponse, PermissionMode, PortError, Session,
-    SessionEvent, SubAgentRequest, ToolContext, ToolRegistry, TurnEndReason, canvas_tool_registry,
-    register_plugin_tools,
+    SessionEvent, SubAgentRequest, ToolContext, ToolRegistry, ToolSpec, TurnEndReason,
+    canvas_tool_registry, register_plugin_tools,
 };
 use pg_model::{
     Action, ActorId, AgentToolDescriptor, AttrValue, Conflict, Document, EngineError, Point2D,
@@ -226,6 +226,14 @@ fn base_tools(plugin_tools: Vec<AgentToolDescriptor>) -> ToolRegistry {
     tools.register(CheckedQuery);
     register_plugin_tools(&mut tools, plugin_tools);
     tools
+}
+
+/// Read-only projection of the tool names and descriptions available to the
+/// panel. This never exposes a registry, `Tool`, or any mutable handle.
+pub(super) fn tool_specs(plugin_tools: Vec<AgentToolDescriptor>) -> Vec<ToolSpec> {
+    let mut specs = base_tools(plugin_tools).specs();
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    specs
 }
 
 fn response(input: &str, center: Point2D, tools: &ToolRegistry) -> AgentResult<ModelResponse> {

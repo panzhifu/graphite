@@ -670,7 +670,7 @@ Document
 | `canvas.create_node` | 创建节点 |
 | `canvas.edit_node` | 编辑节点 |
 | `canvas.move_node` | 移动节点 |
-| `canvas.connect_nodes` | 连线（默认普通无端口边；显式传端口参数时走端口连接） |
+| `canvas.connect_nodes` | 连线（默认无端口边且 kind 为 `DEFAULT_EDGE_KIND`；显式传 `kind` 时覆盖边 kind；显式传端口参数时走端口连接） |
 | `canvas.delete_node` | 删除节点 |
 | `canvas.query_graph` | 查询图结构 |
 | `canvas.save_project` | 保存工程 |
@@ -1063,7 +1063,7 @@ Agent 可以通过标准工具安全操作画布
 Agent 与宿主集成已完成（打开工程、保存、Agent 面板与流式输出均已接入）。当前优先级：
 
 ```text
-1. `pg-app` 写入完整切换到 `pg-model::CommandEngine`，UI 消费 EventLog 事件流
+1. `pg-app` 写入完整切换到 `pg-model::CommandEngine`（已接入；状态栏已只读消费最近事件，完整事件面板/订阅仍待做）
 2. 插件面板与 capabilities 强制执行
-3. 快捷键配置 UI（当前可编辑 `keymap.json`）
+3. 快捷键配置 UI（已实现）
 ```

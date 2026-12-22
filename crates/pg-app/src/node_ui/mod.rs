@@ -9,6 +9,8 @@ use layout::{Cell, Length};
 mod number;
 mod paint;
 pub(crate) use number::{Number, SliderDrag};
+mod simple_note;
+pub(crate) use simple_note::simple_note_panel;
 #[cfg(test)]
 mod tests;
 

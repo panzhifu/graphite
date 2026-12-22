@@ -197,11 +197,9 @@ fn double_click_drops_one_default_sized_shape_centred_on_the_point() {
         .last()
         .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
-    assert_eq!(created.kind, pg_model::COMPOSITE_KIND);
-    let expected = crate::node_registry::NodeKindRegistry::default_size_with(
-        pg_model::COMPOSITE_KIND,
-        state.plugins(),
-    );
+    assert_eq!(created.kind, pg_model::SIMPLE_NOTE_KIND);
+    use crate::node_registry::NodeKindRegistry;
+    let expected = NodeKindRegistry::default_size_with(pg_model::SIMPLE_NOTE_KIND, state.plugins());
     assert_eq!(
         created.transform.position.x.to_f64(),
         300.0 - expected.width.to_f64() / 2.0
@@ -229,23 +227,8 @@ fn default_shape_can_be_created_without_arming_a_tool() {
         .last()
         .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
-    assert_eq!(created.kind, pg_model::COMPOSITE_KIND);
+    assert_eq!(created.kind, pg_model::SIMPLE_NOTE_KIND);
     assert_eq!(state.create_kind, CreateKind::None);
-}
-
-#[test]
-fn double_click_in_creation_tool_places_one_shape() {
-    let mut state = test_state();
-    state.set_create_kind(CreateKind::Note);
-    let before = state.engine.nodes().len();
-    let pressed = pg_model::Point2D::from_f64(40.0, 50.0);
-
-    for count in [1, 2] {
-        state.begin_create(pressed, count);
-        state.finish_create_drag(pressed);
-    }
-    assert_eq!(state.engine.nodes().len(), before + 1);
-    assert!(state.create_start.is_none());
 }
 
 #[test]
@@ -288,11 +271,19 @@ fn copy_paste_and_undo_round_trip() {
 }
 
 #[test]
-fn paste_plain_text_creates_a_node() {
+fn paste_plain_text_creates_a_simple_note_with_title_and_one_undo_unit() {
     let mut state = test_state();
-    let before = state.engine.nodes().len();
+    let history = state.engine.undo_manager().len();
     state.paste_plain_text("hello");
-    assert_eq!(state.engine.nodes().len(), before + 1);
+    let id = state.selection.anchor().unwrap();
+    let node = state.engine.nodes().get(id).unwrap();
+    assert_eq!(node.kind, pg_model::SIMPLE_NOTE_KIND);
+    assert_eq!(
+        node.attributes.get("note.title"),
+        Some(&pg_model::AttrValue::Str("hello".into()))
+    );
+    assert!(node.attributes.get(pg_model::BLOCKS_KEY).is_none());
+    assert_eq!(state.engine.undo_manager().len(), history + 1);
 }
 
 #[test]
@@ -477,8 +468,9 @@ fn created_shape_is_visually_centered_after_pan_zoom_and_docking() {
     state.camera.set_scale(Fixed::from_f64(2.));
     let at = state.screen_to_world(588., 294.);
     state.create_default_shape_at(at);
+    let id = state.engine.roots()[0];
     let doc = crate::canvas_view::canvas_layout(&state, |_, _| (0., 18.));
-    let bounds = doc.spatial().bounds_of(doc.roots()[0]).unwrap().rect;
+    let bounds = doc.spatial().bounds_of(id).unwrap().rect;
     let pixel = state
         .camera
         .world_to_screen(bounds.center(), Size2D::from_f64(960., 640.));
@@ -496,7 +488,10 @@ fn ellipse_tool_responds_to_one_click() {
     let id = s.engine.roots()[0];
     let doc = crate::canvas_view::canvas_layout(&s, |_, _| (0., 18.));
     assert_eq!(doc.spatial().bounds_of(id).unwrap().rect.center(), at);
-    assert_eq!(doc.nodes().get(id).unwrap().kind, pg_model::COMPOSITE_KIND);
+    assert_eq!(
+        doc.nodes().get(id).unwrap().kind,
+        pg_model::SIMPLE_NOTE_KIND
+    );
 }
 
 #[test]

@@ -407,6 +407,7 @@ mod tests {
             .collect();
         let expected: Vec<_> = [
             crate::node_registry::IMAGE,
+            crate::node_registry::SIMPLE_NOTE,
             crate::node_registry::COMPOSITE,
             crate::node_registry::MEDIA_VIDEO,
             crate::node_registry::MEDIA_AUDIO,
@@ -521,6 +522,30 @@ mod tests {
                 .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn simple_note_menu_has_no_insert_items_and_blank_menu_lists_it() {
+        use pg_model::{KindId, Point2D};
+
+        let mut state = crate::app_state::tests::test_state();
+        let id = state.create_kind_at(
+            KindId::from_u128(crate::node_registry::SIMPLE_NOTE),
+            Point2D::ORIGIN,
+        );
+        let menu = State::new((0., 0.), Point2D::ORIGIN, Some(id))
+            .with_node_actions(&state.engine)
+            .with_plugins(state.plugins());
+        assert_eq!(menu.items.as_ref(), NODE_ITEMS);
+        assert!(
+            menu.items
+                .iter()
+                .all(|item| !matches!(item.action, Action::InsertBlock(_)))
+        );
+        let blank = State::new((0., 0.), Point2D::ORIGIN, None).with_plugins(state.plugins());
+        assert!(blank.items.iter().any(|item| {
+            matches!(item.action, Action::Create(kind) if kind == crate::node_registry::SIMPLE_NOTE)
+        }));
     }
 
     #[test]

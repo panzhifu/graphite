@@ -20,7 +20,7 @@ mod tool;
 pub use cancel::CancellationToken;
 pub use canvas_tools::{
     ConnectNodesTool, CreateNodeTool, DeleteNodeTool, EditTextTool, MoveNodeTool, QueryGraphTool,
-    canvas_tool_registry, register_canvas_tools,
+    canvas_tool_registry, preview_connect_nodes_arguments, register_canvas_tools,
 };
 pub use context::{ContextBudget, compress_session};
 pub use deepseek::{DeepSeekAdapter, DeepSeekConfig};

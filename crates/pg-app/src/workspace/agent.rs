@@ -1,5 +1,7 @@
 mod controls;
 mod runtime;
+mod tool_form;
+mod tool_form_args;
 #[cfg(feature = "workflow")]
 mod workflow_executors;
 #[cfg(feature = "workflow")]
@@ -70,6 +72,7 @@ pub(super) struct Panel {
     document: DocumentId,
     version: u64,
     input: Entity<InputState>,
+    tool_form: Option<tool_form::ToolForm>,
     lines: Vec<String>,
     scroll: ScrollHandle,
     session: Session,
@@ -106,6 +109,16 @@ impl Panel {
         self.task_state = AgentTaskState::Idle;
         self.approval = None;
     }
+
+    fn reset_tool_form(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
+        let Some(form) = self.tool_form.as_mut() else {
+            return;
+        };
+        let plugin_tools = self.target.read(cx).plugins().agent_tools();
+        form.reset(runtime::tool_specs(plugin_tools), window, cx);
+        self.input
+            .update(cx, |field, cx| field.set_value("", window, cx));
+    }
 }
 
 impl Workspace {
@@ -139,11 +152,14 @@ impl Workspace {
                         return;
                     }
                 };
+            let plugin_tools = self.state.read(cx).plugins().agent_tools();
+            let form = tool_form::ToolForm::new(runtime::tool_specs(plugin_tools), window, cx);
             self.agent = Some(Panel {
                 target: self.state.clone(),
                 document: self.state.read(cx).engine.document().id,
                 version: self.state.read(cx).engine.change_count(),
                 input,
+                tool_form: Some(form),
                 lines: vec![],
                 scroll: ScrollHandle::new(),
                 session: Session::new(SessionId::generate()),
@@ -165,12 +181,12 @@ impl Workspace {
                 #[cfg(feature = "workflow")]
                 workflow_selected: None,
             });
-            self.restore_agent(None, cx);
+            self.restore_agent(None, window, cx);
         }
         cx.notify();
     }
 
-    pub(super) fn check_agent_target(&mut self, cx: &Context<Self>) {
+    pub(super) fn check_agent_target(&mut self, cx: &mut Context<Self>) {
         if self
             .agent
             .as_ref()
@@ -274,7 +290,6 @@ impl Workspace {
     }
 
     fn handle_agent(&mut self, event: Event, cx: &mut Context<Self>) -> bool {
-        self.check_agent_target(cx);
         let Some(panel) = &mut self.agent else {
             return false;
         };
@@ -356,7 +371,7 @@ impl Workspace {
         panel.task_state.is_active()
     }
 
-    fn cancel_agent(&mut self, cx: &mut Context<Self>) {
+    fn cancel_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.check_agent_target(cx);
         if let Some(panel) = &mut self.agent
             && panel.task_state.is_active()
@@ -365,6 +380,7 @@ impl Workspace {
             if let Some(reply) = panel.approval.take() {
                 let _ = reply.send(false);
             }
+            panel.reset_tool_form(window, cx);
             #[cfg(feature = "workflow")]
             panel.workflow_host.cancel_all();
             panel.lines.push("已请求取消当前任务".into());
@@ -521,7 +537,7 @@ impl Workspace {
             controls = controls.child(
                 Button::new("cancel-agent")
                     .label("取消")
-                    .on_click(cx.listener(|w, _, _, cx| w.cancel_agent(cx))),
+                    .on_click(cx.listener(|w, _, window, cx| w.cancel_agent(window, cx))),
             );
         }
         Some(
@@ -562,9 +578,13 @@ impl Workspace {
                                 ),
                         ),
                 )
-                .when(!panel.task_state.is_active(), |v| {
-                    v.child(self.agent_controls(panel, cx))
-                })
+                .when(
+                    !panel.task_state.is_active() && panel.settings.is_none(),
+                    |v| {
+                        v.child(self.agent_controls(panel, cx))
+                            .child(panel.tool_form_view(cx))
+                    },
+                )
                 .when(cfg!(feature = "workflow"), |v| {
                     #[cfg(feature = "workflow")]
                     {

@@ -2,7 +2,7 @@
 //! tabs, window controls) and a bottom status bar. Both render as absolutely
 //! positioned overlays above the full-bleed canvas.
 
-use crate::{app_state::AppState, workspace::Workspace};
+use crate::{app_state::AppState, event_feed::format_event_feed_lines, workspace::Workspace};
 use gpui_kit::{
     Context, Entity, IntoElement, Window,
     assets::IconName,
@@ -154,6 +154,7 @@ pub(crate) fn window_controls(cx: &mut Context<Workspace>) -> impl IntoElement {
 /// into the canvas instead of drawing a separating line.
 pub(super) fn floating_status_bar(
     state: &Entity<AppState>,
+    expanded: bool,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let (nodes, selected, zoom_percent, cursor) = {
@@ -168,11 +169,12 @@ pub(super) fn floating_status_bar(
             ),
         )
     };
-    let event_feed = state
-        .read(cx)
-        .event_feed
-        .last()
-        .map(|line| format!("事件 · r{} · {}", line.revision, line.summary));
+    let lines = format_event_feed_lines(&state.read(cx).event_feed);
+    let feed_lines = if expanded {
+        lines
+    } else {
+        lines.into_iter().take(1).collect()
+    };
     let muted = cx.theme().muted_foreground;
     let (node_count, selected_count) = crate::i18n::current().counts(nodes, selected);
 
@@ -181,45 +183,86 @@ pub(super) fn floating_status_bar(
         .bottom_0()
         .left_0()
         .right_0()
-        .h(px(28.0))
-        .px_3()
         .flex()
-        .items_center()
-        .gap_3()
+        .flex_col()
+        .justify_end()
+        .items_stretch()
         .bg(cx.theme().background.alpha(0.9))
-        .child(
-            h_flex()
-                .gap_3()
-                .text_xs()
-                .text_color(muted)
-                .child(node_count)
-                .child(selected_count),
-        )
+        .when(expanded && !feed_lines.is_empty(), |bar| {
+            bar.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .children(
+                        feed_lines
+                            .iter()
+                            .cloned()
+                            .map(IntoElement::into_any_element),
+                    ),
+            )
+        })
         .child(
             div()
-                .text_xs()
-                .text_color(muted)
-                .child(if state.read(cx).dirty {
-                    crate::i18n::ui().unsaved
-                } else {
-                    crate::i18n::ui().saved
-                }),
-        )
-        .child(
-            div()
-                .max_w(px(240.))
-                .truncate()
-                .text_xs()
-                .text_color(muted)
-                .children(event_feed),
-        )
-        .child(div().flex_1())
-        .child(
-            h_flex()
+                .h(px(28.0))
+                .px_3()
+                .flex()
+                .items_center()
                 .gap_3()
-                .text_xs()
-                .text_color(muted)
-                .child(format!("({}, {})", cursor.0, cursor.1))
-                .child(format!("{zoom_percent}%")),
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(node_count)
+                        .child(selected_count),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(if state.read(cx).dirty {
+                            crate::i18n::ui().unsaved
+                        } else {
+                            crate::i18n::ui().saved
+                        }),
+                )
+                .child(
+                    Button::new("toggle-event-feed")
+                        .ghost()
+                        .label(if expanded {
+                            "事件 · 收起"
+                        } else {
+                            "事件 · 展开"
+                        })
+                        .tooltip(if expanded {
+                            "收起最近事件"
+                        } else {
+                            "展开最近事件"
+                        })
+                        .on_click(cx.listener(|w, _, _, cx| w.toggle_event_feed(cx))),
+                )
+                .child(
+                    div()
+                        .max_w(px(240.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .children(feed_lines.first().cloned()),
+                )
+                .child(div().flex_1())
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("({}, {})", cursor.0, cursor.1))
+                        .child(format!("{zoom_percent}%")),
+                ),
         )
 }

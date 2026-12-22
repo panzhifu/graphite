@@ -72,6 +72,7 @@ pub struct Workspace {
     pub(super) error: Option<crate::ui_error::UiError>,
     pub(super) info: Option<String>,
     pub(super) remember_parent: bool,
+    pub(crate) event_feed_expanded: bool,
     pub(super) resizing: bool,
     pub(super) menu: Option<(PathBuf, f32, f32)>,
     pub(super) tab_menu: Option<usize>,
@@ -317,6 +318,7 @@ impl Workspace {
             error: None,
             info: None,
             remember_parent: true,
+            event_feed_expanded: false,
             resizing: false,
             menu: None,
             tab_menu: None,
@@ -360,6 +362,11 @@ impl Workspace {
             state.set_create_kind(kind);
             ctx.notify();
         });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_event_feed(&mut self, cx: &mut Context<Self>) {
+        self.event_feed_expanded = !self.event_feed_expanded;
         cx.notify();
     }
 }
@@ -601,7 +608,11 @@ impl Render for Workspace {
             .child(body)
             .when(!show_welcome, |d| {
                 d.child(shell::floating_top_bar(&state, &this, window, cx))
-                    .child(shell::floating_status_bar(&state, cx))
+                    .child(shell::floating_status_bar(
+                        &state,
+                        self.event_feed_expanded,
+                        cx,
+                    ))
                     .children(self.agent_view(cx))
             })
             .children(popup)

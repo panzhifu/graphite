@@ -1,7 +1,9 @@
 //! Clipboard operations on `AppState` and the GPUI-backed system clipboard.
 
 use gpui_kit::{App, ClipboardItem, Window};
-use pg_model::{ClipboardError, ClipboardPayload, NodeId, PasteParams, Point2D};
+use pg_model::{
+    AttrValue, AttributeTarget, ClipboardError, ClipboardPayload, NodeId, PasteParams, Point2D,
+};
 
 use crate::app_state::AppState;
 
@@ -87,7 +89,7 @@ impl AppState {
             return;
         }
         let center: Point2D = self.camera.center;
-        let kind = pg_model::COMPOSITE_KIND;
+        let kind = pg_model::SIMPLE_NOTE_KIND;
         let size = crate::node_registry::NodeKindRegistry::default_size_with(kind, self.plugins());
         let transform = pg_model::Transform2D::at(
             center.x.to_f64() - size.width.to_f64() / 2.,
@@ -96,10 +98,6 @@ impl AppState {
             size.height.to_f64(),
         );
         let id = NodeId::new();
-        let mut blocks = pg_model::CompositeBlocks::with_defaults();
-        if let Some(paragraph) = blocks.blocks.first_mut() {
-            paragraph.text = text.to_owned();
-        }
         let mut commands = vec![pg_model::ResolvedCommand::AddNode {
             id,
             kind,
@@ -110,7 +108,11 @@ impl AppState {
         if let Some(ports) = crate::seed::ports_for_kind(kind, self.plugins()) {
             commands.push(pg_model::ResolvedCommand::set_ports(id, ports));
         }
-        commands.push(blocks.command(id));
+        commands.push(pg_model::ResolvedCommand::SetAttribute {
+            target: AttributeTarget::Node(id),
+            key: "note.title".into(),
+            value: AttrValue::Str(text.to_owned()),
+        });
         self.submit_payloads(commands);
         if self.engine.nodes().contains(id) {
             self.wiring.selected = None;

@@ -14,6 +14,7 @@ pub(super) fn label(text: &str) -> &str {
         "正文" => ui.note_tab_body,
         "计划" => ui.note_tab_plan,
         "清单" => ui.note_tab_checklist,
+        "输入笔记内容" => ui.note_body_placeholder,
         "输入笔记内容…" => ui.note_body_placeholder,
         "完成" => ui.note_done,
         "清空正文" => ui.note_clear_body,

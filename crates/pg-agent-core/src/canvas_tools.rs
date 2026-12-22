@@ -48,6 +48,17 @@ fn parse_kind(args: &Value) -> AgentResult<KindId> {
     }
 }
 
+fn parse_edge_kind(args: &Value) -> AgentResult<KindId> {
+    match args.get("kind") {
+        Some(Value::String(text)) => KindId::parse(text)
+            .map_err(|error| AgentError::InvalidArguments(format!("invalid `kind`: {error}"))),
+        Some(_) => Err(AgentError::InvalidArguments(
+            "`kind` must be a uuid string".into(),
+        )),
+        None => Ok(DEFAULT_EDGE_KIND),
+    }
+}
+
 fn parse_node_id(args: &Value, key: &str) -> AgentResult<NodeId> {
     let text = require_str(args, key)?;
     NodeId::parse(text)
@@ -309,18 +320,61 @@ impl Tool for EditTextTool {
     }
 }
 
+/// Normalize `canvas.connect_nodes` arguments without touching the canvas.
+///
+/// This is the single source of truth shared by the command preview and the
+/// tool execution. It validates node ids, edge kind and optional port strings,
+/// and fills the conventional `out` / `in` port when only one side is given.
+/// Ordinary edges keep both port fields absent.
+pub fn preview_connect_nodes_arguments(arguments: &Value) -> AgentResult<Value> {
+    let source = parse_node_id(arguments, "source")?;
+    let target = parse_node_id(arguments, "target")?;
+    let kind = parse_edge_kind(arguments)?;
+    let source_port = arguments.get("source_port");
+    let target_port = arguments.get("target_port");
+
+    // Validate port types before constructing any output; preview must fail
+    // for exactly the same bad arguments that execution rejects.
+    let port = |value: Option<&Value>, default: &str| -> AgentResult<Option<String>> {
+        match value {
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(AgentError::InvalidArguments(
+                "port IDs must be strings".into(),
+            )),
+            None if source_port.is_some() || target_port.is_some() => Ok(Some(default.into())),
+            None => Ok(None),
+        }
+    };
+    let normalized_source_port = port(source_port, "out")?;
+    let normalized_target_port = port(target_port, "in")?;
+
+    let mut result = json!({
+        "source": source.to_string(),
+        "target": target.to_string(),
+        "kind": kind.to_string(),
+    });
+    if let Some(port) = normalized_source_port {
+        result["source_port"] = Value::String(port);
+    }
+    if let Some(port) = normalized_target_port {
+        result["target_port"] = Value::String(port);
+    }
+    Ok(result)
+}
+
 /// `canvas.connect_nodes` — add a directed edge between two nodes.
 ///
-/// By default this creates an ordinary portless edge. If either port argument
-/// is provided, the connection is built as a port edge instead (with the
-/// conventional `out`/`in` defaults applied to the missing side).
+/// By default this creates an ordinary portless edge with `DEFAULT_EDGE_KIND`.
+/// Pass `kind` to override the edge kind. If either port argument is provided,
+/// the connection is built as a port edge instead (with the conventional
+/// `out`/`in` defaults applied to the missing side).
 pub struct ConnectNodesTool;
 
 impl Tool for ConnectNodesTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.connect_nodes".into(),
-            description: "Create an edge from source node to target node. By default creates a portless edge; pass source_port or target_port for a port connection.".into(),
+            description: "Create an edge from source node to target node. By default creates a portless edge; pass `kind` to override the edge kind, or source_port/target_port for a port connection.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -328,7 +382,7 @@ impl Tool for ConnectNodesTool {
                     "target": {"type": "string", "description": "target node uuid"},
                     "source_port": {"type": "string", "description": "output port ID; defaults to `out` when target_port is specified"},
                     "target_port": {"type": "string", "description": "input port ID; defaults to `in` when source_port is specified"},
-                    "kind": {"type": "string", "description": "edge kind uuid, default built-in"}
+                    "kind": {"type": "string", "description": "edge kind uuid, default built-in edge kind"}
                 },
                 "required": ["source", "target"]
             }),
@@ -337,23 +391,24 @@ impl Tool for ConnectNodesTool {
     }
 
     fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
-        let source = parse_node_id(arguments, "source")?;
-        let target = parse_node_id(arguments, "target")?;
-        let kind = parse_kind(arguments)?;
+        let normalized = preview_connect_nodes_arguments(arguments)?;
+        let source = parse_node_id(&normalized, "source")?;
+        let target = parse_node_id(&normalized, "target")?;
+        let kind = parse_edge_kind(&normalized)?;
         require_node(ctx, source)?;
         require_node(ctx, target)?;
 
         let edge = EdgeId::new();
         let reads = vec![ctx.node_read(source), ctx.node_read(target)];
 
-        let source_port = arguments.get("source_port");
-        let target_port = arguments.get("target_port");
+        let source_port = normalized.get("source_port").and_then(Value::as_str);
+        let target_port = normalized.get("target_port").and_then(Value::as_str);
         if source_port.is_none() && target_port.is_none() {
             // No port arguments: create an ordinary portless edge.
             ctx.submit_payload(
                 ResolvedCommand::AddEdge {
                     id: edge,
-                    kind: DEFAULT_EDGE_KIND,
+                    kind,
                     source,
                     target,
                 },
@@ -362,22 +417,13 @@ impl Tool for ConnectNodesTool {
         } else {
             // At least one port argument: use the port connection model,
             // filling in the conventional defaults for the missing side.
-            let port = |value: Option<&Value>, default: &str| -> AgentResult<String> {
-                match value {
-                    Some(Value::String(text)) => Ok(text.clone()),
-                    Some(_) => Err(AgentError::InvalidArguments(
-                        "port IDs must be strings".into(),
-                    )),
-                    None => Ok(default.into()),
-                }
-            };
             ctx.submit_payload(
                 ResolvedCommand::ConnectPorts {
                     id: edge,
                     kind,
                     connection: pg_model::Connection {
-                        source: pg_model::Endpoint::new(source, port(source_port, "out")?),
-                        target: pg_model::Endpoint::new(target, port(target_port, "in")?),
+                        source: pg_model::Endpoint::new(source, source_port.unwrap_or("out")),
+                        target: pg_model::Endpoint::new(target, target_port.unwrap_or("in")),
                     },
                 },
                 reads,

@@ -213,6 +213,67 @@ fn keyboard_card_uses_live_pointer_after_pan_zoom_and_docking() {
 }
 
 #[test]
+fn double_click_in_creation_tool_places_one_shape() {
+    let mut state = test_state();
+    state.set_create_kind(CreateKind::Note);
+    let before = state.engine.nodes().len();
+    let pressed = Point2D::from_f64(40.0, 50.0);
+
+    for count in [1, 2] {
+        state.begin_create(pressed, count);
+        state.finish_create_drag(pressed);
+    }
+    assert_eq!(state.engine.nodes().len(), before + 1);
+    assert!(state.create_start.is_none());
+}
+
+#[test]
+fn default_creation_paths_produce_simple_notes_without_composite_blocks() {
+    use crate::app_state::CreateKind;
+
+    let mut state = test_state();
+    state.create_default_shape_at(Point2D::from_f64(100., 100.));
+    let click_id = *state.engine.roots().last().unwrap();
+    let click = state.engine.nodes().get(click_id).unwrap();
+    assert_eq!(click.kind, SIMPLE_NOTE_KIND);
+    assert!(click.attributes.get(BLOCKS_KEY).is_none());
+    assert_eq!(
+        click.transform.size,
+        crate::node_registry::NodeKindRegistry::default_size_with(
+            SIMPLE_NOTE_KIND,
+            state.plugins()
+        )
+    );
+
+    state.set_create_kind(CreateKind::Note);
+    state.create_shape_at(Point2D::from_f64(300., 100.));
+    let note_id = *state.engine.roots().last().unwrap();
+    let note = state.engine.nodes().get(note_id).unwrap();
+    assert_eq!(note.kind, SIMPLE_NOTE_KIND);
+    assert!(note.attributes.get(BLOCKS_KEY).is_none());
+
+    let parent = state.create_kind_at(SIMPLE_NOTE_KIND, Point2D::ORIGIN);
+    let child = state.create_child_node(parent, SIMPLE_NOTE_KIND).unwrap();
+    let child_node = state.engine.nodes().get(child).unwrap();
+    assert_eq!(child_node.kind, SIMPLE_NOTE_KIND);
+    assert!(child_node.attributes.get(BLOCKS_KEY).is_none());
+}
+
+#[test]
+fn explicit_composite_child_creation_still_writes_default_blocks() {
+    let mut state = test_state();
+    let root = state.create_kind_at(SIMPLE_NOTE_KIND, Point2D::ORIGIN);
+    let composite = state.create_child_node(root, COMPOSITE_KIND).unwrap();
+    let node = state.engine.nodes().get(composite).unwrap();
+    assert_eq!(node.kind, COMPOSITE_KIND);
+    let blocks = blocks_of(node).expect("composite child keeps default blocks");
+    assert_eq!(blocks.version, 1);
+    assert_eq!(blocks.blocks.len(), 2);
+    assert_eq!(blocks.blocks[0].kind, BlockKind::Paragraph);
+    assert_eq!(blocks.blocks[1].kind, BlockKind::Formula);
+}
+
+#[test]
 fn every_quick_create_item_is_visible_and_pickable_at_the_click() {
     let mut state = test_state();
     let center = Point2D::from_f64(-22., -55.);

@@ -505,6 +505,15 @@ fn port_refuses_writes_after_cancel() {
 }
 
 #[test]
+fn tool_specs_are_sorted_and_include_connect_nodes() {
+    let specs = tool_specs(vec![fake_plugin_tool()]);
+    let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert!(names.contains(&"canvas.connect_nodes"));
+    assert!(names.contains(&"plugin.test-plugin.echo"));
+}
+
+#[test]
 fn offline_response_recognizes_plugin_tools() {
     let tool = fake_plugin_tool();
     let mut registry = ToolRegistry::new();

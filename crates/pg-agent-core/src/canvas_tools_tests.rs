@@ -1,5 +1,7 @@
 use crate::canvas_tools::*;
+use crate::error::AgentError;
 use crate::port::{CanvasPort, PortError, register_agent_principal};
+use crate::tool::Tool;
 use pg_model::{
     ActorId, AttrValue, CommandEngine, Document, DocumentId, Port, PortDirection, ResolvedCommand,
     Transaction,
@@ -158,6 +160,121 @@ fn move_updates_position_and_text_can_be_replaced() {
 }
 
 #[test]
+fn preview_connect_nodes_normalizes_all_supported_modes() {
+    let source = NodeId::from_u128(11).to_string();
+    let target = NodeId::from_u128(12).to_string();
+
+    let plain = preview_connect_nodes_arguments(&json!({
+        "source": source,
+        "target": target,
+    }))
+    .unwrap();
+    assert_eq!(plain["source"], source);
+    assert_eq!(plain["target"], target);
+    assert_eq!(plain["kind"], DEFAULT_EDGE_KIND.to_string());
+    assert!(plain.get("source_port").is_none());
+    assert!(plain.get("target_port").is_none());
+
+    let kind = KindId::from_u128(42).to_string();
+    let typed = preview_connect_nodes_arguments(&json!({
+        "source": source,
+        "target": target,
+        "kind": kind,
+    }))
+    .unwrap();
+    assert_eq!(typed["kind"], kind);
+    assert!(typed.get("source_port").is_none());
+
+    let source_only = preview_connect_nodes_arguments(&json!({
+        "source": source,
+        "target": target,
+        "source_port": "custom-out",
+    }))
+    .unwrap();
+    assert_eq!(source_only["source_port"], "custom-out");
+    assert_eq!(source_only["target_port"], "in");
+
+    let target_only = preview_connect_nodes_arguments(&json!({
+        "source": source,
+        "target": target,
+        "target_port": "custom-in",
+    }))
+    .unwrap();
+    assert_eq!(target_only["source_port"], "out");
+    assert_eq!(target_only["target_port"], "custom-in");
+}
+
+#[test]
+fn preview_connect_nodes_rejects_invalid_arguments() {
+    let source = NodeId::from_u128(11).to_string();
+    let target = NodeId::from_u128(12).to_string();
+
+    for arguments in [
+        json!({"target": target}),
+        json!({"source": source}),
+        json!({"source": 1, "target": target}),
+        json!({"source": "not-a-uuid", "target": target}),
+        json!({"source": source, "target": "not-a-uuid"}),
+        json!({"source": source, "target": target, "kind": 1}),
+        json!({"source": source, "target": target, "kind": "not-a-uuid"}),
+        json!({"source": source, "target": target, "source_port": 1}),
+        json!({"source": source, "target": target, "target_port": true}),
+    ] {
+        assert!(
+            matches!(
+                preview_connect_nodes_arguments(&arguments),
+                Err(AgentError::InvalidArguments(_))
+            ),
+            "arguments should be rejected: {arguments}"
+        );
+    }
+}
+
+#[test]
+fn execute_uses_the_same_normalized_arguments_as_preview() {
+    let registry = canvas_tool_registry();
+    let (mut engine, actor) = engine();
+    let a = create_node(&registry, &mut engine, actor);
+    let b = create_node(&registry, &mut engine, actor);
+    add_ports(
+        &mut engine,
+        actor,
+        a,
+        vec![Port::new("out", PortDirection::Output, "*")],
+    );
+    add_ports(
+        &mut engine,
+        actor,
+        b,
+        vec![Port::new("in", PortDirection::Input, "*")],
+    );
+
+    let arguments = json!({
+        "source": a.to_string(),
+        "target": b.to_string(),
+        "source_port": "out",
+    });
+    let normalized = preview_connect_nodes_arguments(&arguments).unwrap();
+    let mut recorder = RecordingPort {
+        engine: &mut engine,
+        submitted: Vec::new(),
+    };
+    {
+        let mut ctx = ToolContext::new(&mut recorder, actor);
+        ConnectNodesTool.execute(&mut ctx, &normalized).unwrap();
+    }
+    match &recorder.submitted[0] {
+        ResolvedCommand::ConnectPorts { connection, .. } => {
+            assert_eq!(connection.source.node, a);
+            assert_eq!(connection.source.port, normalized["source_port"]);
+            assert_eq!(connection.target.node, b);
+            assert_eq!(connection.target.port, normalized["target_port"]);
+        }
+        other => panic!("expected ConnectPorts, got {other:?}"),
+    }
+}
+
+#[test]
 fn connect_and_delete_cascade() {
     let registry = canvas_tool_registry();
     let (mut engine, actor) = engine();
@@ -207,12 +324,13 @@ fn default_connect_emits_portless_add_edge() {
             .execute(
                 "canvas.connect_nodes",
                 &mut ctx,
-                &json!({"source": a.to_string(), "target": b.to_string()}),
+                &json!({"source": a.to_string(), "target": b.to_string(), "kind": KindId::from_u128(42).to_string()}),
             )
             .unwrap();
     }
 
     assert_eq!(recorder.submitted.len(), 1);
+    let expected_kind = KindId::from_u128(42);
     match &recorder.submitted[0] {
         ResolvedCommand::AddEdge {
             id,
@@ -220,7 +338,7 @@ fn default_connect_emits_portless_add_edge() {
             source,
             target,
         } => {
-            assert_eq!(*kind, DEFAULT_EDGE_KIND);
+            assert_eq!(*kind, expected_kind);
             assert_eq!(*source, a);
             assert_eq!(*target, b);
             assert!(recorder.engine.document().edges().contains(*id));
@@ -230,6 +348,45 @@ fn default_connect_emits_portless_add_edge() {
     // The resulting edge must have no endpoints (port pair).
     let edge = recorder.engine.document().edges().iter().next().unwrap().1;
     assert!(edge.port_pair().is_none());
+}
+
+#[test]
+fn default_connect_without_kind_keeps_default_edge_kind() {
+    let registry = canvas_tool_registry();
+    let (mut engine, actor) = engine();
+    let a = create_node(&registry, &mut engine, actor);
+    let b = create_node(&registry, &mut engine, actor);
+
+    let mut recorder = RecordingPort {
+        engine: &mut engine,
+        submitted: Vec::new(),
+    };
+    {
+        let mut ctx = ToolContext::new(&mut recorder, actor);
+        registry
+            .execute(
+                "canvas.connect_nodes",
+                &mut ctx,
+                &json!({"source": a.to_string(), "target": b.to_string()}),
+            )
+            .unwrap();
+    }
+
+    assert_eq!(recorder.submitted.len(), 1);
+    match &recorder.submitted[0] {
+        ResolvedCommand::AddEdge { kind, .. } => assert_eq!(*kind, DEFAULT_EDGE_KIND),
+        other => panic!("expected AddEdge, got {other:?}"),
+    }
+}
+
+#[test]
+fn portless_connect_schema_declares_optional_edge_kind() {
+    let spec = canvas_tool_registry()
+        .get("canvas.connect_nodes")
+        .unwrap()
+        .spec();
+    assert_eq!(spec.parameters["properties"]["kind"]["type"], "string");
+    assert_eq!(spec.parameters["required"], json!(["source", "target"]));
 }
 
 #[test]
@@ -269,7 +426,12 @@ fn explicit_port_arguments_emit_connect_ports() {
 
     assert_eq!(recorder.submitted.len(), 1);
     match &recorder.submitted[0] {
-        ResolvedCommand::ConnectPorts { id, connection, .. } => {
+        ResolvedCommand::ConnectPorts {
+            id,
+            kind,
+            connection,
+        } => {
+            assert_eq!(*kind, DEFAULT_EDGE_KIND);
             assert_eq!(connection.source.node, a);
             assert_eq!(connection.source.port, "out");
             assert_eq!(connection.target.node, b);
@@ -281,6 +443,90 @@ fn explicit_port_arguments_emit_connect_ports() {
         }
         other => panic!("expected ConnectPorts, got {other:?}"),
     }
+}
+
+#[test]
+fn connect_rejects_non_string_port_arguments() {
+    let registry = canvas_tool_registry();
+    let (mut engine, actor) = engine();
+    let a = create_node(&registry, &mut engine, actor);
+    let b = create_node(&registry, &mut engine, actor);
+
+    for arguments in [
+        json!({"source": a.to_string(), "target": b.to_string(), "source_port": 1}),
+        json!({"source": a.to_string(), "target": b.to_string(), "target_port": true}),
+    ] {
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let result = ConnectNodesTool.execute(&mut ctx, &arguments);
+        assert!(matches!(result, Err(AgentError::InvalidArguments(_))));
+
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let result = registry.execute("canvas.connect_nodes", &mut ctx, &arguments);
+        assert!(matches!(result, Err(AgentError::ToolFailed { .. })));
+    }
+}
+
+#[test]
+fn target_port_only_uses_default_source_port() {
+    let registry = canvas_tool_registry();
+    let (mut engine, actor) = engine();
+    let a = create_node(&registry, &mut engine, actor);
+    let b = create_node(&registry, &mut engine, actor);
+    add_ports(
+        &mut engine,
+        actor,
+        a,
+        vec![Port::new("out", PortDirection::Output, "*")],
+    );
+    add_ports(
+        &mut engine,
+        actor,
+        b,
+        vec![Port::new("in", PortDirection::Input, "*")],
+    );
+
+    let mut recorder = RecordingPort {
+        engine: &mut engine,
+        submitted: Vec::new(),
+    };
+    {
+        let mut ctx = ToolContext::new(&mut recorder, actor);
+        registry
+            .execute(
+                "canvas.connect_nodes",
+                &mut ctx,
+                &json!({"source": a.to_string(), "target": b.to_string(), "target_port": "in"}),
+            )
+            .unwrap();
+    }
+
+    assert_eq!(recorder.submitted.len(), 1);
+    match &recorder.submitted[0] {
+        ResolvedCommand::ConnectPorts { connection, .. } => {
+            assert_eq!(connection.source.node, a);
+            assert_eq!(connection.source.port, "out");
+            assert_eq!(connection.target.node, b);
+            assert_eq!(connection.target.port, "in");
+        }
+        other => panic!("expected ConnectPorts, got {other:?}"),
+    }
+}
+
+#[test]
+fn empty_port_string_is_rejected_by_kernel_port_validation() {
+    let registry = canvas_tool_registry();
+    let (mut engine, actor) = engine();
+    let a = create_node(&registry, &mut engine, actor);
+    let b = create_node(&registry, &mut engine, actor);
+
+    let mut ctx = ToolContext::new(&mut engine, actor);
+    let result = registry.execute(
+        "canvas.connect_nodes",
+        &mut ctx,
+        &json!({"source": a.to_string(), "target": b.to_string(), "source_port": ""}),
+    );
+    assert!(matches!(result, Err(AgentError::ToolFailed { .. })));
+    assert!(engine.document().edges().is_empty());
 }
 
 #[test]

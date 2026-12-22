@@ -31,7 +31,8 @@ pub(crate) const WORKFLOW_TOOL: u128 = pg_workflow::WORKFLOW_TOOL_KIND;
 #[cfg(feature = "workflow")]
 pub(crate) const WORKFLOW_SUBGRAPH: u128 = pg_workflow::WORKFLOW_SUBGRAPH_KIND;
 
-// Kind ID 9 was the retired note card; notes now use COMPOSITE.
+// Kind ID 9 was the retired note card; notes now use SIMPLE_NOTE / COMPOSITE.
+pub(crate) const SIMPLE_NOTE: u128 = pg_model::SIMPLE_NOTE_KIND.get().as_u128();
 pub(crate) const COMPOSITE: u128 = pg_model::COMPOSITE_KIND.get().as_u128();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub(crate) enum Body {
     Video,
     Audio,
     Group,
+    SimpleNote,
     Composite,
     #[cfg(feature = "workflow")]
     Workflow,
@@ -152,6 +154,15 @@ const ENTRIES: &[NodeKindEntry] = {
     };
     &[
         BASIC,
+        NodeKindEntry {
+            id: SIMPLE_NOTE,
+            name: || crate::i18n::ui().note_panel_title,
+            body: Body::SimpleNote,
+            mode: Auto,
+            category: Story,
+            aliases: "note memo topic 笔记 主题 轻量",
+            panel: Some(crate::node_ui::simple_note_panel),
+        },
         NodeKindEntry {
             id: COMPOSITE,
             name: || crate::i18n::ui().note_panel_title,
@@ -335,10 +346,18 @@ mod tests {
     fn all_builtin_kinds_are_registered_once() {
         let ids: Vec<_> = NodeKindRegistry::all().map(|entry| entry.id).collect();
         #[cfg(not(feature = "workflow"))]
-        let expected = vec![IMAGE, COMPOSITE, GROUP, MEDIA_VIDEO, MEDIA_AUDIO];
+        let expected = vec![
+            IMAGE,
+            SIMPLE_NOTE,
+            COMPOSITE,
+            GROUP,
+            MEDIA_VIDEO,
+            MEDIA_AUDIO,
+        ];
         #[cfg(feature = "workflow")]
         let expected = vec![
             IMAGE,
+            SIMPLE_NOTE,
             COMPOSITE,
             GROUP,
             MEDIA_VIDEO,
@@ -408,6 +427,7 @@ mod tests {
         assert_eq!(GROUP, 6);
         assert_eq!(MEDIA_AUDIO, 7);
         assert_eq!(MEDIA_VIDEO, 8);
+        assert_eq!(SIMPLE_NOTE, 11);
         assert_eq!(COMPOSITE, 10);
     }
 
@@ -420,9 +440,54 @@ mod tests {
             ),
             Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1),
         );
+        let simple_note = NodeKindRegistry::entry(pg_model::SIMPLE_NOTE_KIND).unwrap();
+        assert_eq!(simple_note.body, Body::SimpleNote);
+        assert_eq!(
+            simple_note.panel().unwrap().size(false),
+            Size2D::from_f64(220., 90.)
+        );
+        assert_eq!(
+            NodeKindRegistry::default_size_with(
+                pg_model::SIMPLE_NOTE_KIND,
+                &pg_model::PluginRegistry::new()
+            ),
+            Size2D::from_f64(220., 90.),
+        );
+        let mut simple_node = pg_model::Node::new(
+            KindId::from_u128(SIMPLE_NOTE),
+            pg_model::Transform2D::default(),
+            pg_model::Revision::new(1, pg_model::ActorId::from_u128(1)),
+        );
+        assert!(
+            simple_note.panel().unwrap().owns("note.title")
+                && !simple_note.panel().unwrap().owns("note.body")
+        );
+        let mut simple_keys = Vec::new();
+        simple_note
+            .panel()
+            .unwrap()
+            .visit_text(&simple_node, |text| simple_keys.push(text.to_owned()));
+        assert!(simple_keys.is_empty());
+        simple_node
+            .attributes
+            .insert("note.title", pg_model::AttrValue::Str("主题".into()));
+        let mut simple_keys = Vec::new();
+        simple_note
+            .panel()
+            .unwrap()
+            .visit_text(&simple_node, |text| simple_keys.push(text.to_owned()));
+        assert_eq!(simple_keys, ["主题"]);
         let note_size = crate::node_ui::panel(pg_model::COMPOSITE_KIND)
             .unwrap()
             .size(false);
+        assert_eq!(note_size.width.to_f64(), 320.);
+        assert_eq!(note_size.height.to_f64(), 378.);
+        assert_eq!(
+            crate::node_ui::panel(pg_model::COMPOSITE_KIND)
+                .unwrap()
+                .size(true),
+            Size2D::from_f64(320., 40.)
+        );
         assert_eq!(
             NodeKindRegistry::default_size_with(
                 pg_model::COMPOSITE_KIND,

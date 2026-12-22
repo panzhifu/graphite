@@ -41,8 +41,14 @@ impl Panel {
 }
 
 impl Workspace {
-    pub(super) fn restore_agent(&mut self, id: Option<SessionId>, cx: &mut Context<Self>) {
+    pub(super) fn restore_agent(
+        &mut self,
+        id: Option<SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(panel) = &mut self.agent else { return };
+        panel.reset_tool_form(window, cx);
         let store = panel.store();
         panel.task_state = AgentTaskState::Running;
         panel.delegate = false;
@@ -97,24 +103,33 @@ impl Workspace {
                     .child(
                         Button::new("agent-new")
                             .label("新会话")
-                            .on_click(cx.listener(|w, _, _, cx| {
+                            .on_click(cx.listener(|w, _, window, cx| {
                                 if let Some(p) = &mut w.agent {
                                     p.session = Session::new(SessionId::generate());
                                     p.lines.clear();
                                     p.delegate = false;
+                                    p.reset_tool_form(window, cx);
                                     cx.notify();
                                 }
                             })),
                     )
                     .when_some(older, |v, id| {
-                        v.child(Button::new("agent-older").label("更早").on_click(
-                            cx.listener(move |w, _, _, cx| w.restore_agent(Some(id.clone()), cx)),
-                        ))
+                        v.child(
+                            Button::new("agent-older")
+                                .label("更早")
+                                .on_click(cx.listener(move |w, _, window, cx| {
+                                    w.restore_agent(Some(id.clone()), window, cx)
+                                })),
+                        )
                     })
                     .when_some(newer, |v, id| {
-                        v.child(Button::new("agent-newer").label("更新").on_click(
-                            cx.listener(move |w, _, _, cx| w.restore_agent(Some(id.clone()), cx)),
-                        ))
+                        v.child(
+                            Button::new("agent-newer")
+                                .label("更新")
+                                .on_click(cx.listener(move |w, _, window, cx| {
+                                    w.restore_agent(Some(id.clone()), window, cx)
+                                })),
+                        )
                     })
                     .child(format!(
                         "{} / {}",
@@ -170,16 +185,16 @@ impl Workspace {
         let save = Button::new("agent-save")
             .primary()
             .label("保存并联网")
-            .on_click(cx.listener(|w, _, _, cx| w.agent_key(KeyAction::Save, cx)));
+            .on_click(cx.listener(|w, _, window, cx| w.agent_key(KeyAction::Save, window, cx)));
         let use_saved = Button::new("agent-use")
             .label("使用已存密钥联网")
-            .on_click(cx.listener(|w, _, _, cx| w.agent_key(KeyAction::Use, cx)));
+            .on_click(cx.listener(|w, _, window, cx| w.agent_key(KeyAction::Use, window, cx)));
         let delete = Button::new("agent-delete")
             .label("删除密钥")
-            .on_click(cx.listener(|w, _, _, cx| w.agent_key(KeyAction::Delete, cx)));
+            .on_click(cx.listener(|w, _, window, cx| w.agent_key(KeyAction::Delete, window, cx)));
         let offline = Button::new("agent-offline")
             .label("切回离线")
-            .on_click(cx.listener(|w, _, _, cx| w.agent_mode(None, cx)));
+            .on_click(cx.listener(|w, _, window, cx| w.agent_mode(None, window, cx)));
         let back = Button::new("agent-back")
             .label("返回")
             .on_click(cx.listener(|w, _, window, cx| {
@@ -204,7 +219,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn agent_mode(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+    fn agent_mode(&mut self, key: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.agent else { return };
         panel.settings = None;
         let provider = self.config.ai.provider.clone();
@@ -219,14 +234,15 @@ impl Workspace {
                 model: self.config.ai.model.clone(),
             })
         };
-        self.restore_agent(None, cx);
+        self.restore_agent(None, window, cx);
     }
 
-    fn agent_key(&mut self, action: KeyAction, cx: &mut Context<Self>) {
+    fn agent_key(&mut self, action: KeyAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.agent else { return };
         let Some(field) = panel.settings.take() else {
             return;
         };
+        let window_handle = window.window_handle();
         let provider = self.config.ai.provider.clone();
         let credential_key = ai_credential_key(&provider);
         let job = match action {
@@ -285,15 +301,17 @@ impl Workspace {
         panel.task_state = AgentTaskState::Running;
         panel.task = Some(cx.spawn(async move |weak, cx| {
             let result = job.await;
-            let _ = weak.update(cx, |w, cx| match result {
-                Ok(key) => w.agent_mode(key, cx),
-                Err(error) => {
-                    if let Some(p) = &mut w.agent {
-                        p.finish(crate::ui_error::UiError::from(error).message());
-                        p.scroll.scroll_to_bottom();
-                        cx.notify();
+            let _ = cx.update_window(window_handle, |_, window, app| {
+                let _ = weak.update(app, |w, cx| match result {
+                    Ok(key) => w.agent_mode(key, window, cx),
+                    Err(error) => {
+                        if let Some(p) = &mut w.agent {
+                            p.finish(crate::ui_error::UiError::from(error).message());
+                            p.scroll.scroll_to_bottom();
+                            cx.notify();
+                        }
                     }
-                }
+                });
             });
         }));
         cx.notify();

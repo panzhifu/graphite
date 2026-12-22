@@ -176,6 +176,8 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 
 工具在 `ToolSpec.risk` 中声明风险。宿主按命令执行插件校验，文档按命令和资源属性做 ABAC 检查。
 
+`preview_connect_nodes_arguments(arguments)` 可纯校验并归一化 `canvas.connect_nodes` 参数：普通模式不输出端口字段；端口模式补齐缺失的 `out` / `in`；非法 source/target、kind 或非字符串端口返回 `AgentError::InvalidArguments`。`ConnectNodesTool::execute` 复用同一归一化结果；预览只生成 JSON，不访问画布、不提交命令。
+
 ## 6. 权限模型 [已实现]
 
 1. 面板权限模式来自「设置 → AI」的 `permission_mode`，默认为 `ask`。每次调用都经 `ApprovalResolver` 审批（除非用户显式选择 trust/yolo），包括只读查询和撤销。关闭面板会取消当前任务并断开待处理请求，已经提交的事务保留。

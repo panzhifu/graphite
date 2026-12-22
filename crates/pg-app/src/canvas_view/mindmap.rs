@@ -70,7 +70,7 @@ impl Action {
         if !state.engine.is_node_visible(current) {
             return None;
         }
-        let kind = pg_model::COMPOSITE_KIND;
+        let kind = pg_model::SIMPLE_NOTE_KIND;
         let target = match self {
             Self::Child => state.create_child_node(current, kind)?,
             Self::Sibling => state.create_sibling_node(current, kind)?,
@@ -226,15 +226,15 @@ mod tests {
     }
 
     #[test]
-    fn new_topics_use_portless_composite_nodes_and_node_to_node_branches() {
+    fn new_topics_use_portless_simple_note_nodes_and_node_to_node_branches() {
         let mut state = test_state();
-        let root = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::ORIGIN);
+        let root = state.create_kind_at(pg_model::SIMPLE_NOTE_KIND, Point2D::ORIGIN);
         state.selection.select(root);
         let child = Action::Child.apply(&mut state, measured).unwrap();
         let sibling = Action::Sibling.apply(&mut state, measured).unwrap();
 
         let node = state.engine.nodes().get(child).unwrap();
-        assert_eq!(node.kind, pg_model::COMPOSITE_KIND);
+        assert_eq!(node.kind, pg_model::SIMPLE_NOTE_KIND);
         assert!(!node.has_ports());
         assert_eq!(
             node.attributes.get(ports::PORTS),

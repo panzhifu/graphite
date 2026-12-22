@@ -20,8 +20,10 @@ fn note() -> &'static Panel {
     panel(pg_model::COMPOSITE_KIND).unwrap()
 }
 fn row(key: &str) -> Rect {
-    note()
-        .rows()
+    row_in(note(), key)
+}
+fn row_in(spec: &'static Panel, key: &str) -> Rect {
+    spec.rows()
         .find_map(|(row, r)| (row.key() == Some(key)).then_some(r))
         .unwrap_or_else(|| panic!("expected row {key}"))
 }
@@ -67,6 +69,68 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
     assert!(pg_interaction::tool::hit_test(&folded, world(&s, id, row("note.title"))).is_none());
     assert!(s.undo());
     assert_eq!(layout(&s).spatial().bounds_of(id).unwrap().rect, bounds);
+}
+
+#[test]
+fn simple_note_panel_edits_one_title_attribute_and_undoes_as_one_unit() {
+    let mut s = test_state();
+    s.create_project("轻量笔记测试").unwrap();
+    let id = s.create_kind_at(pg_model::SIMPLE_NOTE_KIND, Point2D::from_f64(400., 300.));
+    let spec = panel(pg_model::SIMPLE_NOTE_KIND).unwrap();
+    assert_eq!(spec.size(false), Size2D::from_f64(220., 90.));
+    let doc = layout(&s);
+    assert_eq!(
+        doc.spatial().bounds_of(id).unwrap().rect.size,
+        spec.size(false)
+    );
+    let title = row_in(spec, "note.title");
+    assert!(
+        matches!(hit(&doc, world(&s, id, title), None), Some(Hit::Edit(target, "note.title")) if target == id)
+    );
+
+    let history = s.engine.undo_manager().len();
+    set_cell_text(&mut s, id, "note.title", "第一版标题".into()).unwrap();
+    assert_eq!(s.engine.undo_manager().len(), history + 1);
+    assert_eq!(
+        s.engine
+            .nodes()
+            .get(id)
+            .unwrap()
+            .attributes
+            .get("note.title"),
+        Some(&pg_model::AttrValue::Str("第一版标题".into()))
+    );
+    assert!(
+        s.engine
+            .nodes()
+            .get(id)
+            .unwrap()
+            .attributes
+            .get(pg_model::BLOCKS_KEY)
+            .is_none()
+    );
+    let found = layout(&s);
+    let mut seen = Vec::new();
+    spec.visit_text(found.nodes().get(id).unwrap(), |text| {
+        seen.push(text.to_owned())
+    });
+    assert_eq!(seen, ["第一版标题"]);
+    assert!(s.undo());
+    assert_eq!(
+        s.engine
+            .nodes()
+            .get(id)
+            .unwrap()
+            .attributes
+            .get("note.title"),
+        None
+    );
+    let found = layout(&s);
+    let mut seen = Vec::new();
+    spec.visit_text(found.nodes().get(id).unwrap(), |text| {
+        seen.push(text.to_owned())
+    });
+    assert!(seen.is_empty());
 }
 
 #[test]

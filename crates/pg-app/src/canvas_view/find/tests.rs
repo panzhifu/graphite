@@ -2,7 +2,7 @@ use super::Results;
 use crate::{
     app_state::{AppState, tests::test_state},
     canvas_view::canvas_layout,
-    node_registry::{COMPOSITE, IMAGE},
+    node_registry::{COMPOSITE, IMAGE, SIMPLE_NOTE},
 };
 use pg_model::{
     AttrValue, AttributeTarget, Document, Fixed, KindId, NodeFlags, NodeId, Point2D,
@@ -205,6 +205,25 @@ fn searches_composite_block_text_and_formula_source() {
     results.search("frac", &doc, s.plugins());
     assert_eq!(results.len(), 1);
     assert_eq!(results.get(0).unwrap().id, node);
+}
+
+#[test]
+fn searches_lightweight_note_title() {
+    let mut s = test_state();
+    let id = add(&mut s, SIMPLE_NOTE, 0.);
+    attr(&mut s, id, "note.title", "轻量主题内容");
+
+    let doc = layout(&s);
+    let mut results = Results::default();
+    results.search("轻量主题内容", &doc, s.plugins());
+    assert_eq!(results.len(), 1);
+    assert_eq!(results.get(0).unwrap().id, id);
+    assert_eq!(
+        results.get(0).unwrap().preview("轻量主题内容"),
+        "轻量主题内容"
+    );
+    results.search("输入笔记内容", &doc, s.plugins());
+    assert_eq!(results.len(), 0);
 }
 
 #[test]

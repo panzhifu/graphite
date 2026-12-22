@@ -217,7 +217,7 @@ impl AppState {
     fn place_shape(&mut self, kind: CreateKind, transform: Transform2D, mode: SizeAdjust) {
         let kind = match kind {
             CreateKind::None => return,
-            CreateKind::Note => pg_model::COMPOSITE_KIND,
+            CreateKind::Note => pg_model::SIMPLE_NOTE_KIND,
             CreateKind::Video => KindId::from_u128(crate::node_registry::MEDIA_VIDEO),
             CreateKind::Audio => KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
         };
@@ -241,7 +241,7 @@ impl AppState {
     }
 
     pub(crate) fn create_default_shape_at(&mut self, center: Point2D) {
-        let kind = pg_model::COMPOSITE_KIND;
+        let kind = pg_model::SIMPLE_NOTE_KIND;
         self.place_shape(
             CreateKind::Note,
             default_transform(kind, center, self.plugins()),
@@ -251,7 +251,7 @@ impl AppState {
     pub(crate) fn create_shape_at(&mut self, center: Point2D) {
         let kind = match self.create_kind {
             CreateKind::None => return,
-            CreateKind::Note => pg_model::COMPOSITE_KIND,
+            CreateKind::Note => pg_model::SIMPLE_NOTE_KIND,
             CreateKind::Video => KindId::from_u128(crate::node_registry::MEDIA_VIDEO),
             CreateKind::Audio => KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
         };

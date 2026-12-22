@@ -202,15 +202,15 @@ mod tests {
         let empty = PluginRegistry::new();
         assert_eq!(
             matches("笔记", &empty)[0].id(),
-            crate::node_registry::COMPOSITE
+            crate::node_registry::SIMPLE_NOTE
         );
         assert_eq!(
             matches("NOTE", &empty)[0].id(),
-            crate::node_registry::COMPOSITE
+            crate::node_registry::SIMPLE_NOTE
         );
         assert_eq!(
             matches("memo", &empty)[0].id(),
-            crate::node_registry::COMPOSITE
+            crate::node_registry::SIMPLE_NOTE
         );
         assert!(matches("group", &empty).is_empty());
         assert_eq!(
