@@ -166,9 +166,9 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 | `canvas.delete_node` | `ResolvedCommand::RemoveNode` |
 | `canvas.move_node` | `ResolvedCommand::SetTransform` |
 | `canvas.edit_text` | `ResolvedCommand::EditText`（CRDT `TextOp`） |
-| `canvas.connect_nodes` | `ResolvedCommand::ConnectPorts`。可传 `source_port` 和 `target_port`，默认使用 `out` 和 `in` |
+| `canvas.connect_nodes` | 默认 `ResolvedCommand::AddEdge`（普通无端口边，kind 为 `DEFAULT_EDGE_KIND`）；若显式传 `source_port` 或 `target_port`，则走 `ResolvedCommand::ConnectPorts`，缺失的一侧默认 `out` / `in` |
 | `canvas.set_attribute` [已实现] | `ResolvedCommand::SetAttribute`（节点/边，值支持 bool/int/string） |
-| `canvas.query_graph` | 返回节点和边，节点的 `ports` 包含端口定义，边的 `ports` 为两端的端口 ID 或 `null` |
+| `canvas.query_graph` | 返回节点和边，节点的 `ports` 为显式声明的端口数组（无端口节点返回 `[]`），边的 `ports` 为两端的端口 ID 或 `null` |
 | `canvas.invoke_node_operation` [已实现] | `ResolvedCommand::Custom`（插件定义节点操作，与 UI Inspector 共用注册表） |
 | `canvas.undo` [已实现] | 通过 `CanvasPort::undo_last` 回放宿主历史栈的最近事务 |
 | `plugin.<plugin_id>.<operation>` [已实现] | 原生插件 `NodeOperationDescriptor` 自动派生的 Agent 工具，经 `ResolvedCommand::Custom` 提交 |

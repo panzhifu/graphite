@@ -186,7 +186,26 @@ mod tests {
     use crate::app_state::tests::test_state;
     use crate::canvas_view::canvas_layout;
     use gpui_kit::Keystroke;
-    use pg_model::{EdgeId, Fixed, KindId, NodeFlags, Point2D, ResolvedCommand, Transform2D};
+    use pg_interaction::wires::WireLayout;
+    use pg_model::{
+        DEFAULT_EDGE_KIND, EdgeId, Fixed, KindId, NodeFlags, Point2D, ResolvedCommand, Transform2D,
+        ports,
+    };
+
+    fn branch_edges(
+        document: &pg_model::Document,
+        source: pg_model::NodeId,
+        target: pg_model::NodeId,
+    ) -> Vec<&pg_model::Edge> {
+        document
+            .edges()
+            .iter()
+            .filter_map(|(_, edge)| {
+                (edge.kind == mindmap::BRANCH && edge.source == source && edge.target == target)
+                    .then_some(edge)
+            })
+            .collect()
+    }
 
     fn key_event(key: &str, modifiers: Modifiers, is_held: bool) -> KeyDownEvent {
         KeyDownEvent {
@@ -204,6 +223,140 @@ mod tests {
         Arc::new(canvas_layout(state, |text, _| {
             (text.chars().count() as f64 * 10., 20.)
         }))
+    }
+
+    #[test]
+    fn new_topics_use_portless_composite_nodes_and_node_to_node_branches() {
+        let mut state = test_state();
+        let root = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::ORIGIN);
+        state.selection.select(root);
+        let child = Action::Child.apply(&mut state, measured).unwrap();
+        let sibling = Action::Sibling.apply(&mut state, measured).unwrap();
+
+        let node = state.engine.nodes().get(child).unwrap();
+        assert_eq!(node.kind, pg_model::COMPOSITE_KIND);
+        assert!(!node.has_ports());
+        assert_eq!(
+            node.attributes.get(ports::PORTS),
+            Some(&pg_model::AttrValue::Ports(Vec::new()))
+        );
+        assert!(node.attributes.get(ports::ENDPOINTS).is_none());
+        assert!(!state.engine.nodes().get(sibling).unwrap().has_ports());
+
+        let branches = branch_edges(&state.engine, root, child);
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].source, root);
+        assert_eq!(branches[0].target, child);
+        assert!(branches[0].port_pair().is_none());
+        assert!(branches[0].attributes.get(ports::PORTS).is_none());
+        assert!(branches[0].attributes.get(ports::ENDPOINTS).is_none());
+        assert_eq!(branch_edges(&state.engine, root, sibling).len(), 1);
+        assert_eq!(mindmap::parent(&state.engine, child), Some(root));
+        assert_eq!(mindmap::parent(&state.engine, sibling), Some(root));
+        assert_eq!(
+            mindmap::navigate(&state.engine, root, Direction::Right),
+            Some(child)
+        );
+
+        let layout = measured(&state);
+        assert!(
+            WireLayout::new(&layout, state.camera.scale)
+                .ports
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn plain_cross_links_stay_out_of_branches_and_preserve_tree_navigation() {
+        let mut state = test_state();
+        let kind = KindId::from_u128(crate::node_registry::IMAGE);
+        let root = state.create_kind_at(kind, Point2D::ORIGIN);
+        let child = state.create_child_node(root, kind).unwrap();
+        let leaf = state.create_child_node(child, kind).unwrap();
+        let other = state.create_kind_at(kind, Point2D::from_f64(-400., 0.));
+        state.submit_payload(ResolvedCommand::AddEdge {
+            id: EdgeId::new(),
+            kind: DEFAULT_EDGE_KIND,
+            source: leaf,
+            target: other,
+        });
+        state.submit_payload(ResolvedCommand::AddEdge {
+            id: EdgeId::new(),
+            kind: DEFAULT_EDGE_KIND,
+            source: root,
+            target: other,
+        });
+
+        let plain = |source, target| {
+            state
+                .engine
+                .edges()
+                .iter()
+                .find_map(|(id, edge)| {
+                    (edge.kind == DEFAULT_EDGE_KIND
+                        && edge.source == source
+                        && edge.target == target)
+                        .then_some((id, edge))
+                })
+                .unwrap()
+        };
+        let (cross_id, cross) = plain(leaf, other);
+        assert!(cross.port_pair().is_none());
+        assert!(cross.attributes.get(ports::ENDPOINTS).is_none());
+        assert_eq!(cross.kind, DEFAULT_EDGE_KIND);
+        let (shortcut_id, _) = plain(root, other);
+        assert_ne!(cross_id, shortcut_id);
+        assert_eq!(state.engine.edges().iter().count(), 4);
+        assert_eq!(
+            state
+                .engine
+                .edges()
+                .iter()
+                .filter(|(_, e)| e.kind == DEFAULT_EDGE_KIND)
+                .count(),
+            2
+        );
+        assert_eq!(mindmap::parent(&state.engine, child), Some(root));
+        assert_eq!(mindmap::parent(&state.engine, leaf), Some(child));
+        assert_eq!(mindmap::parent(&state.engine, other), None);
+        assert_eq!(
+            mindmap::navigate(&state.engine, root, Direction::Right),
+            Some(child)
+        );
+        assert_eq!(
+            mindmap::navigate(&state.engine, child, Direction::Right),
+            Some(leaf)
+        );
+        assert_eq!(
+            mindmap::navigate(&state.engine, child, Direction::Left),
+            Some(root)
+        );
+        assert_eq!(
+            mindmap::navigate(&state.engine, leaf, Direction::Left),
+            Some(child)
+        );
+        assert_eq!(
+            mindmap::navigate(&state.engine, leaf, Direction::Right),
+            None
+        );
+        assert!(branch_edges(&state.engine, leaf, other).is_empty());
+        assert!(branch_edges(&state.engine, root, other).is_empty());
+
+        let event = key_event("F", Modifiers::alt() | Modifiers::shift(), false);
+        let before = state.engine.edges().clone();
+        let transforms = |s: &AppState| {
+            [root, child, leaf, other].map(|id| s.engine.nodes().get(id).unwrap().transform)
+        };
+        let before_transforms = transforms(&state);
+        let shortcut = Action::from_event(&event, false).unwrap();
+        assert_eq!(shortcut.apply(&mut state, measured), Some(leaf));
+        assert_eq!(state.engine.edges(), &before);
+        assert_ne!(transforms(&state)[1..3], before_transforms[1..3]);
+        assert_eq!(transforms(&state)[3], before_transforms[3]);
+        assert_eq!(
+            mindmap::navigate(&state.engine, child, Direction::Right),
+            Some(leaf)
+        );
     }
 
     #[test]

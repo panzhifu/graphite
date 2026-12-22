@@ -16,6 +16,7 @@
 
 - `main` 不直接承载产品功能开发。
 - `canvas-data-structure` 上的产品改动不得破坏框架层公共 API 约束（见 DOC-030）与 crate 职责边界（见 DOC-001、DOC-020）。
+- 思维导图产品路径使用框架提供的无端口节点连线模型：内置主题不声明端口、不显示端口圆点，树关系只由节点到节点的 `pg_model::mindmap::BRANCH` 边表达，跨链接使用 `DEFAULT_EDGE_KIND` 普通边且不参与树遍历。
 - `canvas-data-structure` 目前为本地分支；需要跨设备协作时推送到远端。
 
 ## 分支同步 [已实现]

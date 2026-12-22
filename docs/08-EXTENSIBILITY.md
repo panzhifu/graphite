@@ -207,7 +207,7 @@ EventLog + InverseOp
 
 ## 7. Agent 工具 [已实现]
 
-Agent 通过工具操作画布：
+Agent 通过工具操作画布。`canvas.connect_nodes` 默认创建普通无端口边；显式传 `source_port` 或 `target_port` 时使用端口连接模型（缺失的一侧默认 `out` / `in`）。详见 [09-AGENT_CORE.md](09-AGENT_CORE.md)。
 
 ```text
 canvas.create_node
