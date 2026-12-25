@@ -41,8 +41,7 @@ impl Default for NodeFlags {
 }
 
 /// How a node derives its size. `Auto` fits the size to its text content;
-/// `Manual` keeps an explicit size. Serialized with a default so older
-/// documents (which predate this field) still load as `Auto`.
+/// `Manual` keeps an explicit size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SizeAdjust {
     #[default]
@@ -72,9 +71,7 @@ pub struct Node {
     pub flags: NodeFlags,
     pub attributes: Attributes,
     pub revision: Revision,
-    #[serde(default)]
     pub size_adjust: SizeAdjust,
-    #[serde(default, deserialize_with = "crate::snapshot::node_content")]
     pub content: NodeContent,
 }
 

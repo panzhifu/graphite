@@ -324,3 +324,32 @@ fn add_canvas_rolls_back_metadata_when_file_write_fails() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn strict_index_versions_block_load_save_and_repair() {
+    let root = tempfile::tempdir().unwrap();
+    let doc = Document::new(DocumentId::new());
+    let (store, m) = SqliteProjectStore::create_folder_with_canvas(
+        root.path(),
+        "sample",
+        &doc,
+        Path::new("main.graphite"),
+    )
+    .unwrap();
+    let path = root.path().join("sample/canvases/main.graphite");
+    let bytes = fs::read(&path).unwrap();
+    for (binary, format) in [(4, 2), (4, 3), (5, 2), (6, 3), (5, 4)] {
+        store
+            .connection()
+            .execute(
+                "UPDATE canvases SET binary_version=?1, snapshot_format_version=?2",
+                params![binary, format],
+            )
+            .unwrap();
+        assert!(store.load_canvas(m.id, doc.id).is_err());
+        assert!(store.save_canvas(m.id, &doc).is_err());
+        assert!(store.repair_canvas_index(m.id, &doc).is_err());
+        assert!(store.refresh_folder().is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}

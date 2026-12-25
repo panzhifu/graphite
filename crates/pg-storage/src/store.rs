@@ -100,6 +100,9 @@ impl DocumentStore for FileSystemStore {
 
     fn delete(&mut self, id: DocumentId) -> AppResult<()> {
         let path = self.path_for(id);
+        let Some(_guard) = crate::canvas_file::validate_removal(&path, id)? else {
+            return Ok(());
+        };
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

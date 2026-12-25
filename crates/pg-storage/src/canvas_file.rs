@@ -5,7 +5,7 @@ use std::{
 };
 
 use pg_error::{AppError, AppResult};
-use pg_model::{Document, DocumentId};
+use pg_model::{Document, DocumentId, DocumentSnapshot};
 use sha2::{Digest, Sha256};
 
 use crate::{error, sqlite_store::folder::paths};
@@ -72,6 +72,12 @@ impl CanvasFile {
 
     pub(crate) fn replace(&mut self, bytes: &[u8]) -> AppResult<()> {
         let temp = paths::prepare_file(&self.path, bytes)?;
+        self.publish(temp.into_temp_path())?;
+        self.revision = Sha256::digest(bytes).into();
+        Ok(())
+    }
+
+    fn publish(&self, temp: tempfile::TempPath) -> AppResult<()> {
         let _guard = lock_target(&self.path)?;
         let current = fs::read(&self.path).map_err(|e| error::io_at(&self.path, e))?;
         let revision: [u8; 32] = Sha256::digest(current).into();
@@ -79,9 +85,7 @@ impl CanvasFile {
             return Err(conflict());
         }
         temp.persist(&self.path)
-            .map_err(|e| error::io_at(&self.path, e.error))?;
-        self.revision = Sha256::digest(bytes).into();
-        Ok(())
+            .map_err(|e| error::io_at(&self.path, e.error))
     }
 }
 
@@ -140,4 +144,70 @@ fn acquire_lock(path: &Path) -> AppResult<File> {
 
 pub(crate) fn decode(bytes: &[u8]) -> AppResult<Document> {
     Document::from_binary(bytes)
+}
+
+pub(crate) struct PendingCanvas {
+    target: PathBuf,
+    temp: tempfile::TempPath,
+    previous: Option<CanvasFile>,
+}
+
+impl PendingCanvas {
+    pub(crate) fn prepare(target: PathBuf, id: DocumentId, bytes: &[u8]) -> AppResult<Self> {
+        let previous = if paths::regular_entry(&target)? {
+            let (current, file) = CanvasFile::open(&target)?;
+            if current.id != id {
+                return Err(conflict());
+            }
+            Some(file)
+        } else {
+            None
+        };
+        let temp = paths::prepare_file(&target, bytes)?.into_temp_path();
+        Ok(Self {
+            target,
+            temp,
+            previous,
+        })
+    }
+
+    pub(crate) fn copy(
+        source: &Path,
+        target: PathBuf,
+        id: DocumentId,
+    ) -> AppResult<(Self, u32, usize)> {
+        paths::regular_entry(source)?;
+        let bytes = fs::read(source).map_err(|e| error::io_at(source, e))?;
+        let snapshot = DocumentSnapshot::from_binary(&bytes)?;
+        if snapshot.id != id {
+            return Err(error::corrupt("Canvas identity mismatch"));
+        }
+        Ok((
+            Self::prepare(target, id, &bytes)?,
+            snapshot.schema_version,
+            bytes.len(),
+        ))
+    }
+
+    pub(crate) fn publish(self) -> AppResult<()> {
+        if let Some(file) = self.previous {
+            file.publish(self.temp)
+        } else {
+            self.temp
+                .persist_noclobber(&self.target)
+                .map_err(|e| error::io_at(&self.target, e.error))
+        }
+    }
+}
+
+pub(crate) fn validate_removal(path: &Path, id: DocumentId) -> AppResult<Option<File>> {
+    if !paths::regular_entry(path)? {
+        return Ok(None);
+    }
+    let guard = lock_target(path)?;
+    let bytes = fs::read(path).map_err(|e| error::io_at(path, e))?;
+    if DocumentSnapshot::from_binary(&bytes)?.id != id {
+        return Err(conflict());
+    }
+    Ok(Some(guard))
 }

@@ -59,35 +59,136 @@ fn simultaneous_same_id_edits_have_one_winner() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
-#[test]
-fn legacy_container_is_read_without_rewriting_and_only_explicit_save_upgrades() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("old.graphite");
-    let doc = Document::new(DocumentId::new());
-    let mut bytes = doc.to_binary().unwrap();
-    // Empty arenas and logs have identical v4 and v5 bodies.
-    bytes[8..16].copy_from_slice(&[4, 0, 0, 0, 2, 0, 0, 0]);
-    fs::write(&path, &bytes).unwrap();
-    let (loaded, mut file) = CanvasFile::open(&path).unwrap();
-    assert_eq!(loaded.snapshot(), doc.snapshot());
-    assert_eq!(fs::read(&path).unwrap(), bytes);
-    file.save(&loaded).unwrap();
-    assert_eq!(fs::read(&path).unwrap(), doc.to_binary().unwrap());
-    for (container, inner) in [(4, 3), (5, 2), (6, 3), (5, 99)] {
+fn invalid_snapshots(doc: &Document) -> Vec<Vec<u8>> {
+    let bytes = doc.to_binary().unwrap();
+    let mut inputs = vec![bytes[..bytes.len() - 1].to_vec()];
+    for (container, format) in [(4, 2), (4, 3), (5, 2), (6, 3), (5, 4)] {
         let mut invalid = bytes.clone();
         invalid[8] = container;
-        invalid[12] = inner;
-        fs::write(&path, &invalid).unwrap();
-        assert_eq!(
-            CanvasFile::open(&path).unwrap_err().code,
-            ErrorCode::ProjectVersionUnsupported
-        );
-        assert!(file.save(&loaded).is_err());
-        assert_eq!(fs::read(&path).unwrap(), invalid);
+        invalid[12] = format;
+        inputs.push(invalid);
     }
-    bytes.push(0);
-    assert_eq!(
-        Document::from_binary(&bytes).unwrap_err().code,
-        ErrorCode::ProjectVersionUnsupported
-    );
+    inputs
+}
+
+#[test]
+fn strict_rejection_preserves_existing_files_and_recovery() {
+    use pg_storage::{AutosaveStore, DocumentStore, FileSystemStore};
+    let dir = tempfile::tempdir().unwrap();
+    let doc = Document::new(DocumentId::new());
+    let project = pg_model::ProjectId::new();
+    let mut store = FileSystemStore::new(dir.path());
+    let recovery = AutosaveStore::new(dir.path());
+    let name = format!("{}.graphite", doc.id);
+    let path = dir.path().join(&name);
+    let backup = dir.path().join(project.to_string()).join(&name);
+    let mut file = CanvasFile::save_as(&path, &doc).unwrap();
+    recovery.save_recovery(project, doc.id, &doc).unwrap();
+    for invalid in invalid_snapshots(&doc) {
+        fs::write(&path, &invalid).unwrap();
+        assert!(CanvasFile::open(&path).is_err());
+        assert!(file.save(&doc).is_err());
+        assert!(store.load(doc.id).is_err());
+        assert!(store.save(&doc).is_err());
+        assert!(store.delete(doc.id).is_err());
+        assert_eq!(fs::read(&path).unwrap(), invalid);
+        fs::write(&backup, doc.to_binary().unwrap()).unwrap();
+        let pending = recovery.prepare(project, &doc).unwrap();
+        fs::write(&backup, &invalid).unwrap();
+        assert!(recovery.load_recovery(project, doc.id).is_err());
+        assert!(pending.publish().is_err());
+        assert!(recovery.save_recovery(project, doc.id, &doc).is_err());
+        assert!(recovery.clear_recovery(project, doc.id).is_err());
+        assert_eq!(fs::read(&backup).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn strict_sqlite_import_export_and_save_preserve_invalid_sources_and_targets() {
+    use pg_storage::{ProjectStore, SqliteProjectStore};
+    let root = tempfile::tempdir().unwrap();
+    let mut directory = ProjectStore::new(root.path().join("input"));
+    let project = directory.create("sample").unwrap().id;
+    let doc = Document::new(DocumentId::new());
+    let mut first = Document::new(DocumentId::new());
+    directory.add_canvas(project, &first).unwrap();
+    directory.add_canvas(project, &doc).unwrap();
+    let sqlite =
+        SqliteProjectStore::open(root.path().join("index.db"), root.path().join("data")).unwrap();
+    sqlite
+        .import_directory_project(&directory, project)
+        .unwrap();
+    let first_original = first.to_binary().unwrap();
+    first.assets_mut().put("image/png", b"new");
+    directory.save_canvas(project, &first).unwrap();
+    let first_name = format!("canvases/{}.graphite", first.id);
+    let first_target = sqlite
+        .projects_root()
+        .join(project.to_string())
+        .join(&first_name);
+    let first_source = directory.project_dir(project).join(&first_name);
+    let name = format!("canvases/{}.graphite", doc.id);
+    let source = directory.project_dir(project).join(&name);
+    let target = sqlite.projects_root().join(project.to_string()).join(&name);
+    let original = doc.to_binary().unwrap();
+    for invalid in invalid_snapshots(&doc) {
+        fs::write(&source, &invalid).unwrap();
+        assert!(
+            sqlite
+                .import_directory_project(&directory, project)
+                .is_err()
+        );
+        assert!(
+            sqlite
+                .export_directory_project(project, &mut directory)
+                .is_err()
+        );
+        assert_eq!(fs::read(&source).unwrap(), invalid);
+        assert_eq!(fs::read(&target).unwrap(), original);
+        fs::write(&source, &original).unwrap();
+        fs::write(&target, &invalid).unwrap();
+        assert!(sqlite.load_canvas(project, doc.id).is_err());
+        assert!(sqlite.save_canvas(project, &doc).is_err());
+        assert!(sqlite.remove_canvas(project, doc.id).is_err());
+        assert!(
+            sqlite
+                .import_directory_project(&directory, project)
+                .is_err()
+        );
+        assert!(
+            sqlite
+                .export_directory_project(project, &mut directory)
+                .is_err()
+        );
+        assert_eq!(fs::read(&target).unwrap(), invalid);
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(&first_target).unwrap(), first_original);
+        assert_eq!(fs::read(&first_source).unwrap(), first.to_binary().unwrap());
+        fs::write(&target, &original).unwrap();
+    }
+}
+
+#[test]
+fn strict_folder_refresh_rejects_invalid_files_without_changing_the_manifest() {
+    use pg_storage::SqliteProjectStore;
+    let dir = tempfile::tempdir().unwrap();
+    let doc = Document::new(DocumentId::new());
+    let (store, m) = SqliteProjectStore::create_folder_with_canvas(
+        dir.path(),
+        "sample",
+        &doc,
+        std::path::Path::new("main.graphite"),
+    )
+    .unwrap();
+    let root = dir.path().join("sample");
+    let path = root.join("canvases/main.graphite");
+    let manifest = fs::read(root.join("project.json")).unwrap();
+    for invalid in invalid_snapshots(&doc) {
+        fs::write(&path, &invalid).unwrap();
+        assert!(store.refresh_folder().is_err());
+        assert!(store.load_canvas(m.id, doc.id).is_err());
+        assert!(store.save_canvas(m.id, &doc).is_err());
+        assert_eq!(fs::read(&path).unwrap(), invalid);
+        assert_eq!(fs::read(root.join("project.json")).unwrap(), manifest);
+    }
 }

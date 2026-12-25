@@ -1,5 +1,4 @@
 //! Reconstruct the catalog from file paths and fixed-size snapshot prefixes.
-//! Full documents are read only for new files or when rebuilding a missing index.
 use super::paths::{is_canvas, portable, regular_entry, write_atomic};
 use super::{CANVAS_DIR, MANIFEST_FILE, SqliteProjectStore, now_secs, read_manifest};
 use crate::error;
@@ -124,6 +123,7 @@ impl SqliteProjectStore {
         let previous = read_manifest(root)?;
         let id = manifest.id;
         self.check_project(id)?;
+        self.check_canvas_versions(id)?;
         if previous.id != id {
             return Err(error::stale("Project identity changed"));
         }
@@ -170,13 +170,15 @@ impl SqliteProjectStore {
         if manifest != previous {
             manifest.updated_at = now;
         }
-        let known: BTreeSet<_> = self
+        let known = self
             .connection()
-            .prepare("SELECT canvas_id FROM canvases WHERE project_id=?1 AND deleted_at IS NULL")
+            .prepare("SELECT canvas_id, byte_size FROM canvases WHERE project_id=?1 AND deleted_at IS NULL")
             .map_err(|e| error::sqlite("reading canvas index", e))?
-            .query_map([id.to_string()], |r| r.get::<_, String>(0))
+            .query_map([id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .map_err(|e| error::sqlite("reading canvas index", e))?
-            .collect::<Result<BTreeSet<_>, _>>()
+            .collect::<Result<BTreeMap<_, _>, _>>()
             .map_err(|e| error::sqlite("reading canvas index", e))?;
         let tx = self
             .connection()
@@ -234,7 +236,7 @@ impl SqliteProjectStore {
         self.scan_assets(id)?;
         for c in files
             .values()
-            .filter(|f| !known.contains(&f.id.to_string()))
+            .filter(|f| known.get(&f.id.to_string()) != Some(&(f.bytes as i64)))
         {
             let document = Self::read_canvas_file(&root.join(&c.path))?;
             self.persist_assets(id, &document)?;

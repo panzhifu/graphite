@@ -11,23 +11,6 @@ use crate::{
 pub const MAGIC: &[u8; 8] = b"GRAPHITE";
 pub const BINARY_VERSION: u32 = 5;
 
-// V4 also embeds nodes in RestoreNode inverses inside both logs. One scoped
-// decoder covers all three positions without duplicating the recursive wire types.
-thread_local! {
-    static READING_V4: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(crate) fn node_content<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> Result<crate::NodeContent, D::Error> {
-    if READING_V4.get() {
-        <()>::deserialize(decoder)?;
-        Ok(crate::NodeContent::default())
-    } else {
-        crate::NodeContent::deserialize(decoder)
-    }
-}
-
 /// On-disk / on-wire representation of a document.
 ///
 /// Only source-of-truth data is stored. Derived data such as the spatial index
@@ -57,26 +40,21 @@ impl DocumentSnapshot {
     pub const FORMAT_VERSION: u32 = 3;
 
     pub fn check_versions(binary: u32, snapshot: u32) -> AppResult<()> {
-        let expected =
-            match binary {
-                4 => 2,
-                BINARY_VERSION => Self::FORMAT_VERSION,
-                _ => return Err(AppError::new(
-                    ErrorCode::ProjectVersionUnsupported,
-                    format!(
-                        "unsupported binary document version {binary}; expected {BINARY_VERSION}"
-                    ),
-                )
-                .with_field("version", binary.to_string())
-                .with_field("expected_version", BINARY_VERSION.to_string())),
-            };
-        if snapshot != expected {
+        if binary != BINARY_VERSION {
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!("unsupported binary document version {binary}; expected {BINARY_VERSION}"),
+            )
+            .with_field("version", binary.to_string())
+            .with_field("expected_version", BINARY_VERSION.to_string()));
+        }
+        if snapshot != Self::FORMAT_VERSION {
             return Err(AppError::new(
                 ErrorCode::ProjectVersionUnsupported,
                 format!("unsupported snapshot format version {snapshot}"),
             )
             .with_field("format_version", snapshot.to_string())
-            .with_field("expected_version", expected.to_string()));
+            .with_field("expected_version", Self::FORMAT_VERSION.to_string()));
         }
         Ok(())
     }
@@ -174,14 +152,7 @@ impl DocumentSnapshot {
             AppError::new(ErrorCode::ProjectCorrupted, "missing snapshot format").with_source(error)
         })?;
         Self::check_versions(version, format)?;
-        struct Restore(bool);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                READING_V4.set(self.0);
-            }
-        }
-        let _scope = Restore(READING_V4.replace(version == 4));
-        let mut snapshot: Self = bincode::options()
+        let snapshot: Self = bincode::options()
             .with_fixint_encoding()
             .with_limit(payload.len() as u64)
             .deserialize_from(&mut payload)
@@ -198,7 +169,6 @@ impl DocumentSnapshot {
                 "unsupported trailing snapshot data",
             ));
         }
-        snapshot.format_version = Self::FORMAT_VERSION;
         Ok(snapshot)
     }
 
@@ -316,48 +286,41 @@ mod tests {
     }
 
     #[test]
-    fn v4_node_tuple_and_existing_oplog_decode_without_consuming_the_next_field() {
-        let original = seeded_document().snapshot();
-        let id = NodeId::from_u128(9);
-        let n = original.nodes.get(id).unwrap();
-        let nodes = std::collections::BTreeMap::from([(
-            id.get().as_u128(),
-            (
-                n.kind,
-                n.parent,
-                &n.children,
-                n.transform,
-                n.flags,
-                &n.attributes,
-                n.revision,
-                n.size_adjust,
-            ),
-        )]);
-        let header = (2u32, original.id, original.schema_version, nodes);
-        let tail = (
-            &original.edges,
-            &original.components,
-            &original.assets,
-            &original.event_log,
-            &original.root_ids,
-            &original.principals,
-            &original.policies,
-            &original.version,
-            &original.text_buffers,
-            original.lamport,
-            original.clock,
-            &original.oplog,
-        );
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend_from_slice(&4u32.to_le_bytes());
-        bytes.extend(bincode::serialize(&(header, tail)).unwrap());
-        let restored = DocumentSnapshot::from_binary(&bytes).unwrap();
-        assert_eq!(restored, original);
-        assert_eq!(restored.nodes.get(id).unwrap().content, Default::default());
-        assert!(DocumentSnapshot::from_binary(&bytes[..bytes.len() - 1]).is_err());
-        let saved = restored.to_binary().unwrap();
-        assert_eq!(&saved[8..16], &[5, 0, 0, 0, 3, 0, 0, 0]);
-        assert_eq!(DocumentSnapshot::from_binary(&saved).unwrap(), original);
+    fn strict_snapshot_requires_current_versions_and_complete_payload() {
+        let mut snapshot = seeded_document().snapshot();
+        let bytes = snapshot.to_binary().unwrap();
+        assert_eq!(&bytes[8..16], &[5, 0, 0, 0, 3, 0, 0, 0]);
+        for (binary, format) in [(4, 2), (4, 3), (5, 2), (6, 3), (5, 4)] {
+            let mut invalid = bytes.clone();
+            invalid[8] = binary;
+            invalid[12] = format;
+            assert_eq!(
+                Document::from_binary(&invalid).unwrap_err().code,
+                ErrorCode::ProjectVersionUnsupported
+            );
+        }
+        for length in [0, 8, 12, 15, bytes.len() - 1] {
+            assert_eq!(
+                Document::from_binary(&bytes[..length]).unwrap_err().code,
+                ErrorCode::ProjectCorrupted
+            );
+        }
+        for version in [2, 4] {
+            snapshot.format_version = version;
+            assert!(snapshot.to_binary().is_err());
+            assert!(snapshot.clone().into_document().is_err());
+        }
+    }
+
+    #[test]
+    fn strict_node_requires_explicit_content_and_size_adjust() {
+        let doc = seeded_document();
+        let node = doc.nodes().get(NodeId::from_u128(9)).unwrap();
+        for field in ["content", "size_adjust"] {
+            let mut value = serde_json::to_value(node).unwrap();
+            value.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<Node>(value).is_err());
+        }
     }
 
     #[test]
