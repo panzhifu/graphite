@@ -25,7 +25,6 @@ pub(super) fn floating_top_bar(
     _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
-    use crate::workspace::operations::Dialog;
     let s = state.read(cx);
     let bar = div()
         .absolute()
@@ -42,6 +41,41 @@ pub(super) fn floating_top_bar(
         .border_b_1()
         .border_color(cx.theme().border)
         .child(panel_toggle_left(workspace))
+        .child(
+            Button::new("open-file")
+                .ghost()
+                .icon(IconName::FolderOpen)
+                .tooltip(format!("{} .graphite", crate::i18n::ui().open))
+                .on_click(cx.listener(|w, _, window, cx| w.pick_file(window, cx))),
+        )
+        .when(!s.tabs.is_empty(), |bar| {
+            bar.child(
+                Button::new("save-file")
+                    .ghost()
+                    .label(crate::i18n::ui().save)
+                    .on_click(cx.listener(|w, _, window, cx| w.save_current(window, cx))),
+            )
+            .child(
+                Button::new("close-file")
+                    .ghost()
+                    .label("×")
+                    .tooltip(crate::i18n::ui().close_canvas_tab)
+                    .on_click(cx.listener(|w, _, window, cx| {
+                        let i = w.state.read(cx).active_tab;
+                        w.request(
+                            crate::workspace::operations::Action::Close(vec![i]),
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Button::new("save-as-file")
+                    .ghost()
+                    .label(crate::i18n::ui().shortcut_action_save_as)
+                    .on_click(cx.listener(|w, _, window, cx| w.pick_save_as(window, cx))),
+            )
+        })
         .child(
             div()
                 .max_w(px(150.))
@@ -60,7 +94,7 @@ pub(super) fn floating_top_bar(
                 .ghost()
                 .icon(IconName::Plus)
                 .tooltip(crate::i18n::ui().new_canvas)
-                .on_click(cx.listener(|w, _, window, cx| w.dialog(Dialog::Canvas, window, cx))),
+                .on_click(cx.listener(|w, _, window, cx| w.new_canvas(window, cx))),
         )
         .child(
             div()

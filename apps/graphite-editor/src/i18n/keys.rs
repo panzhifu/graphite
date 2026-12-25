@@ -45,6 +45,12 @@ macro_rules! keys {
 keys! {
     // --- Menu bar ---
     file;
+    db_fallback;
+    config_fallback;
+    log_fallback;
+    index_pending;
+    repair_index;
+    index_repaired;
     edit;
     view;
     create;

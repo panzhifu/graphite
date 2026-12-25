@@ -60,8 +60,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.nav_focus.focus(window, cx);
-        let mut opened_canvas: Option<(pg_model::Document, String)> = None;
-        let mut already_open = false;
+        self.sync_all_panes(cx);
         self.error = self
             .state
             .update(cx, |s, ctx| -> AppResult<()> {
@@ -69,10 +68,7 @@ impl Workspace {
                 s.catalog.selected = path.clone();
                 if let Some(id) = s.catalog.id_for(&path) {
                     if open {
-                        already_open = s.tab_for(id).is_some();
                         s.open_canvas(id)?;
-                        opened_canvas =
-                            Some((s.engine.document().clone(), s.document_title.clone()));
                     }
                 } else if !s.catalog.expanded.remove(&path) {
                     s.catalog.expanded.insert(path);
@@ -81,14 +77,8 @@ impl Workspace {
             })
             .err()
             .map(UiError::from);
-        let did_open = opened_canvas.is_some();
-        if let Some((doc, title)) = opened_canvas
-            && !already_open
-        {
-            self.add_document_panel(doc, title, window, cx);
-        }
-        if did_open {
-            self.focus_body(window, cx);
+        if open && self.error.is_none() {
+            self.present_tabs(window, cx);
         }
         cx.notify();
     }
@@ -104,7 +94,7 @@ impl Workspace {
         self.error = self
             .state
             .update(cx, |s, ctx| -> AppResult<()> {
-                s.project_store.move_entry(source, &dest)?;
+                s.projects()?.move_entry(source, &dest)?;
                 s.refresh_project()?;
                 s.catalog.selected = dest;
                 s.catalog.expanded.insert(folder.to_owned());
@@ -439,6 +429,9 @@ impl Workspace {
         .into_iter()
         .enumerate()
         {
+            if s.project_id.is_none() && !matches!(section, Section::Outline) {
+                continue;
+            }
             if self.section == section {
                 heading = name;
             }
@@ -477,52 +470,58 @@ impl Workspace {
             .left_0()
             .right_0()
             .child(rail)
-            .when(s.catalog.sidebar, |el| {
-                let panel = match self.section {
-                    Section::Files | Section::Search => self.file_tree(cx),
-                    Section::Outline => div()
-                        .size_full()
-                        .child(self.outline.clone())
-                        .into_any_element(),
-                    Section::Resources => self.library(cx),
-                    Section::Exports => self.exports(cx),
-                };
-                el.child(
-                    v_flex()
-                        .h_full()
-                        .w(px(s.catalog.width.clamp(180., 500.)))
-                        .flex_shrink_0()
-                        .p_2()
-                        .gap_2()
-                        .text_sm()
-                        .child(
-                            div()
-                                .px_2()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(heading),
-                        )
-                        .child(div().flex_1().min_h_0().child(panel)),
-                )
-                .child(
-                    div()
-                        .id("resize-files")
-                        .h_full()
-                        .w(px(4.))
-                        .cursor(CursorStyle::ResizeLeftRight)
-                        .bg(cx.theme().border)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|w, _, _, _| w.resizing = true),
-                        ),
-                )
-            })
+            .when(
+                s.catalog.sidebar && (s.project_id.is_some() || self.section == Section::Outline),
+                |el| {
+                    let panel = match self.section {
+                        Section::Files | Section::Search => self.file_tree(cx),
+                        Section::Outline => div()
+                            .size_full()
+                            .child(self.outline.clone())
+                            .into_any_element(),
+                        Section::Resources => self.library(cx),
+                        Section::Exports => self.exports(cx),
+                    };
+                    el.child(
+                        v_flex()
+                            .h_full()
+                            .w(px(s.catalog.width.clamp(180., 500.)))
+                            .flex_shrink_0()
+                            .p_2()
+                            .gap_2()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(heading),
+                            )
+                            .child(div().flex_1().min_h_0().child(panel)),
+                    )
+                    .child(
+                        div()
+                            .id("resize-files")
+                            .h_full()
+                            .w(px(4.))
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .bg(cx.theme().border)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|w, _, _, _| w.resizing = true),
+                            ),
+                    )
+                },
+            )
             .child(div().relative().h_full().flex_1().min_w_0().child(right))
             .into_any_element()
     }
 
     fn exports(&self, cx: &Context<Self>) -> AnyElement {
         let s = self.state.read(cx);
-        let root = s.project_store.projects_root().join("exports");
+        let Some(store) = s.project_store.as_ref() else {
+            return div().into_any_element();
+        };
+        let root = store.projects_root().join("exports");
         let mut list = v_flex()
             .id("exports")
             .size_full()
@@ -534,7 +533,7 @@ impl Workspace {
                 .on_click(move |_, _, cx| cx.open_with_system(&root)),
         );
         for (i, path) in s.catalog.exports.iter().enumerate() {
-            let file = s.project_store.projects_root().join("exports").join(path);
+            let file = store.projects_root().join("exports").join(path);
             list = list.child(
                 Button::new(("export", i))
                     .ghost()
@@ -674,16 +673,30 @@ impl Workspace {
                         let tab = w.tab_menu.take();
                         let s = w.state.read(cx);
                         let file = s.catalog.id_for(&p);
-                        let absolute = if p.as_os_str().is_empty() {
-                            s.project_store.projects_root().to_owned()
-                        } else {
-                            s.project_store.projects_root().join("canvases").join(&p)
-                        };
+                        let absolute = s
+                            .project_store
+                            .as_ref()
+                            .and_then(|store| store.folder_root())
+                            .map(|root| {
+                                if p.as_os_str().is_empty() {
+                                    root.to_owned()
+                                } else {
+                                    root.join(pg_storage::CANVAS_DIR).join(&p)
+                                }
+                            });
                         match key {
-                            "path" => cx.write_to_clipboard(ClipboardItem::new_string(
-                                absolute.display().to_string(),
-                            )),
-                            "reveal" => cx.reveal_path(&absolute),
+                            "path" => {
+                                if let Some(path) = absolute {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        path.display().to_string(),
+                                    ))
+                                }
+                            }
+                            "reveal" => {
+                                if let Some(path) = absolute {
+                                    cx.reveal_path(&path)
+                                }
+                            }
                             "rename" => w.dialog(
                                 if p.as_os_str().is_empty() {
                                     Dialog::RenameProject

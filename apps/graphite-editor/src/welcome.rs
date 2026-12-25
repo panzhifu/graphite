@@ -126,6 +126,7 @@ impl Workspace {
         if self.screen == Screen::Home {
             let mut actions = h_flex().gap_3().w_full();
             for (index, (title, shortcut, icon)) in [
+                (ui.open, ".graphite".to_owned(), IconName::FileText),
                 (
                     ui.new_project,
                     shortcut(pg_shortcuts::actions::NEW_PROJECT),
@@ -160,6 +161,8 @@ impl Workspace {
                         )
                         .on_click(cx.listener(move |w, _, window, cx| {
                             if index == 0 {
+                                w.pick_file(window, cx)
+                            } else if index == 1 {
                                 w.dialog(Dialog::Project, window, cx)
                             } else {
                                 w.choose(Pick::Open, window, cx)

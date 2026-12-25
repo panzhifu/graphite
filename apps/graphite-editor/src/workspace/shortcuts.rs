@@ -50,7 +50,7 @@ impl Workspace {
                 keys::OPEN_PROJECT => self.choose(operations::Pick::Open, window, cx),
                 keys::NEW_PROJECT => self.dialog(Dialog::Project, window, cx),
                 _ if self.state.read(cx).show_welcome => return,
-                keys::NEW_CANVAS => self.dialog(Dialog::Canvas, window, cx),
+                keys::NEW_CANVAS => self.new_canvas(window, cx),
                 _ if self.state.read(cx).tabs.is_empty() => return,
                 keys::FIND => {
                     if self.menu.is_none() && self.tab_menu.is_none() {
@@ -62,13 +62,9 @@ impl Workspace {
                     window,
                     cx,
                 ),
-                keys::SAVE_ALL => self.save_all(cx),
-                keys::SAVE_AS => self.dialog(
-                    Dialog::Copy(self.state.read(cx).engine.document().id),
-                    window,
-                    cx,
-                ),
-                keys::SAVE => self.save_current(cx),
+                keys::SAVE_ALL => self.save_all(window, cx),
+                keys::SAVE_AS => self.pick_save_as(window, cx),
+                keys::SAVE => self.save_current(window, cx),
                 keys::COPY => {
                     let json = self.state.update(cx, |state, _| {
                         state

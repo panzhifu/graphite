@@ -105,3 +105,11 @@ pub struct NewCanvas;
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = graphite, no_json)]
 pub struct SaveAll;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct OpenFile;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = graphite, no_json)]
+pub struct SaveFileAs;

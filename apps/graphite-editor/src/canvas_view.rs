@@ -236,6 +236,9 @@ pub(crate) struct CanvasSnapshot {
 }
 
 impl BasePanel for CanvasPanel {
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
     fn panel_name(&self) -> &'static str {
         "canvas"
     }
@@ -246,7 +249,8 @@ impl Panel for CanvasPanel {
         Some(self.state.read(cx).document_title.clone().into())
     }
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.state.read(cx).document_title.clone();
+        let s = self.state.read(cx);
+        let title = format!("{}{}", s.document_title, if s.dirty { " •" } else { "" });
         h_flex()
             .gap_1()
             .child(Icon::new(IconName::Square).small())

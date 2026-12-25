@@ -9,11 +9,14 @@ mod app_state_event_feed;
 mod app_state_plugins;
 mod app_state_recovery;
 mod autosave;
+mod canvas_files;
 mod canvas_tab;
 mod canvas_view;
 mod clipboard_ui;
 mod context_menu;
 mod creation;
+#[cfg(test)]
+mod store_ui_tests;
 use pg_canvas_ui::{dock_skin, pan_keys, theme};
 mod edges;
 mod event_feed;
@@ -78,32 +81,43 @@ fn load_keymap(
         .join(&config.shortcuts.keymap_path);
     match std::fs::read_to_string(&path) {
         Ok(text) => match pg_shortcuts::Keymap::from_json(&text) {
-            Ok(keymap) => {
-                log::info!(target: "graphite", "loaded shortcuts from {}", pg_log::safe_path(&path.to_string_lossy()));
-                keymap
-            }
-            Err(error) => {
-                log::warn!(target: "graphite", "invalid shortcuts in {}: {error}", pg_log::safe_path(&path.to_string_lossy()));
+            Ok(keymap) => keymap,
+            Err(_) => {
+                log::warn!(target: "graphite", "invalid shortcuts");
                 pg_shortcuts::Keymap::default_keymap()
             }
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             pg_shortcuts::Keymap::default_keymap()
         }
-        Err(error) => {
-            log::warn!(target: "graphite", "cannot read shortcuts from {}: {error}", pg_log::safe_path(&path.to_string_lossy()));
+        Err(_) => {
+            log::warn!(target: "graphite", "cannot read shortcuts");
             pg_shortcuts::Keymap::default_keymap()
         }
     }
 }
 
-fn main() {
-    // Load configuration and install logging before anything else.
-    let config_store = pg_config::FileConfigStore::with_default_directory();
-    let config = config_store.load().unwrap_or_else(|error| {
-        eprintln!("failed to load application config: {error}");
-        pg_config::AppConfig::default()
-    });
+fn startup_notice(config: bool, log: bool, db: bool) -> Option<String> {
+    let ui = crate::i18n::ui();
+    let warnings = [
+        config.then_some(ui.config_fallback),
+        log.then_some(ui.log_fallback),
+        db.then_some(ui.db_fallback),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    (!warnings.is_empty()).then(|| warnings.join(" "))
+}
+
+fn load_settings(store: &impl ConfigStore) -> (pg_config::AppConfig, bool) {
+    match store.load() {
+        Ok(config) => (config, false),
+        Err(_) => (pg_config::AppConfig::default(), true),
+    }
+}
+
+fn start_logging(config: &pg_config::AppConfig) -> bool {
     let log_config = pg_log::LogConfig {
         directory: std::path::PathBuf::from(&config.log.directory),
         file_name: config.log.file_name.clone(),
@@ -111,19 +125,13 @@ fn main() {
         max_archives: config.log.max_archives,
         level: pg_log::LevelFilter::parse_level(&config.log.level),
     };
-    let _logger = match pg_log::init(&log_config) {
-        Ok(handle) => handle,
-        Err(error) => {
-            eprintln!("failed to initialize logger: {error}");
-            return;
-        }
-    };
-    log::info!(
-        target: "graphite",
-        "application started, config at {}",
-        pg_log::safe_path(&config_store.path().to_string_lossy())
-    );
+    pg_log::init(&log_config).is_ok_and(|handle| !handle.is_degraded())
+}
 
+fn main() {
+    let config_store = pg_config::FileConfigStore::with_default_directory();
+    let (config, config_failed) = load_settings(&config_store);
+    let log_failed = !start_logging(&config);
     let keymap = load_keymap(&config_store, &config);
     let editor = config.clone();
     // Locale comes from the config file (`appearance.locale`); zh* selects
@@ -150,8 +158,8 @@ fn main() {
             ));
             let plugins = catalog
                 .build_registry(crate::seed::seed_document().1)
-                .unwrap_or_else(|error| {
-                    log::warn!(target: "graphite", "plugin catalog unavailable at startup: {error}");
+                .unwrap_or_else(|_| {
+                    log::warn!(target: "graphite", "plugin catalog unavailable at startup");
                     crate::seed::seed_document().1
                 });
             i18n::activate_with_plugins(language, &plugins, cx);
@@ -204,8 +212,13 @@ fn main() {
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Graphite");
-                let view =
-                    cx.new(|cx| workspace::Workspace::new(window, cx, keymap.clone(), &editor));
+                let view = cx.new(|cx| {
+                    let mut workspace =
+                        workspace::Workspace::new(window, cx, keymap.clone(), &editor);
+                    let db_failed = workspace.state.read(cx).project_store.is_none();
+                    workspace.startup_notice = startup_notice(config_failed, log_failed, db_failed);
+                    workspace
+                });
                 let canvas_focus = view.read(cx).canvas_focus_handle(cx);
                 canvas_focus.focus(window, cx);
                 view

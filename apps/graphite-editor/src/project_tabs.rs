@@ -6,7 +6,7 @@ use crate::{
 };
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{Camera, Document, DocumentId, ProjectManifest};
-use pg_storage::{DocumentStore, SqliteProjectStore};
+use pg_storage::SqliteProjectStore;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -16,6 +16,8 @@ use std::{
 pub(crate) struct Catalog {
     pub assets: Vec<pg_storage::AssetEntry>,
     pub exports: Vec<PathBuf>,
+    pub standalone: BTreeMap<DocumentId, pg_storage::CanvasFile>,
+    pub repairs: BTreeMap<DocumentId, Document>,
     pub files: BTreeMap<DocumentId, PathBuf>,
     pub folders: Vec<PathBuf>,
     pub expanded: BTreeSet<PathBuf>,
@@ -27,7 +29,7 @@ pub(crate) struct Catalog {
     pub cameras: BTreeMap<DocumentId, Camera>,
 }
 
-fn title(path: &Path) -> String {
+pub(crate) fn title(path: &Path) -> String {
     path.file_stem()
         .unwrap_or_default()
         .to_string_lossy()
@@ -35,6 +37,11 @@ fn title(path: &Path) -> String {
 }
 
 impl Catalog {
+    pub fn forget(&mut self, id: DocumentId) {
+        self.standalone.remove(&id);
+        self.last_autosave.remove(&id);
+        self.repairs.remove(&id);
+    }
     pub fn directory(&self) -> PathBuf {
         if self.folders.contains(&self.selected) {
             self.selected.clone()
@@ -87,32 +94,17 @@ impl AppState {
     pub fn tab_for(&self, id: DocumentId) -> Option<usize> {
         self.tabs.iter().position(|t| t.document.id == id)
     }
-    pub fn try_save_tab(&mut self, index: usize) -> AppResult<()> {
-        let Some(tab) = self.tabs.get(index) else {
-            return Ok(());
-        };
-        let doc = if index == self.active_tab {
-            &self.engine
-        } else {
-            &tab.document
-        };
-        let id = doc.id;
-        if let Some(project) = self.project_id {
-            self.project_store.save_canvas(project, doc)?;
-            self.catalog.last_autosave.remove(&id);
-            if let Ok(assets) = self.project_store.list_assets(project) {
-                self.catalog.assets = assets;
-            }
-        } else {
-            self.store.save(doc)?;
-        }
-        if index == self.active_tab {
-            self.dirty = false;
-        }
-        self.tabs[index].dirty = false;
-        Ok(())
-    }
     pub fn resolve_tabs(&mut self, indices: &[usize], save: bool) -> AppResult<()> {
+        if indices.iter().any(|&i| {
+            self.tabs
+                .get(i)
+                .is_none_or(|tab| self.catalog.repairs.contains_key(&tab.document.id))
+        }) {
+            return Err(AppError::new(
+                ErrorCode::StaleData,
+                "Confirm index repair first",
+            ));
+        }
         for &i in indices {
             if save {
                 self.try_save_tab(i)?;
@@ -144,6 +136,12 @@ impl AppState {
         restore: bool,
         target: Option<(DocumentId, &Path)>,
     ) -> AppResult<()> {
+        if !self.catalog.repairs.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::StaleData,
+                "Confirm index repair first",
+            ));
+        }
         let files: BTreeMap<_, _> = store.canvas_files(manifest.id)?.into_iter().collect();
         if let Some((id, path)) = target
             && files.get(&id).map(PathBuf::as_path) != Some(path)
@@ -217,7 +215,7 @@ impl AppState {
                 catalog.cameras.get(&id).cloned().unwrap_or_default(),
             ));
         }
-        self.project_store = store;
+        self.project_store = Some(store);
         self.project_id = Some(manifest.id);
         self.project = Some(manifest);
         self.catalog = catalog;
@@ -244,13 +242,14 @@ impl AppState {
     }
 
     pub fn persist_workspace(&self) -> AppResult<()> {
-        if self.project_store.folder_root().is_none() || self.show_welcome {
+        if self.project_id.is_none() || self.show_welcome {
             return Ok(());
         }
         let tabs: Vec<_> = self
             .tabs
             .iter()
             .enumerate()
+            .filter(|(_, t)| self.catalog.files.contains_key(&t.document.id))
             .map(|(i, t)| {
                 let camera = if i == self.active_tab {
                     &self.camera
@@ -260,17 +259,26 @@ impl AppState {
                 serde_json::json!({"id":t.document.id.to_string(),"camera":camera})
             })
             .collect();
-        let json = serde_json::json!({"tabs":tabs,"active":self.engine.document().id.to_string(),"width":self.catalog.width,"sidebar":self.catalog.sidebar,"tree_open":self.catalog.tree_open,"expanded":self.catalog.expanded});
-        self.project_store.save_workspace(&json.to_string())
+        let json = serde_json::json!({"tabs":tabs,"active":self.catalog.files.contains_key(&self.engine.document().id).then(||self.engine.document().id.to_string()),"width":self.catalog.width,"sidebar":self.catalog.sidebar,"tree_open":self.catalog.tree_open,"expanded":self.catalog.expanded});
+        self.projects()?.save_workspace(&json.to_string())
     }
     pub fn refresh_project(&mut self) -> AppResult<()> {
-        let manifest = self.project_store.refresh_folder()?;
+        let manifest = self.projects()?.refresh_folder()?;
         let files: BTreeMap<_, _> = self
-            .project_store
+            .projects()?
             .canvas_files(manifest.id)?
             .into_iter()
             .collect();
-        let folders = self.project_store.folders()?;
+        let folders = self.projects()?.folders()?;
+        if files
+            .keys()
+            .any(|id| self.catalog.standalone.contains_key(id))
+        {
+            return Err(AppError::new(
+                ErrorCode::StaleData,
+                "Duplicate canvas identity",
+            ));
+        }
         for tab in &mut self.tabs {
             if let Some(p) = files.get(&tab.document.id) {
                 tab.title = title(p);
@@ -279,21 +287,24 @@ impl AppState {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             self.document_title = tab.title.clone();
         }
-        self.catalog.assets = self.project_store.list_assets(manifest.id)?;
-        self.catalog.exports = self.project_store.scan_exports()?;
+        self.catalog.assets = self.projects()?.list_assets(manifest.id)?;
+        self.catalog.exports = self.projects()?.scan_exports()?;
         self.catalog.files = files;
         self.catalog.folders = folders;
         self.project = Some(manifest);
         Ok(())
     }
     pub fn open_canvas(&mut self, id: DocumentId) -> AppResult<()> {
+        if !self.catalog.files.contains_key(&id) || self.catalog.standalone.contains_key(&id) {
+            return Err(AppError::new(ErrorCode::StaleData, "Not a project canvas"));
+        }
         if let Some(i) = self.tab_for(id) {
             self.switch_tab(i);
         } else {
             let project = self
                 .project_id
                 .ok_or_else(|| AppError::new(ErrorCode::NoOpenCanvas, "no project open"))?;
-            let doc = self.project_store.load_canvas(project, id)?;
+            let doc = self.projects()?.load_canvas(project, id)?;
             self.show_document(doc, false)?;
         }
         self.catalog.reveal(id);
@@ -332,11 +343,11 @@ impl AppState {
             .project_id
             .ok_or_else(|| AppError::new(ErrorCode::NoOpenCanvas, "no project open"))?;
         let doc = if let Some(source) = copy {
-            self.project_store.copy_canvas_as(project, source, path)?
+            self.projects()?.copy_canvas_as(project, source, path)?
         } else {
             let (mut doc, _) = seed_document();
             doc.set_local_actor(self.actor);
-            self.project_store.add_named_canvas(project, &doc, path)?;
+            self.projects()?.add_named_canvas(project, &doc, path)?;
             doc
         };
         self.refresh_project()?;
@@ -353,7 +364,7 @@ impl AppState {
         self.active_tab = self.tab_for(self.engine.document().id).unwrap_or_default();
     }
 }
-fn make_tab(document: Document, title: String, camera: Camera) -> CanvasTabSnapshot {
+pub(crate) fn make_tab(document: Document, title: String, camera: Camera) -> CanvasTabSnapshot {
     CanvasTabSnapshot {
         document,
         history: Default::default(),
@@ -381,7 +392,13 @@ impl AppState {
         let project = self
             .project_id
             .ok_or_else(|| AppError::new(ErrorCode::NoOpenCanvas, "no project open"))?;
-        let bytes = self.project_store.get_asset(project, &asset)?;
+        if !self.catalog.files.contains_key(&self.engine.document().id) {
+            return Err(AppError::new(
+                ErrorCode::NoOpenCanvas,
+                "No active project canvas",
+            ));
+        }
+        let bytes = self.projects()?.get_asset(project, &asset)?;
         self.engine.put_asset(&asset.mime, &bytes);
         let id = self.create_media_node(
             pg_model::KindId::from_u128(kind),
@@ -411,7 +428,8 @@ mod tests {
         let first = s.engine.document().id;
         s.create_default_shape_at(Point2D::ORIGIN);
         s.camera.center = Point2D::from_f64(37., 91.);
-        s.project_store
+        s.projects()
+            .unwrap()
             .create_folder_in(Path::new("第一章"))
             .unwrap();
         s.add_file(Path::new("第一章/第二幕.graphite"), None)
@@ -423,7 +441,7 @@ mod tests {
         assert_eq!(s.tabs.len(), 2);
         s.resolve_tabs(&[0, 1], true).unwrap();
         s.persist_workspace().unwrap();
-        let root = s.project_store.folder_root().unwrap().to_owned();
+        let root = s.projects().unwrap().folder_root().unwrap().to_owned();
         drop(s);
         let mut s = test_state();
         let (store, m) = SqliteProjectStore::open_folder(&root).unwrap();
@@ -453,7 +471,7 @@ mod tests {
         s.create_project("保护测试").unwrap();
         s.create_default_shape_at(Point2D::ORIGIN);
         let path = s.catalog.files[&s.engine.document().id].clone();
-        s.project_store.trash_entry(&path).unwrap();
+        s.projects().unwrap().trash_entry(&path).unwrap();
         assert!(s.try_save_tab(0).is_err());
         assert!(s.dirty);
         s.close_tab(0);
@@ -463,13 +481,18 @@ mod tests {
     fn folder_tree_move_duplicate_and_empty_project() {
         let mut s = test_state();
         let (store, manifest) =
-            SqliteProjectStore::create_folder(s.project_store.projects_root(), "空项目").unwrap();
+            SqliteProjectStore::create_folder(s.projects().unwrap().projects_root(), "空项目")
+                .unwrap();
         s.attach_folder(store, manifest, true).unwrap();
         assert!(s.tabs.is_empty());
         s.add_file(Path::new("甲.graphite"), None).unwrap();
         let id = s.engine.document().id;
-        s.project_store.create_folder_in(Path::new("章节")).unwrap();
-        s.project_store
+        s.projects()
+            .unwrap()
+            .create_folder_in(Path::new("章节"))
+            .unwrap();
+        s.projects()
+            .unwrap()
             .move_entry(Path::new("甲.graphite"), Path::new("章节/乙.graphite"))
             .unwrap();
         s.refresh_project().unwrap();

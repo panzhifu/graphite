@@ -102,9 +102,14 @@ impl CanvasPanel {
 
 impl AppState {
     fn arrange_selection(&mut self, layout: &Document, mode: Arrangement) {
-        let moves = self
-            .selection
-            .arrange(&self.engine, layout, self.plugins(), self.actor, mode);
+        let mut recognized = pg_interaction::Selection::new();
+        recognized.set(self.selection.ids().filter(|&id| {
+            self.engine
+                .nodes()
+                .get(id)
+                .is_some_and(|node| self.plugins().recognizes_kind(node.kind))
+        }));
+        let moves = recognized.arrange(&self.engine, layout, self.plugins(), self.actor, mode);
         // Fitting a parent here would also rewrite unselected siblings.
         self.commit_exact_commands(self.commands_for(moves));
     }

@@ -381,3 +381,10 @@ error_stale_data = "プロジェクトまたはキャンバスが変更されま
 error_no_open_canvas = "先にキャンバスを開いてください"
 error_update_failed = "更新に失敗しました"
 error_internal = "内部エラー"
+
+db_fallback = "プロジェクトDBが利用できません。単独ファイルは開いて保存できます。"
+config_fallback = "既定の設定を使用します。"
+log_fallback = "ログ機能が制限されています。"
+index_pending = "ファイルは保存済みです。索引のみ修復します。その後の編集は別途保存してください。"
+repair_index = "索引の修復を再試行"
+index_repaired = "索引を修復しました。"

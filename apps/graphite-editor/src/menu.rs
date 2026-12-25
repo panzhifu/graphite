@@ -26,7 +26,12 @@ pub fn register_with_plugins(cx: &mut App, plugins: &pg_model::PluginRegistry) {
             MenuItem::action(ui.open_recent_project, OpenProject),
             MenuItem::separator(),
             MenuItem::action(ui.new_canvas, crate::actions::NewCanvas),
+            MenuItem::action(format!("{} .graphite…", ui.open), crate::actions::OpenFile),
             MenuItem::action(ui.save, SaveDocument),
+            MenuItem::action(
+                format!("{} .graphite…", ui.shortcut_action_save_as),
+                crate::actions::SaveFileAs,
+            ),
             MenuItem::action(ui.save_copy, crate::actions::SaveCopy),
             MenuItem::action(ui.save_all, crate::actions::SaveAll),
         ]),

@@ -187,7 +187,7 @@ fn empty_project_fallback_clears_event_state() {
     let stale_feed = state.event_feed.clone();
     let stale_change_count = state.last_event_change_count;
 
-    let root = state.project_store.projects_root().to_path_buf();
+    let root = state.projects().unwrap().projects_root().to_path_buf();
     let (store, manifest) = SqliteProjectStore::create_folder(&root, "空项目事件").unwrap();
     state.attach_folder(store, manifest, true).unwrap();
 

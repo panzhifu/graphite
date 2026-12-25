@@ -383,3 +383,10 @@ error_stale_data = "Le projet ou le canevas a changé ; actualisez et réessayez
 error_no_open_canvas = "Ouvrez d'abord un canevas"
 error_update_failed = "Échec de la mise à jour"
 error_internal = "Erreur interne"
+
+db_fallback = "Base de projets indisponible. Les fichiers autonomes restent accessibles."
+config_fallback = "Paramètres par défaut utilisés."
+log_fallback = "Journalisation limitée."
+index_pending = "Fichier enregistré. Seul l’index sera réparé. Enregistrez les modifications ultérieures séparément."
+repair_index = "Réessayer la réparation de l’index"
+index_repaired = "Index réparé."

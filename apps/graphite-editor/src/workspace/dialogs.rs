@@ -101,11 +101,28 @@ impl Workspace {
     }
 
     pub(crate) fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.state.read(cx);
+        let pending = state.catalog.repairs.keys().next().copied();
         let text = self
             .error
             .as_ref()
             .map(crate::ui_error::UiError::message)
-            .or_else(|| self.info.clone())?;
+            .or_else(|| self.info.clone())
+            .or_else(|| self.startup_notice.clone());
+        let text = if let Some(id) = pending {
+            let name = state
+                .tab_for(id)
+                .and_then(|i| state.tabs.get(i))
+                .map_or("", |t| t.title.as_str());
+            format!(
+                "{} · {} {}",
+                name,
+                crate::i18n::ui().index_pending,
+                text.unwrap_or_default()
+            )
+        } else {
+            text?
+        };
         let color = if self.error.is_some() {
             cx.theme().danger
         } else {
@@ -132,11 +149,21 @@ impl Workspace {
                         .text_color(color)
                         .child(text.clone()),
                 )
+                .when_some(pending, |row, id| {
+                    row.child(
+                        Button::new("repair-index")
+                            .child(crate::i18n::ui().repair_index)
+                            .on_click(cx.listener(move |w, _, _, cx| w.repair(id, cx))),
+                    )
+                })
                 .child(
                     Button::new("clear-notice")
                         .ghost()
                         .child("×")
                         .on_click(cx.listener(|s, _, _, cx| {
+                            if s.info.is_none() && s.error.is_none() {
+                                s.startup_notice = None;
+                            }
                             s.info = None;
                             s.error = None;
                             cx.notify();
@@ -236,7 +263,7 @@ impl Workspace {
             Dialog::Confirm(_, indices) => {
                 submit = crate::i18n::ui().save_and_continue;
                 let titles = state.tab_titles();
-                for &i in indices {
+                for &(i, _, _) in indices {
                     if let Some(name) = titles.get(i) {
                         body = body.child(name.clone());
                     }

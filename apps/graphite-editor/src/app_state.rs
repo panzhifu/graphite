@@ -9,14 +9,12 @@ use pg_model::{
     ResolvedCommand, SyncCursor, Transaction,
 };
 use pg_plugin_host::{InstalledPlugin, PluginCatalog};
-use pg_storage::{FileSystemStore, SqliteProjectStore};
+use pg_storage::SqliteProjectStore;
 
 use crate::canvas_tab::CanvasTabSnapshot;
 use crate::event_feed::EventFeedLine;
 use crate::pan_keys::PanKeys;
 use crate::seed::seed_document;
-
-const STORE_DIRECTORY: &str = "graphite-documents";
 
 /// Short, readable document identity for the title bar.
 pub(crate) fn short_document_id(id: &str) -> &str {
@@ -46,7 +44,6 @@ pub struct AppState {
     /// to [`Document`].
     pub engine: CommandEngine,
     pub history: DocumentHistory,
-    pub store: FileSystemStore,
     /// On-disk plugin catalog and display snapshot for the settings page.
     pub plugin_catalog: Arc<PluginCatalog>,
     pub installed_plugins: Vec<InstalledPlugin>,
@@ -89,7 +86,7 @@ pub struct AppState {
     /// The currently open 剧目, if any.
     pub project: Option<ProjectManifest>,
     pub project_id: Option<ProjectId>,
-    pub project_store: SqliteProjectStore,
+    pub project_store: Option<SqliteProjectStore>,
     pub catalog: crate::project_tabs::Catalog,
     /// Typed in-memory clipboard for graph copy/paste.
     pub internal_clipboard: Option<pg_model::ClipboardPayload>,
@@ -116,17 +113,16 @@ impl AppState {
     pub(crate) fn new_with_config_dir(config_dir: impl Into<PathBuf>) -> Self {
         let config_dir = config_dir.into();
         let db_path = config_dir.join("graphite.db");
-        let store = SqliteProjectStore::open(&db_path, &config_dir).unwrap_or_else(|error| {
-            log::error!(target: "graphite", "failed to open SQLite store at {}: {error}", db_path.display());
-            panic!("failed to open SQLite store")
-        });
-        Self::new_with_store(store)
+        Self::with_projects(SqliteProjectStore::open(db_path, config_dir).ok())
     }
 
-    /// Fork this state for a second split pane. Durable state (project, tabs,
-    /// preferences) is shared; transient gestures and view geometry are reset
-    /// so the two panes can be edited independently. The copy gets a distinct
-    /// actor id so edits from both panes can be attributed unambiguously.
+    pub(crate) fn projects(&self) -> pg_error::AppResult<&SqliteProjectStore> {
+        self.project_store
+            .as_ref()
+            .ok_or_else(|| pg_error::AppError::operation_failed("Project database unavailable"))
+    }
+
+    /// Only the focused pane owns storage bindings.
     pub fn fork_for_pane(&self, actor: ActorId) -> Self {
         let mut forked = Self {
             engine: CommandEngine::with_plugins(
@@ -134,7 +130,6 @@ impl AppState {
                 Arc::clone(self.engine.plugins_arc()),
             ),
             history: self.history.clone(),
-            store: self.store.clone(),
             plugin_catalog: self.plugin_catalog.clone(),
             installed_plugins: self.installed_plugins.clone(),
             plugin_error: self.plugin_error.clone(),
@@ -165,9 +160,9 @@ impl AppState {
             collision_options: self.collision_options,
             tabs: self.tabs.clone(),
             active_tab: self.active_tab,
-            project: self.project.clone(),
-            project_id: self.project_id,
-            project_store: self.project_store.clone(),
+            project: None,
+            project_id: None,
+            project_store: None,
             catalog: crate::project_tabs::Catalog::default(),
             internal_clipboard: self.internal_clipboard.clone(),
             preview_transforms: Default::default(),
@@ -181,7 +176,12 @@ impl AppState {
     }
 
     /// Construct state with an explicit project store (used by tests).
+    #[cfg(test)]
     pub fn new_with_store(project_store: SqliteProjectStore) -> Self {
+        Self::with_projects(Some(project_store))
+    }
+
+    fn with_projects(project_store: Option<SqliteProjectStore>) -> Self {
         let font = crate::seed::CanvasFont::default();
         let (document, plugins) = crate::seed::seed_with_font(font.clone());
         let plugin_catalog = Arc::new(PluginCatalog::new(PluginCatalog::default_directory()));
@@ -192,7 +192,6 @@ impl AppState {
         let mut state = Self {
             engine,
             history: DocumentHistory::new(),
-            store: FileSystemStore::new(PathBuf::from(STORE_DIRECTORY)),
             plugin_catalog,
             installed_plugins: Vec::new(),
             plugin_error: None,
@@ -328,33 +327,17 @@ impl AppState {
                 .unwrap();
             return;
         }
-        self.sync_active();
-        let (mut document, _) = seed_document();
-        document.set_local_actor(self.actor);
-        let title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
-        let snapshot = CanvasTabSnapshot {
-            document,
-            history: DocumentHistory::new(),
-            selection: Selection::new(),
-            tool: ToolKind::Select,
-            create_kind: CreateKind::None,
-            camera: Camera::default(),
-            title,
-            dirty: false,
-            event_cursor: None,
-            event_feed: Vec::new(),
-            last_event_change_count: 0,
-        };
-        let new_index = self.active_tab + 1;
-        self.tabs.insert(new_index, snapshot);
-        self.active_tab = new_index;
-        let next = self.tabs[new_index].clone();
-        next.restore_into(self);
+        self.open_scratch_canvas();
     }
 
     /// Close a clean view without deleting its canvas file.
     pub fn close_tab(&mut self, index: usize) {
-        if self.tab_dirty(index) {
+        if self.tab_dirty(index)
+            || self
+                .tabs
+                .get(index)
+                .is_some_and(|t| self.catalog.repairs.contains_key(&t.document.id))
+        {
             return;
         }
         if index >= self.tab_count() {
@@ -364,6 +347,7 @@ impl AppState {
             self.catalog
                 .cameras
                 .insert(self.engine.document().id, self.camera.clone());
+            self.catalog.forget(self.tabs[index].document.id);
             self.tabs.remove(index);
             if self.tabs.is_empty() {
                 self.reset_active_canvas();
@@ -379,6 +363,7 @@ impl AppState {
             self.tabs[index].document.id,
             self.tabs[index].camera.clone(),
         );
+        self.catalog.forget(self.tabs[index].document.id);
         self.tabs.remove(index);
         if index < self.active_tab {
             self.active_tab -= 1;
@@ -388,7 +373,7 @@ impl AppState {
     fn reset_active_canvas(&mut self) {
         let (mut document, _) = seed_document();
         document.set_local_actor(self.actor);
-        self.engine = CommandEngine::new(document);
+        self.engine.replace_document(document);
         self.reset_canvas_state();
         self.event_cursor = None;
         self.event_feed.clear();
@@ -399,34 +384,15 @@ impl AppState {
         );
         self.active_tab = 0;
         if self.project_id.is_none() {
-            self.tabs = vec![CanvasTabSnapshot::from_state(self)];
+            self.show_welcome = true;
         }
     }
 
-    /// Open a fresh untitled canvas in a new tab. Used when a split pane has
-    /// no other tab to show, so two panes never edit the same document.
-    #[cfg(test)]
     pub(crate) fn open_scratch_canvas(&mut self) {
-        self.sync_active();
-        let (mut document, _) = seed_document();
-        document.set_local_actor(self.actor);
-        let title = format!("Untitled · {}", short_document_id(&document.id.to_string()));
-        let snapshot = CanvasTabSnapshot {
-            document,
-            history: DocumentHistory::new(),
-            selection: Selection::new(),
-            tool: ToolKind::Select,
-            create_kind: CreateKind::None,
-            camera: Camera::default(),
-            title,
-            dirty: false,
-            event_cursor: None,
-            event_feed: Vec::new(),
-            last_event_change_count: 0,
-        };
-        self.active_tab = self.tabs.len();
-        self.tabs.push(snapshot.clone());
-        snapshot.restore_into(self);
+        let doc = seed_document().0;
+        let name = format!("Untitled · {}", short_document_id(&doc.id.to_string()));
+        self.show_welcome = false;
+        self.append_document(doc, name);
     }
 
     pub fn set_viewport(&mut self, width: f32, height: f32) {
@@ -643,7 +609,7 @@ impl AppState {
 
     pub fn save(&mut self) {
         if let Err(error) = self.try_save_tab(self.active_tab) {
-            self.edit_error = Some(crate::ui_error::UiError::from(error));
+            self.edit_error = Some(crate::ui_error::UiError::local(error.code));
         }
     }
 
@@ -651,7 +617,7 @@ impl AppState {
     pub fn create_project(&mut self, name: &str) -> pg_error::AppResult<()> {
         let doc = seed_document().0;
         let (store, manifest) = SqliteProjectStore::create_folder_with_canvas(
-            self.project_store.projects_root(),
+            self.projects()?.projects_root(),
             name,
             &doc,
             std::path::Path::new("主画布.graphite"),
@@ -661,7 +627,7 @@ impl AppState {
 
     #[cfg(test)]
     pub fn open_project(&mut self, id: ProjectId) -> pg_error::AppResult<()> {
-        let root = self.project_store.folder_root().ok_or_else(|| {
+        let root = self.projects()?.folder_root().ok_or_else(|| {
             pg_error::AppError::new(pg_error::ErrorCode::NoOpenCanvas, "no project open")
         })?;
         let (store, manifest) = SqliteProjectStore::open_folder(root)?;

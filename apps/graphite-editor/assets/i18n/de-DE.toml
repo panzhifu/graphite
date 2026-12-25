@@ -383,3 +383,10 @@ error_stale_data = "Projekt oder Zeichenfläche geändert; aktualisieren und ern
 error_no_open_canvas = "Zuerst eine Zeichenfläche öffnen"
 error_update_failed = "Aktualisierung fehlgeschlagen"
 error_internal = "Interner Fehler"
+
+db_fallback = "Projektdatenbank nicht verfügbar. Einzeldateien können geöffnet und gespeichert werden."
+config_fallback = "Standardeinstellungen werden verwendet."
+log_fallback = "Protokollierung eingeschränkt."
+index_pending = "Datei gespeichert. Nur der Index wird repariert. Spätere Änderungen separat speichern."
+repair_index = "Index erneut reparieren"
+index_repaired = "Index repariert."

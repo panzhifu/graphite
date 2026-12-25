@@ -37,7 +37,7 @@ pub(crate) enum Dialog {
     RenameProject,
     HomeRename(pg_config::RecentProjectRef),
     HomeDelete(pg_config::RecentProjectRef),
-    Confirm(Action, Vec<usize>),
+    Confirm(Action, Vec<(usize, DocumentId, u64)>),
     Trash(PathBuf),
     Settings,
     Shortcut(pg_shortcuts::Binding),
@@ -145,7 +145,7 @@ impl Workspace {
         let Some(project) = &s.project else {
             return Ok(());
         };
-        let Some(path) = s.project_store.folder_root() else {
+        let Some(path) = s.projects()?.folder_root() else {
             return Ok(());
         };
         self.config.remember(pg_config::RecentProjectRef {
@@ -178,19 +178,14 @@ impl Workspace {
             prompt: None,
         });
         let project = self.state.read(cx).project_id;
+        let canvas = self.state.read(cx).engine.document().id;
         cx.spawn_in(window, async move |this, cx| {
             let result = paths.await;
             let _ = this.update_in(cx, move |w, window, cx| {
                 let selected = match result {
                     Ok(Ok(Some(paths))) => paths.into_iter().next(),
                     Ok(Ok(None)) => None,
-                    Ok(Err(e)) => {
-                        log::warn!(target: "graphite", "path picker failed: {e}");
-                        w.error = Some(UiError::local(ErrorCode::StorageIoError));
-                        None
-                    }
-                    Err(e) => {
-                        log::warn!(target: "graphite", "path picker failed: {e}");
+                    Ok(Err(_)) | Err(_) => {
                         w.error = Some(UiError::local(ErrorCode::StorageIoError));
                         None
                     }
@@ -213,9 +208,13 @@ impl Workspace {
                             w.set_default_directory(path, cx);
                         }
                         Pick::Asset | Pick::Import => {
-                            if w.state.read(cx).project_id != project {
+                            if w.state.read(cx).project_id != project
+                                || w.state.read(cx).engine.document().id != canvas
+                                || w.form.is_some()
+                            {
                                 return;
                             }
+                            w.sync_all_panes(cx);
                             let result = w.state.update(cx, |s, ctx| -> AppResult<()> {
                                 if files && matches!(pick, Pick::Import) {
                                     let source = SqliteProjectStore::read_canvas_file(&path)?;
@@ -230,8 +229,13 @@ impl Workspace {
                                     let project = s
                                         .project_id
                                         .ok_or_else(|| no_open_canvas().into_app_error())?;
-                                    let asset = s.project_store.import_asset(project, &path)?;
-                                    s.catalog.assets = s.project_store.list_assets(project)?;
+                                    if !s.tabs.is_empty()
+                                        && !s.catalog.files.contains_key(&s.engine.document().id)
+                                    {
+                                        return Err(no_open_canvas().into_app_error());
+                                    }
+                                    let asset = s.projects()?.import_asset(project, &path)?;
+                                    s.catalog.assets = s.projects()?.list_assets(project)?;
                                     if !s.tabs.is_empty() {
                                         s.place_asset(asset)?;
                                     }
@@ -241,6 +245,7 @@ impl Workspace {
                             });
                             w.error = result.err().map(UiError::from);
                             if w.error.is_none() {
+                                w.present_tabs(window, cx);
                                 w.error = w.remember(cx).err().map(UiError::from);
                             }
                         }
@@ -261,8 +266,13 @@ impl Workspace {
         })
         .detach();
     }
-    pub(crate) fn save_current(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.read(cx).show_welcome || self.form.is_some() {
+            return;
+        }
+        let s = self.state.read(cx);
+        if s.needs_path(s.active_tab) {
+            self.pick_save_as(window, cx);
             return;
         }
         self.sync_all_panes(cx);
@@ -273,14 +283,21 @@ impl Workspace {
                 s.try_save_tab(s.active_tab)
             })
             .err()
-            .map(UiError::from);
+            .map(|e| UiError::local(e.code));
         cx.notify();
     }
-    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.read(cx).show_welcome || self.form.is_some() {
             return;
         }
         self.sync_all_panes(cx);
+        let s = self.state.read(cx);
+        if let Some(i) = s.dirty_tabs().into_iter().find(|&i| s.needs_path(i)) {
+            self.state.update(cx, |s, _| s.switch_tab(i));
+            self.present_tabs(window, cx);
+            self.save_then(window, cx, Self::save_all);
+            return;
+        }
         self.error = self
             .state
             .update(cx, |s, ctx| {
@@ -288,34 +305,25 @@ impl Workspace {
                 s.resolve_tabs(&s.dirty_tabs(), true)
             })
             .err()
-            .map(UiError::from);
+            .map(|e| UiError::local(e.code));
+        self.apply_saved_flags(cx);
         cx.notify();
     }
     pub(crate) fn request(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.tab_menu = None;
         self.error = None;
+        self.file_request += 1;
+        self.sync_all_panes(cx);
         let s = self.state.read(cx);
-        let dirty = s
-            .dirty_tabs()
-            .into_iter()
-            .filter(|i| match &action {
-                Action::Close(indices) => indices.contains(i),
-                Action::Trash(path) => s
-                    .catalog
-                    .files
-                    .get(&s.tabs[*i].document.id)
-                    .is_some_and(|p| p.starts_with(path)),
-                _ => true,
-            })
-            .collect::<Vec<_>>();
+        let dirty = action.changes(s);
         if !dirty.is_empty() {
             self.dialog(Dialog::Confirm(action, dirty), window, cx);
             return;
         }
         self.perform(action, window, cx);
     }
-    pub(crate) fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let exiting = matches!(action, Action::Exit);
         match self.execute(action, window, cx) {
             Ok(()) => {
@@ -323,11 +331,15 @@ impl Workspace {
                     return;
                 }
                 self.form = None;
+                self.present_tabs(window, cx);
                 self.search
                     .update(cx, |v, ctx| v.set_value("", window, ctx));
                 self.focus_body(window, cx);
             }
-            Err(error) => self.error = Some(UiError::from(error)),
+            Err(error) => {
+                self.present_tabs(window, cx);
+                self.error = Some(UiError::local(error.code));
+            }
         }
         cx.notify();
     }
@@ -389,9 +401,10 @@ impl Workspace {
                         .filter(|(_, p)| p.starts_with(&path))
                         .map(|(&id, _)| id)
                         .collect();
-                    s.project_store.trash_entry(&path)?;
+                    s.projects()?.trash_entry(&path)?;
                     for id in affected {
                         if let Some(i) = s.tab_for(id) {
+                            s.resolve_tabs(&[i], false)?;
                             s.close_tab(i);
                         }
                     }
@@ -434,9 +447,42 @@ impl Workspace {
         Ok(())
     }
     pub(crate) fn answer(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog::Confirm(action, indices)) = self.form.clone() else {
+        let Some(Dialog::Confirm(action, changes)) = self.form.clone() else {
             return;
         };
+        self.sync_all_panes(cx);
+        let s = self.state.read(cx);
+        if action.changes(s) != changes {
+            self.request(action, window, cx);
+            return;
+        }
+        if !save && matches!(action, Action::Exit) {
+            self.perform(action, window, cx);
+            return;
+        }
+        let indices = changes.iter().map(|change| change.0).collect::<Vec<_>>();
+        if indices.iter().any(|&i| {
+            s.tabs
+                .get(i)
+                .is_none_or(|t| s.catalog.repairs.contains_key(&t.document.id))
+        }) {
+            self.error = Some(UiError::local(ErrorCode::StaleData));
+            cx.notify();
+            return;
+        }
+        if save && let Some(&i) = indices.iter().find(|&&i| s.needs_path(i)) {
+            self.form = None;
+            self.state.update(cx, |s, _| s.switch_tab(i));
+            self.present_tabs(window, cx);
+            self.save_then(window, cx, move |w, window, cx| {
+                w.request(action, window, cx)
+            });
+            return;
+        }
+        if !save && matches!(action, Action::Trash(_)) {
+            self.perform(action, window, cx);
+            return;
+        }
         if !save
             && matches!(
                 action,
@@ -445,16 +491,20 @@ impl Workspace {
         {
             // Do not discard the source if the target cannot be opened.
             let s = self.state.read(cx);
-            let previous = s.project_id.map(|project| {
-                (
-                    project,
-                    s.recovery_store(),
-                    indices
-                        .iter()
-                        .filter_map(|i| s.tabs.get(*i).map(|t| t.document.id))
-                        .collect::<Vec<_>>(),
-                )
-            });
+            let previous = s
+                .project_id
+                .zip(s.recovery_store())
+                .map(|(project, store)| {
+                    (
+                        project,
+                        store,
+                        indices
+                            .iter()
+                            .filter_map(|i| s.tabs.get(*i).map(|t| t.document.id))
+                            .filter(|id| s.catalog.files.contains_key(id))
+                            .collect::<Vec<_>>(),
+                    )
+                });
             self.perform(action, window, cx);
             if !matches!(self.form, Some(Dialog::Confirm(..)))
                 && let Some((project, store, ids)) = previous
@@ -468,11 +518,13 @@ impl Workspace {
             }
             return;
         }
-        if let Err(e) = self.state.update(cx, |s, ctx| {
+        let result = self.state.update(cx, |s, ctx| {
             ctx.notify();
             s.resolve_tabs(&indices, save)
-        }) {
-            self.error = Some(UiError::from(e));
+        });
+        self.apply_saved_flags(cx);
+        if let Err(e) = result {
+            self.error = Some(UiError::local(e.code));
             cx.notify();
             return;
         }
@@ -553,15 +605,13 @@ impl Workspace {
         if matches!(form, Dialog::Settings) {
             self.apply_preferences(cx);
         } else {
-            let mut created_canvas: Option<(pg_model::Document, String)> = None;
+            self.sync_all_panes(cx);
             let result = self.state.update(cx, |s, ctx| -> AppResult<()> {
                 ctx.notify();
                 let dir = s.catalog.directory();
                 match form {
                     Dialog::Canvas => {
                         s.add_file(&canvas_path(&dir, &name)?, None)?;
-                        created_canvas =
-                            Some((s.engine.document().clone(), s.document_title.clone()));
                     }
                     Dialog::Copy(id) => {
                         let source = if s.engine.document().id == id {
@@ -572,15 +622,13 @@ impl Workspace {
                             let project = s
                                 .project_id
                                 .ok_or_else(|| no_open_canvas().into_app_error())?;
-                            s.project_store.load_canvas(project, id)?
+                            s.projects()?.load_canvas(project, id)?
                         };
                         s.add_file(&canvas_path(&dir, &name)?, Some(&source))?;
-                        created_canvas =
-                            Some((s.engine.document().clone(), s.document_title.clone()));
                     }
                     Dialog::Folder => {
                         let path = dir.join(&name);
-                        s.project_store.create_folder_in(&path)?;
+                        s.projects()?.create_folder_in(&path)?;
                         s.refresh_project()?;
                         s.catalog.tree_open = true;
                         s.catalog
@@ -588,9 +636,7 @@ impl Workspace {
                             .extend(path.ancestors().map(Path::to_owned));
                         s.catalog.selected = path;
                     }
-                    Dialog::RenameProject => {
-                        s.project = Some(s.project_store.rename_project(&name)?)
-                    }
+                    Dialog::RenameProject => s.project = Some(s.projects()?.rename_project(&name)?),
                     Dialog::Rename(ref from) | Dialog::Move(ref from) => {
                         let dest = if matches!(form, Dialog::Move(_)) {
                             let file = from.file_name().ok_or_else(|| {
@@ -602,7 +648,7 @@ impl Workspace {
                         } else {
                             from.with_file_name(&name)
                         };
-                        s.project_store.move_entry(from, &dest)?;
+                        s.projects()?.move_entry(from, &dest)?;
                         s.refresh_project()?;
                         s.catalog.tree_open = true;
                         s.catalog
@@ -616,9 +662,7 @@ impl Workspace {
             });
             self.error = result.err().map(UiError::from);
             if self.error.is_none() {
-                if let Some((doc, title)) = created_canvas {
-                    self.add_document_panel(doc, title, window, cx);
-                }
+                self.present_tabs(window, cx);
                 self.cancel_modal(window, cx);
                 self.error = self.remember(cx).err().map(UiError::from);
                 cx.notify();

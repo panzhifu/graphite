@@ -4,6 +4,7 @@ pub(crate) mod browser;
 #[cfg(all(test, target_os = "windows"))]
 mod canvas_ui;
 mod dialogs;
+mod files;
 mod home_projects;
 pub(crate) mod operations;
 mod panes;
@@ -95,7 +96,9 @@ pub struct Workspace {
     pub(super) exit_allowed: bool,
     pub(crate) home_canvases: crate::home_canvases::HomeCanvases,
     home_projects: home_projects::HomeProjects,
-    home_store: pg_storage::SqliteProjectStore,
+    pub(crate) startup_notice: Option<String>,
+    file_request: u64,
+    home_store: Option<pg_storage::SqliteProjectStore>,
     window_title: String,
     language: crate::i18n::Language,
 }
@@ -132,47 +135,12 @@ impl Workspace {
             DockArea::new("graphite-workspace", Some(1), window, cx).with_renderer(renderer)
         });
 
-        // One independent live state per canvas tab. The dock owns the tab bar
-        // and native drag-to-split; each tab is a native panel with its own doc.
-        let tabs = state.read(cx).tabs.clone();
-        let active = state.read(cx).active_tab;
-        let forks: Vec<_> = tabs
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != active)
-            .map(|(i, tab)| {
-                let mut s = state
-                    .read(cx)
-                    .fork_for_pane(pg_model::ActorId::from_u128(i as u128 + 1));
-                s.engine.replace_document(tab.document.clone());
-                s.history = tab.history.clone();
-                s.selection = tab.selection.clone();
-                s.camera = tab.camera.clone();
-                s.document_title = tab.title.clone();
-                s.dirty = tab.dirty;
-                s.event_cursor = tab.event_cursor;
-                s.event_feed = tab.event_feed.clone();
-                s.last_event_change_count = tab.last_event_change_count;
-                s
-            })
-            .collect();
-        let mut panes = Vec::new();
-        let mut forks = forks.into_iter();
-        for i in 0..tabs.len() {
-            let tab_state = if i == active {
-                state.clone()
-            } else {
-                cx.new(|_| forks.next().expect("fork per inactive tab"))
-            };
-            let canvas = cx.new(|cx| CanvasPanel::new(tab_state.clone(), window, cx));
-            panes.push(CanvasPane {
-                state: tab_state,
-                canvas,
-            });
-        }
-        let focused_pane = active.min(panes.len().saturating_sub(1));
-        let canvas = panes[focused_pane].canvas.clone();
-        let state = panes[focused_pane].state.clone();
+        let canvas = cx.new(|cx| CanvasPanel::new(state.clone(), window, cx));
+        let panes = vec![CanvasPane {
+            state: state.clone(),
+            canvas: canvas.clone(),
+        }];
+        let focused_pane = 0;
 
         let outline = cx.new(|cx| OutlinePanel::new(state.clone(), cx));
         let inspector = cx.new(|cx| InspectorPanel::new(state.clone(), window, cx));
@@ -212,19 +180,7 @@ impl Workspace {
             area.toggle_dock(DockPlacement::Bottom, window, cx);
         });
 
-        let area_weak = area.downgrade();
-        cx.subscribe(
-            &area,
-            move |this, _, event: &gpui_kit::component::dock::DockEvent, cx| {
-                if matches!(event, gpui_kit::component::dock::DockEvent::LayoutChanged) {
-                    let _ = &area_weak;
-                    this.reconcile_panes(cx);
-                }
-            },
-        )
-        .detach();
-
-        crate::autosave::start_autosave(window, cx, state.clone());
+        crate::autosave::start_autosave(window, cx, cx.entity());
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let fields = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
         let search =
@@ -260,14 +216,10 @@ impl Workspace {
                 if this.exit_allowed {
                     return true;
                 }
-                if this
-                    .panes
-                    .iter()
-                    .all(|pane| pane.state.read(cx).dirty_tabs().is_empty())
-                {
-                    this.sync_all_panes(cx);
-                    if let Err(err) = this.state.read(cx).persist_workspace() {
-                        log::warn!("{err}");
+                this.sync_all_panes(cx);
+                if this.state.read(cx).dirty_tabs().is_empty() {
+                    if this.state.read(cx).persist_workspace().is_err() {
+                        log::warn!("workspace persistence failed");
                     }
                     return true;
                 }
@@ -276,7 +228,8 @@ impl Workspace {
             })
             .unwrap_or(true)
         });
-        if let Some(last) = config.recent_projects.first()
+        if state.read(cx).project_store.is_some()
+            && let Some(last) = config.recent_projects.first()
             && !config.workspace.show_home
         {
             let path = PathBuf::from(&last.path);
@@ -307,6 +260,8 @@ impl Workspace {
             home_canvases: Default::default(),
             home_projects: Default::default(),
             canvas_search,
+            startup_notice: None,
+            file_request: 0,
             home_store: state.read(cx).project_store.clone(),
             area,
             canvas: canvas.clone(),
@@ -591,14 +546,23 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::CreateAudio, _, cx| {
                 this.set_create_kind(CreateKind::Audio, cx);
             }))
+            .on_action(cx.listener(|w, _: &actions::OpenFile, window, cx| w.pick_file(window, cx)))
+            .on_action(
+                cx.listener(|w, _: &actions::SaveFileAs, window, cx| w.pick_save_as(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &actions::NewCanvas, window, cx| {
                 if !this.state.read(cx).show_welcome {
-                    this.dialog(Dialog::Canvas, window, cx);
+                    this.new_canvas(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| this.save_all(cx)))
+            .on_action(
+                cx.listener(|this, _: &actions::SaveAll, window, cx| this.save_all(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &actions::SaveCopy, window, cx| {
-                if !this.state.read(cx).show_welcome && !this.state.read(cx).tabs.is_empty() {
+                if this.state.read(cx).project_id.is_none() {
+                    this.pick_save_as(window, cx);
+                } else if !this.state.read(cx).show_welcome && !this.state.read(cx).tabs.is_empty()
+                {
                     this.dialog(
                         Dialog::Copy(this.state.read(cx).engine.document().id),
                         window,
@@ -606,7 +570,9 @@ impl Render for Workspace {
                     );
                 }
             }))
-            .on_action(cx.listener(|this, _: &actions::SaveDocument, _, cx| this.save_current(cx)))
+            .on_action(cx.listener(|this, _: &actions::SaveDocument, window, cx| {
+                this.save_current(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &actions::FitView, _, cx| {
                 this.state.update(cx, |s, sc| {
                     s.fit_to_content();

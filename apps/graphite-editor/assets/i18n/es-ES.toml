@@ -382,3 +382,10 @@ error_stale_data = "El proyecto o lienzo cambió; actualiza e inténtalo de nuev
 error_no_open_canvas = "Abre primero un lienzo"
 error_update_failed = "La actualización falló"
 error_internal = "Error interno"
+
+db_fallback = "Base de proyectos no disponible. Puede abrir y guardar archivos independientes."
+config_fallback = "Se usan los ajustes predeterminados."
+log_fallback = "Registro limitado."
+index_pending = "Archivo guardado. Solo se reparará el índice. Guarde los cambios posteriores por separado."
+repair_index = "Reintentar reparación del índice"
+index_repaired = "Índice reparado."

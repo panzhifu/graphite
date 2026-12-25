@@ -2,7 +2,6 @@ use super::*;
 use crate::pan_keys::PAN_SPEED;
 use crate::pan_keys::PanKeys;
 use pg_interaction::action_names;
-use pg_storage::DocumentStore;
 
 pub(crate) fn test_state() -> AppState {
     let root = std::env::temp_dir().join(format!(
@@ -23,8 +22,11 @@ fn default_store_uses_an_on_disk_database() {
     ));
     let state = AppState::new_with_config_dir(&root);
 
-    assert_eq!(state.project_store.db_path(), root.join("graphite.db"));
-    assert!(state.project_store.db_path().is_file());
+    assert_eq!(
+        state.projects().unwrap().db_path(),
+        root.join("graphite.db")
+    );
+    assert!(state.projects().unwrap().db_path().is_file());
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -116,19 +118,16 @@ fn title_carries_document_identity() {
 
 #[test]
 fn save_as_does_not_overwrite_the_current_document() {
-    let root = std::env::temp_dir().join(format!(
-        "graphite-app-save-as-{}-{}",
-        std::process::id(),
-        pg_model::DocumentId::new()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
     let mut state = test_state();
-    state.store = FileSystemStore::new(&root);
-
+    let path = std::env::temp_dir().join(format!("{}.graphite", pg_model::DocumentId::new()));
+    let doc = seed_document().0;
+    let file = pg_storage::CanvasFile::save_as(&path, &doc).unwrap();
+    state.open_file((doc, file)).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    state.create_default_shape_at(pg_model::Point2D::ORIGIN);
     state.run_action(action_names::SAVE_AS);
-
-    assert!(state.store.list().unwrap_or_default().is_empty());
-    let _ = std::fs::remove_dir_all(&root);
+    assert!(state.dirty);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
 #[test]
