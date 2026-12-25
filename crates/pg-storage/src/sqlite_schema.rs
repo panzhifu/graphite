@@ -1,18 +1,20 @@
-//! SQLite schema definition and versioned migrations.
+//! SQLite schema definition and initialization.
 //!
 //! `schema_version` here is the database layout version only. It is independent
 //! of `ProjectManifest::format_version`, `BINARY_VERSION` and
 //! `DocumentSnapshot::FORMAT_VERSION`.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use pg_error::{AppError, AppResult, ErrorCode};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, config::DbConfig, params};
 
 use crate::error;
 
 pub const SCHEMA_VERSION: u32 = 1;
-const MIN_SUPPORTED: u32 = 1;
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -21,17 +23,57 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Open a database, enable WAL / foreign keys / busy timeout, and migrate it.
-pub fn open_and_migrate(path: &std::path::Path) -> AppResult<Connection> {
+/// Open a current database or initialize an empty one.
+pub fn open_and_migrate(path: &Path) -> AppResult<Connection> {
+    if !path.as_os_str().is_empty() && path != Path::new(":memory:") {
+        check_pending_journal(path)?;
+    }
     let mut connection =
         Connection::open(path).map_err(|e| error::sqlite("opening project database", e))?;
-    configure(&connection)?;
     migrate(&mut connection)?;
+    configure_validated(&connection)?;
     Ok(connection)
+}
+
+fn check_pending_journal(path: &Path) -> AppResult<()> {
+    let exists = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        Path::new(&name)
+            .try_exists()
+            .map_err(|e| error::io_at(path, e))
+    };
+    let wal = exists("-wal")?;
+    let journal = exists("-journal")?;
+    if !wal && !journal {
+        return Ok(());
+    }
+    // Closing the last writable reader can checkpoint a WAL even after a rejected open.
+    let exclusive = wal && !journal && !exists("-shm")?;
+    let flags = if exclusive {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let db = Connection::open_with_flags(path, flags)
+        .map_err(|e| error::sqlite("opening database for schema check", e))?;
+    if exclusive {
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .map_err(|e| error::sqlite("preserving pending WAL", e))?;
+        db.pragma_update(None, "locking_mode", "EXCLUSIVE")
+            .map_err(|e| error::sqlite("checking WAL without shared memory", e))?;
+    }
+    check_schema(&db)?;
+    Ok(())
 }
 
 /// Configure a connection for single-process use with external readers.
 pub fn configure(connection: &Connection) -> AppResult<()> {
+    check_schema(connection)?;
+    configure_validated(connection)
+}
+
+fn configure_validated(connection: &Connection) -> AppResult<()> {
     connection
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(|e| error::sqlite("configuring project database", e))?;
@@ -51,72 +93,73 @@ fn user_version(connection: &Connection) -> AppResult<u32> {
     Ok(version as u32)
 }
 
-/// Bring the database to `SCHEMA_VERSION` using ordered transactions.
-pub fn migrate(connection: &mut Connection) -> AppResult<()> {
-    let mut version = user_version(connection)?;
-    let mut fresh = version == 0;
-    // A brand-new database reports user_version = 0; migrate from v1.
-    if fresh && MIN_SUPPORTED <= 1 {
-        version = 1;
-    }
-    if version > SCHEMA_VERSION {
-        return Err(AppError::new(
-            ErrorCode::ProjectVersionUnsupported,
-            format!("database schema version {version} is newer than supported {SCHEMA_VERSION}"),
-        )
-        .with_field("schema_version", version.to_string())
-        .with_field("supported_version", SCHEMA_VERSION.to_string()));
-    }
-    if version < MIN_SUPPORTED {
-        return Err(AppError::new(
-            ErrorCode::ProjectVersionUnsupported,
-            format!("database schema version {version} is too old"),
-        )
-        .with_field("schema_version", version.to_string()));
-    }
-    while version < SCHEMA_VERSION || fresh {
-        let target = if fresh { 1 } else { version + 1 };
-        let tx = connection
-            .transaction()
-            .map_err(|e| error::sqlite("starting schema migration", e))?;
-        apply(&tx, target)?;
-        tx.execute(
-            "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
-            params![target, format!("schema-v{target}"), now_secs() as i64],
-        )
-        .map_err(|e| error::sqlite("recording schema migration", e))?;
-        tx.pragma_update(None, "user_version", target as i32)
-            .map_err(|e| error::sqlite("updating schema version", e))?;
-        tx.commit()
-            .map_err(|e| error::sqlite("committing schema migration", e))?;
-        version = target;
-        fresh = false;
-    }
-    Ok(())
+enum Schema {
+    Empty,
+    Current,
 }
 
-fn apply(tx: &Transaction<'_>, version: u32) -> AppResult<()> {
+fn check_schema(connection: &Connection) -> AppResult<Schema> {
+    let version = user_version(connection)?;
+    let unsupported = |reason: &str| {
+        AppError::new(
+            ErrorCode::ProjectVersionUnsupported,
+            format!("{reason} (user_version {version}, supported {SCHEMA_VERSION})"),
+        )
+        .with_field("schema_version", version.to_string())
+        .with_field("supported_version", SCHEMA_VERSION.to_string())
+    };
     match version {
-        1 => {
-            tx.execute_batch(SCHEMA_V1)
-                .map_err(|e| error::sqlite("applying schema v1", e))?;
-            tx.execute(
-                "INSERT INTO schema_meta(singleton, schema_version, min_supported, app_version, created_at, updated_at)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?4)",
-                params![
-                    SCHEMA_VERSION as i64,
-                    MIN_SUPPORTED as i64,
-                    env!("CARGO_PKG_VERSION"),
-                    now_secs() as i64
-                ],
-            )
-            .map_err(|e| error::sqlite("recording schema metadata", e))?;
-            Ok(())
+        0 => {
+            let occupied: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| error::sqlite("checking for existing database objects", e))?;
+            if occupied {
+                return Err(unsupported("nonempty database has no version"));
+            }
+            Ok(Schema::Empty)
         }
-        other => Err(AppError::operation_failed(format!(
-            "unknown schema migration {other}"
-        ))),
+        SCHEMA_VERSION => {
+            let has_meta = connection
+                .table_exists(Some("main"), "schema_meta")
+                .map_err(|e| error::sqlite("checking for schema metadata", e))?;
+            if !has_meta || current_schema_version(connection)? != Some(SCHEMA_VERSION) {
+                return Err(unsupported("missing or inconsistent schema metadata"));
+            }
+            Ok(Schema::Current)
+        }
+        _ => Err(unsupported("unsupported database version")),
     }
+}
+
+/// Initialize only an empty database. Existing layouts require an exact version match.
+pub fn migrate(connection: &mut Connection) -> AppResult<()> {
+    let tx = connection
+        .transaction()
+        .map_err(|e| error::sqlite("starting schema check", e))?;
+    if let Schema::Empty = check_schema(&tx)? {
+        tx.execute_batch(SCHEMA_V1)
+            .map_err(|e| error::sqlite("creating database schema", e))?;
+        let now = now_secs() as i64;
+        tx.execute(
+            "INSERT INTO schema_meta(singleton, schema_version, min_supported, app_version, created_at, updated_at)
+             VALUES (1, ?1, ?1, ?2, ?3, ?3)",
+            params![SCHEMA_VERSION, env!("CARGO_PKG_VERSION"), now],
+        )
+        .map_err(|e| error::sqlite("recording schema metadata", e))?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![SCHEMA_VERSION, format!("schema-v{SCHEMA_VERSION}"), now],
+        )
+        .map_err(|e| error::sqlite("recording schema migration", e))?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|e| error::sqlite("updating schema version", e))?;
+    }
+    tx.commit()
+        .map_err(|e| error::sqlite("committing database schema", e))
 }
 
 const SCHEMA_V1: &str = r#"
@@ -239,7 +282,7 @@ CREATE TABLE IF NOT EXISTS canvas_metadata (
 pub fn current_schema_version(connection: &Connection) -> AppResult<Option<u32>> {
     connection
         .query_row(
-            "SELECT schema_version FROM schema_meta WHERE singleton = 1",
+            "SELECT schema_version FROM main.schema_meta WHERE singleton = 1",
             [],
             |row| row.get::<_, i32>(0).map(|v| v as u32),
         )
@@ -250,9 +293,158 @@ pub fn current_schema_version(connection: &Connection) -> AppResult<Option<u32>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SqliteProjectStore;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    fn assert_rejected(path: &Path) {
+        let digest = || Sha256::digest(fs::read(path).unwrap());
+        let before = digest();
+        let code = open_and_migrate(path).err().map(|error| error.code);
+        assert_eq!(digest(), before, "database changed on open: {code:?}");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(code, Some(ErrorCode::ProjectVersionUnsupported));
+    }
 
     #[test]
-    fn fresh_database_migrates_to_current_version() {
+    fn rejected_wal_is_not_checkpointed_on_close() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.db");
+        let db = open_and_migrate(&source).unwrap();
+        let second = open_and_migrate(&source).unwrap();
+        assert_eq!(
+            current_schema_version(&second).unwrap(),
+            Some(SCHEMA_VERSION)
+        );
+        drop(second);
+        db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        assert_eq!(
+            open_and_migrate(&source).unwrap_err().code,
+            ErrorCode::ProjectVersionUnsupported
+        );
+        let copy = tempfile::tempdir().unwrap();
+        let path = copy.path().join("project.db");
+        let wal = copy.path().join("project.db-wal");
+        fs::copy(&source, &path).unwrap();
+        fs::copy(root.path().join("source.db-wal"), &wal).unwrap();
+        let digest = || Sha256::digest(fs::read(&path).unwrap());
+        let before = digest();
+        let pending = fs::read(&wal).unwrap();
+        assert_eq!(
+            open_and_migrate(&path).unwrap_err().code,
+            ErrorCode::ProjectVersionUnsupported
+        );
+        assert_eq!(digest(), before);
+        assert_eq!(fs::read(wal).unwrap(), pending);
+        assert_eq!(fs::read_dir(copy.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn unversioned_objects_are_never_initialized() {
+        for sql in ["CREATE TABLE legacy(id)", "CREATE VIEW legacy AS SELECT 1"] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("project.db");
+            Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+            assert_rejected(&path);
+        }
+    }
+
+    #[test]
+    fn future_version_preserves_delete_journal_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graphite.db");
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        assert_rejected(&path);
+    }
+
+    #[test]
+    fn negative_version_is_rejected_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("project.db");
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", -1)
+            .unwrap();
+        assert_rejected(&path);
+    }
+
+    #[test]
+    fn current_header_requires_matching_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("project.db");
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        assert_rejected(&path);
+        for version in [0, SCHEMA_VERSION + 1] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("project.db");
+            let db = open_and_migrate(&path).unwrap();
+            db.execute("UPDATE schema_meta SET schema_version=?1", [version])
+                .unwrap();
+            drop(db);
+            assert_rejected(&path);
+        }
+    }
+
+    #[test]
+    fn direct_configuration_and_initialization_refuse_unversioned_objects() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("project.db");
+        let mut db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE legacy(id)").unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(
+            migrate(&mut db).unwrap_err().code,
+            ErrorCode::ProjectVersionUnsupported
+        );
+        assert_eq!(
+            configure(&db).unwrap_err().code,
+            ErrorCode::ProjectVersionUnsupported
+        );
+        drop(db);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn empty_file_and_current_central_and_folder_stores_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graphite.db");
+        fs::write(&path, []).unwrap();
+        let projects = root.path().join("projects");
+        let central = SqliteProjectStore::open(&path, &projects).unwrap();
+        let manifest = central.create("central").unwrap();
+        drop(central);
+        let central = SqliteProjectStore::open(&path, &projects).unwrap();
+        assert_eq!(central.open_project(manifest.id).unwrap().name, "central");
+        let (folder, project) = SqliteProjectStore::create_folder(root.path(), "local").unwrap();
+        drop(folder);
+        let (folder, reopened) =
+            SqliteProjectStore::open_folder(&root.path().join("local")).unwrap();
+        assert_eq!(reopened.id, project.id);
+        for db in [central.connection(), folder.connection()] {
+            assert_eq!(user_version(db).unwrap(), SCHEMA_VERSION);
+            assert_eq!(current_schema_version(db).unwrap(), Some(SCHEMA_VERSION));
+            let mode: String = db
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+            let count: i32 = db
+                .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn fresh_database_initializes_to_current_version() {
         let mut connection = Connection::open_in_memory().unwrap();
         configure(&connection).unwrap();
         migrate(&mut connection).unwrap();
@@ -272,15 +464,9 @@ mod tests {
     }
 
     #[test]
-    fn historical_version_one_database_migrates_to_current_version() {
-        let root = std::env::temp_dir().join(format!(
-            "graphite-schema-fixture-{}-{}",
-            std::process::id(),
-            pg_model::ProjectId::new()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("graphite.db");
+    fn existing_version_one_database_reopens_without_rewriting_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graphite.db");
         let connection = Connection::open(&path).unwrap();
         configure(&connection).unwrap();
         connection.execute_batch(SCHEMA_V1).unwrap();
@@ -300,9 +486,8 @@ mod tests {
         connection.pragma_update(None, "user_version", 1).unwrap();
         connection.close().unwrap();
 
-        let mut connection = Connection::open(&path).unwrap();
-        configure(&connection).unwrap();
-        migrate(&mut connection).unwrap();
+        let before = fs::read(&path).unwrap();
+        let connection = open_and_migrate(&path).unwrap();
         assert_eq!(user_version(&connection).unwrap(), SCHEMA_VERSION);
         assert_eq!(
             current_schema_version(&connection).unwrap(),
@@ -317,6 +502,6 @@ mod tests {
             .unwrap();
         assert_eq!(tables_remain, 4);
         connection.close().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
