@@ -283,6 +283,16 @@ fn directory_import_and_export_round_trip() {
         .export_directory_project(project.id, &mut export_store)
         .unwrap();
     assert_eq!(export_store.open(project.id).unwrap().canvas_ids.len(), 1);
+    let path = sqlite.canvas_path(project.id, doc.id);
+    let mut future = doc.to_binary().unwrap();
+    future[8] = 99;
+    fs::write(&path, &future).unwrap();
+    assert!(
+        sqlite
+            .import_directory_project(&dir_store, project.id)
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), future);
     let _ = fs::remove_dir_all(&root);
 }
 

@@ -355,6 +355,18 @@ impl PluginRegistry {
         Ok(())
     }
 
+    pub(crate) fn view_content(&self, node: &crate::Node) -> crate::NodeContent {
+        if self
+            .content_access
+            .values()
+            .any(|kinds| kinds.contains(&node.kind))
+        {
+            node.content.clone()
+        } else {
+            crate::NodeContent::default()
+        }
+    }
+
     pub fn render(&self, view: &NodeView) -> Option<RenderDescriptor> {
         self.with_view(view, |plugin, visible| plugin.render(visible))
     }

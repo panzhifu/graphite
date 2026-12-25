@@ -321,8 +321,16 @@ impl Document {
                 (ResolvedCommand::AddNode { id, .. }, _) if redo => {
                     expected.insert(*id, None);
                 }
-                (ResolvedCommand::RemoveNode { id }, _) if !redo => {
+                (
+                    _,
+                    InverseOp::RestoreNode {
+                        id, descendants, ..
+                    },
+                ) if !redo => {
                     expected.remove(id);
+                    for (child, _) in descendants {
+                        expected.remove(child);
+                    }
                 }
                 (
                     ResolvedCommand::SetNodeContent { id, content, .. },

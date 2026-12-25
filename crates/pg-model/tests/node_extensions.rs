@@ -569,3 +569,34 @@ fn concurrent_content_converges_after_reverse_delivery_reopen_and_duplicate_repl
         assert_eq!(peer.oplog(), left.oplog());
     }
 }
+
+#[test]
+fn reference_only_copy_and_cascade_restore_retain_bytes_without_cloning_assets() {
+    let mut d = doc();
+    let reference = NodeContent::new(1, A.get().as_bytes().to_vec());
+    commit(
+        &mut d,
+        vec![add(A, None), add(B, Some(A)), set(B, 0, reference.clone())],
+    )
+    .unwrap();
+    let assets = d.assets().clone();
+    let copy = paste_copy(&mut d, &[B]).new_root_ids[0];
+    assert_ne!(copy, B);
+    assert_eq!(d.nodes().get(copy).unwrap().content, reference);
+    assert_eq!(d.assets(), &assets);
+    let version = d.version_of(B);
+    commit(
+        &mut d,
+        vec![
+            set(B, version, NodeContent::default()),
+            ResolvedCommand::RemoveNode { id: A },
+        ],
+    )
+    .unwrap();
+    d.undo_last().unwrap();
+    assert_eq!(d.nodes().get(B).unwrap().content, reference);
+    assert_eq!(loaded(&d).nodes(), d.nodes());
+    d.redo_via_manager().unwrap();
+    assert!(!d.nodes().contains(B));
+    assert_eq!(d.nodes().get(copy).unwrap().content, reference);
+}

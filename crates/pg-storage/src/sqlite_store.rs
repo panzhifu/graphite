@@ -651,8 +651,19 @@ impl SqliteProjectStore {
                 fs::create_dir_all(parent).map_err(|e| error::io_at(parent, e))?;
             }
             let snapshot = DocumentSnapshot::from_binary(&bytes)?;
+            if snapshot.id != *canvas_id {
+                return Err(error::corrupt("Imported canvas identity mismatch"));
+            }
             let bytes = snapshot.to_binary()?;
-            fs::write(&target_canvas, &bytes).map_err(|e| error::io_at(&target_canvas, e))?;
+            if folder::paths::regular_entry(&target_canvas)? {
+                let (current, mut file) = crate::CanvasFile::open(&target_canvas)?;
+                if current.id != *canvas_id {
+                    return Err(error::stale("Import destination changed identity"));
+                }
+                file.replace(&bytes)?;
+            } else {
+                folder::paths::write_new(&target_canvas, &bytes)?;
+            }
             tx.execute(
                 "INSERT INTO canvases(project_id, canvas_id, position, relative_path,
                     snapshot_format_version, binary_version, document_schema_version,
