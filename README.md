@@ -4,11 +4,11 @@
 
 # [DOC-000] Graphite
 
-Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流程图、知识图谱、AI Agent 编排画布等场景。它提供确定性文档内核、命令事务、ABAC 权限、撤销历史、二进制持久化与插件扩展点；业务差异通过开放节点模型、插件和 Agent 工具逐步扩展。思维导图产品在独立分支 `canvas-data-structure` 开发，见 [DOC-052](docs/14-BRANCH_STRATEGY.md)。
+Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流程图、知识图谱、AI Agent 编排画布等场景。它提供确定性文档内核、命令事务、ABAC 权限、撤销历史、二进制持久化与插件扩展点；业务差异通过开放节点模型、插件和 Agent 工具逐步扩展。
 
-> 定位：不是某个具体业务软件，而是可二次开发的画布内核。
+通用编辑器、思维导图和公司应用位于同一 Cargo 工作区。三个入口共用 `crates/`，可按包名独立构建。包路径、示例和验收方法见[工作区指南](docs/22-WORKSPACE_APPS.md)。
 
-## 当前能力
+## 编辑器与框架能力
 
 ### 画布与交互
 
@@ -38,32 +38,28 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 
 ### 平台与扩展
 
-- 开放节点模型：`KindId` + 组件 schema + 属性
+- 开放节点模型使用 `KindId` 选择交互和渲染，应用通过 `NodeContent` 解释内容
 - `CommandEngine` 提供统一写入入口（UI / Agent / 脚本均经此提交）
 - `pg-wasm`：wasmi 插件运行时（validate / render / schemas ABI）
 - 统一配置（`config.json`）与文件日志（脱敏、轮转）
 
 ## 快速开始
 
-仓库自带 `rust-toolchain.toml`，使用 `rustup` 时会自动选择所需工具链。
+在仓库根目录使用 `rustup` 和 [项目工具链](rust-toolchain.toml)。先运行 `cargo metadata --locked --no-deps --format-version 1`，在 `packages` 中找到目标包及其 `manifest_path`。缺包时先核对当前版本的 [工作区清单](Cargo.toml) 和[迁移清单](docs/22-WORKSPACE_APPS.md)。
 
-运行桌面应用：
+| 选择应用 | 只构建这一个入口及其依赖 | 启动桌面应用 |
+| --- | --- | --- |
+| 通用编辑器 | `cargo build --locked --package pg-app` | `cargo run --locked --package pg-app` |
+| [思维导图](docs/23-MINDMAP.md) | `cargo build --locked --package graphite-mindmap` | `cargo run --locked --package graphite-mindmap` |
+| [公司应用](docs/16-EMPLOYEES.md) | `cargo build --locked --package graphite-company` | `cargo run --locked --package graphite-company` |
 
-```bash
-cargo run
-```
+构建成功后可在 Cargo 目标目录的 `debug/` 下找到同名程序。开发验证只需构建和测试。公司应用启动前请按[试用指南](docs/17-COMPANY-PILOT.md)指定隔离的样例 Home 和配置目录。只查命令帮助可用 `cargo run --locked --package pg-employee -- company --help`，无需启动桌面应用。
 
-运行核心内核测试：
+新版日常运行只读写新格式。已有数据须通过独立的一次性迁移流程转入新版，保留原件和可恢复的备份，逐项核对结果。详见[数据迁移规则](docs/22-WORKSPACE_APPS.md#数据迁移规则)。
 
-```bash
-cargo test -p pg-model
-```
+当前自动发布仅提供编辑器产物。导图和公司应用不使用编辑器默认更新源。若显式配置更新地址，请核对该地址、发布包和验签公钥都属于目标产品。
 
-检查单文件行数上限（800 行）：
-
-```bash
-python -I scripts/check_file_lines.py
-```
+从通用模型开始验证时，在根目录执行 `cargo test --locked --package pg-model`。确认测试数量符合预期，再按 [开发规则](AGENTS.md) 检查受影响的调用方。
 
 ## 架构概览
 
@@ -87,6 +83,8 @@ python -I scripts/check_file_lines.py
 | `pg-config` | 应用配置（JSON）读写 |
 | `pg-app` | `apps/graphite-editor` 下的 GPUI 编辑器与画布工具宿主 |
 
+应用模型库包括 `graphite-notes`、`graphite-mindmap-model` 和 `graphite-company-model`。它们位于 `apps/`，可供多个宿主复用。三个桌面入口互不依赖。
+
 核心边界目标（`CommandEngine` 已接入 `pg-app` 真实写路径）：
 
 ```mermaid
@@ -105,7 +103,7 @@ flowchart TD
 
 当前已经提供：
 
-- `KindId + 组件 schema + 属性` 的开放节点模型
+- 支持属性、组件 schema 与应用自定义内容的开放节点模型
 - `CommandEngine` 提供统一写入入口（UI / Agent 真实写路径已接入）、`Document` 只读查询与事件日志
 - ABAC 权限（Agent 作为一等 `Principal` 参与授权）
 - WASM 插件校验与渲染描述符
@@ -119,6 +117,9 @@ WASM 插件 ABI 已提供 validate / render / schemas，后续按需求扩展。
 
 完整编号目录见 [DOC-011 文档索引](docs/00-DOCUMENT_INDEX.md)。常用文档：
 
+- [DOC-074 工作区和接入清单](docs/22-WORKSPACE_APPS.md)
+- [DOC-052 单工作区协作](docs/14-BRANCH_STRATEGY.md)
+- [DOC-063 公司工作台设计](docs/12-AGENT_COMPANY_WORKBENCH.md)
 - [DOC-020 架构设计](docs/02-ARCHITECTURE.md)
 - [DOC-070 目标架构](docs/18-TARGET_ARCHITECTURE.md)
 - [DOC-071 基础服务与故障处理](docs/19-PLATFORM_SERVICES.md)
@@ -147,11 +148,11 @@ WASM 插件 ABI 已提供 validate / render / schemas，后续按需求扩展。
 ```bash
 cargo fmt --all -- --check
 python -I scripts/check_file_lines.py
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p <changed-crate>
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --package <changed-crate>
 ```
 
-## 应用图标
+## 编辑器图标
 
 应用图标源图为 `assets/graphite-icon.svg`，各平台分发时使用同图生成的对应格式：
 

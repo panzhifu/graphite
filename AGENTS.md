@@ -21,14 +21,26 @@
 
 ```bash
 # 测试单个 crate
-cargo test -p <crate-name>
+cargo test --locked --package <crate-name>
 
 # 检查单个 crate
-cargo check -p <crate-name>
+cargo check --locked --package <crate-name>
 
 # 测试当前 crate 和直接依赖它的 crate
-cargo test -p <changed-crate> -p <direct-dependent-crate>
+cargo test --locked --package <changed-crate> --package <direct-dependent-crate>
 ```
+
+产品路径与构建命令（在仓库根目录各自执行）
+
+| 项目路径 | 命令 |
+| --- | --- |
+| `apps/graphite-editor` | `cargo build --locked --package pg-app` |
+| `apps/graphite-mindmap` | `cargo build --locked --package graphite-mindmap` |
+| `apps/graphite-company` | `cargo build --locked --package graphite-company` |
+| `apps/graphite-notes` | `cargo build --locked --package graphite-notes` |
+| `apps/graphite-mindmap/model` | `cargo build --locked --package graphite-mindmap-model` |
+| `apps/graphite-company/model` | `cargo build --locked --package graphite-company-model` |
+| `apps/graphite-company/pg-employee` | `cargo build --locked --package pg-employee` |
 
 当前 crate 依赖关系简表：
 
@@ -65,27 +77,27 @@ pg-wasm / pg-plugin-host ← pg-app（正式依赖：插件管理）
 
 ```bash
 # 修改 pg-model 后
-cargo test -p pg-model
-cargo test -p pg-storage -p pg-history -p pg-wasm -p pg-interaction
-cargo check -p pg-app
+cargo test --locked --package pg-model
+cargo test --locked --package pg-storage --package pg-history --package pg-wasm --package pg-interaction
+cargo check --locked --package pg-app
 
 # 修改 pg-app 后
-cargo check -p pg-app
-cargo test -p pg-app
+cargo check --locked --package pg-app
+cargo test --locked --package pg-app
 
 # 修改 pg-interaction 后
-cargo test -p pg-interaction
-cargo check -p pg-app
+cargo test --locked --package pg-interaction
+cargo check --locked --package pg-app
 
 # 修改 pg-shortcuts 后
-cargo test -p pg-shortcuts
-cargo check -p pg-app
+cargo test --locked --package pg-shortcuts
+cargo check --locked --package pg-app
 ```
 
 不要默认使用：
 
 ```bash
-cargo test --workspace
+cargo test --locked --workspace
 ```
 
 除非满足以下条件之一：
@@ -102,13 +114,13 @@ Clippy 不仅用于代码风格检查，也用于架构审查。
 每次实现完成后，至少执行：
 
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
 如果只改了单个 crate，可以先执行：
 
 ```bash
-cargo clippy -p <crate-name> --all-targets -- -D warnings
+cargo clippy --locked --package <crate-name> --all-targets -- -D warnings
 ```
 
 Clippy 审查重点：
@@ -152,27 +164,27 @@ cargo fmt --all -- --check
 每次修改完成后执行：
 
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
 如果只是快速迭代，可以先执行：
 
 ```bash
-cargo clippy -p <changed-crate> --all-targets -- -D warnings
+cargo clippy --locked --package <changed-crate> --all-targets -- -D warnings
 ```
 
 最终验证顺序：
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p <changed-crate>
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --package <changed-crate>
 ```
 
 只有在发布前或跨 crate 改动时，才使用：
 
 ```bash
-cargo test --workspace
+cargo test --locked --workspace
 ```
 
 ## 单文件行数上限
@@ -192,8 +204,8 @@ python -I scripts/check_file_lines.py
 ```bash
 cargo fmt --all -- --check
 python -I scripts/check_file_lines.py
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p <changed-crate>
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --package <changed-crate>
 ```
 
 ## 代码组织规则
@@ -205,4 +217,4 @@ cargo test -p <changed-crate>
 - 错误处理放入 `pg-error`
 - 工程文件读写放入 `pg-storage`
 - 动作到命令的映射放入 `pg-interaction`
-- 不要把文件 IO、配置解析、复杂算法直接写进 `pg-app/src/canvas_view.rs`
+- 不要把文件 IO、配置解析、复杂算法直接写进 `apps/graphite-editor/src/canvas_view.rs`

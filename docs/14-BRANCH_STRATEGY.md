@@ -1,54 +1,22 @@
-# [DOC-052] 双分支并行开发策略
+# [DOC-052] 单工作区协作与参考项目
 
 > 状态：项目规范  
-> 适用范围：Git 分支管理、框架与产品协作开发、参考项目管理。
+> 适用于 Graphite 自身的开发和迁移。
 
-仓库采用双分支并行开发：一条分支维护基础框架，一条分支在框架之上开发思维导图软件。
+## 在同一份源码中开发
 
-## 分支分工 [已实现]
+在任务指定的仓库和分支工作。一份根 `Cargo.toml`、一份 `Cargo.lock` 和一套 `crates/` 服务三个桌面入口。应用按目录和包名区分。日常开发无需在产品工作树之间合并或 cherry-pick。
 
-| 分支 | 定位 | 开发内容 |
-| --- | --- | --- |
-| `main` | 基础框架 | 只开发框架本身（数据模型、画布 API、存储、Agent 核心等），跟踪 `origin/main`，与远端保持同步 |
-| `canvas-data-structure` | 思维导图产品 | 在框架基础上开发思维导图软件，产品功能、UI 组合与产品专用交互都在此分支进行 |
+1. 用 `git rev-parse --show-toplevel`、`git branch --show-current` 和 `git remote get-url origin` 确认工作位置。分别查看 `git diff --stat` 与 `git diff --cached --stat`，保留并行改动。
+2. 从 [DOC-074](22-WORKSPACE_APPS.md) 选择入口、模型或框架包。导图主题、员工资料、笔记格式等业务各自留在 `apps/`。通用能力在 `crates/` 只改一次，同步适配受影响的调用方。
+3. 用 `cargo test --locked --package graphite-mindmap-model` 这样的定向命令验证所改包。公共接口还需核对直接使用它的应用与库，按 [DOC-001](../AGENTS.md) 记录命令、命中数和未覆盖项。
+4. 在任务授权范围内按职责分组交付，先核查路径与差异。并行迁移时由集成人依次接入，统一处理根清单和锁文件。
 
-约束：
+## 迁移期间如何判断状态
 
-- `main` 不直接承载产品功能开发。
-- `canvas-data-structure` 上的产品改动不得破坏框架层公共 API 约束（见 DOC-030）与 crate 职责边界（见 DOC-001、DOC-020）。
-- 思维导图产品路径使用框架提供的无端口节点连线模型：内置主题不声明端口、不显示端口圆点，树关系由产品定义的节点间分支边表达，跨链接使用 `DEFAULT_EDGE_KIND` 普通边且不参与树遍历。
-- `canvas-data-structure` 目前为本地分支；需要跨设备协作时推送到远端。
+导图与公司应用已分别位于 `apps/graphite-mindmap` 和 `apps/graphite-company`。在当前工作区核对产品行为，例如[导图](23-MINDMAP.md)的无端口分支与跨链接。当前版本以根清单、独立构建和回归记录为准。
 
-### 当前工作区记录 [已实现]
-
-- **框架工作区**：`D:/Github/graphite`，当前检出 `feature/agent-company-workbench`；本工作区只保留基础节点软件框架，不包含思维导图专用模型、子树拖动、分支折叠或思维导图快捷键。已从框架 crate 删除 `pg-model::mindmap`、`SubtreeMove`、`BRANCH_COLLAPSED` 及对应 UI 入口。
-- **思维导图工作区**：`D:/Github/graphite-mindmap`，分支 `canvas-data-structure`，从 `8c92558` 创建；应用层已迁到 `apps/graphite-mindmap`，业务模型后续继续从 `crates/pg-model` 迁出。
-- 创建命令已执行：`git worktree add -b canvas-data-structure ../graphite-mindmap HEAD`。
-- 后续框架开发优先按 DOC-070 §10 阶段 2 与 [DOC-073](21-PHASE2_TOOL_ISOLATION.md) 剩余项推进；产品功能不进入框架工作区。
-- 目标工作区结构见 [DOC-074](22-WORKSPACE_APPS.md)：通用框架放 `crates/`，应用放 `apps/`；通用编辑器已迁到 `apps/graphite-editor`，思维导图与公司应用分别在对应工作树迁移。
-
-> 说明：DOC-052 的目标分支分工仍是 `main` / `canvas-data-structure`。当前框架工作区若从临时 feature 分支继续开发，框架改动最终应收敛到 `main`；产品分支定期合并 `origin/main`。
-
-## 分支同步 [已实现]
-
-### 框架 → 产品：吸收框架进化
-
-框架更新只发生在 `origin/main`，定期合并进产品分支：
-
-```bash
-git -C D:/Github/graphite fetch --all --prune
-git -C D:/Github/graphite checkout main
-git -C D:/Github/graphite merge --ff-only origin/main      # 框架分支先对齐
-git -C D:/Github/graphite-mindmap merge origin/main        # 产品工作区吸收框架更新
-```
-
-### 产品 → 框架：产品进化框架
-
-思维导图开发过程中沉淀出的框架级能力（通用数据结构、画布 API、存储格式、Agent 能力等）必须回流 `main`：
-
-- 回流内容限于框架层 crate（`pg-model`、`pg-geometry`、`pg-storage`、`pg-history` 等），不携带产品专用 UI 或交互逻辑。
-- 回流以合并或 cherry-pick 方式进行，回流后相关 crate 的测试与 clippy 必须通过（验证顺序见 DOC-001）。
-- 回流完成后，产品分支再次从 `main` 合并，保持两侧一致；使用 `D:/Github/graphite-mindmap` 工作区执行产品侧合并，不需要在主工作区切换分支。
+若缺少应用目录或包，向集成人标明缺项和当前提交。三端回归完成后，旧工作树由负责人另行安排处理。本文不代表已合入 `main`，也不授权清理工作树。公司工作台为所管理的外部项目隔离任务的流程单列在 [DOC-063](12-AGENT_COMPANY_WORKBENCH.md)。
 
 ## 参考项目管理 [已实现]
 
