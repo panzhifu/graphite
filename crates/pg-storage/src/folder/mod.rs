@@ -9,7 +9,7 @@ mod trash;
 
 use super::{SqliteProjectStore, now_secs};
 use crate::{CANVAS_DIR, MANIFEST_FILE, error};
-pub(in crate::sqlite_store) use paths::write_atomic;
+use paths::write_atomic;
 use paths::{child, ensure_dir, is_canvas, portable, regular_entry, unused, valid_name, write_new};
 use pg_error::{AppResult, ErrorCode};
 use pg_model::{Document, DocumentId, ProjectId, ProjectManifest};
@@ -308,7 +308,7 @@ impl SqliteProjectStore {
     }
 
     pub fn read_canvas_file(path: &Path) -> AppResult<Document> {
-        Document::from_binary(&fs::read(path).map_err(|e| error::io_at(path, e))?)
+        crate::canvas_file::decode(&fs::read(path).map_err(|e| error::io_at(path, e))?)
     }
 
     pub fn copy_canvas_as(
@@ -351,6 +351,7 @@ impl SqliteProjectStore {
             self.refresh_folder().map_err(|e| e.context(message))?;
             return Err(error);
         }
+        self.observe_canvas(project, document.id, &bytes);
         result
     }
 

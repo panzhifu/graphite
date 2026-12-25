@@ -54,7 +54,7 @@ pub(super) fn validate_path(relative: &Path) -> AppResult<()> {
     Ok(())
 }
 
-pub(super) fn is_canvas(path: &Path) -> bool {
+pub(crate) fn is_canvas(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("graphite"))

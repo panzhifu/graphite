@@ -19,6 +19,8 @@ use crate::{
 };
 use pg_error::AppResult;
 
+mod canvas_save;
+
 #[path = "folder/mod.rs"]
 pub(crate) mod folder;
 
@@ -36,6 +38,7 @@ pub struct SqliteProjectStore {
     projects_root: PathBuf,
     connection: Rc<Connection>,
     folder_project: Option<ProjectId>,
+    revisions: canvas_save::Revisions,
 }
 
 impl SqliteProjectStore {
@@ -53,6 +56,7 @@ impl SqliteProjectStore {
             projects_root,
             folder_project: None,
             connection: Rc::new(connection),
+            revisions: Default::default(),
         })
     }
 
@@ -70,6 +74,7 @@ impl SqliteProjectStore {
             projects_root,
             folder_project: None,
             connection,
+            revisions: Default::default(),
         })
     }
 
@@ -427,6 +432,7 @@ impl SqliteProjectStore {
                 .map_err(|e| error::io_at(&path, e).context(error.to_string()))?;
             return Err(error);
         }
+        self.observe_canvas(project, document.id, &bytes);
         self.read_manifest(project)
     }
 
@@ -434,7 +440,7 @@ impl SqliteProjectStore {
     pub fn load_canvas(&self, project: ProjectId, canvas: DocumentId) -> AppResult<Document> {
         let path = self.registered_canvas_path(project, canvas)?;
         let bytes = fs::read(&path).map_err(|e| error::io_at(&path, e))?;
-        let document = Document::from_binary(&bytes)?;
+        let document = crate::canvas_file::decode(&bytes)?;
         if document.id != canvas {
             return Err(error::corrupt(format!(
                 "canvas id mismatch: expected {canvas}, found {}",
@@ -443,44 +449,8 @@ impl SqliteProjectStore {
             .with_field("expected_canvas", canvas.to_string())
             .with_field("actual_canvas", document.id.to_string()));
         }
+        self.observe_canvas(project, canvas, &bytes);
         Ok(document)
-    }
-
-    /// Save canvas bytes atomically and update metadata.
-    pub fn save_canvas(&self, project: ProjectId, document: &Document) -> AppResult<()> {
-        let path = self.registered_canvas_path(project, document.id)?;
-        let bytes = document.to_binary()?;
-        self.ensure_canvas_identity(&path, document.id)?;
-        let tx = self
-            .connection()
-            .unchecked_transaction()
-            .map_err(|e| error::sqlite("starting canvas save", e))?;
-        let updated = tx.execute(
-            "UPDATE canvases SET snapshot_format_version=?3, binary_version=?4, document_schema_version=?5,
-             byte_size=?6, updated_at=?7 WHERE project_id=?1 AND canvas_id=?2 AND deleted_at IS NULL",
-            params![
-                project.to_string(),
-                document.id.to_string(),
-                DocumentSnapshot::FORMAT_VERSION,
-                BINARY_VERSION,
-                document.schema_version,
-                bytes.len() as i64,
-                now_secs() as i64
-            ]
-        ).map_err(|e| error::sqlite("updating canvas row", e))?;
-        if updated != 1 {
-            return Err(error::not_found(format!(
-                "canvas {} is not registered in project {project}",
-                document.id
-            )));
-        }
-        if self.folder_project.is_some() {
-            self.persist_assets(project, document)?;
-            self.index_asset_links(project, document)?;
-        }
-        folder::write_atomic(&path, &bytes)?;
-        tx.commit()
-            .map_err(|e| error::sqlite("committing canvas save", e))
     }
 
     /// Remove a canvas row, compact positions, then delete its file.
