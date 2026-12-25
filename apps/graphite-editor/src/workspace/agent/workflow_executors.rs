@@ -431,7 +431,8 @@ fn lock_error() -> WorkflowError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_agent_core::{Message, MockModelAdapter, ModelResponse, Tool, ToolResult, ToolSpec};
+    use crate::workspace::agent::tool::Tool;
+    use pg_agent_core::{MockModelAdapter, ModelResponse, ToolSpec};
     use pg_model::{
         Action, ActorId, AttrValue, Command, Decision, DocumentId, EdgeId, EventId, KindId, NodeId,
         Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, Transform2D,
@@ -691,9 +692,4 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, WorkflowError::InvalidRequest { .. }));
     }
-
-    #[allow(dead_code)]
-    fn ensure_message_type(_: Message) {}
-    #[allow(dead_code)]
-    fn ensure_result_type(_: ToolResult) {}
 }
