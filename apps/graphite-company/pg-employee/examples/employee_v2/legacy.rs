@@ -1,52 +1,36 @@
 use std::collections::{BTreeMap, HashMap};
 
 use graphite_company_model::{
-    AppointmentStatus, ArchivedProject, CompanyDepartment, CompanyRole, EmployeeAppointment,
-    EmployeeId, EmployeeMemory, EmployeeProfile, EmployeeReview, EmployeeTagKind, EmploymentStatus,
+    AppointmentStatus, ArchivedProject, COMPANY_META_VERSION, CompanyDepartment, CompanyMeta,
+    CompanyRole, EMPLOYEE_NODE_VERSION, EmployeeAppointment, EmployeeId, EmployeeMemory,
+    EmployeeNode, EmployeeProfile, EmployeeReview, EmployeeTag, EmployeeTagKind, EmploymentStatus,
     LegacyTagTarget, MemoryStatus, TagDefinition, TagTargetType, TargetTagLink,
 };
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use crate::directory::DirectoryError;
+use pg_employee::directory::DirectoryError;
 
-pub(super) struct LegacyMeta {
-    pub(super) root: String,
-    pub(super) departments: Vec<CompanyDepartment>,
-    pub(super) roles: Vec<CompanyRole>,
-    pub(super) skills: BTreeMap<String, Option<String>>,
-    pub(super) tags: Vec<TagDefinition>,
-    pub(super) targets: Vec<LegacyTagTarget>,
-    pub(super) target_tags: Vec<TargetTagLink>,
-    pub(super) archived: Vec<ArchivedProject>,
-}
-
-pub(super) struct LegacyEmployee {
-    pub(super) profile: EmployeeProfile,
-    pub(super) tags: Vec<(i64, EmployeeTagKind, Option<String>)>,
-    pub(super) memories: Vec<EmployeeMemory>,
-    pub(super) reviews: Vec<EmployeeReview>,
-}
-
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct LegacyData {
-    pub(super) meta: LegacyMeta,
-    pub(super) employees: BTreeMap<EmployeeId, LegacyEmployee>,
+    pub(super) meta: CompanyMeta,
+    pub(super) employees: BTreeMap<EmployeeId, EmployeeNode>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct RawReview {
-    pub(super) kind: String,
-    pub(super) employee_id: String,
-    pub(super) role: String,
-    pub(super) start_date: String,
-    pub(super) date: String,
-    pub(super) task: String,
-    pub(super) reviewer: String,
-    pub(super) evidence: String,
-    pub(super) sha256: String,
-    pub(super) comment: String,
+struct RawReview {
+    kind: String,
+    employee_id: String,
+    role: String,
+    start_date: String,
+    date: String,
+    task: String,
+    reviewer: String,
+    evidence: String,
+    sha256: String,
+    comment: String,
     #[serde(default)]
-    pub(super) skill: Option<String>,
+    skill: Option<String>,
 }
 
 fn parse_employment(value: &str) -> Result<EmploymentStatus, DirectoryError> {
@@ -317,7 +301,10 @@ pub(super) fn read_legacy(conn: &Connection) -> Result<LegacyData, DirectoryErro
         };
         employees.insert(
             employee_id.clone(),
-            LegacyEmployee {
+            EmployeeNode {
+                schema_version: EMPLOYEE_NODE_VERSION,
+                employee_id,
+                avatar: None,
                 profile,
                 tags: Vec::new(),
                 memories: Vec::new(),
@@ -345,7 +332,9 @@ pub(super) fn read_legacy(conn: &Connection) -> Result<LegacyData, DirectoryErro
         let target = employees.get_mut(&id).ok_or_else(|| {
             DirectoryError::Corrupt(format!("v2 员工标签引用了未知工号 {employee}"))
         })?;
-        target.tags.push((tag_id, parse_tag_kind(&kind)?, evidence));
+        let tag = tags.binary_search_by_key(&tag_id, |tag| tag.id).ok().map(|i| &tags[i])
+            .ok_or_else(|| DirectoryError::Corrupt(format!("v2 员工 {employee} 引用了未知词条 #{tag_id}")))?;
+        target.tags.push(EmployeeTag { tag_id, name: tag.name.clone(), description: tag.description.clone(), kind: parse_tag_kind(&kind)?, evidence });
     }
 
     for row in conn
@@ -433,15 +422,16 @@ pub(super) fn read_legacy(conn: &Connection) -> Result<LegacyData, DirectoryErro
     }
 
     Ok(LegacyData {
-        meta: LegacyMeta {
+        meta: CompanyMeta {
+            schema_version: COMPANY_META_VERSION,
             root,
             departments,
             roles,
-            skills,
-            tags,
-            targets,
+            skill_labels: skills,
+            tag_dictionary: tags,
+            legacy_tag_targets: targets,
             target_tags,
-            archived,
+            archived_projects: archived,
         },
         employees,
     })

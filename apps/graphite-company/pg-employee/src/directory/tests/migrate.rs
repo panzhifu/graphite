@@ -255,7 +255,7 @@ fn migrates_all_v2_tables_supplements_roster_and_is_idempotent() {
     let fixture = Fixture::new();
     let (v2_path, v2_before, review_raw) = prepare_v2(&fixture);
     let home = fixture.home.clone();
-    let directory = fixture.open();
+    let directory = EmployeeDirectory::open_at(&fixture.config.with_file_name("独立目标")).unwrap();
     directory
         .add_employee(
             &id("GH-0099"),
@@ -264,15 +264,16 @@ fn migrates_all_v2_tables_supplements_roster_and_is_idempotent() {
             &edit("已有员工"),
         )
         .unwrap();
-    let report = directory
-        .migrate_legacy_v2_with_home(None, Some(&home))
-        .unwrap();
+    let report = crate::offline::migrate(&directory, &v2_path, &home).unwrap();
     assert!(report.migrated && !report.already_migrated);
     let reported_v2 = PathBuf::from(report.v2_database.as_ref().unwrap());
     assert_eq!(
         reported_v2.canonicalize().unwrap(),
         v2_path.canonicalize().unwrap()
     );
+    assert_eq!(report.source_counts.len(), 16);
+    assert_eq!(report.source_counts["employees"], 3);
+    assert_eq!(report.avatar_errors, ["GH-0002.glb 无效"]);
     assert_eq!(report.imported, 3);
     assert_eq!(report.supplemented, 2);
     assert_eq!(report.skipped, 0);
@@ -506,9 +507,7 @@ fn migrates_all_v2_tables_supplements_roster_and_is_idempotent() {
             .count()
     };
     let backups_before = count_backups();
-    let again = directory
-        .migrate_legacy_v2_with_home(None, Some(&home))
-        .unwrap();
+    let again = crate::offline::migrate(&directory, &v2_path, &home).unwrap();
     assert!(again.already_migrated && !again.migrated);
     assert_eq!(again.backup_path, report.backup_path);
     assert_eq!(again.migrated_at, Some(migrated_at));
@@ -522,9 +521,7 @@ fn migrates_all_v2_tables_supplements_roster_and_is_idempotent() {
         .execute("DELETE FROM company_meta WHERE key=?1", [KEY_MIGRATED_AT])
         .unwrap();
     drop(pointer);
-    let repeated = directory
-        .migrate_legacy_v2_with_home(None, Some(&home))
-        .unwrap();
+    let repeated = crate::offline::migrate(&directory, &v2_path, &home).unwrap();
     assert!(repeated.migrated && !repeated.already_migrated);
     assert_eq!(repeated.imported, 0);
     assert_eq!(repeated.supplemented, 0);
@@ -542,9 +539,7 @@ fn migrates_all_v2_tables_supplements_roster_and_is_idempotent() {
         "已有员工"
     );
     assert_eq!(count_backups(), backups_before + 1);
-    let third = directory
-        .migrate_legacy_v2_with_home(None, Some(&home))
-        .unwrap();
+    let third = crate::offline::migrate(&directory, &v2_path, &home).unwrap();
     assert!(third.already_migrated);
     assert_eq!(third.skipped, 6);
 }
@@ -553,9 +548,9 @@ fn migrates_all_v2_tables_supplements_roster_and_is_idempotent() {
 fn migration_without_v2_supplements_roster_and_bad_explicit_library_aborts() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join("organization/team.toml"), TEAM).unwrap();
-    let directory = fixture.open();
+    let directory = EmployeeDirectory::open_at(&fixture.config.with_file_name("独立目标")).unwrap();
     let report = directory
-        .migrate_legacy_v2_with_home(None, Some(&fixture.home))
+        .ensure_migrated_with_home(Some(&fixture.home))
         .unwrap();
     assert!(report.migrated);
     assert_eq!(report.v2_database, None);
@@ -572,10 +567,11 @@ fn migration_without_v2_supplements_roster_and_bad_explicit_library_aborts() {
     );
 
     let fixture = Fixture::new();
-    let directory = fixture.open();
+    let directory = EmployeeDirectory::open_at(&fixture.config.with_file_name("独立目标")).unwrap();
+    fs::create_dir_all(&fixture.config).unwrap();
     let missing = fixture.config.join("missing.db");
     assert!(matches!(
-        directory.migrate_legacy_v2_with_home(Some(&missing), Some(&fixture.home)),
+        crate::offline::migrate(&directory, &missing, &fixture.home),
         Err(DirectoryError::NotFound(_))
     ));
     assert!(directory.snapshot().unwrap().employees.is_empty());
@@ -584,7 +580,7 @@ fn migration_without_v2_supplements_roster_and_bad_explicit_library_aborts() {
     fs::write(&bad, b"not a database").unwrap();
     fs::write(fixture.home.join("organization/team.toml"), TEAM).unwrap();
     assert!(matches!(
-        directory.migrate_legacy_v2_with_home(Some(&bad), Some(&fixture.home)),
+        crate::offline::migrate(&directory, &bad, &fixture.home),
         Err(DirectoryError::Corrupt(_))
     ));
     assert_eq!(fs::read(&bad).unwrap(), b"not a database");
@@ -596,15 +592,11 @@ fn corrupt_explicit_library_leaves_v2_and_directory_untouched() {
     let fixture = Fixture::new();
     let (v2_path, v2_before, _) = prepare_v2(&fixture);
     let home = fixture.home.clone();
-    let directory = fixture.open();
+    let directory = EmployeeDirectory::open_at(&fixture.config.with_file_name("独立目标")).unwrap();
     // 损坏的库在备份前即被拒绝，原库字节、目录和完成标记都不变。
     let corrupt = fixture.config.join("corrupt.db");
     fs::write(&corrupt, b"corrupt").unwrap();
-    assert!(
-        directory
-            .migrate_legacy_v2_with_home(Some(&corrupt), Some(&home))
-            .is_err()
-    );
+    assert!(crate::offline::migrate(&directory, &corrupt, &home).is_err());
     assert_eq!(fs::read(&corrupt).unwrap(), b"corrupt");
     assert_eq!(fs::read(&v2_path).unwrap(), v2_before);
     assert!(directory.snapshot().unwrap().employees.is_empty());
@@ -617,4 +609,116 @@ fn corrupt_explicit_library_leaves_v2_and_directory_untouched() {
         )
         .unwrap();
     assert!(!marked);
+}
+
+#[test]
+fn existing_v2_requires_explicit_import() {
+    let fixture = Fixture::new();
+    let dir = fixture.open();
+    let (path, _, _) = prepare_v2(&fixture);
+    let old = fs::read(&path).unwrap();
+    assert!(matches!(
+        dir.ensure_migrated_with_home(Some(&fixture.home)),
+        Err(DirectoryError::Rejected(_))
+    ));
+    assert!(dir.snapshot().unwrap().employees.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), old);
+    let dir = EmployeeDirectory::open_at(&fixture.config.with_file_name("新总览")).unwrap();
+    assert!(
+        crate::offline::migrate(&dir, &path, &fixture.home)
+            .unwrap()
+            .migrated
+    );
+    fs::create_dir_all(dir.config_root().join("agent-company/pilot/v2")).unwrap();
+    let dir = EmployeeDirectory::open_at(dir.config_root()).unwrap();
+    assert!(
+        dir.ensure_migrated_with_home(Some(&fixture.home))
+            .unwrap()
+            .already_migrated
+    );
+    assert_eq!(fs::read(path).unwrap(), old);
+}
+
+#[test]
+fn daily_open_does_not_create_any_overview_beside_v2() {
+    let fixture = Fixture::new();
+    let (path, original, _) = prepare_v2(&fixture);
+    let root = fixture.config.join("agent-company");
+    assert!(matches!(
+        EmployeeDirectory::open_at(&fixture.config),
+        Err(DirectoryError::Rejected(_))
+    ));
+    assert!(compat::DirectoryCompany::open_at_with_home(&fixture.config, &fixture.home).is_err());
+    assert!(!root.join("overview").exists());
+    assert!(!root.join("agent_company.db").exists());
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn rejects_unknown_tables_and_dangling_references_without_writing_a_marker() {
+    for (sql, expected) in [
+        ("CREATE TABLE unexpected(id INTEGER)", "unexpected"),
+        ("ALTER TABLE memories ADD COLUMN unseen TEXT", "unseen"),
+        (
+            "PRAGMA foreign_keys=OFF; UPDATE employee_tags SET tag_id=tag_id+5000",
+            "employee_tags",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let (source, _, _) = prepare_v2(&fixture);
+        rusqlite::Connection::open(&source)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        let before = fs::read(&source).unwrap();
+        let dir = EmployeeDirectory::open_at(&fixture.config.with_file_name("新总览")).unwrap();
+        let error = crate::offline::migrate(&dir, &source, &fixture.home).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(dir.initialization_report().unwrap().is_none());
+        assert!(dir.snapshot().unwrap().employees.is_empty());
+        assert_eq!(fs::read(source).unwrap(), before);
+    }
+}
+
+#[test]
+fn rejects_conflicting_employee_without_overwriting_current_data() {
+    let fixture = Fixture::new();
+    let (source, original, _) = prepare_v2(&fixture);
+    let dir = EmployeeDirectory::open_at(&fixture.config.with_file_name("新总览")).unwrap();
+    dir.add_employee(
+        &id("GH-0001"),
+        EmploymentStatus::Active,
+        None,
+        &edit("现有档案"),
+    )
+    .unwrap();
+    let before = dir.snapshot().unwrap();
+    assert!(matches!(
+        crate::offline::migrate(&dir, &source, &fixture.home),
+        Err(DirectoryError::Conflict(_))
+    ));
+    assert!(dir.initialization_report().unwrap().is_none());
+    assert_eq!(dir.snapshot().unwrap(), before);
+    assert_eq!(fs::read(source).unwrap(), original);
+}
+
+#[test]
+fn daily_open_writes_only_5_3_and_never_upgrades_old_overviews() {
+    for (offset, version) in [(8, 4_u32), (12, 2_u32)] {
+        let fixture = Fixture::new();
+        fs::write(fixture.home.join("organization/team.toml"), TEAM).unwrap();
+        let dir = fixture.open();
+        dir.ensure_migrated_with_home(Some(&fixture.home)).unwrap();
+        let canvas = dir.overview_folder().join("canvases/overview.graphite");
+        let mut old = fs::read(&canvas).unwrap();
+        assert_eq!(&old[..8], b"GRAPHITE");
+        assert_eq!(&old[8..12], &5_u32.to_le_bytes());
+        assert_eq!(&old[12..16], &3_u32.to_le_bytes());
+        old[offset..offset + 4].copy_from_slice(&version.to_le_bytes());
+        fs::write(&canvas, &old).unwrap();
+        assert!(
+            compat::DirectoryCompany::open_at_with_home(&fixture.config, &fixture.home).is_err()
+        );
+        assert_eq!(fs::read(canvas).unwrap(), old);
+    }
 }

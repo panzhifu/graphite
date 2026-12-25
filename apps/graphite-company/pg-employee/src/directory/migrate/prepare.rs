@@ -5,15 +5,13 @@ use std::path::Path;
 use graphite_company_model::{
     AppointmentStatus, CompanyDepartment, CompanyMeta, CompanyRole, EMPLOYEE_NODE_VERSION,
     EmployeeAppointment, EmployeeId, EmployeeNode, EmployeeProfile, EmployeeReview, EmployeeTag,
-    EmployeeTagKind, EmploymentStatus, TagDefinition, TargetTagLink,
+    EmployeeTagKind, EmploymentStatus, TagDefinition,
 };
 use serde::Deserialize;
 
 use super::super::DirectoryError;
-use super::super::validate::{display_tag_name, next_id, tag_key, validate_meta};
-use super::legacy::{LegacyMeta, RawReview};
+use super::super::validate::{display_tag_name, next_id, tag_key};
 use crate::Model;
-use crate::directory::DEFAULT_ROOT;
 use crate::roster::{
     self, reviews,
     team::{Person, Status, Team, valid_id},
@@ -28,153 +26,6 @@ pub(super) struct Seed {
     role_tags: HashMap<String, String>,
     acting: HashMap<String, String>,
     skill_labels: HashMap<String, String>,
-}
-
-fn is_placeholder(meta: &CompanyMeta) -> bool {
-    meta.root == DEFAULT_ROOT
-        && meta.departments.is_empty()
-        && meta.roles.is_empty()
-        && meta.skill_labels.is_empty()
-        && meta.tag_dictionary.is_empty()
-        && meta.legacy_tag_targets.is_empty()
-        && meta.target_tags.is_empty()
-        && meta.archived_projects.is_empty()
-}
-
-pub(super) struct MergeMaps {
-    pub(super) departments: HashMap<i64, i64>,
-    pub(super) tags: HashMap<i64, i64>,
-}
-
-pub(super) fn merge_meta(
-    existing: &CompanyMeta,
-    legacy: &LegacyMeta,
-) -> Result<(CompanyMeta, MergeMaps), String> {
-    if is_placeholder(existing) {
-        let meta = CompanyMeta {
-            schema_version: graphite_company_model::COMPANY_META_VERSION,
-            root: legacy.root.clone(),
-            departments: legacy.departments.clone(),
-            roles: legacy.roles.clone(),
-            skill_labels: legacy.skills.clone(),
-            tag_dictionary: legacy.tags.clone(),
-            legacy_tag_targets: legacy.targets.clone(),
-            target_tags: legacy.target_tags.clone(),
-            archived_projects: legacy.archived.clone(),
-        };
-        validate_meta(&meta)?;
-        let departments = legacy.departments.iter().map(|d| (d.id, d.id)).collect();
-        let tags = legacy.tags.iter().map(|tag| (tag.id, tag.id)).collect();
-        return Ok((meta, MergeMaps { departments, tags }));
-    }
-    let mut meta = existing.clone();
-    let mut dept_map = HashMap::new();
-    let mut used_dept_ids: BTreeSet<i64> = meta.departments.iter().map(|d| d.id).collect();
-    for department in &legacy.departments {
-        if meta.departments.iter().any(|d| d.id == department.id) {
-            dept_map.insert(department.id, department.id);
-        } else if let Some(found) = meta.departments.iter().find(|d| d.name == department.name) {
-            dept_map.insert(department.id, found.id);
-        } else {
-            let id = next_id(used_dept_ids.iter()).map_err(|e| e.to_string())?;
-            used_dept_ids.insert(id);
-            dept_map.insert(department.id, id);
-            meta.departments.push(CompanyDepartment {
-                id,
-                name: department.name.clone(),
-                parent_id: department.parent_id, // 稍后按映射修正
-            });
-        }
-    }
-    for department in &mut meta.departments {
-        if let Some(parent) = department.parent_id
-            && let Some(mapped) = dept_map.get(&parent)
-        {
-            department.parent_id = Some(*mapped);
-        }
-    }
-    for role in &legacy.roles {
-        if meta.roles.iter().any(|r| r.id == role.id) {
-            continue;
-        }
-        let Some(department_id) = dept_map.get(&role.department_id).copied() else {
-            continue;
-        };
-        meta.roles.push(CompanyRole {
-            id: role.id.clone(),
-            title: role.title.clone(),
-            department_id,
-        });
-    }
-    for (skill, label) in &legacy.skills {
-        meta.skill_labels
-            .entry(skill.clone())
-            .or_insert_with(|| label.clone());
-    }
-    let mut tag_map = HashMap::new();
-    let mut used_tag_ids: BTreeSet<i64> = meta.tag_dictionary.iter().map(|tag| tag.id).collect();
-    for tag in &legacy.tags {
-        if meta.tag_dictionary.iter().any(|item| item.id == tag.id) {
-            tag_map.insert(tag.id, tag.id);
-        } else if let Some(found) = meta
-            .tag_dictionary
-            .iter()
-            .find(|item| item.name_key == tag.name_key)
-        {
-            tag_map.insert(tag.id, found.id);
-        } else {
-            let id = next_id(used_tag_ids.iter()).map_err(|e| e.to_string())?;
-            used_tag_ids.insert(id);
-            tag_map.insert(tag.id, id);
-            let mut copy = tag.clone();
-            copy.id = id;
-            meta.tag_dictionary.push(copy);
-        }
-    }
-    for target in &legacy.targets {
-        if !meta.legacy_tag_targets.iter().any(|item| {
-            item.target_type == target.target_type && item.target_id == target.target_id
-        }) {
-            meta.legacy_tag_targets.push(target.clone());
-        }
-    }
-    for link in &legacy.target_tags {
-        let Some(tag_id) = tag_map.get(&link.tag_id).copied() else {
-            continue;
-        };
-        let target_exists = meta.legacy_tag_targets.iter().any(|target| {
-            target.target_type == link.target_type && target.target_id == link.target_id
-        });
-        let exists = meta.target_tags.iter().any(|item| {
-            item.target_type == link.target_type
-                && item.target_id == link.target_id
-                && item.tag_id == tag_id
-        });
-        if target_exists && !exists {
-            meta.target_tags.push(TargetTagLink {
-                target_type: link.target_type,
-                target_id: link.target_id.clone(),
-                tag_id,
-            });
-        }
-    }
-    for item in &legacy.archived {
-        if !meta
-            .archived_projects
-            .iter()
-            .any(|existing| existing.project == item.project)
-        {
-            meta.archived_projects.push(item.clone());
-        }
-    }
-    validate_meta(&meta)?;
-    Ok((
-        meta,
-        MergeMaps {
-            departments: dept_map,
-            tags: tag_map,
-        },
-    ))
 }
 
 pub(super) fn load_seed(home: &Path) -> Result<Seed, DirectoryError> {
@@ -314,13 +165,6 @@ pub(super) fn supplement_node(
         labels.push(direction.clone());
     }
     let mut tags = Vec::new();
-    let mut next_tag = meta
-        .tag_dictionary
-        .iter()
-        .map(|tag| tag.id)
-        .max()
-        .unwrap_or(0)
-        + 1;
     for label in labels {
         let display = display_tag_name(&label).map_err(DirectoryError::Invalid)?;
         let key = tag_key(&display);
@@ -328,12 +172,11 @@ pub(super) fn supplement_node(
             found.clone()
         } else {
             let tag = TagDefinition {
-                id: next_tag,
+                id: next_id(meta.tag_dictionary.iter().map(|tag| &tag.id))?,
                 name: display.clone(),
                 name_key: key,
                 description: format!("{display}方向"),
             };
-            next_tag += 1;
             meta.tag_dictionary.push(tag.clone());
             tag
         };
@@ -396,24 +239,22 @@ pub(super) fn read_reviews(
     reviews::visit(
         &home.join("organization/reviews"),
         team,
-        |filename, _review, raw| {
-            let parsed: RawReview = serde_json::from_str(raw)
-                .map_err(|e| format!("评审 {filename} 原始 JSON 无效，{e}"))?;
+        |filename, parsed, raw| {
             let id = EmployeeId::parse(&parsed.employee_id)
                 .map_err(|_| format!("评审 {filename} 工号无效"))?;
             result.entry(id).or_default().push(EmployeeReview {
                 source_file: filename.to_owned(),
                 original_json: raw.to_owned(),
-                kind: parsed.kind,
-                role: parsed.role,
-                start_date: parsed.start_date,
-                date: parsed.date,
-                task: parsed.task,
-                reviewer: parsed.reviewer,
-                evidence: parsed.evidence,
-                sha256: parsed.sha256,
-                comment: parsed.comment,
-                skill: parsed.skill,
+                kind: parsed.kind.clone(),
+                role: parsed.role.clone(),
+                start_date: parsed.start_date.clone(),
+                date: parsed.date.clone(),
+                task: parsed.task.clone(),
+                reviewer: parsed.reviewer.clone(),
+                evidence: parsed.evidence.clone(),
+                sha256: parsed.sha256.clone(),
+                comment: parsed.comment.clone(),
+                skill: parsed.skill.clone(),
             });
             Ok(())
         },
@@ -423,11 +264,15 @@ pub(super) fn read_reviews(
     Ok(result)
 }
 
-pub(super) fn read_avatar(home: &Path, id: &EmployeeId) -> Option<Vec<u8>> {
+pub(super) fn read_avatar(home: &Path, id: &EmployeeId) -> Result<Option<Vec<u8>>, String> {
     let dir = home.join("organization/avatars");
     let path = dir.join(format!("{id}.glb"));
-    roster::check_dir(&dir).ok()?;
-    let bytes = roster::read_file(&path, MAX_AVATAR_BYTES).ok()?;
-    Model::from_glb(&bytes, id.as_str()).ok()?;
-    Some(bytes)
+    let bytes =
+        match roster::check_dir(&dir).and_then(|()| roster::read_file(&path, MAX_AVATAR_BYTES)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{id}.glb 无法读取，{error}")),
+        };
+    Model::from_glb(&bytes, id.as_str()).map_err(|_| format!("{id}.glb 无效"))?;
+    Ok(Some(bytes))
 }

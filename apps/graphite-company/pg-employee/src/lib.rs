@@ -1,10 +1,16 @@
 use glam::Vec3;
 
 mod cli;
+#[cfg(test)]
 pub mod company;
+#[cfg(test)]
+extern crate self as pg_employee;
 pub mod directory;
 mod glb;
 pub mod memory;
+#[cfg(test)]
+#[path = "../examples/employee_v2/import.rs"]
+mod offline;
 mod render;
 pub mod roster;
 mod shape;

@@ -1,6 +1,6 @@
 use super::staff::{Patch, employee_id, slug};
 
-pub(super) const HELP: &str = r#"Graphite 员工试用库 v2
+pub(super) const HELP: &str = r#"Graphite 员工总览
 用法  pg-employee company [--json] <命令> [参数]
       --json 也可放在末尾。包含空格的文本请使用引号。
 
@@ -21,7 +21,7 @@ pub(super) const HELP: &str = r#"Graphite 员工试用库 v2
   数字及分隔用的短横线。岗位、部门、方向、标签和代行职责分别维护。
 
 查询与人事管理
-  status                                      查看试用库路径与数量
+  status                                      查看员工总览指针库路径与数量
   profiles [工号或姓名片段]                    列出在任档案
   profile <工号或姓名>                        精确查询一人
   candidates <标签> [标签 ...]                按标签名称取交集
@@ -72,15 +72,10 @@ pub(super) const HELP: &str = r#"Graphite 员工试用库 v2
   技能最多 8 个，仅列不超过 64 字节的完整 ID。摘要每条最多 160 字。
   省略号 … 表示内容已截短。请用 memory 123 或 memory '#123' 核对完整摘要和凭证。
 
-本地试用版没有身份鉴权，仅供授权的人事管理者使用。首次打开从 GRAPHITE_HOME
-只读导入，变更仅写入配置目录下的 agent-company/pilot/v2 独立库，不迁移旧库。
+本地试用版没有身份鉴权，仅供授权的人事管理者使用。新目录从 GRAPHITE_HOME 名册初始化。
+日常读写 agent-company/overview 总览，不自动导入 v2。已有旧版总览须独立离线转换。
 可用 GRAPHITE_CONFIG_DIR 指定配置目录。
 
-总览画布迁移
-  migrate-nodes [--v2-db <路径>]               将 v2 试用库迁移到总览画布员工节点
-  先在同目录用 VACUUM INTO 生成带时间戳备份，再按 employee_id 幂等合并；
-  v2 缺失但名册/评审中存在的员工补建最小档案。v2 原库不会被修改。
-  省略 --v2-db 时按当前 Home 与配置目录定位现有 v2 试用库。
 帮助不会打开数据库。"#;
 
 pub(super) enum Command<'a> {
@@ -134,7 +129,6 @@ pub(super) enum Command<'a> {
     Restore(&'a str),
     Forget(&'a str, i64),
     Purge(&'a str),
-    MigrateNodes(Option<&'a str>),
 }
 
 const USAGE: &str = "命令或参数不正确，请运行 pg-employee company --help 查看用法";
@@ -261,8 +255,7 @@ impl<'a> Command<'a> {
                     | "recall"
                     | "forget-memory"
                     | "purge-archived-project"
-                    | "delete-tag"
-                    | "migrate-nodes",
+                    | "delete-tag",
                 ..
             ]
         ) && args.iter().any(|s| s.starts_with("--"))
@@ -399,11 +392,6 @@ impl<'a> Command<'a> {
             ["purge-archived-project", project, rest @ ..] if !project.starts_with("--") => {
                 confirm(rest, project)?;
                 Purge(field(project, 128)?)
-            }
-            ["migrate-nodes"] => MigrateNodes(None),
-            ["migrate-nodes", "--v2-db", path] if !path.starts_with("--") => {
-                field(path, 1024)?;
-                MigrateNodes(Some(path))
             }
             _ => return Err(USAGE.into()),
         })

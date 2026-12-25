@@ -13,17 +13,17 @@ const MAX_REVIEW_BYTES: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
 pub(crate) struct Review {
-    kind: String,
+    pub(crate) kind: String,
     pub employee_id: String,
     pub role: String,
     pub start_date: String,
-    date: String,
+    pub(crate) date: String,
     pub task: String,
-    reviewer: String,
-    evidence: String,
-    sha256: String,
-    comment: String,
-    skill: Option<String>,
+    pub(crate) reviewer: String,
+    pub(crate) evidence: String,
+    pub(crate) sha256: String,
+    pub(crate) comment: String,
+    pub(crate) skill: Option<String>,
 }
 
 pub(super) fn count(dir: &Path, team: &mut Team) -> Result<(), String> {

@@ -6,9 +6,7 @@ mod tests;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::PathBuf;
 
-use pg_employee::directory::EmployeeDirectory;
 use pg_employee::directory::compat::{DirectoryCompany, Profile};
 
 use args::{Command, HELP};
@@ -24,11 +22,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 .ok_or_else(|| "公司命令参数须为有效文本".to_owned())
         })
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|args| {
-            dispatch_with(&args, DirectoryCompany::open, || {
-                EmployeeDirectory::open().map_err(|error| error.to_string())
-            })
-        })
+        .and_then(|args| dispatch(&args, DirectoryCompany::open))
         .and_then(|reply| reply.format(json))
         .and_then(|text| {
             writeln!(io::stdout().lock(), "{text}").map_err(|e| format!("输出失败，{e}"))
@@ -42,47 +36,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     })
 }
 
-#[cfg(test)]
 fn dispatch(
     args: &[&str],
     open: impl FnOnce() -> Result<DirectoryCompany, String>,
-) -> Result<Reply, String> {
-    dispatch_with(args, open, || Err("当前入口不支持迁移命令".into()))
-}
-
-fn dispatch_with(
-    args: &[&str],
-    open: impl FnOnce() -> Result<DirectoryCompany, String>,
-    open_directory: impl FnOnce() -> Result<EmployeeDirectory, String>,
-) -> Result<Reply, String> {
-    dispatch_with_migrate(args, open, open_directory, |directory, path| {
-        directory.migrate_legacy_v2(path)
-    })
-}
-
-#[cfg(test)]
-fn dispatch_with_home(
-    args: &[&str],
-    open: impl FnOnce() -> Result<DirectoryCompany, String>,
-    open_directory: impl FnOnce() -> Result<EmployeeDirectory, String>,
-    home: &std::path::Path,
-) -> Result<Reply, String> {
-    dispatch_with_migrate(args, open, open_directory, |directory, path| {
-        directory.migrate_legacy_v2_with_home(path, Some(home))
-    })
-}
-
-fn dispatch_with_migrate(
-    args: &[&str],
-    open: impl FnOnce() -> Result<DirectoryCompany, String>,
-    open_directory: impl FnOnce() -> Result<EmployeeDirectory, String>,
-    migrate: impl FnOnce(
-        &EmployeeDirectory,
-        Option<&std::path::Path>,
-    ) -> Result<
-        pg_employee::directory::MigrationReport,
-        pg_employee::directory::DirectoryError,
-    >,
 ) -> Result<Reply, String> {
     let args = match args {
         ["--json", rest @ ..] | [rest @ .., "--json"] => rest,
@@ -92,12 +48,6 @@ fn dispatch_with_migrate(
         return Ok(Reply::Help { help: HELP });
     }
     let command = Command::parse(args)?;
-    if let Command::MigrateNodes(v2) = &command {
-        let directory = open_directory()?;
-        let path = (*v2).map(PathBuf::from);
-        let report = migrate(&directory, path.as_deref()).map_err(|error| error.to_string())?;
-        return Ok(Reply::Migrated(report));
-    }
     let company = open()?;
     Ok(match command {
         Command::Org => Reply::Org(company.organization()?),
@@ -267,7 +217,6 @@ fn dispatch_with_migrate(
                 affected: Some(count),
             }
         }
-        Command::MigrateNodes(_) => unreachable!("迁移命令已在打开试用库前处理"),
     })
 }
 

@@ -121,8 +121,16 @@ fn isolated_cli_and_api_share_one_database() {
     legacy
         .set_department("GH-0001", Some("质量保障部"))
         .unwrap();
+    let memory = legacy
+        .remember("GH-0001", "合成项目", "模块", "合成摘要", "合成凭证")
+        .unwrap();
+    legacy.verify_memory("GH-0001", memory).unwrap();
+    legacy
+        .assign_tag("GH-0001", "topic", "标记甲", "合成标签", None)
+        .unwrap();
     let original = fs::read(legacy.path()).unwrap();
-    let invoke = |args: &[&str]| {
+    let target = f.config.with_file_name("new-config");
+    let run = |tool: bool, args: &[&str]| {
         let mut cmd = std::process::Command::new(env!("CARGO"));
         #[cfg(windows)]
         {
@@ -130,22 +138,30 @@ fn isolated_cli_and_api_share_one_database() {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        cmd.args([
+            "run",
+            "--offline",
+            "--locked",
+            "--quiet",
+            "-p",
+            "pg-employee",
+        ]);
+        if tool {
+            cmd.args(["--example", "employee_v2", "--", "--home"])
+                .arg(&f.home)
+                .arg("--v2-db")
+                .arg(legacy.path())
+                .arg("--target")
+                .arg(&target)
+                .arg("--json");
+        } else {
+            cmd.args(["--", "company", "--json"]);
+        }
         let output = cmd
-            .args([
-                "run",
-                "--offline",
-                "--locked",
-                "--quiet",
-                "-p",
-                "pg-employee",
-                "--",
-                "company",
-                "--json",
-            ])
             .args(args)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("GRAPHITE_HOME", &f.home)
-            .env("GRAPHITE_CONFIG_DIR", &f.config)
+            .env("GRAPHITE_CONFIG_DIR", &target)
             .output()
             .unwrap();
         assert!(
@@ -155,12 +171,21 @@ fn isolated_cli_and_api_share_one_database() {
         );
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
+    let migrated = run(true, &[]);
+    let invoke = |args: &[&str]| run(false, args);
+    assert_eq!(migrated["migrated"], true);
+    assert_eq!(migrated["source_counts"]["memories"], 1);
+    assert!(Path::new(migrated["backup_path"].as_str().unwrap()).is_file());
+    let context = invoke(&["context", "GH-0001", "合成项目", "模块"]);
+    assert_eq!(context["memories"][0]["summary"], "合成摘要");
+    let hits = invoke(&["candidates", "标记甲"]);
+    assert_eq!(hits[0]["employee_id"], "GH-0001");
     let status = invoke(&["status"]);
     assert_eq!(status["mode"], "pilot");
-    let company = DirectoryCompany::open_at(&f.config).unwrap();
+    let company = DirectoryCompany::open_at(&target).unwrap();
     assert_eq!(
         company.path(),
-        f.config.join("agent-company/agent_company.db")
+        target.join("agent-company/agent_company.db")
     );
     assert_eq!(
         Path::new(status["database"].as_str().unwrap()),
@@ -192,6 +217,7 @@ fn isolated_cli_and_api_share_one_database() {
     invoke(&["clear-department", "GH-0001"]);
     assert_eq!(company.profile("GH-0001", false).unwrap().department, None);
     assert!(!f.config.join("graphite.db").exists());
+    assert!(!target.join("graphite.db").exists());
     assert_eq!(fs::read(legacy.path()).unwrap(), original);
 }
 

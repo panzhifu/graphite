@@ -1,4 +1,4 @@
-//! 员工总览目录：位于配置目录下的便携工程，以及 v2 试用库迁移入口。
+//! 员工总览目录：位于配置目录下的便携工程。
 //!
 //! 总览画布只保存公司元数据节点与员工节点；阅读与写入都通过
 //! `pg-model` 的命令引擎和 `pg-storage` 的便携工程完成。本模块不依赖 UI。
@@ -167,8 +167,17 @@ impl EmployeeDirectory {
             .map_err(|e| DirectoryError::Io(format!("无法定位配置目录，{e}")))?;
         let agent_dir = store::ensure_agent_dir(&config_root)?;
         let pointer_path = agent_dir.join(POINTER_FILE);
-        let conn = store::open_pointer_db(&pointer_path)?;
         let overview_dir = agent_dir.join(OVERVIEW_NAME);
+        if !overview_dir
+            .try_exists()
+            .map_err(|e| DirectoryError::Io(e.to_string()))?
+        {
+            migrate::require_fresh_config(&config_root)?;
+        }
+        let conn = store::open_pointer_db(&pointer_path)?;
+        if store::pointer_get(&conn, KEY_MIGRATED_AT)?.is_none() {
+            migrate::require_fresh_config(&config_root)?;
+        }
         let (project_id, canvas_id) = match roster::local_metadata(&overview_dir) {
             Ok(meta) if meta.is_dir() => store::recover_existing_overview(&conn, &overview_dir)?,
             Ok(_) => {

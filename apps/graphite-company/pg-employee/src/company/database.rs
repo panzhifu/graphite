@@ -14,26 +14,6 @@ const PILOT_DIR: &str = "agent-company/pilot/v2";
 const FILE_NAME: &str = "agent_company.db";
 
 impl Company {
-    pub fn open() -> Result<Self, String> {
-        let root = std::env::var_os("GRAPHITE_CONFIG_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(pg_config::FileConfigStore::default_directory);
-        if !roster::local_root(&root) {
-            return Err("GRAPHITE_CONFIG_DIR 须为本地目录".into());
-        }
-        let home = roster::resolve_with(|candidate| {
-            candidate.is_dir()
-                && candidate.canonicalize().is_ok_and(|home| {
-                    root.join(PILOT_DIR)
-                        .join(home_key(&home))
-                        .join(FILE_NAME)
-                        .is_file()
-                })
-        })?;
-        Self::open_at(&home, &root)
-    }
-
     /// 唯一的建库入口。只在目标文件不存在时读取原始人事资料。
     pub fn open_at(home: &Path, config_root: &Path) -> Result<Self, String> {
         if !roster::local_root(home) || !roster::local_root(config_root) {

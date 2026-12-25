@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use pg_employee::directory::MigrationReport;
 use pg_employee::directory::compat::{Organization, Profile, Tag, TagTarget, TagUse};
 use pg_employee::memory::Memory;
 use serde::Serialize;
@@ -48,7 +47,6 @@ pub(super) enum Reply {
         #[serde(skip_serializing_if = "Option::is_none")]
         affected: Option<usize>,
     },
-    Migrated(MigrationReport),
 }
 
 impl Reply {
@@ -88,7 +86,7 @@ impl Reply {
                 tags,
                 ..
             } => format!(
-                "员工试用库 v{schema_version}（本地，未启用身份鉴权）\n{}\n在任 {employees} 人，部门 {departments} 个，词典标签 {tags} 个",
+                "员工总览元数据 v{schema_version}（本地，未启用身份鉴权）\n{}\n在任 {employees} 人，部门 {departments} 个，词典标签 {tags} 个",
                 database.display()
             ),
             Self::Profiles(profiles) => rows(profiles, profile),
@@ -107,7 +105,6 @@ impl Reply {
                 message,
                 affected: Some(affected),
             } => format!("{message}，共 {affected} 条"),
-            Self::Migrated(report) => migration(report),
         })
     }
 }
@@ -118,29 +115,6 @@ fn rows<T>(items: &[T], line: impl Fn(&T) -> String) -> String {
     } else {
         items.iter().map(line).collect::<Vec<_>>().join("\n")
     }
-}
-
-fn migration(report: &MigrationReport) -> String {
-    let state = if report.already_migrated {
-        "已迁移过 v2 试用库，未重复写入"
-    } else {
-        "已完成 v2 试用库迁移"
-    };
-    let backup = report.backup_path.as_deref().unwrap_or("无备份");
-    let supplemented = if report.supplemented_ids.is_empty() {
-        "无".to_owned()
-    } else {
-        report.supplemented_ids.join("、")
-    };
-    let when = report
-        .migrated_at
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "未知".into());
-    let database = report.v2_database.as_deref().unwrap_or("未找到");
-    format!(
-        "{state}\n迁移 {} 人，补建 {} 人，跳过 {} 人，目录共 {} 人\n补建工号  {supplemented}\n备份路径  {backup}\n迁移时间  {when}\nv2 库  {database}",
-        report.imported, report.supplemented, report.skipped, report.total
-    )
 }
 
 fn target(t: &TagTarget) -> String {

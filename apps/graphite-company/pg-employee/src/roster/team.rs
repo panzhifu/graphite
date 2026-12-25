@@ -12,6 +12,7 @@ const MAX_TEAM_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Roster,
+    #[cfg(test)]
     Pilot,
 }
 
@@ -62,6 +63,7 @@ pub(crate) enum Status {
 }
 
 impl Status {
+    #[cfg(test)]
     pub fn code(self) -> &'static str {
         match self {
             Self::Trial => "trial",
@@ -107,6 +109,7 @@ impl Team {
         Self::read_tables(home, today, Source::Roster)
     }
 
+    #[cfg(test)]
     pub fn read_pilot(home: &Path, today: u64) -> Result<Self, String> {
         Self::read_tables(home, today, Source::Pilot)
     }
@@ -179,7 +182,7 @@ impl Team {
             a.role
                 .cmp(&b.role)
                 .then_with(|| {
-                    if source == Source::Pilot {
+                    if source != Source::Roster {
                         a.employee_id.cmp(&b.employee_id)
                     } else {
                         std::cmp::Ordering::Equal

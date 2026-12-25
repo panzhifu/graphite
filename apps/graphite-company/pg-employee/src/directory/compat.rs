@@ -1,6 +1,4 @@
-//! DirectorySnapshot 到现有 UI/CLI DTO 的兼容映射，以及以
-//! `EmployeeDirectory` 为唯一运行数据源的 Company 风格适配器。
-//! 旧 v2 `company` 模块只作为迁移输入保留，不再被运行路径写入。
+//! GUI 与 CLI 共用的员工总览操作及返回类型。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -174,8 +172,7 @@ fn memory_of(memory: super::DirectoryMemory) -> Memory {
     }
 }
 
-/// 以 `EmployeeDirectory` 为数据源、接口与旧 `company::Company` 对齐的适配器。
-/// GUI 与 CLI 通过它读写，禁止再经旧 v2 模块写入同一运行数据。
+/// 通过员工总览提供公司业务操作。
 #[derive(Clone, Debug)]
 pub struct DirectoryCompany {
     directory: EmployeeDirectory,
