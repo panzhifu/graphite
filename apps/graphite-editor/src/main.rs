@@ -25,6 +25,7 @@ mod home_canvases;
 mod i18n;
 mod menu;
 mod minimap;
+mod movement;
 mod node_paint;
 mod node_registry;
 mod node_ui;

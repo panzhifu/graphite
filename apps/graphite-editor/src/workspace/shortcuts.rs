@@ -46,12 +46,26 @@ impl Workspace {
         }
         if let Some(action) = action {
             self.pending_chord = None;
+            let movement = crate::movement::shortcut_delta(action.as_str());
             match action.as_str() {
                 keys::OPEN_PROJECT => self.choose(operations::Pick::Open, window, cx),
                 keys::NEW_PROJECT => self.dialog(Dialog::Project, window, cx),
                 _ if self.state.read(cx).show_welcome => return,
                 keys::NEW_CANVAS => self.new_canvas(window, cx),
                 _ if self.state.read(cx).tabs.is_empty() => return,
+                _ if movement.is_some() => {
+                    if let Some(delta) = movement
+                        && self.menu.is_none()
+                        && self.tab_menu.is_none()
+                        && self.canvas_focus_handle(cx).is_focused(window)
+                    {
+                        self.state.update(cx, |state, scx| {
+                            state.move_shortcut(delta);
+                            scx.notify();
+                        });
+                        cx.stop_propagation();
+                    }
+                }
                 keys::FIND => {
                     if self.menu.is_none() && self.tab_menu.is_none() {
                         window.dispatch_action(Box::new(actions::FindNodes), cx);
@@ -166,10 +180,10 @@ fn shortcut_combo(keystroke: &gpui_kit::Keystroke) -> Option<KeyCombo> {
         "tab" => Tab,
         "backspace" => Backspace,
         "delete" => Delete,
-        "arrowup" => ArrowUp,
-        "arrowdown" => ArrowDown,
-        "arrowleft" => ArrowLeft,
-        "arrowright" => ArrowRight,
+        "up" | "arrowup" => ArrowUp,
+        "down" | "arrowdown" => ArrowDown,
+        "left" | "arrowleft" => ArrowLeft,
+        "right" | "arrowright" => ArrowRight,
         "f1" => F1,
         "f2" => F2,
         "f3" => F3,

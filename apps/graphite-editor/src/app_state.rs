@@ -50,6 +50,8 @@ pub struct AppState {
     pub plugin_error: Option<crate::ui_error::UiError>,
     pub selection: Selection,
     pub tool: ToolState,
+    #[cfg(feature = "agent")]
+    pub(crate) tools: crate::movement::WindowTools,
     pub(crate) resize: Option<pg_interaction::resize::ResizeDrag>,
     pub(crate) slider: Option<pg_canvas_ui::node::Capture<crate::node_ui::SliderDrag>>,
     pub(crate) edit_error: Option<crate::ui_error::UiError>,
@@ -134,6 +136,8 @@ impl AppState {
             installed_plugins: self.installed_plugins.clone(),
             plugin_error: self.plugin_error.clone(),
             selection: Selection::new(),
+            #[cfg(feature = "agent")]
+            tools: self.tools.clone(),
             tool: ToolState::with_collision_options(self.collision_options),
             resize: None,
             slider: None,
@@ -197,6 +201,8 @@ impl AppState {
             plugin_error: None,
             selection: Selection::new(),
             tool: ToolState::new(),
+            #[cfg(feature = "agent")]
+            tools: crate::movement::WindowTools::default(),
             resize: None,
             slider: None,
             edit_error: None,
@@ -233,6 +239,8 @@ impl AppState {
             event_feed: Vec::new(),
             last_event_change_count: 0,
         };
+        #[cfg(feature = "agent")]
+        state.tools.plugins(state.plugins().agent_tools());
         state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
         state
     }

@@ -1,37 +1,20 @@
 //! Agent tools for the optional graph workflow runtime.
 
-use super::runtime::Event;
+use super::runtime::{Current, Event};
 use async_channel::Sender;
 use pg_agent_canvas_host::{Tool, ToolContext, ToolRegistry};
 use pg_agent_core::{AgentError, AgentResult, AgentStreamEvent, ToolRisk, ToolSpec};
 use pg_model::NodeId;
 use pg_workflow::{ExecutionBudget, ExecutionRequest, WorkflowHost};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
-pub(super) fn register_workflow_tools(
-    tools: &mut ToolRegistry,
-    host: Arc<WorkflowHost>,
-    events: Sender<Event>,
-) {
-    tools.register(WorkflowStartTool {
-        host: host.clone(),
-        events: events.clone(),
-    });
-    tools.register(WorkflowStatusTool { host: host.clone() });
-    tools.register(WorkflowEventsTool {
-        host: host.clone(),
-        events: events.clone(),
-    });
-    tools.register(WorkflowStepTool {
-        host: host.clone(),
-        events: events.clone(),
-    });
-    tools.register(WorkflowRunTool {
-        host: host.clone(),
-        events: events.clone(),
-    });
-    tools.register(WorkflowCancelTool { host, events });
+pub(super) fn register_workflow_tools(tools: &mut ToolRegistry, current: Current) {
+    tools.register(WorkflowStartTool(current.clone()));
+    tools.register(WorkflowStatusTool(current.clone()));
+    tools.register(WorkflowEventsTool(current.clone()));
+    tools.register(WorkflowStepTool(current.clone()));
+    tools.register(WorkflowRunTool(current.clone()));
+    tools.register(WorkflowCancelTool(current));
 }
 
 fn spec(
@@ -53,12 +36,23 @@ fn spec(
     }
 }
 
-fn run_id_arg(arguments: &Value) -> AgentResult<String> {
-    arguments
+fn run_id_arg(
+    arguments: &Value,
+    host: &WorkflowHost,
+    document: pg_model::DocumentId,
+) -> AgentResult<String> {
+    let id = arguments
         .get("run_id")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| AgentError::InvalidArguments("workflow tool requires run_id".into()))
+        .ok_or_else(|| AgentError::InvalidArguments("workflow tool requires run_id".into()))?;
+    if !host
+        .status(&id)
+        .is_ok_and(|state| state.document == document)
+    {
+        return Err(AgentError::Cancelled);
+    }
+    Ok(id)
 }
 
 fn emit_events(
@@ -92,10 +86,7 @@ fn emit_events(
     Ok(count)
 }
 
-struct WorkflowStartTool {
-    host: Arc<WorkflowHost>,
-    events: Sender<Event>,
-}
+struct WorkflowStartTool(Current);
 
 impl Tool for WorkflowStartTool {
     fn spec(&self) -> ToolSpec {
@@ -114,6 +105,8 @@ impl Tool for WorkflowStartTool {
     }
 
     fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+        let run = self.0.get().ok_or(AgentError::Cancelled)?;
+        let host = run.workflow_host.as_deref().ok_or(AgentError::Cancelled)?;
         let entry = arguments
             .get("entry")
             .and_then(Value::as_str)
@@ -134,8 +127,7 @@ impl Tool for WorkflowStartTool {
             .get("initial_state")
             .cloned()
             .unwrap_or(Value::Null);
-        let run_id = self
-            .host
+        let run_id = host
             .start(
                 ctx.document(),
                 ExecutionRequest {
@@ -149,21 +141,16 @@ impl Tool for WorkflowStartTool {
                 message: error.to_string(),
             })?;
         let id = run_id.to_string();
-        emit_events(&self.events, &id, 0, &self.host)?;
-        let status = self
-            .host
-            .status(&id)
-            .map_err(|error| AgentError::ToolFailed {
-                name: "workflow.start".into(),
-                message: error.to_string(),
-            })?;
+        emit_events(&run.events, &id, 0, host)?;
+        let status = host.status(&id).map_err(|error| AgentError::ToolFailed {
+            name: "workflow.start".into(),
+            message: error.to_string(),
+        })?;
         Ok(json!({"run_id": id, "status": status.status}).to_string())
     }
 }
 
-struct WorkflowStatusTool {
-    host: Arc<WorkflowHost>,
-}
+struct WorkflowStatusTool(Current);
 
 impl Tool for WorkflowStatusTool {
     fn spec(&self) -> ToolSpec {
@@ -177,9 +164,10 @@ impl Tool for WorkflowStatusTool {
     }
 
     fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
-        let run_id = run_id_arg(arguments)?;
-        let status = self
-            .host
+        let run = self.0.get().ok_or(AgentError::Cancelled)?;
+        let host = run.workflow_host.as_deref().ok_or(AgentError::Cancelled)?;
+        let run_id = run_id_arg(arguments, host, run.document)?;
+        let status = host
             .status(&run_id)
             .map_err(|error| AgentError::ToolFailed {
                 name: "workflow.status".into(),
@@ -192,10 +180,7 @@ impl Tool for WorkflowStatusTool {
     }
 }
 
-struct WorkflowEventsTool {
-    host: Arc<WorkflowHost>,
-    events: Sender<Event>,
-}
+struct WorkflowEventsTool(Current);
 
 impl Tool for WorkflowEventsTool {
     fn spec(&self) -> ToolSpec {
@@ -212,17 +197,16 @@ impl Tool for WorkflowEventsTool {
     }
 
     fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
-        let run_id = run_id_arg(arguments)?;
+        let run = self.0.get().ok_or(AgentError::Cancelled)?;
+        let host = run.workflow_host.as_deref().ok_or(AgentError::Cancelled)?;
+        let run_id = run_id_arg(arguments, host, run.document)?;
         let since = arguments.get("since").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let count = emit_events(&self.events, &run_id, since, &self.host)?;
+        let count = emit_events(&run.events, &run_id, since, host)?;
         Ok(json!({"emitted": count}).to_string())
     }
 }
 
-struct WorkflowStepTool {
-    host: Arc<WorkflowHost>,
-    events: Sender<Event>,
-}
+struct WorkflowStepTool(Current);
 
 impl Tool for WorkflowStepTool {
     fn spec(&self) -> ToolSpec {
@@ -236,9 +220,10 @@ impl Tool for WorkflowStepTool {
     }
 
     fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
-        let run_id = run_id_arg(arguments)?;
-        let before = self
-            .host
+        let run = self.0.get().ok_or(AgentError::Cancelled)?;
+        let host = run.workflow_host.as_deref().ok_or(AgentError::Cancelled)?;
+        let run_id = run_id_arg(arguments, host, run.document)?;
+        let before = host
             .status(&run_id)
             .map_err(|error| AgentError::ToolFailed {
                 name: "workflow.step".into(),
@@ -246,22 +231,16 @@ impl Tool for WorkflowStepTool {
             })?
             .events
             .len();
-        let outcome = self
-            .host
-            .step(&run_id)
-            .map_err(|error| AgentError::ToolFailed {
-                name: "workflow.step".into(),
-                message: error.to_string(),
-            })?;
-        emit_events(&self.events, &run_id, before, &self.host)?;
+        let outcome = host.step(&run_id).map_err(|error| AgentError::ToolFailed {
+            name: "workflow.step".into(),
+            message: error.to_string(),
+        })?;
+        emit_events(&run.events, &run_id, before, host)?;
         Ok(json!({"outcome": format!("{outcome:?}")}).to_string())
     }
 }
 
-struct WorkflowRunTool {
-    host: Arc<WorkflowHost>,
-    events: Sender<Event>,
-}
+struct WorkflowRunTool(Current);
 
 impl Tool for WorkflowRunTool {
     fn spec(&self) -> ToolSpec {
@@ -275,9 +254,10 @@ impl Tool for WorkflowRunTool {
     }
 
     fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
-        let run_id = run_id_arg(arguments)?;
-        let before = self
-            .host
+        let run = self.0.get().ok_or(AgentError::Cancelled)?;
+        let host = run.workflow_host.as_deref().ok_or(AgentError::Cancelled)?;
+        let run_id = run_id_arg(arguments, host, run.document)?;
+        let before = host
             .status(&run_id)
             .map_err(|error| AgentError::ToolFailed {
                 name: "workflow.run".into(),
@@ -285,22 +265,18 @@ impl Tool for WorkflowRunTool {
             })?
             .events
             .len();
-        let outcome =
-            self.host
-                .run_to_completion(&run_id)
-                .map_err(|error| AgentError::ToolFailed {
-                    name: "workflow.run".into(),
-                    message: error.to_string(),
-                })?;
-        emit_events(&self.events, &run_id, before, &self.host)?;
+        let outcome = host
+            .run_to_completion(&run_id)
+            .map_err(|error| AgentError::ToolFailed {
+                name: "workflow.run".into(),
+                message: error.to_string(),
+            })?;
+        emit_events(&run.events, &run_id, before, host)?;
         Ok(json!({"outcome": format!("{outcome:?}")}).to_string())
     }
 }
 
-struct WorkflowCancelTool {
-    host: Arc<WorkflowHost>,
-    events: Sender<Event>,
-}
+struct WorkflowCancelTool(Current);
 
 impl Tool for WorkflowCancelTool {
     fn spec(&self) -> ToolSpec {
@@ -314,9 +290,10 @@ impl Tool for WorkflowCancelTool {
     }
 
     fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
-        let run_id = run_id_arg(arguments)?;
-        let before = self
-            .host
+        let run = self.0.get().ok_or(AgentError::Cancelled)?;
+        let host = run.workflow_host.as_deref().ok_or(AgentError::Cancelled)?;
+        let run_id = run_id_arg(arguments, host, run.document)?;
+        let before = host
             .status(&run_id)
             .map_err(|error| AgentError::ToolFailed {
                 name: "workflow.cancel".into(),
@@ -324,13 +301,12 @@ impl Tool for WorkflowCancelTool {
             })?
             .events
             .len();
-        self.host
-            .cancel(&run_id)
+        host.cancel(&run_id)
             .map_err(|error| AgentError::ToolFailed {
                 name: "workflow.cancel".into(),
                 message: error.to_string(),
             })?;
-        emit_events(&self.events, &run_id, before, &self.host)?;
+        emit_events(&run.events, &run_id, before, host)?;
         Ok(json!({"cancelled": true, "run_id": run_id}).to_string())
     }
 }

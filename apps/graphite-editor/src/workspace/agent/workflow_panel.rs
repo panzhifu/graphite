@@ -78,7 +78,7 @@ fn status_text(status: ExecutionStatus) -> &'static str {
     }
 }
 
-pub(super) fn upsert(runs: &mut Vec<WorkflowRunView>, event: &ExecutionEvent, host: &WorkflowHost) {
+pub(super) fn upsert(runs: &mut Vec<WorkflowRunView>, event: &ExecutionEvent) {
     let run_id = match event {
         ExecutionEvent::RunStarted { run, .. }
         | ExecutionEvent::NodeStarted { run, .. }
@@ -93,11 +93,27 @@ pub(super) fn upsert(runs: &mut Vec<WorkflowRunView>, event: &ExecutionEvent, ho
         view.apply(event);
         return;
     }
-    if let Ok(state) = host.status(&run_id) {
-        let mut view = WorkflowRunView::from_state(&state);
+    if let ExecutionEvent::RunStarted { entry, .. } = event {
+        let mut view = WorkflowRunView {
+            run_id,
+            status: ExecutionStatus::Running,
+            steps: 0,
+            current: vec![*entry],
+            recent: vec![],
+        };
         view.apply(event);
         runs.insert(0, view);
     }
+}
+
+pub(super) fn reconcile(runs: &mut Vec<WorkflowRunView>, host: &WorkflowHost) {
+    runs.retain_mut(|view| {
+        let Ok(state) = host.status(&view.run_id) else {
+            return false;
+        };
+        *view = WorkflowRunView::from_state(&state);
+        true
+    });
 }
 
 fn refresh(
@@ -160,11 +176,7 @@ pub(super) fn cancel(
     refresh(runs, run_id, host)
 }
 
-pub(super) fn handle_event(
-    runs: &mut Vec<WorkflowRunView>,
-    event: &Value,
-    host: &WorkflowHost,
-) -> Option<String> {
+pub(super) fn handle_event(runs: &mut Vec<WorkflowRunView>, event: &Value) -> Option<String> {
     let parsed: ExecutionEvent = serde_json::from_value(event.clone()).ok()?;
     let run_id = match &parsed {
         ExecutionEvent::RunStarted { run, .. }
@@ -176,7 +188,7 @@ pub(super) fn handle_event(
         | ExecutionEvent::RunCompleted { run, .. }
         | ExecutionEvent::RunCancelled { run, .. } => run.to_string(),
     };
-    upsert(runs, &parsed, host);
+    upsert(runs, &parsed);
     Some(run_id)
 }
 
@@ -356,11 +368,11 @@ mod tests {
             document: DocumentId::from_u128(7),
             entry: NodeId::from_u128(1),
         };
-        upsert(&mut runs, &event, &host);
+        upsert(&mut runs, &event);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].status, ExecutionStatus::Running);
         assert_eq!(runs[0].steps, 1);
-        upsert(&mut runs, &event, &host);
+        upsert(&mut runs, &event);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].steps, 2);
     }
@@ -372,7 +384,7 @@ mod tests {
         let (_document, _entry, id) = start_on_host(&host);
         let event = started(id);
         let value = serde_json::to_value(event).unwrap();
-        let extracted = handle_event(&mut runs, &value, &host);
+        let extracted = handle_event(&mut runs, &value);
         assert_eq!(extracted, Some(id.to_string()));
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].run_id, id.to_string());

@@ -1,5 +1,5 @@
 #[cfg(feature = "agent")]
-mod agent;
+pub(crate) mod agent;
 pub(crate) mod browser;
 #[cfg(all(test, target_os = "windows"))]
 mod canvas_ui;
@@ -125,6 +125,8 @@ impl Workspace {
             state.configure_appearance(config.appearance.font_size);
             state.preferences = config.workspace.clone();
             state.reload_plugins();
+            #[cfg(feature = "agent")]
+            state.tools.set_permission(&config.ai.permission_mode);
             state
         });
         let plugins = state.read(cx).plugins().clone();

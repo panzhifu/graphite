@@ -5,10 +5,9 @@
 //! `pg_workflow::NodeExecutorRegistry` only when the `workflow` feature is on.
 
 use super::runtime::{self, Event, Port};
-use async_channel::Sender;
-use pg_agent_canvas_host::{ToolContext, ToolRegistry};
-use pg_agent_core::{AgentStreamEvent, CancellationToken, Message, ModelAdapter, ModelRequest};
-use pg_model::{AttrValue, Attributes, Document, NodeId};
+use pg_agent_canvas_host::{CallSource, Caller, OperationStatus, ToolContext, move_request};
+use pg_agent_core::{AgentStreamEvent, Message, ModelAdapter, ModelRequest};
+use pg_model::{AttrValue, Attributes, MOVE_NODE, NodeId, OperationId};
 use pg_workflow::{
     ExecutionBudget, ExecutionRequest, NodeExecutionContext, NodeExecutor, NodeExecutorRegistry,
     NodeOutcome, WORKFLOW_ARGUMENTS_KEY, WORKFLOW_ENTRY_KEY, WORKFLOW_LLM_STEP_KIND,
@@ -17,59 +16,29 @@ use pg_workflow::{
     WorkflowRuntime,
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, mpsc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
 
+#[derive(Default)]
 pub(super) struct WorkflowServices {
-    document: Option<Document>,
-    events: Option<Sender<Event>>,
+    run: Weak<runtime::Run>,
     model: Option<Arc<dyn ModelAdapter>>,
-    tools: Option<Arc<ToolRegistry>>,
-    cancel: Option<CancellationToken>,
-    approval_required: bool,
-}
-
-impl Default for WorkflowServices {
-    fn default() -> Self {
-        Self {
-            document: None,
-            events: None,
-            model: None,
-            tools: None,
-            cancel: None,
-            approval_required: true,
-        }
-    }
-}
-
-impl WorkflowServices {
-    pub(super) fn configure(
-        &mut self,
-        document: Document,
-        events: Sender<Event>,
-        model: Option<Arc<dyn ModelAdapter>>,
-        tools: Arc<ToolRegistry>,
-        cancel: CancellationToken,
-    ) {
-        self.document = Some(document);
-        self.events = Some(events);
-        self.model = model;
-        self.tools = Some(tools);
-        self.cancel = Some(cancel);
-        self.approval_required = true;
-    }
+    moves: HashMap<(pg_workflow::RunId, NodeId), OperationId>,
 }
 
 pub(super) fn configure_services(
     services: &Arc<Mutex<WorkflowServices>>,
-    document: Document,
-    events: Sender<Event>,
+    run: &Arc<runtime::Run>,
     model: Option<Arc<dyn ModelAdapter>>,
-    tools: Arc<ToolRegistry>,
-    cancel: CancellationToken,
-) {
-    if let Ok(mut guard) = services.lock() {
-        guard.configure(document, events, model, tools, cancel);
-    }
+) -> pg_agent_core::AgentResult<()> {
+    let mut guard = services
+        .lock()
+        .map_err(|_| pg_agent_core::AgentError::Cancelled)?;
+    guard.run = Arc::downgrade(run);
+    guard.model = model;
+    Ok(())
 }
 
 pub(super) fn create_workflow_host()
@@ -112,7 +81,11 @@ impl NodeExecutor for LlmStepExecutor {
             let guard = self.services.lock().map_err(|_| lock_error())?;
             (
                 guard.model.clone(),
-                guard.cancel.clone().unwrap_or_default(),
+                guard
+                    .run
+                    .upgrade()
+                    .map(|run| run.cancel.clone())
+                    .unwrap_or_default(),
             )
         };
         let Some(model) = model else {
@@ -144,10 +117,10 @@ impl NodeExecutor for LlmStepExecutor {
         };
         let response = model
             .complete_stream_with_cancel(&request, &mut |_| Ok(()), &cancel)
-            .map_err(|error| WorkflowError::NodeFailed {
+            .map_err(|_| WorkflowError::NodeFailed {
                 node: ctx.node.id,
                 code: "MODEL_ERROR".into(),
-                message: error.to_string(),
+                message: "工作流执行失败".into(),
             })?;
         let output = response
             .actions
@@ -182,59 +155,78 @@ impl NodeExecutor for ToolExecutor {
                 message: "workflow.tool requires graphite.workflow.tool".into(),
             });
         };
-        let (document, events, tools, cancel, approval_required) = {
-            let guard = self.services.lock().map_err(|_| lock_error())?;
-            (
-                guard.document.clone(),
-                guard.events.clone(),
-                guard.tools.clone(),
-                guard.cancel.clone().unwrap_or_default(),
-                guard.approval_required,
-            )
-        };
-        let (Some(document), Some(events), Some(tools)) = (document, events, tools) else {
-            return Ok(NodeOutcome::Fail {
-                code: "HOST_NOT_CONFIGURED".into(),
-                message: "workflow.tool requires host services".into(),
+        let (run, operation) = {
+            let mut guard = self.services.lock().map_err(|_| lock_error())?;
+            let Some(run) = guard.run.upgrade().filter(|run| run.live()) else {
+                return Ok(denied());
+            };
+            let operation = (tool_name == MOVE_NODE).then(|| {
+                *guard
+                    .moves
+                    .entry((ctx.run_id, ctx.node.id))
+                    .or_insert_with(OperationId::new)
             });
+            (run, operation)
         };
-        if cancel.is_cancelled() {
-            return Ok(NodeOutcome::Fail {
-                code: "CANCELLED".into(),
-                message: "workflow was cancelled".into(),
-            });
+        let arguments = match attr_str(&ctx.node.attributes, WORKFLOW_ARGUMENTS_KEY) {
+            Some(raw) => match serde_json::from_str(&raw) {
+                Ok(value) => value,
+                Err(_) => return Ok(denied()),
+            },
+            None => json!({}),
+        };
+        let actor = runtime::workflow_id();
+        let caller = Caller {
+            actor,
+            source: CallSource::Workflow,
+            document_id: run.document,
+        };
+        let tools = run.tools.registry();
+        if !tools.allows(caller, &tool_name, &arguments) {
+            return Ok(denied());
         }
-
-        let arguments =
-            attr_json(&ctx.node.attributes, WORKFLOW_ARGUMENTS_KEY).unwrap_or_else(|| json!({}));
-        if approval_required {
-            match approve(&events, &tool_name, &arguments, &cancel) {
-                Ok(true) => {}
-                Ok(false) => {
+        let Ok(mut port) = Port::new(run.clone(), CallSource::Workflow) else {
+            return Ok(denied());
+        };
+        if run
+            .events
+            .send_blocking(Event::Stream(AgentStreamEvent::ToolCall {
+                name: tool_name.clone(),
+                arguments: arguments.clone(),
+            }))
+            .is_err()
+        {
+            return Ok(denied());
+        }
+        let output = if let Some(id) = operation {
+            let Ok(request) = move_request(id, &arguments) else {
+                return Ok(denied());
+            };
+            match tools.move_node(&mut port, actor, CallSource::Workflow, request, &run.cancel) {
+                Ok(OperationStatus::Committed(Some(receipt))) => {
+                    json!({"version":receipt.version,"change_id":receipt.change_id})
+                }
+                Ok(OperationStatus::Committed(None)) => json!({"unchanged":true}),
+                Ok(OperationStatus::Unknown { .. } | OperationStatus::InProgress) => {
                     return Ok(NodeOutcome::Fail {
-                        code: "PERMISSION_DENIED".into(),
-                        message: format!("tool {tool_name} was not approved"),
+                        code: "COMMIT_UNCERTAIN".into(),
+                        message: "提交状态待核实".into(),
                     });
                 }
-                Err(_) => {
-                    return Ok(NodeOutcome::Fail {
-                        code: "CANCELLED".into(),
-                        message: "workflow approval channel closed".into(),
-                    });
-                }
+                _ => return Ok(denied()),
             }
-        }
-
-        let mut port = Port::new(document, events, cancel);
-        let mut tool_ctx = ToolContext::new(&mut port, runtime::agent_id());
-        let output = match tools.execute(&tool_name, &mut tool_ctx, &arguments) {
-            Ok(output) => Value::String(output),
-            Err(error) => {
-                return Ok(NodeOutcome::Fail {
-                    code: "TOOL_FAILED".into(),
-                    message: error.to_string(),
-                });
+        } else {
+            if (tools.risk(&tool_name) != Some(pg_agent_core::ToolRisk::ReadOnly)
+                || run.mode == pg_agent_core::PermissionMode::Default)
+                && run.ask().is_none()
+            {
+                return Ok(denied());
             }
+            let mut tool_ctx = ToolContext::new(&mut port, actor);
+            let Ok(result) = tools.execute(&tool_name, &mut tool_ctx, &arguments) else {
+                return Ok(denied());
+            };
+            Value::String(result)
         };
         store_output(ctx, output.clone());
         Ok(forward(ctx, output))
@@ -256,20 +248,18 @@ impl NodeExecutor for SubgraphExecutor {
     }
 
     fn execute(&self, ctx: &mut NodeExecutionContext<'_>) -> Result<NodeOutcome, WorkflowError> {
-        let (document, events, cancel) = {
-            let guard = self.services.lock().map_err(|_| lock_error())?;
-            (
-                guard.document.clone(),
-                guard.events.clone(),
-                guard.cancel.clone().unwrap_or_default(),
-            )
+        let Some(run) = self
+            .services
+            .lock()
+            .map_err(|_| lock_error())?
+            .run
+            .upgrade()
+            .filter(|run| run.live())
+        else {
+            return Ok(denied());
         };
-        let Some(document) = document else {
-            return Ok(NodeOutcome::Fail {
-                code: "HOST_NOT_CONFIGURED".into(),
-                message: "workflow.subgraph requires a document snapshot".into(),
-            });
-        };
+        let document = run.snapshot.lock().map_err(|_| lock_error())?.clone();
+        let cancel = &run.cancel;
         let max_depth = attr_int(&ctx.node.attributes, WORKFLOW_MAX_DEPTH_KEY)
             .unwrap_or(4)
             .max(1) as usize;
@@ -300,10 +290,10 @@ impl NodeExecutor for SubgraphExecutor {
             },
         ) {
             Ok(session) => session,
-            Err(error) => {
+            Err(_) => {
                 return Ok(NodeOutcome::Fail {
                     code: "SUBGRAPH_START_FAILED".into(),
-                    message: error.to_string(),
+                    message: "工作流执行失败".into(),
                 });
             }
         };
@@ -312,13 +302,15 @@ impl NodeExecutor for SubgraphExecutor {
             wf_cancel.cancel();
         }
         let outcome = runtime.run_to_completion_with_cancel(&mut session, &wf_cancel);
-        if let Some(events) = events {
+        if run.live() {
             for event in &session.run.events {
                 if let Ok(value) = serde_json::to_value(event) {
-                    let _ = events.send_blocking(Event::Stream(AgentStreamEvent::WorkflowEvent {
-                        run_id: session.run.id.to_string(),
-                        event: value,
-                    }));
+                    let _ =
+                        run.events
+                            .send_blocking(Event::Stream(AgentStreamEvent::WorkflowEvent {
+                                run_id: session.run.id.to_string(),
+                                event: value,
+                            }));
                 }
             }
         }
@@ -330,10 +322,10 @@ impl NodeExecutor for SubgraphExecutor {
                 });
             }
             Ok(_) => {}
-            Err(error) => {
+            Err(_) => {
                 return Ok(NodeOutcome::Fail {
                     code: "SUBGRAPH_FAILED".into(),
-                    message: error.to_string(),
+                    message: "工作流执行失败".into(),
                 });
             }
         }
@@ -355,7 +347,7 @@ impl NodeExecutor for SubgraphExecutor {
 fn subgraph_entry(ctx: &NodeExecutionContext<'_>) -> Result<NodeId, WorkflowError> {
     if let Some(raw) = attr_str(&ctx.node.attributes, WORKFLOW_ENTRY_KEY) {
         return NodeId::parse(&raw).map_err(|_| WorkflowError::InvalidRequest {
-            reason: format!("invalid subgraph entry node id: {raw}"),
+            reason: "invalid subgraph entry node id".into(),
         });
     }
     ctx.node
@@ -371,19 +363,11 @@ fn attr_int(attributes: &Attributes, key: &str) -> Option<i64> {
     attributes.get(key).and_then(AttrValue::as_int)
 }
 
-fn approve(
-    events: &Sender<Event>,
-    name: &str,
-    arguments: &Value,
-    cancel: &CancellationToken,
-) -> Result<bool, ()> {
-    let (reply, rx) = mpsc::channel();
-    events.send_blocking(Event::Ask(reply)).map_err(|_| ())?;
-    if cancel.is_cancelled() {
-        return Ok(false);
+fn denied() -> NodeOutcome {
+    NodeOutcome::Fail {
+        code: "PERMISSION_DENIED".into(),
+        message: "工作流调用被拒绝".into(),
     }
-    let _ = (name, arguments);
-    rx.recv().map_err(|_| ())
 }
 
 fn attr_str(attributes: &Attributes, key: &str) -> Option<String> {
@@ -391,11 +375,6 @@ fn attr_str(attributes: &Attributes, key: &str) -> Option<String> {
         .get(key)
         .and_then(AttrValue::as_str)
         .map(str::to_string)
-}
-
-fn attr_json(attributes: &Attributes, key: &str) -> Option<Value> {
-    let raw = attr_str(attributes, key)?;
-    serde_json::from_str(&raw).ok()
 }
 
 fn store_output(ctx: &mut NodeExecutionContext<'_>, output: Value) {
@@ -431,8 +410,34 @@ fn lock_error() -> WorkflowError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_agent_canvas_host::Tool;
-    use pg_agent_core::{MockModelAdapter, ModelResponse, ToolSpec};
+    use pg_agent_canvas_host::{Tool, ToolRegistry};
+    use pg_model::Document;
+
+    fn fixture(
+        document: Document,
+        tools: Option<ToolRegistry>,
+    ) -> (
+        Arc<runtime::Run>,
+        async_channel::Receiver<Event>,
+        Arc<Mutex<WorkflowServices>>,
+    ) {
+        let (events, rx) = async_channel::unbounded();
+        let run = Arc::new(runtime::Run {
+            tools: Arc::new(runtime::AgentTools::fixture(tools)),
+            document: document.id,
+            snapshot: Mutex::new(document),
+            events,
+            cancel: CancellationToken::default(),
+            child: None,
+            mode: pg_agent_core::PermissionMode::Trust,
+            workflow_host: Some(Arc::new(WorkflowHost::default())),
+        });
+        run.tools.bind(&run).unwrap();
+        let services = Arc::new(Mutex::new(WorkflowServices::default()));
+        configure_services(&services, &run, None).unwrap();
+        (run, rx, services)
+    }
+    use pg_agent_core::{CancellationToken, MockModelAdapter, ModelResponse, ToolSpec};
     use pg_model::{
         Action, ActorId, AttrValue, Command, Decision, DocumentId, EdgeId, EventId, KindId, NodeId,
         Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, Transform2D,
@@ -510,14 +515,7 @@ mod tests {
             caller.source == pg_agent_canvas_host::CallSource::Workflow && spec.name == "echo"
         });
         tools.register(EchoTool);
-        let (events, _rx) = async_channel::bounded(4);
-        let services = Arc::new(Mutex::new(WorkflowServices {
-            document: Some(Document::new(pg_model::DocumentId::new())),
-            events: Some(events),
-            tools: Some(Arc::new(tools)),
-            approval_required: false,
-            ..WorkflowServices::default()
-        }));
+        let (_run, _rx, services) = fixture(Document::new(DocumentId::new()), Some(tools));
         let mut attrs = Attributes::new();
         attrs.insert(WORKFLOW_TOOL_NAME_KEY, AttrValue::Str("echo".into()));
         attrs.insert(WORKFLOW_OUTPUT_KEY, AttrValue::Str("tool_out".into()));
@@ -613,14 +611,87 @@ mod tests {
     }
 
     #[test]
+    fn workflow_retries_keep_original_move_key_after_rebinding() {
+        use crate::app_state::tests::test_state;
+        let mut s = test_state();
+        let id = s.create_kind_at(
+            KindId::from_u128(crate::node_registry::IMAGE),
+            pg_model::Point2D::ORIGIN,
+        );
+        s.engine.policies_mut().add(Policy {
+            id: "read".into(),
+            effect: Decision::Allow,
+            resource: Default::default(),
+            actor: Default::default(),
+            actions: vec![Action::Read],
+        });
+        let version = s.engine.version_of(id);
+        let before = s.engine.event_log().len();
+        let run_id = pg_workflow::RunId::new();
+        let services = Arc::new(Mutex::new(WorkflowServices::default()));
+        let mut prompts = 0;
+        for x in [30, 30, 30, 30, 30, 30, 40] {
+            let (events, rx) = async_channel::unbounded();
+            let doc = s.engine.document().clone();
+            let args =
+                json!({"id":id,"expected_version":version,"document_id":doc.id,"x":x,"y":20});
+            let run = Arc::new(runtime::Run {
+                tools: s.tools.agent(),
+                document: doc.id,
+                snapshot: Mutex::new(doc),
+                events,
+                cancel: CancellationToken::default(),
+                child: None,
+                mode: pg_agent_core::PermissionMode::Trust,
+                workflow_host: Some(Arc::new(WorkflowHost::default())),
+            });
+            run.tools.bind(&run).unwrap();
+            configure_services(&services, &run, None).unwrap();
+            let executor = ToolExecutor {
+                services: services.clone(),
+            };
+            let worker = std::thread::spawn(move || {
+                let mut attrs = Attributes::new();
+                attrs.insert(WORKFLOW_TOOL_NAME_KEY, AttrValue::Str(MOVE_NODE.into()));
+                attrs.insert(WORKFLOW_ARGUMENTS_KEY, AttrValue::Str(args.to_string()));
+                let step = node(4, WORKFLOW_TOOL_KIND, attrs);
+                let outcome = executor
+                    .execute(&mut NodeExecutionContext {
+                        run_id,
+                        node: &step,
+                        state: &mut json!({}),
+                        variables: &mut Default::default(),
+                    })
+                    .unwrap();
+                drop(run);
+                outcome
+            });
+            while let Ok(event) = rx.recv_blocking() {
+                match event {
+                    Event::Ask(reply) => {
+                        prompts += 1;
+                        reply.send(true).unwrap();
+                    }
+                    Event::Apply(edit, reply) => {
+                        let version = s.engine.change_count();
+                        edit.apply(&mut s, version).unwrap();
+                        reply.send(Ok(s.engine.document().clone())).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                matches!(worker.join().unwrap(), NodeOutcome::Finish { .. }),
+                x == 30
+            );
+        }
+        assert_eq!(prompts, 1);
+        assert_eq!(s.engine.event_log().len(), before + 1);
+    }
+
+    #[test]
     fn subgraph_executor_runs_child_plan_and_merges_output() {
-        let (events, _rx) = async_channel::bounded(16);
-        let services = Arc::new(Mutex::new(WorkflowServices {
-            document: Some(document_with_workflow()),
-            events: Some(events),
-            approval_required: false,
-            ..WorkflowServices::default()
-        }));
+        let (_run, _rx, services) = fixture(document_with_workflow(), None);
         let mut attrs = Attributes::new();
         attrs.insert(
             WORKFLOW_ENTRY_KEY,
@@ -647,10 +718,7 @@ mod tests {
 
     #[test]
     fn subgraph_executor_enforces_depth_limit() {
-        let services = Arc::new(Mutex::new(WorkflowServices {
-            document: Some(document_with_workflow()),
-            ..WorkflowServices::default()
-        }));
+        let (_run, _rx, services) = fixture(document_with_workflow(), None);
         let mut attrs = Attributes::new();
         attrs.insert(
             WORKFLOW_ENTRY_KEY,
@@ -676,10 +744,7 @@ mod tests {
 
     #[test]
     fn subgraph_executor_requires_entry_or_child() {
-        let services = Arc::new(Mutex::new(WorkflowServices {
-            document: Some(document_with_workflow()),
-            ..WorkflowServices::default()
-        }));
+        let (_run, _rx, services) = fixture(document_with_workflow(), None);
         let node = node(9, WORKFLOW_SUBGRAPH_KIND, Attributes::new());
         let mut state = json!({});
         let mut variables = std::collections::BTreeMap::new();

@@ -1,5 +1,6 @@
 mod controls;
 mod runtime;
+pub(crate) use runtime::AgentTools;
 mod tool_form;
 mod tool_form_args;
 #[cfg(feature = "workflow")]
@@ -110,12 +111,12 @@ impl Panel {
         self.approval = None;
     }
 
-    fn reset_tool_form(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
+    fn reset_tool_form(&mut self, mode: &str, window: &mut Window, cx: &mut Context<Workspace>) {
         let Some(form) = self.tool_form.as_mut() else {
             return;
         };
-        let plugin_tools = self.target.read(cx).plugins().agent_tools();
-        form.reset(runtime::tool_specs(plugin_tools, self.document), window, cx);
+        let tools = self.target.read(cx).tools.agent();
+        form.reset(runtime::tool_specs(&tools, self.document, mode), window, cx);
         self.input
             .update(cx, |field, cx| field.set_value("", window, cx));
     }
@@ -152,9 +153,13 @@ impl Workspace {
                         return;
                     }
                 };
-            let plugin_tools = self.state.read(cx).plugins().agent_tools();
+            let tools = self.state.read(cx).tools.agent();
             let form = tool_form::ToolForm::new(
-                runtime::tool_specs(plugin_tools, self.state.read(cx).engine.document().id),
+                runtime::tool_specs(
+                    &tools,
+                    self.state.read(cx).engine.document().id,
+                    &self.config.ai.permission_mode,
+                ),
                 window,
                 cx,
             );
@@ -218,7 +223,7 @@ impl Workspace {
         let snapshot = state.engine.document().clone();
         panel.version = snapshot.change_count();
         let center = state.camera.center;
-        let plugin_tools = state.plugins().agent_tools();
+        let tools = state.tools.agent();
         panel
             .input
             .update(cx, |field, cx| field.set_value("", window, cx));
@@ -230,7 +235,7 @@ impl Workspace {
             context_max_events: self.config.ai.context_max_events,
             context_max_chars: self.config.ai.context_max_chars,
             context_keep_recent: self.config.ai.context_keep_recent,
-            plugin_tools,
+            tools,
             #[cfg(feature = "workflow")]
             workflow_host: Some(panel.workflow_host.clone()),
             #[cfg(feature = "workflow")]
@@ -275,7 +280,13 @@ impl Workspace {
             panel.finish(format!("无法启动 Agent · {error}"));
             return;
         }
-        panel.task = Some(cx.spawn(async move |weak, cx| {
+        panel.watch(rx, cx);
+    }
+}
+
+impl Panel {
+    fn watch(&mut self, rx: async_channel::Receiver<Event>, cx: &mut Context<Workspace>) {
+        self.task = Some(cx.spawn(async move |weak, cx| {
             while let Ok(event) = rx.recv().await {
                 if !weak
                     .update(cx, |w, cx| w.handle_agent(event, cx))
@@ -292,14 +303,17 @@ impl Workspace {
             });
         }));
     }
-
+}
+impl Workspace {
     fn handle_agent(&mut self, event: Event, cx: &mut Context<Self>) -> bool {
+        self.check_agent_target(cx);
         let Some(panel) = &mut self.agent else {
             return false;
         };
         cx.notify();
         if matches!(event, Event::Ask(_))
-            && self.state.read(cx).engine.change_count() != panel.version
+            && (panel.cancel.is_cancelled()
+                || self.state.read(cx).engine.change_count() != panel.version)
         {
             panel.finish("画布已更改，请重新发送指令。".into());
             return false;
@@ -329,11 +343,8 @@ impl Workspace {
             Event::Stream(AgentStreamEvent::WorkflowEvent { run_id, event }) => {
                 #[cfg(feature = "workflow")]
                 {
-                    if let Some(id) = workflow_panel::handle_event(
-                        &mut panel.workflow_runs,
-                        &event,
-                        &panel.workflow_host,
-                    ) {
+                    if let Some(id) = workflow_panel::handle_event(&mut panel.workflow_runs, &event)
+                    {
                         panel.workflow_selected = Some(id);
                     }
                 }
@@ -354,7 +365,22 @@ impl Workspace {
                 });
                 let _ = reply.send(result);
             }
+            #[cfg(feature = "workflow")]
+            Event::WorkflowFinished(runs, result) => {
+                panel.workflow_runs = runs;
+                if panel.cancel.is_cancelled() {
+                    panel.workflow_host.cancel_all();
+                }
+                workflow_panel::reconcile(&mut panel.workflow_runs, &panel.workflow_host);
+                panel.finish(result.unwrap_or_else(|_| "工作流操作失败".into()));
+            }
             Event::Finished(session, result, warning) => {
+                #[cfg(feature = "workflow")]
+                if panel.cancel.is_cancelled() {
+                    panel.workflow_host.cancel_all();
+                }
+                #[cfg(feature = "workflow")]
+                workflow_panel::reconcile(&mut panel.workflow_runs, &panel.workflow_host);
                 panel.session = *session;
                 if !panel.session.is_empty() {
                     panel.history.retain(|id| id != panel.session.id());
@@ -384,9 +410,8 @@ impl Workspace {
             if let Some(reply) = panel.approval.take() {
                 let _ = reply.send(false);
             }
-            panel.reset_tool_form(window, cx);
-            #[cfg(feature = "workflow")]
-            panel.workflow_host.cancel_all();
+            panel.reset_tool_form(&self.config.ai.permission_mode, window, cx);
+
             panel.lines.push("已请求取消当前任务".into());
             panel.task_state = AgentTaskState::Cancelling;
             panel.scroll.scroll_to_bottom();
@@ -405,6 +430,10 @@ impl Workspace {
 
     #[cfg(feature = "workflow")]
     fn workflow_start(&mut self, cx: &mut Context<Self>) {
+        self.check_agent_target(cx);
+        if self.agent.as_ref().is_none_or(|p| p.task_state.is_active()) {
+            return;
+        }
         let state = self.state.read(cx);
         let Some(entry) = state.selection.anchor() else {
             let Some(panel) = &mut self.agent else { return };
@@ -433,40 +462,88 @@ impl Workspace {
 
     #[cfg(feature = "workflow")]
     fn workflow_step(&mut self, cx: &mut Context<Self>) {
-        let Some(run_id) = self.selected_workflow_run() else {
-            return;
-        };
-        let Some(panel) = &mut self.agent else { return };
-        match workflow_panel::step(&mut panel.workflow_runs, &panel.workflow_host, &run_id) {
-            Ok(()) => panel.lines.push(format!("工作流 · {run_id} · 单步完成")),
-            Err(error) => panel.lines.push(format!("工作流 · {run_id} · {error}")),
-        }
-        panel.scroll.scroll_to_bottom();
-        cx.notify();
+        self.advance_workflow(false, cx);
     }
-
     #[cfg(feature = "workflow")]
     fn workflow_run_to_completion(&mut self, cx: &mut Context<Self>) {
-        let Some(run_id) = self.selected_workflow_run() else {
+        self.advance_workflow(true, cx);
+    }
+    #[cfg(feature = "workflow")]
+    fn advance_workflow(&mut self, complete: bool, cx: &mut Context<Self>) {
+        self.check_agent_target(cx);
+        let Some(id) = self.selected_workflow_run() else {
             return;
         };
-        let Some(panel) = &mut self.agent else { return };
-        match workflow_panel::run_to_completion(
-            &mut panel.workflow_runs,
-            &panel.workflow_host,
-            &run_id,
-        ) {
-            Ok(()) => panel
-                .lines
-                .push(format!("工作流 · {run_id} · 运行到底完成")),
-            Err(error) => panel.lines.push(format!("工作流 · {run_id} · {error}")),
+        let Some(panel) = self.agent.as_mut().filter(|p| !p.task_state.is_active()) else {
+            return;
+        };
+        let state = self.state.read(cx);
+        let snapshot = state.engine.document().clone();
+        panel.version = snapshot.change_count();
+        panel.cancel = CancellationToken::default();
+        let (events, rx) = async_channel::bounded(8);
+        let host = panel.workflow_host.clone();
+        let services = panel.workflow_services.clone();
+        let run = Arc::new(runtime::Run {
+            document: panel.document,
+            snapshot: Mutex::new(snapshot),
+            child: None,
+            cancel: panel.cancel.clone(),
+            events: events.clone(),
+            workflow_host: Some(host.clone()),
+            tools: state.tools.agent(),
+            mode: runtime::permission_mode(&self.config.ai.permission_mode),
+        });
+        let config = panel.config.clone();
+        let mut runs = panel.workflow_runs.clone();
+        panel.task_state = AgentTaskState::Running;
+        if std::thread::Builder::new()
+            .name("canvas-workflow".into())
+            .spawn(move || {
+                let result = (|| -> pg_agent_core::AgentResult<String> {
+                    run.tools.bind(&run)?;
+                    if matches!(
+                        run.mode,
+                        pg_agent_core::PermissionMode::Deny
+                            | pg_agent_core::PermissionMode::Readonly
+                    ) || !host
+                        .status(&id)
+                        .is_ok_and(|state| state.document == run.document)
+                    {
+                        return Err(AgentError::Cancelled);
+                    }
+                    let model = config
+                        .map(ModelProviderConfig::into_adapter)
+                        .transpose()?
+                        .map(Arc::from);
+                    workflow_executors::configure_services(&services, &run, model)?;
+                    let advance = if complete {
+                        workflow_panel::run_to_completion
+                    } else {
+                        workflow_panel::step
+                    };
+                    advance(&mut runs, &host, &id)
+                        .map_err(|_| AgentError::InvalidEvent("工作流执行失败".into()))?;
+                    Ok(format!("工作流 · {id} · 操作完成"))
+                })();
+                drop(run);
+                let _ = events.send_blocking(Event::WorkflowFinished(runs, result));
+            })
+            .is_err()
+        {
+            panel.finish("工作流线程启动失败".into());
+        } else {
+            panel.watch(rx, cx);
         }
-        panel.scroll.scroll_to_bottom();
         cx.notify();
     }
 
     #[cfg(feature = "workflow")]
     fn workflow_cancel(&mut self, cx: &mut Context<Self>) {
+        self.check_agent_target(cx);
+        if self.agent.as_ref().is_none_or(|p| p.task_state.is_active()) {
+            return;
+        }
         let Some(run_id) = self.selected_workflow_run() else {
             return;
         };
@@ -490,7 +567,11 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            let _ = reply.send(allow);
+            if reply.send(allow).is_err() {
+                panel.lines.push("审批已失效".into());
+                cx.notify();
+                return;
+            }
             panel.lines.push(
                 if allow {
                     "已允许本次调用"
@@ -589,20 +670,23 @@ impl Workspace {
                             .child(panel.tool_form_view(cx))
                     },
                 )
-                .when(cfg!(feature = "workflow"), |v| {
-                    #[cfg(feature = "workflow")]
-                    {
-                        v.child(workflow_panel::view(
-                            &panel.workflow_runs,
-                            panel.workflow_selected.as_deref(),
-                            cx,
-                        ))
-                    }
-                    #[cfg(not(feature = "workflow"))]
-                    {
-                        v
-                    }
-                })
+                .when(
+                    cfg!(feature = "workflow") && !panel.task_state.is_active(),
+                    |v| {
+                        #[cfg(feature = "workflow")]
+                        {
+                            v.child(workflow_panel::view(
+                                &panel.workflow_runs,
+                                panel.workflow_selected.as_deref(),
+                                cx,
+                            ))
+                        }
+                        #[cfg(not(feature = "workflow"))]
+                        {
+                            v
+                        }
+                    },
+                )
                 .child(
                     div()
                         .text_color(cx.theme().muted_foreground)

@@ -4,6 +4,24 @@ use pg_agent_canvas_host::PluginTool;
 use pg_agent_core::{CancellationToken, SessionId};
 use pg_model::{KindId, NodeId};
 
+fn base_tools(plugins: Vec<AgentToolDescriptor>) -> Arc<AgentTools> {
+    Arc::new(AgentTools::new(plugins, Arc::new(AtomicBool::new(true))))
+}
+fn test_port(doc: Document, events: Sender<Event>, cancel: CancellationToken) -> Port {
+    let run = Arc::new(Run {
+        tools: base_tools(vec![]),
+        document: doc.id,
+        snapshot: Mutex::new(doc),
+        events,
+        cancel,
+        child: None,
+        mode: PermissionMode::Default,
+        #[cfg(feature = "workflow")]
+        workflow_host: None,
+    });
+    run.tools.bind(&run).unwrap();
+    Port::new(run, CallSource::Agent).unwrap()
+}
 fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
     let (events, rx) = async_channel::bounded(8);
     let snapshot = state.engine.document().clone();
@@ -231,7 +249,13 @@ fn stale_approval_cannot_undo_a_newer_edit() {
     let mut state = test_state();
     let version = state.engine.change_count();
     assert!(turn(&mut state, "新建", true).0);
-    assert!(Edit::Undo.apply(&mut state, version).is_err());
+    let (events, _rx) = async_channel::bounded(1);
+    let port = test_port(
+        state.engine.document().clone(),
+        events,
+        CancellationToken::default(),
+    );
+    assert!(port.edit(None, None).apply(&mut state, version).is_err());
     assert!(state.history.can_undo(&state.engine));
 }
 
@@ -287,7 +311,7 @@ fn denied_calls_do_not_reach_canvas_or_return_graph() {
 #[test]
 fn invalid_arguments_and_disconnected_ui_are_recoverable() {
     let mut state = test_state();
-    let registry = base_tools(vec![]);
+    let registry = base_tools(vec![]).registry();
     assert!(response("canvas.create_node {", Point2D::ORIGIN, &registry).is_err());
     assert!(response("canvas.unknown {}", Point2D::ORIGIN, &registry).is_err());
     assert!(!turn(&mut state, "canvas.create_node {}", true).0);
@@ -487,7 +511,7 @@ fn denied_child_edit_is_reported_without_mutating_canvas() {
         }
     }
     let session = worker.join().unwrap();
-    assert!(asked);
+    assert!(!asked);
     assert!(
         session.events().any(
             |e| matches!(e,SessionEvent::Assistant{text} if text.contains("permission denied"))
@@ -528,7 +552,7 @@ fn cancelled_token_rejects_turn_before_work() {
 #[test]
 fn port_registers_agent_principal_in_snapshot() {
     let (events, _rx) = async_channel::bounded(8);
-    let port = Port::new(
+    let port = test_port(
         test_state().engine.document().clone(),
         events,
         CancellationToken::default(),
@@ -544,11 +568,11 @@ fn port_registers_agent_principal_in_snapshot() {
 fn port_refuses_writes_after_cancel() {
     let (events, _rx) = async_channel::bounded(8);
     let token = CancellationToken::default();
-    let mut port = Port {
-        snapshot: test_state().engine.document().clone(),
+    let mut port = test_port(
+        test_state().engine.document().clone(),
         events,
-        cancel: token.clone(),
-    };
+        token.clone(),
+    );
     token.cancel();
     assert!(
         port.submit(Transaction::new(
@@ -563,7 +587,11 @@ fn port_refuses_writes_after_cancel() {
 
 #[test]
 fn tool_specs_are_sorted_and_include_connect_nodes() {
-    let specs = tool_specs(vec![fake_plugin_tool()], pg_model::DocumentId::new());
+    let specs = tool_specs(
+        &base_tools(vec![fake_plugin_tool()]),
+        pg_model::DocumentId::new(),
+        "ask",
+    );
     let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     assert!(names.windows(2).all(|pair| pair[0] <= pair[1]));
     assert!(names.contains(&"canvas.connect_nodes"));
@@ -582,8 +610,9 @@ fn plugin_cannot_replace_checked_query() {
         operation: "fake".into(),
         risk: "read".into(),
     }]);
-    let query = |tools: ToolRegistry| {
+    let query = |tools: Arc<AgentTools>| {
         tools
+            .registry()
             .specs()
             .into_iter()
             .find(|spec| spec.name == "canvas.query_graph")
@@ -618,10 +647,7 @@ fn offline_response_recognizes_plugin_tools() {
 #[cfg(feature = "workflow")]
 #[test]
 fn offline_response_recognizes_workflow_tools() {
-    let host = std::sync::Arc::new(pg_workflow::WorkflowHost::default());
-    let (events, _rx) = async_channel::bounded(8);
-    let mut registry = ToolRegistry::new();
-    crate::workspace::agent::workflow_tools::register_workflow_tools(&mut registry, host, events);
+    let registry = base_tools(vec![]).registry();
     let response = response(
         "workflow.status {\"run_id\":\"00000000-0000-0000-0000-000000000001\"}",
         Point2D::ORIGIN,
@@ -644,7 +670,7 @@ fn turn_registers_plugin_tools_without_error() {
     let worker = std::thread::spawn(move || {
         let mut session = Session::new(SessionId::generate());
         Turn {
-            plugin_tools: vec![fake_plugin_tool()],
+            tools: base_tools(vec![fake_plugin_tool()]),
             ..Turn::default()
         }
         .run(

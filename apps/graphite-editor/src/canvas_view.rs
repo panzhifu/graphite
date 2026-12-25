@@ -106,7 +106,13 @@ impl CanvasPanel {
         state.drain_external_edits();
     }
 
-    fn finish_tool_drag(state: &mut AppState, world: pg_model::Point2D) {
+    pub(crate) fn finish_tool_drag(state: &mut AppState, world: pg_model::Point2D) {
+        if let Some(moves) = state.tool.finish_moves(world) {
+            state.preview_transforms.clear();
+            state.move_local(crate::movement::LocalSource::Drag, moves);
+            state.drain_external_edits();
+            return;
+        }
         let mut sequence = state.engine.lamport();
         let outcome = state.tool.pointer_up(
             &state.engine,

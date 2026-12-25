@@ -12,6 +12,8 @@ impl AppState {
     /// plugins take effect immediately. The canvas observes `AppState` and
     /// redraws with the new registry on the next frame.
     pub(crate) fn reload_plugins(&mut self) {
+        #[cfg(feature = "agent")]
+        self.tools.plugins(Vec::new());
         match self.plugin_catalog.list() {
             Ok(plugins) => self.installed_plugins = plugins,
             Err(error) => {
@@ -22,6 +24,8 @@ impl AppState {
         let base = crate::seed::seed_with_font(self.font.clone()).1;
         match self.plugin_catalog.build_registry(base) {
             Ok(registry) => {
+                #[cfg(feature = "agent")]
+                self.tools.plugins(registry.agent_tools());
                 self.engine.replace_plugins(Arc::new(registry));
                 self.plugin_error = None;
             }

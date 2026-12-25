@@ -48,7 +48,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(panel) = &mut self.agent else { return };
-        panel.reset_tool_form(window, cx);
+        panel.reset_tool_form(&self.config.ai.permission_mode, window, cx);
         let store = panel.store();
         panel.task_state = AgentTaskState::Running;
         panel.delegate = false;
@@ -108,7 +108,7 @@ impl Workspace {
                                     p.session = Session::new(SessionId::generate());
                                     p.lines.clear();
                                     p.delegate = false;
-                                    p.reset_tool_form(window, cx);
+                                    p.reset_tool_form(&w.config.ai.permission_mode, window, cx);
                                     cx.notify();
                                 }
                             })),

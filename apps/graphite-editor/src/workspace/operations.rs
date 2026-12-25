@@ -104,6 +104,11 @@ impl Workspace {
     /// Called by every settings field on change so settings take effect and
     /// survive a restart without an explicit confirm button.
     pub(crate) fn apply_preferences(&mut self, cx: &mut gpui_kit::App) {
+        #[cfg(feature = "agent")]
+        self.state
+            .read(cx)
+            .tools
+            .set_permission(&self.config.ai.permission_mode);
         self.error = self.persist_preferences().err().map(UiError::from);
         if self.error.is_some() {
             cx.refresh_windows();

@@ -201,13 +201,13 @@ pub(crate) fn seed_with_font(_font: CanvasFont) -> (Document, PluginRegistry) {
         actions: vec![pg_model::Action::Create, pg_model::Action::Write],
     });
     document.policies_mut().add(Policy {
-        id: "editor-delete".into(),
+        id: "editor-local".into(),
         effect: Decision::Allow,
         resource: pg_model::Attributes::new(),
         actor: [("role".to_owned(), AttrValue::Str("editor".into()))]
             .into_iter()
             .collect(),
-        actions: vec![pg_model::Action::Delete],
+        actions: vec![pg_model::Action::Read, pg_model::Action::Delete],
     });
 
     let mut plugins = PluginRegistry::new();
