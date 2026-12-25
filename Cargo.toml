@@ -17,6 +17,7 @@ members = [
     "crates/pg-agent-canvas-host",
     "crates/pg-workflow",
     "crates/pg-canvas-ui",
+    "apps/graphite-notes",
     "apps/graphite-editor",
     "performance",
 ]
