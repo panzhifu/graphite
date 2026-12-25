@@ -86,7 +86,7 @@ impl Overview {
             .iter()
             .filter_map(|(key, _)| {
                 let id = NodeId::from_u128(*key);
-                if state.engine.is_branch_hidden(id) {
+                if !state.engine.is_node_visible(id) {
                     return None;
                 }
                 state.engine.spatial().bounds_of(id).map(|b| b.rect)

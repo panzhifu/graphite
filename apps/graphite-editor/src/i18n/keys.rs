@@ -54,8 +54,6 @@ keys! {
     delete;
     duplicate_node;
     inspect_node;
-    collapse_branch;
-    expand_branch;
     arrange_selection;
     arrange_row;
     arrange_column;

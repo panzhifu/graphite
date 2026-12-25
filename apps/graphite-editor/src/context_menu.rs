@@ -5,9 +5,7 @@
 //! conflict with the existing right-drag wire slicing gesture.
 
 use gpui_kit::{App, Bounds, Pixels, Window, component::ActiveTheme, fill, point, px, size};
-use pg_model::{
-    BlockKind, Document, KindId, NodeFlags, NodeId, PluginRegistry, ResolvedCommand, mindmap,
-};
+use pg_model::{BlockKind, Document, KindId, PluginRegistry};
 use std::borrow::Cow;
 
 /// Screen-pixel size of one menu row.
@@ -46,7 +44,6 @@ pub(crate) enum Action {
     Duplicate,
     Delete,
     Inspect,
-    SetBranchCollapsed(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,8 +65,8 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// Pick the item list for the targeted node: branch folding, composite
-    /// media inserts, or the plain node actions.
+    /// Pick the item list for the targeted node: composite media inserts or
+    /// the plain node actions.
     pub fn with_node_actions(mut self, document: &Document) -> Self {
         let composite = self.node.is_some_and(|id| {
             document
@@ -77,18 +74,8 @@ impl State {
                 .get(id)
                 .is_some_and(|n| n.kind == pg_model::COMPOSITE_KIND)
         });
-        if let Some(items) = match self
-            .node
-            .and_then(|id| mindmap::branch_collapsed(document, id))
-        {
-            Some(false) if composite => Some(COMPOSITE_EXPAND_ITEMS),
-            Some(true) if composite => Some(COMPOSITE_COLLAPSE_ITEMS),
-            Some(false) => Some(COLLAPSE_ITEMS),
-            Some(true) => Some(EXPAND_ITEMS),
-            None if composite => Some(COMPOSITE_ITEMS),
-            None => None,
-        } {
-            self.items = Cow::Borrowed(items);
+        if composite {
+            self.items = Cow::Borrowed(COMPOSITE_ITEMS);
         }
         self
     }
@@ -171,18 +158,6 @@ const NODE_ITEMS: &[Item; 3] = &[
         action: Action::Inspect,
     },
 ];
-const fn branch_items(collapsed: bool) -> [Item; 4] {
-    [
-        Item {
-            action: Action::SetBranchCollapsed(collapsed),
-        },
-        NODE_ITEMS[0],
-        NODE_ITEMS[1],
-        NODE_ITEMS[2],
-    ]
-}
-const COLLAPSE_ITEMS: &[Item] = &branch_items(true);
-const EXPAND_ITEMS: &[Item] = &branch_items(false);
 
 const INSERT_ITEMS: [Item; 4] = [
     Item {
@@ -213,28 +188,6 @@ const COMPOSITE_ITEMS: &[Item] = &[
         action: Action::Inspect,
     },
 ];
-const fn composite_branch_items(collapsed: bool) -> [Item; 8] {
-    [
-        INSERT_ITEMS[0],
-        INSERT_ITEMS[1],
-        INSERT_ITEMS[2],
-        INSERT_ITEMS[3],
-        Item {
-            action: Action::SetBranchCollapsed(collapsed),
-        },
-        Item {
-            action: Action::Duplicate,
-        },
-        Item {
-            action: Action::Delete,
-        },
-        Item {
-            action: Action::Inspect,
-        },
-    ]
-}
-const COMPOSITE_COLLAPSE_ITEMS: &[Item] = &composite_branch_items(true);
-const COMPOSITE_EXPAND_ITEMS: &[Item] = &composite_branch_items(false);
 
 static BLANK_ITEMS: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| {
     crate::node_registry::NodeKindRegistry::creatable()
@@ -259,8 +212,6 @@ pub(crate) fn label(item: Item, plugins: &PluginRegistry) -> String {
         Action::Duplicate => ui.duplicate_node.to_owned(),
         Action::Delete => ui.delete.to_owned(),
         Action::Inspect => ui.inspect_node.to_owned(),
-        Action::SetBranchCollapsed(true) => ui.collapse_branch.to_owned(),
-        Action::SetBranchCollapsed(false) => ui.expand_branch.to_owned(),
     }
 }
 
@@ -320,26 +271,6 @@ pub(crate) fn activate(
         }
         // Handled by the canvas before this call: it owns the file picker.
         Action::InsertBlock(_) => {}
-        Action::SetBranchCollapsed(collapsed) => {
-            if let Some(id) = menu.node {
-                set_branch_collapsed(state, id, collapsed);
-            }
-        }
-    }
-}
-
-fn set_branch_collapsed(state: &mut crate::app_state::AppState, id: NodeId, enabled: bool) {
-    if mindmap::branch_collapsed(&state.engine, id) != Some(!enabled) {
-        return;
-    }
-    state.submit_payload(ResolvedCommand::SetNodeFlag {
-        id,
-        flag: NodeFlags::BRANCH_COLLAPSED.bits(),
-        enabled,
-    });
-    if mindmap::branch_collapsed(&state.engine, id) == Some(enabled) {
-        state.selection.select(id);
-        state.wiring.selected = None;
     }
 }
 
@@ -559,92 +490,6 @@ mod tests {
             menu.items
                 .iter()
                 .all(|item| !matches!(item.action, Action::Create(_)))
-        );
-    }
-
-    #[test]
-    fn branch_menu_keeps_nested_folds_and_hides_hits_and_incident_wires() {
-        use pg_interaction::{tool::hit_test, wires::WireLayout};
-        use pg_model::{EdgeId, Endpoint, Fixed, Point2D, mindmap::Direction};
-
-        let mut state = crate::app_state::tests::test_state();
-        let kind = KindId::from_u128(crate::node_registry::IMAGE);
-        let root = state.create_kind_at(kind, Point2D::ORIGIN);
-        let child = state.create_child_node(root, kind).unwrap();
-        let leaf = state.create_child_node(child, kind).unwrap();
-        let outside = state.create_kind_at(kind, Point2D::from_f64(700., 500.));
-        let inside_link = EdgeId::new();
-        let outside_link = EdgeId::new();
-        for (id, source) in [(inside_link, leaf), (outside_link, root)] {
-            state.submit_payload(ResolvedCommand::AddEdge {
-                id,
-                kind,
-                source,
-                target: outside,
-            });
-        }
-        let menu = |document: &Document, id| {
-            State::new((0., 0.), Point2D::ORIGIN, Some(id)).with_node_actions(document)
-        };
-        let leaf_center = state
-            .engine
-            .spatial()
-            .bounds_of(leaf)
-            .unwrap()
-            .rect
-            .center();
-        assert_eq!(hit_test(&state.engine, leaf_center), Some(leaf));
-        assert_eq!(menu(&state.engine, outside).items.as_ref(), NODE_ITEMS);
-        assert_eq!(menu(&state.engine, leaf).items.as_ref(), NODE_ITEMS);
-        assert_eq!(menu(&state.engine, root).items.as_ref(), COLLAPSE_ITEMS);
-
-        let edges = state.engine.edges().clone();
-        set_branch_collapsed(&mut state, child, true);
-        let history = state.engine.undo_manager().len();
-        set_branch_collapsed(&mut state, root, true);
-        assert_eq!(state.engine.undo_manager().len(), history + 1);
-        assert_eq!(menu(&state.engine, root).items.as_ref(), EXPAND_ITEMS);
-        assert_eq!(
-            mindmap::navigate(&state.engine, root, Direction::Right),
-            None
-        );
-        assert_eq!(
-            mindmap::navigate(&state.engine, child, Direction::Left),
-            None
-        );
-        let wires = WireLayout::new(&state.engine, Fixed::ONE);
-        assert_eq!(
-            wires.paths.keys().copied().collect::<Vec<_>>(),
-            [outside_link]
-        );
-        assert!(
-            !wires
-                .ports
-                .keys()
-                .any(|p: &Endpoint| [child, leaf].contains(&p.node))
-        );
-        assert_eq!(hit_test(&state.engine, leaf_center), None);
-        assert_eq!(state.engine.edges(), &edges);
-        assert!(state.undo());
-        assert!(state.engine.is_node_visible(child));
-        assert!(!state.engine.is_node_visible(leaf));
-        state.selection.select(child);
-        assert!(state.redo());
-        assert!(state.selection.is_empty());
-        let reloaded = Document::from_bytes(&state.engine.to_bytes().unwrap()).unwrap();
-        assert_eq!(menu(&reloaded, root).items.as_ref(), EXPAND_ITEMS);
-        assert!(!reloaded.is_node_visible(child));
-        assert!(!reloaded.is_node_visible(leaf));
-
-        set_branch_collapsed(&mut state, root, false);
-        assert_eq!(menu(&state.engine, child).items.as_ref(), EXPAND_ITEMS);
-        assert!(!state.engine.is_node_visible(leaf));
-        set_branch_collapsed(&mut state, child, false);
-        assert_eq!(hit_test(&state.engine, leaf_center), Some(leaf));
-        assert!(
-            WireLayout::new(&state.engine, Fixed::ONE)
-                .paths
-                .contains_key(&inside_link)
         );
     }
 

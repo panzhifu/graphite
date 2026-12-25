@@ -490,19 +490,10 @@ impl AppState {
 
     pub(crate) fn transaction_recorded(&mut self) {
         self.dirty = true;
-        self.clear_folded_selection();
         self.wiring.selected = self
             .wiring
             .selected
             .filter(|id| self.engine.is_edge_visible(*id));
-    }
-
-    fn clear_folded_selection(&mut self) {
-        for id in self.selection.to_vec() {
-            if self.engine.is_branch_hidden(id) {
-                self.selection.remove(id);
-            }
-        }
     }
 
     /// Replace a node's text via the CRDT path (single undo unit). This is the
@@ -632,7 +623,6 @@ impl AppState {
                 false
             }
         };
-        self.clear_folded_selection();
         self.dirty |= changed;
         changed
     }
@@ -647,7 +637,6 @@ impl AppState {
                 false
             }
         };
-        self.clear_folded_selection();
         self.dirty |= changed;
         changed
     }

@@ -16,7 +16,7 @@ pub(super) fn paint_canvas(
     // Canvas matches the active theme so light and dark modes stay unified.
     let theme = &cx.theme().colors;
     let background = theme.background;
-    let foreground = theme.foreground;
+
     let grid_color = theme.border.alpha(0.9);
     window.paint_quad(fill(bounds, background));
 
@@ -97,15 +97,7 @@ pub(super) fn paint_canvas(
                 }
             }
         }
-        if snapshot.document.is_branch_collapsed(node.id) {
-            label(
-                "+",
-                point(origin.x + node_size.width - px(11.), origin.y - px(6.)),
-                foreground,
-                window,
-                cx,
-            );
-        }
+
         if snapshot.wire_preview.cut_nodes.contains(&node.id) {
             let red = crate::edges::RED;
             window.paint_quad(

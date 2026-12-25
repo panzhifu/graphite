@@ -14,8 +14,8 @@
 //! version 2 instead of misreading or silently rewriting it.
 //!
 //! Blocks are content, not graph structure. A block has no `NodeId`, never
-//! enters `Node::parent`/`children`, and never participates in the mindmap
-//! `BRANCH` edge set or group containers.
+//! enters `Node::parent`/`children`, and never participates in edges or group
+//! containers.
 
 use std::fmt;
 

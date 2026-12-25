@@ -47,13 +47,23 @@ impl Document {
     }
 
     pub(crate) fn set_nodes(&mut self, nodes: Arena<Node>) {
-        self.state.folded_branches.clear();
         self.nodes = nodes;
     }
 
     pub(crate) fn set_edges(&mut self, edges: Arena<Edge>) {
-        self.state.folded_branches.clear();
         self.edges = edges;
+    }
+
+    pub fn is_node_visible(&self, id: crate::NodeId) -> bool {
+        self.nodes
+            .get(id)
+            .is_some_and(|node| !node.flags.contains(crate::NodeFlags::HIDDEN))
+    }
+
+    pub fn is_edge_visible(&self, id: crate::EdgeId) -> bool {
+        self.edges
+            .get(id)
+            .is_some_and(|edge| !edge.flags.contains(crate::EdgeFlags::HIDDEN))
     }
 
     pub(crate) fn set_components(&mut self, components: ComponentStore) {

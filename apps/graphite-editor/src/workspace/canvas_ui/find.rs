@@ -1,4 +1,5 @@
-use super::{super::AppState, super::ui_test, Workspace};
+use super::{super::AppState, super::ui_test};
+use crate::workspace::Workspace;
 use gpui_kit::{
     AnyWindowHandle, AsyncApp, Entity, EntityInputHandler, Focusable, component::input::InputState,
     point, px,

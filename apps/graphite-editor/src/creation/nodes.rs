@@ -2,8 +2,8 @@
 use super::group::{child_center, default_transform};
 use crate::app_state::{AppState, CreateKind, MIN_CREATE_DRAG_PX};
 use pg_model::{
-    AttrValue, AttributeTarget, EdgeId, Fixed, KindId, NodeId, Point2D, Rect,
-    ResolvedCommand as Cmd, Size2D, SizeAdjust, Transform2D,
+    AttrValue, AttributeTarget, Fixed, KindId, NodeId, Point2D, Rect, ResolvedCommand as Cmd,
+    Size2D, SizeAdjust, Transform2D,
 };
 use std::time::{Duration, Instant};
 
@@ -159,11 +159,7 @@ impl AppState {
         id
     }
 
-    pub(crate) fn create_sibling_node(&mut self, selected: NodeId, kind: KindId) -> Option<NodeId> {
-        let parent = pg_model::mindmap::parent(&self.engine, selected)?;
-        self.create_child_node(parent, kind)
-    }
-
+    #[cfg(test)]
     pub(crate) fn create_child_node(&mut self, parent_id: NodeId, kind: KindId) -> Option<NodeId> {
         let parent = self.engine.nodes().get(parent_id)?;
         if parent.flags.contains(pg_model::NodeFlags::LOCKED)
@@ -172,9 +168,11 @@ impl AppState {
             return None;
         }
         let size = crate::node_registry::NodeKindRegistry::default_size_with(kind, self.plugins());
-        let position = pg_model::mindmap::child_position(&self.engine, parent_id, size)?;
         let transform = Transform2D {
-            position,
+            position: Point2D::new(
+                parent.transform.position.x + parent.transform.size.width + Fixed::from_f64(60.0),
+                parent.transform.position.y,
+            ),
             size,
             ..Transform2D::identity()
         };
@@ -189,19 +187,12 @@ impl AppState {
                 transform,
             },
             Cmd::AddEdge {
-                id: EdgeId::new(),
-                kind: pg_model::mindmap::BRANCH,
+                id: pg_model::EdgeId::new(),
+                kind: pg_model::DEFAULT_EDGE_KIND,
                 source: parent_id,
                 target: id,
             },
         ];
-        if parent.flags.contains(pg_model::NodeFlags::BRANCH_COLLAPSED) {
-            commands.push(Cmd::SetNodeFlag {
-                id: parent_id,
-                flag: pg_model::NodeFlags::BRANCH_COLLAPSED.bits(),
-                enabled: false,
-            });
-        }
         if let Some(ports) = crate::seed::ports_for_kind(kind, self.plugins()) {
             commands.push(Cmd::set_ports(id, ports));
         }

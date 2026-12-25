@@ -703,7 +703,7 @@ pub(crate) fn paint_menu(
     let Some((id, key)) = s.card_menu else {
         return;
     };
-    if s.document.is_branch_hidden(id) {
+    if !s.document.is_node_visible(id) {
         return;
     }
     let Some(node) = s.document.nodes().get(id) else {

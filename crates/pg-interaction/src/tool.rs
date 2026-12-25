@@ -1,9 +1,9 @@
 //! Tool state machine: turns pointer input into selection changes and commands.
 
-use pg_geometry::{Point2D, Rect, Size2D, Vector2D};
+use pg_geometry::{Point2D, Rect, Size2D};
 use pg_model::{
     Command, Document, EventId, MoveNodeOutcome, MoveNodeRequest, NodeId, OperationId, Revision,
-    TransactionId, Transform2D, mindmap::SubtreeMove,
+    TransactionId, Transform2D,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,12 +57,6 @@ enum Drag {
         candidates: Vec<pg_geometry::Rect>,
         /// Original visual rects of the moving nodes.
         moving: Vec<pg_geometry::Rect>,
-    },
-    MoveSubtree {
-        start: Point2D,
-        preview_delta: Vector2D,
-        root: NodeId,
-        subtree: SubtreeMove,
     },
     Pan {
         start: Point2D,
@@ -126,46 +120,9 @@ impl ToolState {
         self.drag.is_some()
     }
 
-    pub fn is_moving_subtree(&self) -> bool {
-        matches!(self.drag, Some(Drag::MoveSubtree { .. }))
-    }
-
     pub fn cancel(&mut self) {
         self.drag = None;
         self.guides.clear();
-    }
-
-    /// Only an explicit press on the single selected topic can start this
-    /// gesture. Rejection leaves the selection intact and starts no fallback.
-    pub fn begin_subtree_move(
-        &mut self,
-        document: &Document,
-        layout: &Document,
-        selection: &Selection,
-        point: Point2D,
-    ) -> bool {
-        if self.tool != ToolKind::Select
-            || self.is_dragging()
-            || selection.len() != 1
-            || document.id != layout.id
-            || document.state_version() != layout.state_version()
-        {
-            return false;
-        }
-        let Some(root) = hit_test(layout, point).filter(|id| selection.contains(*id)) else {
-            return false;
-        };
-        let Some(subtree) = SubtreeMove::new(document, root, layout.spatial()) else {
-            return false;
-        };
-        self.guides.clear();
-        self.drag = Some(Drag::MoveSubtree {
-            start: point,
-            preview_delta: Vector2D::ZERO,
-            root,
-            subtree,
-        });
-        true
     }
 
     /// Pointer down in world coordinates.
@@ -243,15 +200,6 @@ impl ToolState {
                 *last = point;
                 ToolOutcome::None
             }
-            Some(Drag::MoveSubtree {
-                start,
-                preview_delta,
-                subtree,
-                ..
-            }) => {
-                *preview_delta = start.vector_to(point);
-                ToolOutcome::PreviewTransform(subtree.translated(*preview_delta))
-            }
             Some(Drag::MoveNodes {
                 start,
                 scene,
@@ -317,23 +265,6 @@ impl ToolState {
                     selection.set(ids);
                 }
                 ToolOutcome::SelectionChanged
-            }
-            Some(Drag::MoveSubtree {
-                preview_delta,
-                root,
-                subtree,
-                ..
-            }) => {
-                if !subtree.is_current(document)
-                    || selection.len() != 1
-                    || !selection.contains(root)
-                {
-                    return ToolOutcome::None;
-                }
-                // Panning or zooming can change the world point under a
-                // stationary mouse. Commit exactly the last visible offset.
-                let changes = subtree.translated(preview_delta);
-                move_commands(document, changes.into_iter(), actor, transaction, sequence)
             }
             Some(Drag::MoveNodes {
                 start,

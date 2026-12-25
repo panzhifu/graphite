@@ -5,7 +5,7 @@ edition.workspace = true
 
 [features]
 default = []
-# Optional graph execution engine. Mind-map builds do not need it.
+# Optional graph execution engine.
 workflow = ["dep:pg-workflow"]
 
 [dependencies]

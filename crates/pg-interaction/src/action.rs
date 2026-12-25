@@ -201,7 +201,7 @@ fn selectable_roots(document: &Document) -> Vec<NodeId> {
         .roots()
         .iter()
         .copied()
-        .filter(|&id| !document.is_branch_hidden(id))
+        .filter(|&id| document.is_node_visible(id))
         .collect()
 }
 

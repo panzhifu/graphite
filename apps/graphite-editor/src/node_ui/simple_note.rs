@@ -1,4 +1,4 @@
-//! Lightweight note panel: a single title/content line for mindmap topics.
+//! Lightweight note panel: a single title/content line.
 
 use super::{Panel, Row};
 

@@ -765,8 +765,8 @@ fn node_text_replacement_uses_fresh_crdt_ids() {
     );
     assert!(state.engine.text_of(node).is_empty());
 
-    state.set_node_text(node, "思维导图节点");
-    assert_eq!(state.engine.text_of(node), "思维导图节点");
+    state.set_node_text(node, "笔记节点");
+    assert_eq!(state.engine.text_of(node), "笔记节点");
 
     state.set_node_text(node, "新文本");
     assert_eq!(state.engine.text_of(node), "新文本");
@@ -777,11 +777,11 @@ fn node_text_replacement_uses_fresh_crdt_ids() {
     assert!(state.undo());
     assert_eq!(state.engine.text_of(node), "新文本");
     assert!(state.undo());
-    assert_eq!(state.engine.text_of(node), "思维导图节点");
+    assert_eq!(state.engine.text_of(node), "笔记节点");
     assert!(state.undo());
     assert!(state.engine.text_of(node).is_empty());
 
-    for expected in ["思维导图节点", "新文本", ""] {
+    for expected in ["笔记节点", "新文本", ""] {
         assert!(state.redo());
         assert_eq!(state.engine.text_of(node), expected);
     }

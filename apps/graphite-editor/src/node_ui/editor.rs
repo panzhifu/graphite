@@ -71,11 +71,6 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
-    /// Whether a text draft is currently active in this editor.
-    pub(crate) fn is_editing(&self) -> bool {
-        self.draft.is_some()
-    }
-
     fn editor_style(&self, align: TextAlign, font_size: f32, height: f32) -> impl IntoElement {
         let font_size = px(font_size);
         Input::new(&self.input)
@@ -228,57 +223,6 @@ impl Editor {
         }
         cx.notify();
         self.draft.is_none()
-    }
-
-    pub(crate) fn begin_edit_label(
-        &mut self,
-        layout: &Document,
-        window: &mut Window,
-        cx: &mut Context<CanvasPanel>,
-    ) -> bool {
-        let Some(id) = self.state.read(cx).selection.anchor() else {
-            return false;
-        };
-        let Some(node) = layout.nodes().get(id) else {
-            return false;
-        };
-        if node.flags.contains(NodeFlags::LOCKED) || !layout.is_node_visible(id) {
-            return false;
-        }
-        if let Some(spec) = panel(node.kind) {
-            let field = spec
-                .keys()
-                .into_iter()
-                .find_map(|key| match spec.field(key) {
-                    Some(row @ Row::Text { .. }) => Some((key, row)),
-                    _ => None,
-                });
-            if let Some((key, row)) = field {
-                let text = cell_text(node, key);
-                let d = Draft {
-                    doc: layout.id,
-                    id,
-                    key,
-                    row,
-                    block: None,
-                };
-                self.draft = Some(d);
-                if d.multiline() {
-                    self.textarea
-                        .update(cx, |input, ctx| input.set_value(text, window, ctx));
-                    self.textarea.focus_handle(cx).focus(window, cx);
-                } else {
-                    self.input.update(cx, |input, ctx| {
-                        input.set_value(text, window, ctx);
-                    });
-                    self.input.focus_handle(cx).focus(window, cx);
-                }
-                cx.notify();
-                return true;
-            }
-            return false;
-        }
-        false
     }
 
     pub(crate) fn press(

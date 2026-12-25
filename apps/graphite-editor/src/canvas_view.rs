@@ -7,7 +7,6 @@ pub(crate) mod find;
 mod guides;
 mod image;
 mod layout;
-mod mindmap;
 mod paint;
 pub(crate) mod palette;
 mod render;

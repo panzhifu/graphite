@@ -119,11 +119,7 @@ impl Render for CanvasPanel {
                     cx.stop_propagation();
                     return;
                 }
-                if this.handle_mindmap_shortcut(event, window, cx) {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    return;
-                }
+
                 if key == "escape" {
                     this.editor.menu = None;
                     this.context_menu = None;
@@ -288,11 +284,7 @@ impl Render for CanvasPanel {
                     if this.state.read(cx).wiring.slicing() {
                         return;
                     }
-                    if this.handle_subtree_press(event, &layout, window, cx) {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        return;
-                    }
+
                     this.focus_handle.focus(window, cx);
                     let shift = event.modifiers.shift;
                     this.state.update(cx, |state, _| state.edit_error = None);
@@ -448,12 +440,7 @@ impl Render for CanvasPanel {
                         state.wiring.update(&state.engine, &moving, world);
                         return;
                     }
-                    if state.tool.is_moving_subtree()
-                        && event.pressed_button != Some(MouseButton::Left)
-                    {
-                        state.cancel_drag();
-                        return;
-                    }
+
                     let outcome = state.tool.pointer_move(world);
                     Self::apply_outcome(outcome, state);
                 });
@@ -472,13 +459,9 @@ impl Render for CanvasPanel {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                cx.listener(move |this, event: &MouseUpEvent, _window, cx| {
                     let position = (event.position.x.as_f32(), event.position.y.as_f32());
                     this.state.update(cx, |state, _| {
-                        if state.tool.is_moving_subtree() && !this.focus_handle.is_focused(window) {
-                            state.cancel_drag();
-                            return;
-                        }
                         let world = state.screen_to_world(position.0, position.1);
                         if state.wiring.slicing() {
                             return;
@@ -507,23 +490,8 @@ impl Render for CanvasPanel {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.state.update(cx, |state, scx| {
-                        // GPUI reports no hover after a key press, even when
-                        // the pointer stayed over the canvas during zoom.
-                        if state.tool.is_moving_subtree()
-                            && window.last_input_was_keyboard()
-                            && this.focus_handle.is_focused(window)
-                        {
-                            let (x, y) = (event.position.x.as_f32(), event.position.y.as_f32());
-                            if (0.0..state.viewport.0).contains(&(x - state.canvas_origin.0))
-                                && (0.0..state.viewport.1).contains(&(y - state.canvas_origin.1))
-                            {
-                                Self::finish_tool_drag(state, state.screen_to_world(x, y));
-                                scx.notify();
-                                return;
-                            }
-                        }
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    this.state.update(cx, |state, _scx| {
                         if state.tool.is_dragging()
                             || state.resize.is_some()
                             || state.slider.is_some()

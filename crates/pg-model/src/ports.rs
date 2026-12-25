@@ -382,10 +382,6 @@ impl Document {
         c: &Connection,
         revision: Revision,
     ) -> Result<InverseOp, Conflict> {
-        let kind = create.or_else(|| self.edges.get(id).map(|edge| edge.kind));
-        if kind == Some(crate::mindmap::BRANCH) {
-            return Err(invalid("mind map branches do not use ports"));
-        }
         self.check_endpoints(id, create.is_some(), c)?;
 
         let inverse = if let Some(kind) = create {

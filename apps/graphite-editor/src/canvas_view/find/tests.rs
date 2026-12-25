@@ -103,30 +103,6 @@ fn skips_invisible_nodes_but_includes_locked_and_offscreen_nodes_in_draw_order()
 }
 
 #[test]
-fn existing_search_and_stale_location_follow_branch_folding() {
-    let mut s = test_state();
-    let root = add(&mut s, IMAGE, 0.);
-    let child = s.create_child_node(root, KindId::from_u128(IMAGE)).unwrap();
-    s.set_node_text(root, "project root");
-    s.set_node_text(child, "project details");
-    let mut results = Results::default();
-    results.search("project", &layout(&s), s.plugins());
-    let index = results.position(child).unwrap();
-    flag(&mut s, root, NodeFlags::BRANCH_COLLAPSED);
-    s.selection.select(root);
-    let center = s.camera.center;
-    results.get(index).unwrap().locate(&mut s);
-    assert_eq!(s.camera.center, center);
-    assert_eq!(s.selection.anchor(), Some(root));
-    results.refresh(&layout(&s), s.plugins());
-    assert_eq!(results.len(), 1);
-    assert_eq!(results.get(0).unwrap().id, root);
-    assert!(s.undo());
-    results.refresh(&layout(&s), s.plugins());
-    assert!(results.position(child).is_some());
-}
-
-#[test]
 fn locating_grouped_auto_text_uses_rendered_world_bounds_and_only_changes_view_state() {
     let mut s = test_state();
     let a = add(&mut s, COMPOSITE, 8000.);

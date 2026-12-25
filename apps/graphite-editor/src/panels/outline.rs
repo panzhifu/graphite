@@ -61,7 +61,7 @@ impl Render for OutlinePanel {
             (
                 super::flatten(&state.engine, state.engine.roots(), 0)
                     .into_iter()
-                    .filter(|&(id, _)| !state.engine.is_branch_hidden(id))
+                    .filter(|&(id, _)| state.engine.is_node_visible(id))
                     .collect::<Vec<_>>(),
                 state.selection.ids().collect::<Vec<_>>(),
                 super::display_names(&state.engine, state.plugins()),
@@ -98,7 +98,7 @@ impl Render for OutlinePanel {
                         let state_entity = state_entity.clone();
                         move |_, _, _, cx| {
                             state_entity.update(cx, |state, _| {
-                                if !state.engine.is_branch_hidden(id) {
+                                if state.engine.is_node_visible(id) {
                                     state.selection.select(id);
                                 }
                             });

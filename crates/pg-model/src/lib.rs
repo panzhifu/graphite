@@ -26,7 +26,6 @@ pub mod geometry;
 pub mod group;
 pub mod id;
 pub mod migration;
-pub mod mindmap;
 pub mod node;
 pub mod node_type;
 pub mod operation;

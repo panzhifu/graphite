@@ -218,10 +218,7 @@ impl Document {
                     // represented locally; the event is still recorded so the
                     // change is idempotent on future exchanges.
                     Err(crate::Conflict::Invalid { reason })
-                        if reason == "duplicate node"
-                            || reason == "invalid edge endpoints"
-                            || reason == "invalid or cyclic mind map branch"
-                            || reason == "mind map topic already has a parent" =>
+                        if reason == "duplicate node" || reason == "invalid edge endpoints" =>
                     {
                         crate::InverseOp::None
                     }
@@ -563,59 +560,6 @@ mod tests {
         let node_b = a.nodes().get(crate::NodeId::from_u128(2)).unwrap();
         assert_eq!(node_a.parent, Some(crate::NodeId::from_u128(2)));
         assert_ne!(node_b.parent, Some(crate::NodeId::from_u128(1)));
-        assert!(
-            a.oplog()
-                .contains(OpId::from_revision(Revision::new(3, b_id)))
-        );
-        assert_eq!(a.event_log().entries().len(), 4);
-    }
-
-    fn add_branch(
-        doc: &mut Document,
-        actor: ActorId,
-        lamport: u64,
-        id: u128,
-        source: u128,
-        target: u128,
-    ) {
-        let tx = TransactionId::from_u128(id + 3000);
-        doc.commit(Transaction::new(
-            tx,
-            actor,
-            vec![Command::new(
-                EventId::new(),
-                tx,
-                actor,
-                Revision::new(lamport, actor),
-                vec![],
-                ResolvedCommand::AddEdge {
-                    id: crate::EdgeId::from_u128(id),
-                    kind: crate::mindmap::BRANCH,
-                    source: crate::NodeId::from_u128(source),
-                    target: crate::NodeId::from_u128(target),
-                },
-            )],
-        ))
-        .unwrap();
-    }
-
-    #[test]
-    fn concurrent_cyclic_branch_is_recorded_without_corrupting_the_tree() {
-        let a_id = ActorId::from_u128(1);
-        let b_id = ActorId::from_u128(2);
-        let mut a = peer(1);
-        let mut b = peer(2);
-        add(&mut a, a_id, 1, 1, 10.0);
-        add(&mut a, a_id, 2, 2, 20.0);
-        let base = a.changes_since(None);
-        b.apply_changes(&base).unwrap();
-
-        add_branch(&mut a, a_id, 3, 11, 1, 2);
-        add_branch(&mut b, b_id, 3, 12, 2, 1);
-
-        let changes_b = b.changes_since(Some(SyncCursor::new(Revision::new(2, a_id))));
-        assert_eq!(a.apply_changes(&changes_b).unwrap(), 1);
-        assert_eq!(a.edges().iter().count(), 1);
         assert!(
             a.oplog()
                 .contains(OpId::from_revision(Revision::new(3, b_id)))
