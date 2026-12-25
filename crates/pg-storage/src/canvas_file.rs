@@ -4,8 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pg_error::{AppError, AppResult, ErrorCode};
-use pg_model::{Document, DocumentId, DocumentSnapshot, MAGIC};
+use pg_error::{AppError, AppResult};
+use pg_model::{Document, DocumentId};
 use sha2::{Digest, Sha256};
 
 use crate::{error, sqlite_store::folder::paths};
@@ -139,15 +139,5 @@ fn acquire_lock(path: &Path) -> AppResult<File> {
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> AppResult<Document> {
-    let snapshot = DocumentSnapshot::from_binary(bytes)?;
-    // The model's legacy bincode decoder accepts trailing bytes it cannot preserve.
-    let payload = bincode::serialized_size(&snapshot)
-        .map_err(|e| error::corrupt("Invalid snapshot payload").with_source(e))?;
-    if payload != (bytes.len() - MAGIC.len() - 4) as u64 {
-        return Err(AppError::new(
-            ErrorCode::ProjectVersionUnsupported,
-            "Canvas contains unsupported data",
-        ));
-    }
-    snapshot.into_document()
+    Document::from_binary(bytes)
 }

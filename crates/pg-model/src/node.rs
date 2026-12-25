@@ -50,6 +50,19 @@ pub enum SizeAdjust {
     Manual,
 }
 
+/// Opaque application bytes. The schema version is independent of the optimistic node version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeContent {
+    pub version: u32,
+    pub data: Vec<u8>,
+}
+
+impl NodeContent {
+    pub fn new(version: u32, data: Vec<u8>) -> Self {
+        Self { version, data }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub kind: crate::KindId,
@@ -61,6 +74,8 @@ pub struct Node {
     pub revision: Revision,
     #[serde(default)]
     pub size_adjust: SizeAdjust,
+    #[serde(default, deserialize_with = "crate::snapshot::node_content")]
+    pub content: NodeContent,
 }
 
 impl Node {
@@ -74,6 +89,7 @@ impl Node {
             attributes: Attributes::new(),
             revision,
             size_adjust: SizeAdjust::default(),
+            content: NodeContent::default(),
         }
     }
 }

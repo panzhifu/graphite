@@ -119,6 +119,12 @@ pub enum ResolvedCommand {
         transaction: TransactionId,
         payloads: Vec<ResolvedCommand>,
     },
+    /// Compare against the node version at transaction start (zero for a new node).
+    SetNodeContent {
+        id: NodeId,
+        content: crate::NodeContent,
+        expected_version: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

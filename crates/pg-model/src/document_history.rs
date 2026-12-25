@@ -22,7 +22,7 @@ impl Document {
         result
     }
 
-    pub(crate) fn apply_inverse(&mut self, inverse: &crate::event::InverseOp) {
+    pub(crate) fn apply_inverse(&mut self, inverse: &crate::event::InverseOp, revision: Revision) {
         self.invalidate_visibility();
         match inverse {
             InverseOp::None => {}
@@ -36,7 +36,7 @@ impl Document {
                 components,
                 text_buffers,
             } => {
-                self.nodes.insert(*id, node.clone());
+                self.nodes.insert(*id, node.as_ref().clone());
                 match node.parent {
                     Some(parent) => {
                         if let Some(parent_node) = self.nodes.get_mut(parent) {
@@ -94,6 +94,16 @@ impl Document {
                 if let Some(node) = self.nodes.get_mut(*id) {
                     node.flags = *old;
                     self.bump_version(*id);
+                }
+            }
+            InverseOp::SetNodeContent { id, old } => {
+                if let Some(node) = self.nodes.get_mut(*id) {
+                    if revision >= node.revision {
+                        node.revision = revision;
+                        node.content.clone_from(old);
+                    }
+                    self.bump_version(*id);
+                    self.refresh_bounds(*id);
                 }
             }
             InverseOp::SetAttribute { target, key, old } => match target {
@@ -261,6 +271,13 @@ impl Document {
             return Ok(None);
         };
         let transaction = entry.transaction;
+        if entry
+            .inverses
+            .iter()
+            .any(|op| matches!(op, InverseOp::SetNodeContent { .. }))
+        {
+            self.check_content_history(entry, &self.recorded_payloads(entry)?, false)?;
+        }
         let payload = ResolvedCommand::UndoTransaction {
             transaction,
             inverse_ops: entry.inverses.clone(),
@@ -278,6 +295,7 @@ impl Document {
         };
         let transaction = entry.transaction;
         let payloads = self.recorded_payloads(entry)?;
+        self.check_content_history(entry, &payloads, true)?;
         let revision = self.next_history_revision();
         let inverses = self.replay_commands(&payloads, revision)?;
         self.append_history_marker(
@@ -289,6 +307,46 @@ impl Document {
             revision,
         );
         Ok(self.undo_manager.finish_redo(inverses))
+    }
+
+    fn check_content_history(
+        &self,
+        entry: &crate::UndoEntry,
+        payloads: &[ResolvedCommand],
+        redo: bool,
+    ) -> Result<(), Conflict> {
+        let mut expected = std::collections::BTreeMap::new();
+        for (cmd, inverse) in payloads.iter().zip(&entry.inverses) {
+            match (cmd, inverse) {
+                (ResolvedCommand::AddNode { id, .. }, _) if redo => {
+                    expected.insert(*id, None);
+                }
+                (ResolvedCommand::RemoveNode { id }, _) if !redo => {
+                    expected.remove(id);
+                }
+                (
+                    ResolvedCommand::SetNodeContent { id, content, .. },
+                    InverseOp::SetNodeContent { old, .. },
+                ) => {
+                    if redo {
+                        expected.entry(*id).or_insert(Some(old));
+                    } else {
+                        expected.insert(*id, Some(content));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (id, wanted) in expected {
+            if let Some(wanted) = wanted
+                && self.nodes.get(id).map(|n| &n.content) != Some(wanted)
+            {
+                return Err(Conflict::Invalid {
+                    reason: "node content changed since history entry".into(),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn recorded_payloads(

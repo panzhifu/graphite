@@ -650,8 +650,9 @@ impl SqliteProjectStore {
             if let Some(parent) = target_canvas.parent() {
                 fs::create_dir_all(parent).map_err(|e| error::io_at(parent, e))?;
             }
-            fs::write(&target_canvas, &bytes).map_err(|e| error::io_at(&target_canvas, e))?;
             let snapshot = DocumentSnapshot::from_binary(&bytes)?;
+            let bytes = snapshot.to_binary()?;
+            fs::write(&target_canvas, &bytes).map_err(|e| error::io_at(&target_canvas, e))?;
             tx.execute(
                 "INSERT INTO canvases(project_id, canvas_id, position, relative_path,
                     snapshot_format_version, binary_version, document_schema_version,

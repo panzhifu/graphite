@@ -210,6 +210,7 @@ fn descriptor_for(
         hidden: !document.is_node_visible(id),
         locked: node.flags.contains(NodeFlags::LOCKED),
         attributes: view_attrs,
+        content: node.content.clone(),
         components: document.components().components_for_node(id),
     };
     plugins.render(&view).or_else(|| {

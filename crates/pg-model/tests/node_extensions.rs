@@ -177,20 +177,6 @@ fn edge_rules_stage_atomically_and_remote_conflicts_remain_idempotent() {
     assert!(!ruled.is_edge_visible(EDGE));
 }
 
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-struct Content {
-    schema_version: u32,
-    body: String,
-    reference: String,
-}
-impl NodePayload for Content {
-    const KIND: KindId = KIND;
-    const KEY: &'static str = "test.content";
-    const VERSION: u32 = 1;
-    fn schema_version(&self) -> u32 {
-        self.schema_version
-    }
-}
 fn params() -> PasteParams {
     PasteParams {
         actor: ACTOR,
@@ -200,15 +186,9 @@ fn params() -> PasteParams {
 }
 
 #[test]
-fn payload_copy_preserves_unknown_bytes_flags_and_references_remaps_only_graph_ids() {
+fn opaque_copy_preserves_unknown_bytes_flags_and_references() {
     let mut source = doc();
-    let mut content = Content {
-        schema_version: 1,
-        body: "正文".into(),
-        reference: A.to_string(),
-    };
-    let encoded = content.encode().unwrap();
-    let unknown = r#"{ "schema_version":91, "extra": [null, 7, "保留"] }"#;
+    let content = NodeContent::new(u32::MAX, vec![0xff, 0, 0x80]);
     let bits = NodeFlags::LOCKED.bits() | 1 << 10;
     commit(
         &mut source,
@@ -216,8 +196,9 @@ fn payload_copy_preserves_unknown_bytes_flags_and_references_remaps_only_graph_i
             add(A, None),
             add(B, Some(A)),
             flag(bits),
-            attr(A, Content::KEY, &encoded),
-            attr(B, Content::KEY, unknown),
+            attr(A, "generic", "value"),
+            set(A, 0, content.clone()),
+            set(B, 0, NodeContent::new(7, vec![])),
             edge(EDGE),
         ],
     )
@@ -230,72 +211,41 @@ fn payload_copy_preserves_unknown_bytes_flags_and_references_remaps_only_graph_i
         rendered.get(B).unwrap().descriptor,
         RenderDescriptor::Rect { .. }
     ));
-    let payload = copy_graph(&target, &[A]).unwrap();
-    let from_json =
-        ClipboardPayload::parse_system_json(&payload.to_system_json().unwrap()).unwrap();
-    let params = params();
-    let plan = paste_commands(&from_json, &target, &params, &mut target.lamport()).unwrap();
+    let plan = paste_copy(&mut target, &[A]);
     let x = plan.new_root_ids[0];
-    target
-        .commit_silent(Transaction::new(params.transaction, ACTOR, plan.commands))
-        .unwrap();
     let node = target.nodes().get(x).unwrap();
     let y = node.children[0];
     assert_ne!(x, A);
     assert_ne!(y, B);
     assert_eq!(node.flags.bits(), bits);
     assert_eq!(node.kind, KIND);
+    assert_eq!(node.content, content);
     assert_eq!(node.attributes, source.nodes().get(A).unwrap().attributes);
     assert_eq!(
-        target
-            .nodes()
-            .get(y)
-            .unwrap()
-            .attributes
-            .get(Content::KEY)
-            .unwrap()
-            .as_str(),
-        Some(unknown)
+        target.nodes().get(y).unwrap().content,
+        NodeContent::new(7, vec![])
     );
     assert!(target.has_plain_edge(x, y));
     assert!(!target.has_plain_edge(A, y));
-    content.body = "副本".into();
-    commit(
-        &mut target,
-        vec![attr(x, Content::KEY, &content.encode().unwrap())],
-    )
-    .unwrap();
-    assert_eq!(
-        target
-            .nodes()
-            .get(A)
-            .unwrap()
-            .attributes
-            .get(Content::KEY)
-            .unwrap()
-            .as_str(),
-        Some(encoded.as_str())
-    );
-    assert_eq!(
-        Content::decode(
-            target
-                .nodes()
-                .get(x)
-                .unwrap()
-                .attributes
-                .get(Content::KEY)
-                .unwrap()
-                .as_str()
-                .unwrap()
-        )
-        .unwrap()
-        .reference,
-        A.to_string()
-    );
+    let v = target.version_of(x);
+    commit(&mut target, vec![set(x, v, NodeContent::default())]).unwrap();
+    assert_eq!(target.nodes().get(A).unwrap().content, content);
     commit(&mut target, vec![ResolvedCommand::RemoveNode { id: x }]).unwrap();
     target.undo_via_manager().unwrap();
     assert_eq!(target.nodes().get(x).unwrap().children, vec![y]);
     assert!(target.has_plain_edge(x, y));
+    let restored = loaded(&target);
+    let mut peer = Document::new(restored.id);
+    peer.apply_changes(&restored.changes_since(None)).unwrap();
+    assert_eq!(peer.nodes(), restored.nodes());
+}
+
+fn set(id: NodeId, expected_version: u64, content: NodeContent) -> ResolvedCommand {
+    ResolvedCommand::SetNodeContent {
+        id,
+        expected_version,
+        content,
+    }
 }
 
 #[test]
@@ -329,19 +279,6 @@ fn missing_component_and_invalid_hierarchy_reject_without_advancing_sequence() {
     payload.nodes[0].parent = Some(B);
     assert!(paste_commands(&payload, &source, &params(), &mut seq).is_err());
     assert_eq!(seq, 10);
-}
-
-#[test]
-fn composite_payload_keeps_both_wire_versions_and_distinct_editor_kind() {
-    assert_eq!(NOTE_KIND, KindId::from_u128(10));
-    assert_eq!(SIMPLE_NOTE_KIND, KindId::from_u128(11));
-    for v in [1, 2] {
-        let raw = format!(r#"{{"version":{v},"blocks":[]}}"#);
-        let blocks = CompositeBlocks::decode(&raw).unwrap();
-        assert!(blocks.version_ok());
-        assert_eq!(blocks.to_json(), raw);
-        assert_eq!(CompositeBlocks::from_json(&raw).unwrap(), blocks);
-    }
 }
 
 struct Extension(&'static str, KindId, &'static str);
@@ -397,36 +334,6 @@ fn strict_plugin_registration_rejects_each_collision_without_partial_indexes() {
     }
 }
 
-#[test]
-fn typed_editor_refuses_unknown_kind_version_and_fields_without_rewriting_original() {
-    let mut registry = PluginRegistry::new();
-    let mut node = Node::new(KIND, Transform2D::identity(), Revision::new(1, ACTOR));
-    let content = Content {
-        schema_version: 1,
-        body: "old".into(),
-        reference: "ref/7".into(),
-    };
-    node.attributes
-        .insert(Content::KEY, AttrValue::Str(content.encode().unwrap()));
-    assert!(registry.editable_payload::<Content>(&node).is_none());
-    registry
-        .register_unique(Box::new(Extension("first", KIND, "edit")))
-        .unwrap();
-    assert_eq!(registry.editable_payload::<Content>(&node), Some(content));
-    for raw in [
-        r#"{"schema_version":2,"body":"old","reference":"ref/7"}"#,
-        r#"{"schema_version":1,"body":"old","reference":"ref/7","unknown":42}"#,
-    ] {
-        node.attributes
-            .insert(Content::KEY, AttrValue::Str(raw.into()));
-        assert!(registry.editable_payload::<Content>(&node).is_none());
-        assert_eq!(
-            node.attributes.get(Content::KEY).unwrap().as_str(),
-            Some(raw)
-        );
-    }
-}
-
 fn paste_copy(document: &mut Document, selection: &[NodeId]) -> PastePlan {
     let source = copy_graph(document, selection).unwrap();
     let payload = ClipboardPayload::parse_system_json(&source.to_system_json().unwrap()).unwrap();
@@ -446,24 +353,17 @@ fn paste_copy(document: &mut Document, selection: &[NodeId]) -> PastePlan {
 fn copy_in_payload_order_keeps_shared_reference_and_rebuilds_only_internal_links() {
     let mut canvas = doc();
     let outside = NodeId::from_u128(20);
-    let reference = B.to_string();
-    let content = |body: &str| {
-        Content {
-            schema_version: 1,
-            reference: reference.clone(),
-            body: body.into(),
-        }
-        .encode()
-        .unwrap()
-    };
+    let reference = B.get().as_bytes().to_vec();
+    let content =
+        |body: &str| NodeContent::new(3, [reference.as_slice(), body.as_bytes()].concat());
     commit(
         &mut canvas,
         vec![
             add(B, None),
             add(A, Some(B)),
             add(outside, None),
-            attr(B, Content::KEY, &content("parent")),
-            attr(A, Content::KEY, &content("child")),
+            set(B, 0, content("parent")),
+            set(A, 0, content("child")),
             edge(EDGE),
             ResolvedCommand::AddEdge {
                 id: EdgeId::new(),
@@ -499,17 +399,9 @@ fn copy_in_payload_order_keeps_shared_reference_and_rebuilds_only_internal_links
         (child, "child"),
         (parent, "parent"),
     ] {
-        let raw = restored
-            .nodes()
-            .get(id)
-            .unwrap()
-            .attributes
-            .get(Content::KEY)
-            .unwrap()
-            .as_str()
-            .unwrap();
-        assert_eq!(raw, content(body));
-        assert_eq!(Content::decode(raw).unwrap().reference, reference);
+        let raw = &restored.nodes().get(id).unwrap().content;
+        assert_eq!(raw, &content(body));
+        assert_eq!(&raw.data[..16], reference);
     }
     canvas.undo_last().unwrap();
     assert_eq!(canvas.nodes().len(), 3);
@@ -518,81 +410,162 @@ fn copy_in_payload_order_keeps_shared_reference_and_rebuilds_only_internal_links
     assert!(canvas.has_plain_edge(child, parent));
 }
 
-fn note(id: NodeId, kind: KindId) -> ResolvedCommand {
-    ResolvedCommand::AddNode {
-        id,
-        kind,
-        parent: None,
-        position: 0,
-        transform: Transform2D::at(2., 3., 120., 80.),
-    }
-}
-
 #[test]
-fn existing_note_kinds_reopen_copy_and_keep_unknown_fields_opaque() {
-    let mut source = doc();
-    let original = r#"{"version":1,"blocks":[{"id":"01890000-0000-7000-8000-000000000001","kind":"paragraph","text":"正文"}]}"#;
-    commit(
-        &mut source,
-        vec![
-            note(A, KindId::from_u128(10)),
-            attr(A, BLOCKS_KEY, original),
-            note(B, KindId::from_u128(11)),
-            attr(B, "title", "标题"),
-            attr(B, "body", "保留正文"),
-            attr(B, "extra", "扩展"),
-        ],
-    )
-    .unwrap();
-    let mut target = loaded(&source);
-    let plan = paste_copy(&mut target, &[B, A]);
-    let restored = loaded(&target);
-    for (old, new) in [A, B].into_iter().zip(plan.new_root_ids) {
-        let before = source.nodes().get(old).unwrap();
-        let after = restored.nodes().get(new).unwrap();
-        assert_ne!(old, new);
-        assert_eq!(after.kind, before.kind);
-        assert_eq!(after.attributes, before.attributes);
-        if old == A {
-            assert_eq!(after.kind, NOTE_KIND);
-            assert!(is_composite(after));
-            assert_eq!(blocks_of(after).unwrap().searchable_text(), "正文");
-        } else {
-            assert_eq!(after.kind, SIMPLE_NOTE_KIND);
-            assert!(!is_composite(after));
-            assert!(blocks_of(after).is_none());
-        }
-    }
-}
-
-#[test]
-fn unsupported_payloads_pass_through_copy_binary_and_sync_without_typed_edits() {
-    let mut registry = PluginRegistry::new();
-    registry
-        .register_unique(Box::new(Extension("note", NOTE_KIND, "edit")))
-        .unwrap();
-    for raw in [
-        r#"{ "version": 99, "blocks": [] }"#,
-        r#"{"version":2,"blocks":[],"future":{"fields":[42]}}"#,
-        r#"{"version":2,"blocks":[{"id":"01890000-0000-7000-8000-000000000001","kind":"paragraph","text":"unknown","future":1}]}"#,
-    ] {
-        let mut canvas = doc();
-        commit(
-            &mut canvas,
-            vec![note(A, NOTE_KIND), attr(A, BLOCKS_KEY, raw)],
+fn content_commit_checks_version_and_permissions_before_noop_and_notifies_once() {
+    let mut d = doc();
+    commit(&mut d, vec![add(A, None)]).unwrap();
+    let data = NodeContent::new(42, vec![0xff, 0, 128]);
+    let before = d.clone();
+    assert!(matches!(
+        commit(&mut d, vec![flag(1), set(A, 0, data.clone())]),
+        Err(Conflict::VersionMismatch { actual: 1, .. })
+    ));
+    assert_eq!(d, before);
+    assert!(commit(&mut d, vec![set(B, 0, data.clone())]).is_err());
+    assert_eq!(d, before);
+    let tx = TransactionId::new();
+    let cmd = |payload| {
+        Command::new(
+            EventId::new(),
+            tx,
+            ACTOR,
+            Revision::new(2, ACTOR),
+            vec![],
+            payload,
         )
-        .unwrap();
-        let plan = paste_copy(&mut canvas, &[A]);
-        let restored = loaded(&canvas);
-        let mut peer = Document::new(canvas.id);
-        peer.apply_changes(&restored.changes_since(None)).unwrap();
-        for doc in [&restored, &peer] {
-            for id in [A, plan.new_root_ids[0]] {
-                let node = doc.nodes().get(id).unwrap();
-                assert!(blocks_of(node).is_none());
-                assert!(registry.editable_payload::<CompositeBlocks>(node).is_none());
-                assert_eq!(node.attributes.get(BLOCKS_KEY).unwrap().as_str(), Some(raw));
-            }
+    };
+    let mut e = CommandEngine::new(d);
+    e.submit(Transaction::new(
+        tx,
+        ACTOR,
+        vec![cmd(set(A, 1, data.clone())), cmd(set(A, 1, data.clone()))],
+    ))
+    .unwrap();
+    let pending = e.drain_pending_edits();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].transaction.commands.len(), 1);
+    assert_eq!(e.version_of(A), 2);
+    assert_eq!(e.state_version(), 2);
+    assert_eq!(e.change_count(), 2);
+    let event = &e.event_log().entries()[1];
+    assert_eq!(event.payload, set(A, 1, data.clone()));
+    assert_eq!(
+        event.inverse,
+        InverseOp::SetNodeContent {
+            id: A,
+            old: NodeContent::default()
         }
+    );
+    let before = e.document().clone();
+    e.submit(Transaction::new(
+        tx,
+        ACTOR,
+        vec![cmd(set(A, 2, data.clone()))],
+    ))
+    .unwrap();
+    assert!(e.drain_pending_edits().is_empty());
+    assert_eq!(*e.document(), before);
+    assert!(
+        e.submit(Transaction::new(
+            tx,
+            ACTOR,
+            vec![cmd(set(A, 1, data.clone()))]
+        ))
+        .is_err()
+    );
+    e.policies_mut().add(Policy {
+        id: "deny".into(),
+        effect: Decision::Deny,
+        actor: Attributes::new(),
+        resource: Attributes::new(),
+        actions: vec![Action::Write],
+    });
+    assert!(
+        e.submit(Transaction::new(tx, ACTOR, vec![cmd(set(A, 2, data))]))
+            .is_err()
+    );
+    assert_eq!(e.version_of(A), 2);
+}
+
+#[test]
+fn content_repeated_undo_redo_and_same_value_keep_redo_and_replay() {
+    let mut d = doc();
+    let one = NodeContent::new(1, vec![255]);
+    let two = NodeContent::new(2, vec![255]);
+    commit(&mut d, vec![add(A, None), set(A, 0, one.clone())]).unwrap();
+    commit(&mut d, vec![set(A, 2, two.clone())]).unwrap();
+    commit(&mut d, vec![set(A, 3, NodeContent::default())]).unwrap();
+    for _ in 0..2 {
+        d.undo_last().unwrap();
+        assert_eq!(d.nodes().get(A).unwrap().content, two);
+        d.undo_last().unwrap();
+        assert_eq!(d.nodes().get(A).unwrap().content, one);
+        let v = d.version_of(A);
+        commit(&mut d, vec![set(A, v, one.clone())]).unwrap();
+        assert!(d.undo_manager().can_redo());
+        d.redo_via_manager().unwrap();
+        assert_eq!(d.nodes().get(A).unwrap().content, two);
+        d.redo_via_manager().unwrap();
+        assert_eq!(d.nodes().get(A).unwrap().content, NodeContent::default());
+        assert_eq!(d.version_of(A), v + 2);
+    }
+    let restored = loaded(&d);
+    assert_eq!(d.snapshot(), restored.snapshot());
+    let mut peer = Document::new(d.id);
+    let wire = serde_json::to_vec(&d.changes_since(None)).unwrap();
+    let delta: ChangeSet = serde_json::from_slice(&wire).unwrap();
+    peer.apply_changes(&delta).unwrap();
+    assert_eq!(peer.apply_changes(&delta).unwrap(), 0);
+    assert_eq!(peer.nodes(), d.nodes());
+    assert_eq!(peer.version_of(A), d.version_of(A));
+    assert_eq!(peer.event_log(), d.event_log());
+}
+
+#[test]
+fn concurrent_content_converges_after_reverse_delivery_reopen_and_duplicate_replay() {
+    let mut base = doc();
+    let other = ActorId::from_u128(8);
+    base.register_principal(Principal::new(other, PrincipalKind::User));
+    commit(&mut base, vec![add(A, None)]).unwrap();
+    let vv = base.version_vector().clone();
+    let mut left = base.clone();
+    let mut right = base.clone();
+    right.set_local_actor(other);
+    let winner = NodeContent::new(1, vec![0, 255]);
+    commit(&mut left, vec![set(A, 1, NodeContent::new(99, vec![1]))]).unwrap();
+    let tx = TransactionId::new();
+    right
+        .commit_silent(Transaction::new(
+            tx,
+            other,
+            vec![Command::new(
+                EventId::new(),
+                tx,
+                other,
+                Revision::new(2, other),
+                vec![],
+                set(A, 1, winner.clone()),
+            )],
+        ))
+        .unwrap();
+    let a = left.changes_since_vv(&vv);
+    let b = right.changes_since_vv(&vv);
+    left.apply_changes(&b).unwrap();
+    right.apply_changes(&a).unwrap();
+    assert_eq!(left.snapshot(), right.snapshot());
+    let before = left.clone();
+    assert!(left.undo_last().is_err());
+    assert_eq!(left, before);
+    for [first, second] in [[&a, &b], [&b, &a]] {
+        let mut peer = Document::new(base.id);
+        assert_eq!(peer.apply_changes(first).unwrap(), 0);
+        peer.apply_changes(&base.changes_since(None)).unwrap();
+        let mut peer = loaded(&peer);
+        peer.apply_changes(second).unwrap();
+        assert_eq!(peer.apply_changes(first).unwrap(), 0);
+        assert_eq!(peer.nodes().get(A).unwrap().content, winner);
+        assert_eq!(peer.version_of(A), 3);
+        assert_eq!(peer.event_log(), left.event_log());
+        assert_eq!(peer.oplog(), left.oplog());
     }
 }

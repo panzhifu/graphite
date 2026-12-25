@@ -115,6 +115,8 @@ pub struct NodeView {
     pub locked: bool,
     pub attributes: Attributes,
     pub components: Vec<(ComponentSchema, Attributes)>,
+    #[serde(default)]
+    pub content: crate::NodeContent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +214,7 @@ pub trait Plugin: Send + Sync {
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn Plugin>>,
     operations: NodeOperationRegistry,
+    content_access: std::collections::BTreeMap<usize, Vec<KindId>>,
 }
 
 impl PluginRegistry {
@@ -223,6 +226,18 @@ impl PluginRegistry {
         if let Err(error) = self.install(plugin, false) {
             log::warn!("{}", error.reason);
         }
+    }
+
+    /// Only the host can grant a particular instance access to these view kinds.
+    pub fn register_with_content(
+        &mut self,
+        plugin: Box<dyn Plugin>,
+        kinds: &[KindId],
+    ) -> Result<(), ValidationError> {
+        let index = self.plugins.len();
+        self.install(plugin, true)?;
+        self.content_access.insert(index, kinds.to_vec());
+        Ok(())
     }
 
     /// Use for new registrations. Legacy register permits a descriptor overlay
@@ -313,6 +328,27 @@ impl PluginRegistry {
         action: Action,
         command: &ResolvedCommand,
     ) -> Result<(), ValidationError> {
+        let redacted;
+        let command = match command {
+            ResolvedCommand::SetNodeContent {
+                id,
+                expected_version,
+                ..
+            } => {
+                redacted = ResolvedCommand::SetNodeContent {
+                    id: *id,
+                    expected_version: *expected_version,
+                    content: Default::default(),
+                };
+                &redacted
+            }
+            ResolvedCommand::UndoTransaction { .. } | ResolvedCommand::RedoTransaction { .. } => {
+                return Err(ValidationError {
+                    reason: "history markers require the history API".into(),
+                });
+            }
+            _ => command,
+        };
         for plugin in &self.plugins {
             plugin.validate(actor, action, command)?;
         }
@@ -320,7 +356,37 @@ impl PluginRegistry {
     }
 
     pub fn render(&self, view: &NodeView) -> Option<RenderDescriptor> {
-        self.plugins.iter().find_map(|plugin| plugin.render(view))
+        self.with_view(view, |plugin, visible| plugin.render(visible))
+    }
+
+    fn with_view<T>(
+        &self,
+        view: &NodeView,
+        mut call: impl FnMut(&dyn Plugin, &NodeView) -> Option<T>,
+    ) -> Option<T> {
+        let mut redacted = None;
+        self.plugins.iter().enumerate().find_map(|(index, plugin)| {
+            let visible = if view.content == crate::NodeContent::default()
+                || self
+                    .content_access
+                    .get(&index)
+                    .is_some_and(|kinds| kinds.contains(&view.kind))
+            {
+                view
+            } else {
+                redacted.get_or_insert_with(|| NodeView {
+                    id: view.id,
+                    kind: view.kind,
+                    transform: view.transform,
+                    hidden: view.hidden,
+                    locked: view.locked,
+                    attributes: view.attributes.clone(),
+                    components: view.components.clone(),
+                    content: Default::default(),
+                })
+            };
+            call(plugin.as_ref(), visible)
+        })
     }
 
     pub fn tool(&self, kind: KindId) -> Option<ToolDescriptor> {
@@ -392,9 +458,9 @@ impl PluginRegistry {
         payload: &serde_json::Value,
         view: &NodeView,
     ) -> Option<serde_json::Value> {
-        self.plugins
-            .iter()
-            .find_map(|plugin| plugin.invoke(kind, operation, payload, view))
+        self.with_view(view, |plugin, visible| {
+            plugin.invoke(kind, operation, payload, visible)
+        })
     }
 }
 
@@ -465,6 +531,7 @@ mod tests {
             hidden: false,
             locked: NodeFlags::NONE.bits() != 0,
             attributes: Attributes::new(),
+            content: Default::default(),
             components,
         }
     }

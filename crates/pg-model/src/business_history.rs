@@ -274,13 +274,14 @@ impl CommandEngine {
         self.run_unit(HistoryDirection::Execute, unit, handler, |doc| {
             if let Some(tx) = canvas {
                 let mut staged = doc.clone();
-                staged.commit_silent(tx)?;
-                *doc = staged;
-            } else {
-                doc.set_local_actor(actor);
-                doc.undo_manager
-                    .push(UndoEntry::new(transaction, vec![], vec![]));
+                if !staged.commit_collecting_silent(tx)?.is_empty() {
+                    *doc = staged;
+                    return Ok(());
+                }
             }
+            doc.set_local_actor(actor);
+            doc.undo_manager
+                .push(UndoEntry::new(transaction, vec![], vec![]));
             Ok(())
         })?;
         Ok(transaction)

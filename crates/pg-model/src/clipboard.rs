@@ -33,6 +33,8 @@ pub struct ClipboardNode {
     pub transform: Transform2D,
     pub flags: u32,
     pub size_adjust: crate::SizeAdjust,
+    #[serde(default)]
+    pub content: crate::NodeContent,
     pub attributes: Attributes,
     pub components: Vec<ClipboardComponent>,
     /// `None` means no text buffer; `Some("")` means an empty buffer.
@@ -319,6 +321,7 @@ fn collect_preorder(
         transform: node.transform,
         flags: node.flags.bits(),
         size_adjust: node.size_adjust,
+        content: node.content.clone(),
         attributes: node.attributes.clone(),
         components,
         text,
@@ -433,6 +436,16 @@ fn build_paste(
             },
             sequence,
         );
+        if node.content != crate::NodeContent::default() {
+            push(
+                ResolvedCommand::SetNodeContent {
+                    id: new_id,
+                    content: node.content.clone(),
+                    expected_version: 0,
+                },
+                sequence,
+            );
+        }
         if node.flags != 0 {
             push(
                 ResolvedCommand::SetNodeFlag {

@@ -13,7 +13,7 @@ pub enum InverseOp {
     RemoveNode(NodeId),
     RestoreNode {
         id: NodeId,
-        node: Node,
+        node: Box<Node>,
         index_in_parent: usize,
         descendants: Vec<(NodeId, Node)>,
         edges: Vec<(EdgeId, Edge)>,
@@ -63,6 +63,10 @@ pub enum InverseOp {
         id: NodeId,
         transform: Transform2D,
         mode: crate::SizeAdjust,
+    },
+    SetNodeContent {
+        id: NodeId,
+        old: crate::NodeContent,
     },
 }
 

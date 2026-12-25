@@ -49,6 +49,7 @@ impl Document {
             }
             ResolvedCommand::RemoveNode { id }
             | ResolvedCommand::ResizeNode { id, .. }
+            | ResolvedCommand::SetNodeContent { id, .. }
             | ResolvedCommand::SetTransform { id, .. }
             | ResolvedCommand::SetNodeFlag { id, .. }
             | ResolvedCommand::SetParent { id, .. }
@@ -217,7 +218,7 @@ impl Document {
                 self.remove_node_cascade(*id);
                 Ok(InverseOp::RestoreNode {
                     id: *id,
-                    node,
+                    node: Box::new(node),
                     index_in_parent,
                     descendants: saved_descendants,
                     edges: saved_edges,
@@ -286,6 +287,20 @@ impl Document {
             } => self.apply_connection(*id, Some(*kind), connection, revision),
             ResolvedCommand::ReconnectPorts { id, connection } => {
                 self.apply_connection(*id, None, connection, revision)
+            }
+            ResolvedCommand::SetNodeContent { id, content, .. } => {
+                let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
+                    reason: "missing node".into(),
+                })?;
+                let old = if revision >= node.revision {
+                    node.revision = revision;
+                    std::mem::replace(&mut node.content, content.clone())
+                } else {
+                    node.content.clone()
+                };
+                self.bump_version(*id);
+                self.refresh_bounds(*id);
+                Ok(InverseOp::SetNodeContent { id: *id, old })
             }
             ResolvedCommand::SetAttribute { target, key, value } => {
                 self.validate_port_attribute(target, key, Some(value))?;
@@ -554,7 +569,7 @@ impl Document {
             // for every replica (local or remote) to reproduce the same result.
             ResolvedCommand::UndoTransaction { inverse_ops, .. } => {
                 for inverse in inverse_ops.iter().rev() {
-                    self.apply_inverse(inverse);
+                    self.apply_inverse(inverse, revision);
                 }
                 Ok(InverseOp::None)
             }

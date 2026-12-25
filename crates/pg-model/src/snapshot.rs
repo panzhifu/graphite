@@ -1,3 +1,4 @@
+use bincode::Options;
 use pg_error::{AppError, AppResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +9,24 @@ use crate::{
 
 /// Magic bytes identifying a Graphite binary document.
 pub const MAGIC: &[u8; 8] = b"GRAPHITE";
-/// Version of the binary container. Version 4 is the Loro-style OpLog format;
-/// older files are intentionally not accepted.
-pub const BINARY_VERSION: u32 = 4;
+pub const BINARY_VERSION: u32 = 5;
+
+// V4 also embeds nodes in RestoreNode inverses inside both logs. One scoped
+// decoder covers all three positions without duplicating the recursive wire types.
+thread_local! {
+    static READING_V4: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn node_content<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<crate::NodeContent, D::Error> {
+    if READING_V4.get() {
+        <()>::deserialize(decoder)?;
+        Ok(crate::NodeContent::default())
+    } else {
+        crate::NodeContent::deserialize(decoder)
+    }
+}
 
 /// On-disk / on-wire representation of a document.
 ///
@@ -38,7 +54,32 @@ pub struct DocumentSnapshot {
 }
 
 impl DocumentSnapshot {
-    pub const FORMAT_VERSION: u32 = 2;
+    pub const FORMAT_VERSION: u32 = 3;
+
+    pub fn check_versions(binary: u32, snapshot: u32) -> AppResult<()> {
+        let expected =
+            match binary {
+                4 => 2,
+                BINARY_VERSION => Self::FORMAT_VERSION,
+                _ => return Err(AppError::new(
+                    ErrorCode::ProjectVersionUnsupported,
+                    format!(
+                        "unsupported binary document version {binary}; expected {BINARY_VERSION}"
+                    ),
+                )
+                .with_field("version", binary.to_string())
+                .with_field("expected_version", BINARY_VERSION.to_string())),
+            };
+        if snapshot != expected {
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!("unsupported snapshot format version {snapshot}"),
+            )
+            .with_field("format_version", snapshot.to_string())
+            .with_field("expected_version", expected.to_string()));
+        }
+        Ok(())
+    }
 
     pub fn from_document(doc: &Document) -> Self {
         Self {
@@ -74,17 +115,7 @@ impl DocumentSnapshot {
     }
 
     pub fn into_document(self) -> AppResult<Document> {
-        if self.format_version != Self::FORMAT_VERSION {
-            return Err(AppError::new(
-                ErrorCode::ProjectVersionUnsupported,
-                format!(
-                    "unsupported snapshot format version {}",
-                    self.format_version
-                ),
-            )
-            .with_field("format_version", self.format_version.to_string())
-            .with_field("expected_version", Self::FORMAT_VERSION.to_string()));
-        }
+        Self::check_versions(BINARY_VERSION, self.format_version)?;
         let mut doc = Document::new(self.id);
         doc.schema_version = self.schema_version;
         doc.set_nodes(self.nodes);
@@ -107,6 +138,7 @@ impl DocumentSnapshot {
 
     /// Serialize to a `.graphite` binary container: magic + version + bincode payload.
     pub fn to_binary(&self) -> AppResult<Vec<u8>> {
+        Self::check_versions(BINARY_VERSION, self.format_version)?;
         let payload = bincode::serialize(self).map_err(|error| {
             AppError::operation_failed("failed to serialize snapshot").with_source(error)
         })?;
@@ -137,22 +169,37 @@ impl DocumentSnapshot {
             bytes[MAGIC.len() + 2],
             bytes[MAGIC.len() + 3],
         ]);
-        let payload = &bytes[HEADER..];
-        match version {
-            BINARY_VERSION => bincode::deserialize(payload).map_err(|error| {
+        let mut payload = &bytes[HEADER..];
+        let format = bincode::deserialize(payload).map_err(|error| {
+            AppError::new(ErrorCode::ProjectCorrupted, "missing snapshot format").with_source(error)
+        })?;
+        Self::check_versions(version, format)?;
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                READING_V4.set(self.0);
+            }
+        }
+        let _scope = Restore(READING_V4.replace(version == 4));
+        let mut snapshot: Self = bincode::options()
+            .with_fixint_encoding()
+            .with_limit(payload.len() as u64)
+            .deserialize_from(&mut payload)
+            .map_err(|error| {
                 AppError::new(
                     ErrorCode::ProjectCorrupted,
                     "failed to decode binary document",
                 )
                 .with_source(error)
-            }),
-            _ => Err(AppError::new(
+            })?;
+        if !payload.is_empty() {
+            return Err(AppError::new(
                 ErrorCode::ProjectVersionUnsupported,
-                format!("unsupported binary document version {version}; expected {BINARY_VERSION}"),
-            )
-            .with_field("version", version.to_string())
-            .with_field("expected_version", BINARY_VERSION.to_string())),
+                "unsupported trailing snapshot data",
+            ));
         }
+        snapshot.format_version = Self::FORMAT_VERSION;
+        Ok(snapshot)
     }
 
     pub fn to_bytes(&self) -> AppResult<Vec<u8>> {
@@ -266,6 +313,51 @@ mod tests {
         assert_eq!(original.snapshot(), restored.snapshot());
         assert_eq!(restored.assets().mime_of(&clip.hash), Some("video/mp4"));
         assert_eq!(restored.spatial().len(), 1);
+    }
+
+    #[test]
+    fn v4_node_tuple_and_existing_oplog_decode_without_consuming_the_next_field() {
+        let original = seeded_document().snapshot();
+        let id = NodeId::from_u128(9);
+        let n = original.nodes.get(id).unwrap();
+        let nodes = std::collections::BTreeMap::from([(
+            id.get().as_u128(),
+            (
+                n.kind,
+                n.parent,
+                &n.children,
+                n.transform,
+                n.flags,
+                &n.attributes,
+                n.revision,
+                n.size_adjust,
+            ),
+        )]);
+        let header = (2u32, original.id, original.schema_version, nodes);
+        let tail = (
+            &original.edges,
+            &original.components,
+            &original.assets,
+            &original.event_log,
+            &original.root_ids,
+            &original.principals,
+            &original.policies,
+            &original.version,
+            &original.text_buffers,
+            original.lamport,
+            original.clock,
+            &original.oplog,
+        );
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend(bincode::serialize(&(header, tail)).unwrap());
+        let restored = DocumentSnapshot::from_binary(&bytes).unwrap();
+        assert_eq!(restored, original);
+        assert_eq!(restored.nodes.get(id).unwrap().content, Default::default());
+        assert!(DocumentSnapshot::from_binary(&bytes[..bytes.len() - 1]).is_err());
+        let saved = restored.to_binary().unwrap();
+        assert_eq!(&saved[8..16], &[5, 0, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(DocumentSnapshot::from_binary(&saved).unwrap(), original);
     }
 
     #[test]

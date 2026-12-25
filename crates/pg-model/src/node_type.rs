@@ -8,12 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{KindId, Port};
 
-pub const NOTE_KIND: KindId = crate::COMPOSITE_KIND;
-
-/// Stable node kind for the lightweight default note (title + body attributes,
-/// no composite block list).
-pub const SIMPLE_NOTE_KIND: KindId = KindId::from_u128(11);
-
 /// One operation available on a node type. `parameters` is a JSON Schema value
 /// describing the accepted payload of `Custom` commands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

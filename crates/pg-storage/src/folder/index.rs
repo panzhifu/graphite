@@ -4,7 +4,7 @@ use super::paths::{is_canvas, portable, regular_entry, write_atomic};
 use super::{CANVAS_DIR, MANIFEST_FILE, SqliteProjectStore, now_secs, read_manifest};
 use crate::error;
 use pg_error::AppResult;
-use pg_model::{BINARY_VERSION, DocumentId, DocumentSnapshot, MAGIC, ProjectManifest};
+use pg_model::{DocumentId, DocumentSnapshot, MAGIC, ProjectManifest};
 use rusqlite::params;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,27 +36,12 @@ fn prefix(path: &Path) -> AppResult<(u32, DocumentId, u32, u32)> {
                 .with_field("path", path.display().to_string()),
         );
     }
-    if binary != BINARY_VERSION {
-        return Err(pg_error::AppError::new(
-            pg_error::ErrorCode::ProjectVersionUnsupported,
-            format!("Unsupported binary document version {binary}; expected {BINARY_VERSION}"),
-        )
-        .with_field("path", path.display().to_string()));
-    }
     let (snapshot, id, schema): (u32, DocumentId, u32) = bincode::deserialize_from(file.take(64))
         .map_err(|e| {
         error::corrupt(format!("Unreadable canvas header: {}", path.display())).with_source(e)
     })?;
-    if snapshot != DocumentSnapshot::FORMAT_VERSION {
-        return Err(pg_error::AppError::new(
-            pg_error::ErrorCode::ProjectVersionUnsupported,
-            format!(
-                "Unsupported snapshot format version {snapshot}; expected {}",
-                DocumentSnapshot::FORMAT_VERSION
-            ),
-        )
-        .with_field("path", path.display().to_string()));
-    }
+    DocumentSnapshot::check_versions(binary, snapshot)
+        .map_err(|e| e.with_field("path", path.display().to_string()))?;
     Ok((snapshot, id, schema, binary))
 }
 

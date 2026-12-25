@@ -14,7 +14,6 @@ pub mod clipboard;
 pub mod collision;
 pub mod command;
 pub mod component;
-pub mod composite;
 pub mod conflict;
 pub mod crdt;
 pub mod data;
@@ -36,7 +35,6 @@ pub mod node;
 pub mod node_type;
 pub mod operation;
 pub mod oplog;
-pub mod payload;
 pub mod plugin;
 pub mod ports;
 pub mod principal;
@@ -65,10 +63,6 @@ pub use command::{AttributeTarget, Command, ReadSet, ResolvedCommand};
 pub use component::{
     AssetRef, AssetStore, ComponentId, ComponentSchema, ComponentStore, FieldDef, FieldType,
 };
-pub use composite::{
-    BLOCKS_KEY, BLOCKS_VERSION, BlockId, BlockKind, COMPOSITE_KIND, CompositeBlocks,
-    CompositeError, ContentBlock, blocks_of, is_composite,
-};
 pub use conflict::{CommitResult, Conflict};
 pub use data::{DataValue, PortValues};
 pub use doc_state::DocState;
@@ -89,15 +83,12 @@ pub use id::{
     ProjectId, Revision, TransactionId,
 };
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
-pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
-pub use node_type::{
-    NOTE_KIND, NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor, SIMPLE_NOTE_KIND,
-};
+pub use node::{Arena, Edge, EdgeFlags, Node, NodeContent, NodeFlags, SizeAdjust};
+pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
 pub use operation::{
     MOVE_NODE, MoveNodeError, MoveNodeOutcome, MoveNodePlan, MoveNodeRequest, plan_move_node,
 };
 pub use oplog::{OpEntry, OpLog};
-pub use payload::{NodePayload, from_attr_json, to_attr_json};
 pub use plugin::{
     AgentToolDescriptor, Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke,
     ToolDescriptor, ValidationError,

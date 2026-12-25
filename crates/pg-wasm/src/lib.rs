@@ -197,6 +197,7 @@ mod tests {
             hidden: false,
             locked: false,
             attributes: Attributes::new(),
+            content: Default::default(),
             components: vec![],
         }
     }
@@ -285,6 +286,57 @@ mod tests {
                 id: NodeId::from_u128(1),
             },
         )
+    }
+
+    #[test]
+    fn legacy_view_prefix_and_redacted_validation_reach_wasm() {
+        let mut view = node_view();
+        view.attributes
+            .insert("label", pg_model::AttrValue::Str("old field".into()));
+        view.content = pg_model::NodeContent::new(99, vec![42; 256]);
+        let old = bincode::serialize(&(
+            view.id,
+            view.kind,
+            view.transform,
+            view.hidden,
+            view.locked,
+            &view.attributes,
+            &view.components,
+        ))
+        .unwrap();
+        assert!(bincode::serialize(&view).unwrap().starts_with(&old));
+        let (actor, action, _) = validation_request();
+        let command = |content| ResolvedCommand::SetNodeContent {
+            id: view.id,
+            expected_version: 4,
+            content,
+        };
+        let redacted = bincode::serialized_size(&ValidationRequest {
+            actor,
+            action,
+            command: command(Default::default()),
+        })
+        .unwrap();
+        let wat = format!(
+            r#"(module
+            (memory (export "memory") 1)
+            (func (export "alloc") (param i32) (result i32) i32.const 2048)
+            (data (i32.const 1024) "\04\00\00\00\00\00\00\00deny")
+            (func (export "validate") (param i32 i32) (result i32)
+              (if (i32.ne (local.get 1) (i32.const {redacted})) (then (return (i32.const 0))))
+              (memory.copy (local.get 0) (i32.const 1024) (i32.const 12))
+              i32.const 12))"#
+        );
+        let guest = WasmPlugin::from_wat("observer", &wat, vec![view.kind]).unwrap();
+        let mut registry = PluginRegistry::new();
+        registry.register(Box::new(guest));
+        assert_eq!(
+            registry
+                .validate(actor, action, &command(view.content))
+                .unwrap_err()
+                .reason,
+            "deny"
+        );
     }
 
     #[test]

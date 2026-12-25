@@ -568,3 +568,37 @@ fn switching_cloned_tab_documents_preserves_mixed_and_ordinary_cursors() {
     assert_eq!(active.redo_with(&mut store), Ok(Some(other.id)));
     assert_eq!((store.value, store.version), (1, 7));
 }
+
+#[test]
+fn unchanged_content_in_a_business_unit_never_attaches_to_the_previous_slot() {
+    let (mut canvas, mut store) = (engine(), Store::new());
+    let set = |expected_version| ResolvedCommand::SetNodeContent {
+        id: NODE,
+        expected_version,
+        content: pg_model::NodeContent::new(5, vec![0, 255]),
+    };
+    canvas
+        .submit_silent(transaction(&canvas, vec![add()]))
+        .unwrap();
+    let first = transaction(&canvas, vec![set(1)]);
+    let mixed = canvas
+        .execute_business(LOCAL, Some(first), vec![change(4, 1)], &mut store)
+        .unwrap();
+    let snapshot = canvas.snapshot();
+    let same = transaction(&canvas, vec![set(2)]);
+    let pure = canvas
+        .execute_business(LOCAL, Some(same), vec![change(5, 2)], &mut store)
+        .unwrap();
+    assert_eq!(canvas.undo_manager().len(), 3);
+    assert_eq!(canvas.undo_with(&mut store), Ok(Some(pure)));
+    assert_eq!(canvas.snapshot(), snapshot);
+    assert_eq!(canvas.undo_with(&mut store), Ok(Some(mixed)));
+    assert_eq!(
+        canvas.nodes().get(NODE).unwrap().content,
+        Default::default()
+    );
+    assert_eq!(canvas.redo_with(&mut store), Ok(Some(mixed)));
+    assert_eq!(canvas.nodes().get(NODE).unwrap().content.data, [0, 255]);
+    assert_eq!(canvas.redo_with(&mut store), Ok(Some(pure)));
+    assert_eq!(store.value, 2);
+}

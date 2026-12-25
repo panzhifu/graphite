@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_round_trip_preserves_legacy_bytes_and_unknown_payload() {
+    fn standalone_round_trip_preserves_current_bytes_and_unknown_payload() {
         use crate::CanvasFile;
         use pg_model::{ComponentId, ComponentSchema};
         use std::fs;
@@ -186,13 +186,13 @@ mod tests {
             .unwrap();
         doc.assets_mut()
             .put("application/octet-stream", b"\0\xff\x01");
-        let legacy = doc.to_binary().unwrap();
-        assert_eq!(&legacy[..12], b"GRAPHITE\x04\0\0\0");
-        fs::write(&original, &legacy).unwrap();
+        let current = doc.to_binary().unwrap();
+        assert_eq!(&current[..12], b"GRAPHITE\x05\0\0\0");
+        fs::write(&original, &current).unwrap();
         let (mut loaded, _) = CanvasFile::open(&original).unwrap();
         let mut file = CanvasFile::save_as(&copy, &loaded).unwrap();
         assert_eq!(file.path(), copy);
-        assert_eq!(fs::read(&copy).unwrap(), legacy);
+        assert_eq!(fs::read(&copy).unwrap(), current);
         for contents in [b"first".as_slice(), b"second"] {
             loaded.assets_mut().put("image/png", contents);
             file.save(&loaded).unwrap();
@@ -200,7 +200,7 @@ mod tests {
             assert_eq!(recovered.snapshot(), loaded.snapshot());
             assert_eq!(recovered.components().get(node, component), Some(&payload));
         }
-        assert_eq!(fs::read(original).unwrap(), legacy);
+        assert_eq!(fs::read(original).unwrap(), current);
         assert_eq!(fs::read(blocked).unwrap(), b"unavailable database sentinel");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
     }

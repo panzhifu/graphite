@@ -245,7 +245,11 @@ impl Document {
                     }
                 };
                 self.lamport_mut_assign(event.revision.lamport());
-                event.inverse = inverse;
+                // Concurrent content writes carry the author's pre-image. The receiver's
+                // arrival order must not change the replicated event or its inverse.
+                if !matches!(event.payload, crate::ResolvedCommand::SetNodeContent { .. }) {
+                    event.inverse = inverse;
+                }
                 self.oplog.append(crate::OpEntry::new(
                     OpId::from_revision(event.revision),
                     deps.unwrap_or_else(|| self.oplog.frontiers().clone()),

@@ -58,3 +58,36 @@ fn simultaneous_same_id_edits_have_one_winner() {
     assert_eq!(file.save(&doc).unwrap_err().code, ErrorCode::StaleData);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn legacy_container_is_read_without_rewriting_and_only_explicit_save_upgrades() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.graphite");
+    let doc = Document::new(DocumentId::new());
+    let mut bytes = doc.to_binary().unwrap();
+    // Empty arenas and logs have identical v4 and v5 bodies.
+    bytes[8..16].copy_from_slice(&[4, 0, 0, 0, 2, 0, 0, 0]);
+    fs::write(&path, &bytes).unwrap();
+    let (loaded, mut file) = CanvasFile::open(&path).unwrap();
+    assert_eq!(loaded.snapshot(), doc.snapshot());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    file.save(&loaded).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), doc.to_binary().unwrap());
+    for (container, inner) in [(4, 3), (5, 2), (6, 3), (5, 99)] {
+        let mut invalid = bytes.clone();
+        invalid[8] = container;
+        invalid[12] = inner;
+        fs::write(&path, &invalid).unwrap();
+        assert_eq!(
+            CanvasFile::open(&path).unwrap_err().code,
+            ErrorCode::ProjectVersionUnsupported
+        );
+        assert!(file.save(&loaded).is_err());
+        assert_eq!(fs::read(&path).unwrap(), invalid);
+    }
+    bytes.push(0);
+    assert_eq!(
+        Document::from_binary(&bytes).unwrap_err().code,
+        ErrorCode::ProjectVersionUnsupported
+    );
+}
