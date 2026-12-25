@@ -136,6 +136,7 @@ impl AppState {
             position: self.engine.roots().len() as u8,
             transform,
         }];
+        commands.extend(graphite_notes::initial_command(id, kind, ""));
         if mode == SizeAdjust::Manual {
             commands.push(Cmd::ResizeNode {
                 id,
@@ -196,9 +197,7 @@ impl AppState {
         if let Some(ports) = crate::seed::ports_for_kind(kind, self.plugins()) {
             commands.push(Cmd::set_ports(id, ports));
         }
-        if kind == pg_model::COMPOSITE_KIND {
-            commands.push(pg_model::CompositeBlocks::with_defaults().command(id));
-        }
+        commands.extend(graphite_notes::initial_command(id, kind, ""));
         self.submit_payloads(commands);
         self.engine.nodes().get(id)?;
         self.selection.select(id);
@@ -208,7 +207,7 @@ impl AppState {
     fn place_shape(&mut self, kind: CreateKind, transform: Transform2D, mode: SizeAdjust) {
         let kind = match kind {
             CreateKind::None => return,
-            CreateKind::Note => pg_model::SIMPLE_NOTE_KIND,
+            CreateKind::Note => graphite_notes::SIMPLE_NOTE_KIND,
             CreateKind::Video => KindId::from_u128(crate::node_registry::MEDIA_VIDEO),
             CreateKind::Audio => KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
         };
@@ -232,7 +231,7 @@ impl AppState {
     }
 
     pub(crate) fn create_default_shape_at(&mut self, center: Point2D) {
-        let kind = pg_model::SIMPLE_NOTE_KIND;
+        let kind = graphite_notes::SIMPLE_NOTE_KIND;
         self.place_shape(
             CreateKind::Note,
             default_transform(kind, center, self.plugins()),
@@ -242,7 +241,7 @@ impl AppState {
     pub(crate) fn create_shape_at(&mut self, center: Point2D) {
         let kind = match self.create_kind {
             CreateKind::None => return,
-            CreateKind::Note => pg_model::SIMPLE_NOTE_KIND,
+            CreateKind::Note => graphite_notes::SIMPLE_NOTE_KIND,
             CreateKind::Video => KindId::from_u128(crate::node_registry::MEDIA_VIDEO),
             CreateKind::Audio => KindId::from_u128(crate::node_registry::MEDIA_AUDIO),
         };

@@ -49,6 +49,7 @@ fn event_summary(event: &pg_model::Event) -> String {
         Command::AddEdge { .. } => "添加连线".into(),
         Command::RemoveEdge { .. } => "删除连线".into(),
         Command::SetComponent { .. } => "设置组件".into(),
+        Command::SetNodeContent { .. } => "编辑节点内容".into(),
         Command::EditText { .. } => "编辑文本".into(),
         Command::RenameNode { name, .. } => format!("重命名 {}", truncate_summary(name)),
         Command::SetNodeFlags { enabled, .. } => flag_summary(*enabled),

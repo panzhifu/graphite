@@ -30,7 +30,6 @@ pub(super) fn paint_canvas(
         &snapshot.camera,
         viewport,
     );
-    crate::node_ui::paint_missing(bounds, snapshot, viewport, &tree, window, cx);
     for node in tree.visible() {
         let Some(screen_bounds) = node.screen_bounds else {
             continue;

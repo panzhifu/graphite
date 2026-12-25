@@ -3,22 +3,21 @@
 
 use super::{Panel, Row};
 
-pub(crate) const PARAGRAPH_KEY: &str = "composite.paragraph";
-pub(crate) const FORMULA_KEY: &str = "composite.formula";
+pub(crate) use graphite_notes::{FORMULA_KEY, PARAGRAPH_KEY};
 
 const ROWS: &[Row] = &[
     Row::Text {
-        key: "note.title",
+        key: graphite_notes::NOTE_TITLE,
         placeholder: "笔记标题",
         lines: 1,
     },
     Row::Choice {
-        key: "note.priority",
+        key: graphite_notes::NOTE_PRIORITY,
         label: "优先级",
         items: &["普通", "重要", "紧急"],
     },
     Row::Text {
-        key: "note.body",
+        key: graphite_notes::NOTE_BODY,
         placeholder: "输入笔记内容",
         lines: 3,
     },

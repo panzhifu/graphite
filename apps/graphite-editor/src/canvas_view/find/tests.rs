@@ -44,8 +44,8 @@ fn searches_live_text_names_types_and_editable_fields_once_per_node() {
     let b = add(&mut s, IMAGE, 600.);
     attr(&mut s, b, "label", "旧标签");
     let note = add(&mut s, COMPOSITE, 1200.);
-    attr(&mut s, note, "note.title", "本周计划");
-    attr(&mut s, note, "note.body", "本周计划正文");
+    crate::node_ui::set_cell_text(&mut s, note, "note.title", "本周计划".into()).unwrap();
+    crate::node_ui::set_cell_text(&mut s, note, "note.body", "本周计划正文".into()).unwrap();
     attr(&mut s, note, "asset_hash", "internal-metadata");
 
     let doc = layout(&s);
@@ -156,8 +156,7 @@ fn cached_results_follow_visibility_undo_and_canvas_changes() {
 #[test]
 fn searches_composite_block_text_and_formula_source() {
     let mut s = test_state();
-    let node = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(0., 100.));
-    s.submit_payload(pg_model::CompositeBlocks::with_defaults().command(node));
+    let node = s.create_kind_at(graphite_notes::COMPOSITE_KIND, Point2D::from_f64(0., 100.));
     crate::node_ui::set_cell_text(
         &mut s,
         node,
@@ -187,7 +186,7 @@ fn searches_composite_block_text_and_formula_source() {
 fn searches_lightweight_note_title() {
     let mut s = test_state();
     let id = add(&mut s, SIMPLE_NOTE, 0.);
-    attr(&mut s, id, "note.title", "轻量主题内容");
+    crate::node_ui::set_cell_text(&mut s, id, "note.title", "轻量主题内容".into()).unwrap();
 
     let doc = layout(&s);
     let mut results = Results::default();

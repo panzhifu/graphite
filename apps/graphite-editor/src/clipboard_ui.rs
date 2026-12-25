@@ -1,9 +1,7 @@
 //! Clipboard operations on `AppState` and the GPUI-backed system clipboard.
 
 use gpui_kit::{App, ClipboardItem, Window};
-use pg_model::{
-    AttrValue, AttributeTarget, ClipboardError, ClipboardPayload, NodeId, PasteParams, Point2D,
-};
+use pg_model::{ClipboardError, ClipboardPayload, NodeId, PasteParams, Point2D};
 
 use crate::app_state::AppState;
 
@@ -89,7 +87,7 @@ impl AppState {
             return;
         }
         let center: Point2D = self.camera.center;
-        let kind = pg_model::SIMPLE_NOTE_KIND;
+        let kind = graphite_notes::SIMPLE_NOTE_KIND;
         let size = crate::node_registry::NodeKindRegistry::default_size_with(kind, self.plugins());
         let transform = pg_model::Transform2D::at(
             center.x.to_f64() - size.width.to_f64() / 2.,
@@ -108,11 +106,10 @@ impl AppState {
         if let Some(ports) = crate::seed::ports_for_kind(kind, self.plugins()) {
             commands.push(pg_model::ResolvedCommand::set_ports(id, ports));
         }
-        commands.push(pg_model::ResolvedCommand::SetAttribute {
-            target: AttributeTarget::Node(id),
-            key: "note.title".into(),
-            value: AttrValue::Str(text.to_owned()),
-        });
+        let Some(initial) = graphite_notes::initial_command(id, kind, text) else {
+            return;
+        };
+        commands.push(initial);
         self.submit_payloads(commands);
         if self.engine.nodes().contains(id) {
             self.wiring.selected = None;
@@ -134,12 +131,13 @@ impl AppState {
             .engine
             .nodes()
             .get(id)
+            .filter(|node| !graphite_notes::is_note(node.kind) || graphite_notes::editable(node))
             .map(|node| (!node.flags.contains(pg_model::NodeFlags::LOCKED), node.kind))
         else {
             return false;
         };
         if !kind.0
-            || kind.1 != pg_model::COMPOSITE_KIND
+            || kind.1 != graphite_notes::COMPOSITE_KIND
                 && kind.1 != pg_model::KindId::from_u128(crate::node_registry::IMAGE)
         {
             return false;

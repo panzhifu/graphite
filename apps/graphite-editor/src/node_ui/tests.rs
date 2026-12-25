@@ -5,7 +5,10 @@ use pg_model::{Fixed, Vector2D};
 fn setup() -> (AppState, NodeId) {
     let mut s = test_state();
     s.create_project("笔记测试").unwrap();
-    let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(400., 300.));
+    let id = s.create_kind_at(
+        graphite_notes::COMPOSITE_KIND,
+        Point2D::from_f64(400., 300.),
+    );
     (s, id)
 }
 fn layout(s: &AppState) -> Document {
@@ -17,7 +20,7 @@ fn world(s: &AppState, id: NodeId, r: Rect) -> Point2D {
     s.engine.nodes().get(id).unwrap().transform.position + Point2D::ORIGIN.vector_to(r.center())
 }
 fn note() -> &'static Panel {
-    panel(pg_model::COMPOSITE_KIND).unwrap()
+    panel(graphite_notes::COMPOSITE_KIND).unwrap()
 }
 fn row(key: &str) -> Rect {
     row_in(note(), key)
@@ -72,11 +75,14 @@ fn panel_size_matches_render_hit_and_wire_geometry() {
 }
 
 #[test]
-fn simple_note_panel_edits_one_title_attribute_and_undoes_as_one_unit() {
+fn simple_note_panel_edits_content_and_undoes_as_one_unit() {
     let mut s = test_state();
     s.create_project("轻量笔记测试").unwrap();
-    let id = s.create_kind_at(pg_model::SIMPLE_NOTE_KIND, Point2D::from_f64(400., 300.));
-    let spec = panel(pg_model::SIMPLE_NOTE_KIND).unwrap();
+    let id = s.create_kind_at(
+        graphite_notes::SIMPLE_NOTE_KIND,
+        Point2D::from_f64(400., 300.),
+    );
+    let spec = panel(graphite_notes::SIMPLE_NOTE_KIND).unwrap();
     assert_eq!(spec.size(false), Size2D::from_f64(220., 90.));
     let doc = layout(&s);
     assert_eq!(
@@ -91,24 +97,12 @@ fn simple_note_panel_edits_one_title_attribute_and_undoes_as_one_unit() {
     let history = s.engine.undo_manager().len();
     set_cell_text(&mut s, id, "note.title", "第一版标题".into()).unwrap();
     assert_eq!(s.engine.undo_manager().len(), history + 1);
+    let current = s.engine.nodes().get(id).unwrap();
     assert_eq!(
-        s.engine
-            .nodes()
-            .get(id)
-            .unwrap()
-            .attributes
-            .get("note.title"),
-        Some(&pg_model::AttrValue::Str("第一版标题".into()))
+        graphite_notes::title(current).as_deref(),
+        Some("第一版标题")
     );
-    assert!(
-        s.engine
-            .nodes()
-            .get(id)
-            .unwrap()
-            .attributes
-            .get(pg_model::BLOCKS_KEY)
-            .is_none()
-    );
+    assert!(current.attributes.get("note.title").is_none());
     let found = layout(&s);
     let mut seen = Vec::new();
     spec.visit_text(found.nodes().get(id).unwrap(), |text| {
@@ -116,15 +110,9 @@ fn simple_note_panel_edits_one_title_attribute_and_undoes_as_one_unit() {
     });
     assert_eq!(seen, ["第一版标题"]);
     assert!(s.undo());
-    assert_eq!(
-        s.engine
-            .nodes()
-            .get(id)
-            .unwrap()
-            .attributes
-            .get("note.title"),
-        None
-    );
+    let current = s.engine.nodes().get(id).unwrap();
+    assert_eq!(graphite_notes::title(current).as_deref(), Some(""));
+    assert!(current.attributes.get("note.title").is_none());
     let found = layout(&s);
     let mut seen = Vec::new();
     spec.visit_text(found.nodes().get(id).unwrap(), |text| {
@@ -136,7 +124,6 @@ fn simple_note_panel_edits_one_title_attribute_and_undoes_as_one_unit() {
 #[test]
 fn paste_into_composite_is_one_edit_and_keeps_bytes_after_reload() {
     let (mut s, id) = setup();
-    s.submit_payload(pg_model::CompositeBlocks::with_defaults().command(id));
     let mut data = std::io::Cursor::new(Vec::new());
     image::RgbaImage::new(2, 1)
         .write_to(&mut data, image::ImageFormat::Png)
@@ -145,7 +132,7 @@ fn paste_into_composite_is_one_edit_and_keeps_bytes_after_reload() {
     let kind = s.engine.nodes().get(id).unwrap().kind;
     crate::node_ui::paste_clipboard_image(&mut s, id, &img, kind);
     let node = s.engine.nodes().get(id).unwrap();
-    let hash = pg_model::blocks_of(node)
+    let hash = graphite_notes::blocks_of(node)
         .unwrap()
         .media()
         .next()
@@ -157,7 +144,7 @@ fn paste_into_composite_is_one_edit_and_keeps_bytes_after_reload() {
         .clone();
     assert!(s.undo());
     assert!(
-        pg_model::blocks_of(s.engine.nodes().get(id).unwrap())
+        graphite_notes::blocks_of(s.engine.nodes().get(id).unwrap())
             .unwrap()
             .media()
             .next()
@@ -169,7 +156,7 @@ fn paste_into_composite_is_one_edit_and_keeps_bytes_after_reload() {
     assert_eq!(s.engine.assets().get_by_hash(&hash), Some(img.bytes()));
     let node = s.engine.nodes().get(id).unwrap();
     assert_eq!(
-        pg_model::blocks_of(node)
+        graphite_notes::blocks_of(node)
             .unwrap()
             .media()
             .next()
@@ -185,7 +172,10 @@ fn paste_into_composite_is_one_edit_and_keeps_bytes_after_reload() {
 #[test]
 fn scaled_controls_follow_pan_drag_and_do_not_overlap_new_cards() {
     let (mut s, id) = setup();
-    let other = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(900., 500.));
+    let other = s.create_kind_at(
+        graphite_notes::COMPOSITE_KIND,
+        Point2D::from_f64(900., 500.),
+    );
     let a = s.engine.spatial().bounds_of(id).unwrap().rect;
     let b = s.engine.spatial().bounds_of(other).unwrap().rect;
     assert!(!a.intersects(b));
@@ -444,7 +434,7 @@ fn grouped_previews_resize_as_one_vertical_band() {
 #[test]
 fn note_choice_anchors_to_its_column_and_hit_precedes_node_lookup() {
     let mut state = test_state();
-    let id = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::ORIGIN);
+    let id = state.create_kind_at(graphite_notes::COMPOSITE_KIND, Point2D::ORIGIN);
     let doc = layout(&state);
     let n = doc.nodes().get(id).unwrap();
     let spec = panel(n.kind).unwrap();
@@ -505,15 +495,18 @@ fn note_choice_anchors_to_its_column_and_hit_precedes_node_lookup() {
 #[test]
 fn composite_media_tile_hit_keeps_block_identity() {
     let mut s = test_state();
-    let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(300., 200.));
+    let id = s.create_kind_at(
+        graphite_notes::COMPOSITE_KIND,
+        Point2D::from_f64(300., 200.),
+    );
     let asset = s.engine.put_asset("image/png", b"media");
-    let mut blocks = pg_model::CompositeBlocks::with_defaults();
+    let mut blocks = graphite_notes::blocks_of(s.engine.nodes().get(id).unwrap()).unwrap();
     let block = blocks.append_image(asset);
-    s.submit_payload(blocks.command(id));
+    s.submit_payload(blocks.write_command(&s.engine, id).unwrap());
     let doc = layout(&s);
     let node = doc.nodes().get(id).unwrap();
     let view = View::default();
-    let cell = panel(pg_model::COMPOSITE_KIND)
+    let cell = panel(graphite_notes::COMPOSITE_KIND)
         .unwrap()
         .cells(id, node.transform.size, &view)
         .into_iter()
@@ -522,7 +515,7 @@ fn composite_media_tile_hit_keeps_block_identity() {
     let at = world(&s, id, block_tile(cell.bounds, 0));
     assert_eq!(
         media_at(&doc, at, &view),
-        Some((id, block, pg_model::BlockKind::Image))
+        Some((id, block, graphite_notes::BlockKind::Image))
     );
     assert!(matches!(hit(&doc, at, None), Some(Hit::Media(target)) if target == id));
 }
@@ -530,10 +523,13 @@ fn composite_media_tile_hit_keeps_block_identity() {
 #[test]
 fn composite_code_tile_edits_independently_and_removes() {
     let mut s = test_state();
-    let id = s.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::from_f64(300., 200.));
-    let mut initial = pg_model::CompositeBlocks::with_defaults();
+    let id = s.create_kind_at(
+        graphite_notes::COMPOSITE_KIND,
+        Point2D::from_f64(300., 200.),
+    );
+    let mut initial = graphite_notes::blocks_of(s.engine.nodes().get(id).unwrap()).unwrap();
     initial.append_video(s.engine.put_asset("video/mp4", b"clip"));
-    s.submit_payload(initial.command(id));
+    s.submit_payload(initial.write_command(&s.engine, id).unwrap());
     let first = crate::node_ui::insert_code_block(&mut s, id).unwrap();
     let second = crate::node_ui::insert_code_block(&mut s, id).unwrap();
     set_block_text(&mut s, id, first, "first".into()).unwrap();
@@ -541,7 +537,7 @@ fn composite_code_tile_edits_independently_and_removes() {
     let doc = layout(&s);
     let node = doc.nodes().get(id).unwrap();
     let view = View::default();
-    let cell = panel(pg_model::COMPOSITE_KIND)
+    let cell = panel(graphite_notes::COMPOSITE_KIND)
         .unwrap()
         .cells(id, node.transform.size, &view)
         .into_iter()
@@ -567,10 +563,9 @@ fn composite_code_tile_edits_independently_and_removes() {
         media_at(&doc, world(&s, id, tile_remove(cell.bounds, 0)), &view),
         None
     );
-    let mut blocks = pg_model::blocks_of(node).unwrap();
-    blocks.remove(removed).unwrap();
-    apply(&mut s, id, vec![blocks.command(id)]);
-    let blocks = pg_model::blocks_of(s.engine.nodes().get(id).unwrap()).unwrap();
+    let command = graphite_notes::remove_block(&doc, id, removed).unwrap();
+    apply(&mut s, id, vec![command]);
+    let blocks = graphite_notes::blocks_of(s.engine.nodes().get(id).unwrap()).unwrap();
     assert_eq!(blocks.blocks.len(), 4);
     assert!(blocks.block(first).is_none());
     assert_eq!(blocks.block(second).unwrap().text, "second");
@@ -638,4 +633,117 @@ fn unknown_kind_has_no_editable_controls() {
     assert!(registry::read_only(&s.engine, id, s.plugins()));
     let at = s.engine.spatial().bounds_of(id).unwrap().rect.center();
     assert!(registry::press(&s.engine, at, &View::default()).is_none());
+}
+
+#[test]
+fn future_note_preserves_exact_bytes_and_rejects_all_content_controls() {
+    let (mut s, id) = setup();
+    let block = insert_code_block(&mut s, id).unwrap();
+    let mut content = s.engine.nodes().get(id).unwrap().content.clone();
+    content.version += 1;
+    s.submit_payload(Cmd::SetNodeContent {
+        id,
+        content: content.clone(),
+        expected_version: s.engine.version_of(id),
+    });
+    let doc = layout(&s);
+    assert!(read_only(&doc, id, s.plugins()));
+    assert!(
+        registry::press(
+            &doc,
+            world(&s, id, row(graphite_notes::NOTE_TITLE)),
+            &View::default()
+        )
+        .is_none()
+    );
+    let before = s.engine.change_count();
+    assert!(insert_code_block(&mut s, id).is_none());
+    set_block_text(&mut s, id, block, "overwrite".into()).unwrap();
+    set_cell_text(&mut s, id, graphite_notes::NOTE_BODY, "overwrite".into()).unwrap();
+    s.set_node_text(id, "overwrite");
+    assert!(graphite_notes::remove_block(&s.engine, id, block).is_none());
+    assert!(
+        graphite_notes::CompositeBlocks::with_defaults()
+            .write_command(&s.engine, id)
+            .is_none()
+    );
+    assert_eq!(s.engine.change_count(), before);
+    assert_eq!(s.engine.nodes().get(id).unwrap().content, content);
+    s.selection.select(id);
+    let payload = s.copy_selection().unwrap();
+    s.paste_payload(&payload).unwrap();
+    let copy = s.selection.anchor().unwrap();
+    assert_ne!(id, copy);
+    assert_eq!(s.engine.nodes().get(copy).unwrap().content, content);
+}
+
+#[test]
+fn stale_and_locked_block_actions_never_reset_a_note() {
+    let (mut s, id) = setup();
+    let block = insert_code_block(&mut s, id).unwrap();
+    let before = s.engine.nodes().get(id).unwrap().content.clone();
+    let missing = BlockId::new();
+    assert!(graphite_notes::remove_block(&s.engine, id, missing).is_none());
+    assert!(
+        !MediaTarget::Replace(missing).accepts(s.engine.nodes().get(id).unwrap(), BlockKind::Image)
+    );
+    s.submit_payload(Cmd::SetNodeFlag {
+        id,
+        flag: NodeFlags::LOCKED.bits(),
+        enabled: true,
+    });
+    assert!(graphite_notes::remove_block(&s.engine, id, block).is_none());
+    assert!(insert_code_block(&mut s, id).is_none());
+    s.set_node_text(id, "locked");
+    assert_eq!(s.engine.nodes().get(id).unwrap().content, before);
+}
+
+#[test]
+fn copied_note_edits_are_independent_and_keep_media_references() {
+    use graphite_notes::{NOTE_BODY, NOTE_PRIORITY, NOTE_TITLE, blocks_of};
+    let (mut s, id) = setup();
+    for (key, value) in [
+        (NOTE_TITLE, "标题"),
+        (NOTE_BODY, "正文"),
+        (NOTE_PRIORITY, "重要"),
+        (PARAGRAPH_KEY, "段落"),
+        (FORMULA_KEY, "a+b"),
+    ] {
+        set_cell_text(&mut s, id, key, value.into()).unwrap();
+        let node = s.engine.nodes().get(id).unwrap();
+        assert!(node.attributes.get(key).is_none());
+        assert_eq!(cell_text(node, key), value);
+    }
+    let asset = s.engine.put_asset("image/png", b"shared bytes");
+    apply_media_asset(
+        &mut s,
+        id,
+        BlockKind::Image,
+        asset.clone(),
+        MediaTarget::Append,
+    );
+    let original = blocks_of(s.engine.nodes().get(id).unwrap()).unwrap();
+    assert_eq!(original.searchable_text(), "标题\n正文\n段落\na+b");
+    s.selection.select(id);
+    let payload = s.copy_selection().unwrap();
+    s.paste_payload(&payload).unwrap();
+    let copy = s.selection.anchor().unwrap();
+    assert_ne!(id, copy);
+    assert_eq!(
+        blocks_of(s.engine.nodes().get(copy).unwrap()).unwrap(),
+        original
+    );
+    set_cell_text(&mut s, copy, NOTE_BODY, "副本".into()).unwrap();
+    let changed = blocks_of(s.engine.nodes().get(copy).unwrap()).unwrap();
+    assert_eq!(changed.body, "副本");
+    assert_eq!(changed.media().next().unwrap().asset.as_ref(), Some(&asset));
+    assert_eq!(
+        blocks_of(s.engine.nodes().get(id).unwrap()).unwrap(),
+        original
+    );
+    assert!(s.undo());
+    assert_eq!(
+        blocks_of(s.engine.nodes().get(copy).unwrap()).unwrap(),
+        original
+    );
 }

@@ -280,12 +280,9 @@ fn custom_node_creation_and_plain_edge_coexist() {
     s.paste_plain_text("Graphite");
     let id = s.selection.anchor().unwrap();
     let node = s.engine.nodes().get(id).unwrap();
-    assert_eq!(node.kind, pg_model::SIMPLE_NOTE_KIND);
-    assert_eq!(
-        node.attributes.get("note.title"),
-        Some(&pg_model::AttrValue::Str("Graphite".into()))
-    );
-    assert!(node.attributes.get(pg_model::BLOCKS_KEY).is_none());
+    assert_eq!(node.kind, graphite_notes::SIMPLE_NOTE_KIND);
+    assert_eq!(graphite_notes::title(node).as_deref(), Some("Graphite"));
+    assert!(node.attributes.get("note.title").is_none());
     assert!(s.undo());
     assert!(!s.engine.nodes().contains(id));
     let edge = EdgeId::new();

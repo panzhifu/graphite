@@ -1,11 +1,11 @@
 use super::{Hit, View};
 use crate::{canvas_view::CanvasSnapshot, node_registry::NodeKindRegistry};
-use gpui_kit::{App, Bounds, Pixels, Window, point, px, size};
+use gpui_kit::{App, Bounds, Pixels, Window};
 use pg_canvas_ui::{
     node::{NodeRegistry, NodeUi, Presentation},
     paint::read_only_placeholder,
 };
-use pg_model::{Document, NodeId, PluginRegistry, Point2D, Size2D};
+use pg_model::{Document, NodeId, PluginRegistry, Point2D};
 use std::sync::LazyLock;
 
 type Paint = fn(NodeId, Bounds<Pixels>, &CanvasSnapshot, &mut Window, &mut App) -> bool;
@@ -31,9 +31,10 @@ fn presentation(
     let Some(node) = doc.nodes().get(id) else {
         return Presentation::ReadOnly;
     };
-    let known = NodeKindRegistry::entry(node.kind).is_some()
-        || plugins.node_type(node.kind).is_some()
-        || plugins.kinds().contains(&node.kind);
+    if graphite_notes::is_note(node.kind) && !graphite_notes::editable(node) {
+        return Presentation::ReadOnly;
+    }
+    let known = NodeKindRegistry::entry(node.kind).is_some() || plugins.recognizes_kind(node.kind);
     PANELS.presentation(node.kind, known)
 }
 pub(crate) fn read_only(doc: &Document, id: NodeId, plugins: &PluginRegistry) -> bool {
@@ -56,35 +57,5 @@ pub(crate) fn paint(
             read_only_placeholder(bounds, "?  ·  🔒", window, cx);
             true
         }
-    }
-}
-pub(crate) fn paint_missing(
-    bounds: Bounds<Pixels>,
-    s: &CanvasSnapshot,
-    viewport: Size2D,
-    tree: &pg_model::RenderTree,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    for id in s.document.query_rect(s.camera.visible_world_rect(viewport)) {
-        if !s.document.is_node_visible(id)
-            || !read_only(&s.document, id, &s.plugins)
-            || tree.get(id).is_some()
-        {
-            continue;
-        }
-        let Some(b) = s.document.spatial().bounds_of(id) else {
-            continue;
-        };
-        let min = s.camera.world_to_screen(b.rect.min(), viewport);
-        let max = s.camera.world_to_screen(b.rect.max(), viewport);
-        let rect = Bounds::new(
-            bounds.origin + point(px(min.x.to_f32()), px(min.y.to_f32())),
-            size(
-                px((max.x - min.x).to_f32().max(1.)),
-                px((max.y - min.y).to_f32().max(1.)),
-            ),
-        );
-        read_only_placeholder(rect, "?  ·  🔒", window, cx);
     }
 }

@@ -2,9 +2,9 @@
 
 use super::CanvasPanel;
 use gpui_kit::{Context, PathPromptOptions};
+use graphite_notes::BlockKind;
 use pg_model::{
-    AttrValue, AttributeTarget, BlockKind, Document, DocumentId, NodeFlags, NodeId,
-    ResolvedCommand as Cmd,
+    AttrValue, AttributeTarget, Document, DocumentId, NodeFlags, NodeId, ResolvedCommand as Cmd,
 };
 
 /// Which file types a media pick accepts.
@@ -214,8 +214,7 @@ impl CanvasPanel {
                 state.update(cx, |s, ctx| {
                     if s.engine.document().id != doc
                         || !s.engine.nodes().get(node).is_some_and(|n| {
-                            n.kind == pg_model::COMPOSITE_KIND
-                                && !n.flags.contains(NodeFlags::LOCKED)
+                            !n.flags.contains(NodeFlags::LOCKED) && target.accepts(n, kind.block())
                         })
                     {
                         return;

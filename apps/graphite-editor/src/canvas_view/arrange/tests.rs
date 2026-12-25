@@ -176,7 +176,7 @@ fn an_inaccessible_group_protects_its_members_even_when_only_the_member_is_selec
 #[test]
 fn a_collapsed_panel_reserves_only_its_displayed_height() {
     let mut state = test_state();
-    let note = state.create_kind_at(pg_model::COMPOSITE_KIND, Point2D::ORIGIN);
+    let note = state.create_kind_at(graphite_notes::COMPOSITE_KIND, Point2D::ORIGIN);
     let shape = add(&mut state, 500., 800.);
     flag(&mut state, note, NodeFlags::COLLAPSED);
     state.selection.set([shape, note]);

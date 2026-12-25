@@ -214,6 +214,7 @@ fn main() {
         locked: false,
         attributes: Attributes::new(),
         components: vec![],
+        content: Default::default(),
     };
     log::info!(target: "graphite", "render descriptor: {:?}", plugins.render(&view));
 

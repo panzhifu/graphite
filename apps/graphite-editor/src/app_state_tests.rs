@@ -196,9 +196,10 @@ fn double_click_drops_one_default_sized_shape_centred_on_the_point() {
         .last()
         .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
-    assert_eq!(created.kind, pg_model::SIMPLE_NOTE_KIND);
+    assert_eq!(created.kind, graphite_notes::SIMPLE_NOTE_KIND);
     use crate::node_registry::NodeKindRegistry;
-    let expected = NodeKindRegistry::default_size_with(pg_model::SIMPLE_NOTE_KIND, state.plugins());
+    let expected =
+        NodeKindRegistry::default_size_with(graphite_notes::SIMPLE_NOTE_KIND, state.plugins());
     assert_eq!(
         created.transform.position.x.to_f64(),
         300.0 - expected.width.to_f64() / 2.0
@@ -226,7 +227,7 @@ fn default_shape_can_be_created_without_arming_a_tool() {
         .last()
         .and_then(|id| state.engine.nodes().get(*id))
         .expect("the new shape is appended to the roots");
-    assert_eq!(created.kind, pg_model::SIMPLE_NOTE_KIND);
+    assert_eq!(created.kind, graphite_notes::SIMPLE_NOTE_KIND);
     assert_eq!(state.create_kind, CreateKind::None);
 }
 
@@ -276,12 +277,9 @@ fn paste_plain_text_creates_a_simple_note_with_title_and_one_undo_unit() {
     state.paste_plain_text("hello");
     let id = state.selection.anchor().unwrap();
     let node = state.engine.nodes().get(id).unwrap();
-    assert_eq!(node.kind, pg_model::SIMPLE_NOTE_KIND);
-    assert_eq!(
-        node.attributes.get("note.title"),
-        Some(&pg_model::AttrValue::Str("hello".into()))
-    );
-    assert!(node.attributes.get(pg_model::BLOCKS_KEY).is_none());
+    assert_eq!(node.kind, graphite_notes::SIMPLE_NOTE_KIND);
+    assert_eq!(graphite_notes::title(node).as_deref(), Some("hello"));
+    assert!(node.attributes.get("note.title").is_none());
     assert_eq!(state.engine.undo_manager().len(), history + 1);
 }
 
@@ -489,7 +487,7 @@ fn ellipse_tool_responds_to_one_click() {
     assert_eq!(doc.spatial().bounds_of(id).unwrap().rect.center(), at);
     assert_eq!(
         doc.nodes().get(id).unwrap().kind,
-        pg_model::SIMPLE_NOTE_KIND
+        graphite_notes::SIMPLE_NOTE_KIND
     );
 }
 

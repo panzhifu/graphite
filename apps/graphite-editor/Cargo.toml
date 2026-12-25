@@ -10,6 +10,7 @@ agent = ["dep:pg-agent-core", "dep:pg-agent-canvas-host", "dep:async-channel"]
 workflow = ["dep:pg-workflow"]
 
 [dependencies]
+graphite-notes = { path = "../graphite-notes" }
 pg-agent-core = { workspace = true, optional = true }
 pg-agent-canvas-host = { workspace = true, optional = true }
 async-channel = { version = "2", optional = true }

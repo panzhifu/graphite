@@ -134,19 +134,19 @@ impl CanvasPanel {
         {
             self.context_menu = None;
             match kind {
-                pg_model::BlockKind::Code => {
+                graphite_notes::BlockKind::Code => {
                     self.state.update(cx, |state, _| {
                         if crate::node_ui::insert_code_block(state, node).is_some() {
                             state.selection.select(node);
                         }
                     });
                 }
-                pg_model::BlockKind::Image
-                | pg_model::BlockKind::Video
-                | pg_model::BlockKind::Audio => {
+                graphite_notes::BlockKind::Image
+                | graphite_notes::BlockKind::Video
+                | graphite_notes::BlockKind::Audio => {
                     let media = match kind {
-                        pg_model::BlockKind::Image => MediaKind::Image,
-                        pg_model::BlockKind::Video => MediaKind::Video,
+                        graphite_notes::BlockKind::Image => MediaKind::Image,
+                        graphite_notes::BlockKind::Video => MediaKind::Video,
                         _ => MediaKind::Audio,
                     };
                     self.pick_media_file(node, media, crate::node_ui::MediaTarget::Append, cx);

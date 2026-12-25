@@ -5430,6 +5430,7 @@ dependencies = [
  "embed-resource",
  "gpui-fast-platform",
  "gpui-kit",
+ "graphite-notes",
  "image",
  "log",
  "pg-agent-canvas-host",

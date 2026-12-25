@@ -462,36 +462,24 @@ impl AppState {
             .filter(|id| self.engine.is_edge_visible(*id));
     }
 
-    /// Replace a node's text via the CRDT path (single undo unit). This is the
-    /// canonical text store; rendering projects it into the node view.
     pub fn set_node_text(&mut self, node: pg_model::NodeId, text: &str) {
-        use pg_model::{CharId, EventId, TextBuffer, TextOp};
-        let (live, existing) = {
-            let doc = self.engine.document();
-            (
-                doc.text_buffer(node)
-                    .map(TextBuffer::live_chars)
-                    .unwrap_or_default(),
-                doc.text_buffer(node).cloned().unwrap_or_default(),
-            )
-        };
-        // Advance the document lamport via the command's revision so the next
-        // replacement gets fresh CharIds. Previously this revision was hardcoded
-        // to 1, so successive edits generated identical ids and inserts were
-        // silently dropped by the CRDT (leaving only deletes = empty text).
-        let base = self.engine.revision_for(self.actor);
-        let anchor: Option<CharId> = live.last().map(|(id, _)| *id);
-        let mut ops: Vec<TextOp> = live
-            .iter()
-            .map(|(target, _)| TextOp::Delete { target: *target })
-            .collect();
-        if !text.is_empty() {
-            let mut scratch = existing;
-            ops.extend(scratch.insert_ops(text, anchor, base));
-        }
-        if ops.is_empty() {
+        if self
+            .engine
+            .nodes()
+            .get(node)
+            .is_some_and(|n| graphite_notes::is_note(n.kind))
+        {
+            if let Some(command) =
+                graphite_notes::edit_field(&self.engine, node, graphite_notes::NOTE_TITLE, text)
+            {
+                self.submit_payload(command);
+            }
             return;
         }
+        let base = self.engine.revision_for(self.actor);
+        let Some(payload) = replacement_text(&self.engine, node, text, base) else {
+            return;
+        };
         // insert_ops assigns CharIds base.lamport..base.lamport+len-1. The
         // command revision must cover the highest id so Document::lamport
         // advances past all of them; otherwise the next edit reuses ids and
@@ -502,12 +490,12 @@ impl AppState {
             pg_model::Revision::new(base.lamport() + text.chars().count() as u64, self.actor)
         };
         let command = Command::new(
-            EventId::new(),
+            pg_model::EventId::new(),
             pg_model::TransactionId::new(),
             self.actor,
             revision,
             vec![],
-            ResolvedCommand::EditText { node, ops },
+            payload,
         );
         self.commit_commands(vec![command]);
     }
@@ -733,6 +721,25 @@ impl AppState {
         }
         self.drain_external_edits();
     }
+}
+
+pub(crate) fn replacement_text(
+    doc: &pg_model::Document,
+    node: pg_model::NodeId,
+    text: &str,
+    base: pg_model::Revision,
+) -> Option<ResolvedCommand> {
+    if doc.text_of(node) == text {
+        return None;
+    }
+    let mut buffer = doc.text_buffer(node).cloned().unwrap_or_default();
+    let live = buffer.live_chars();
+    let mut ops: Vec<_> = live
+        .iter()
+        .map(|(target, _)| pg_model::TextOp::Delete { target: *target })
+        .collect();
+    ops.extend(buffer.insert_ops(text, live.last().map(|(id, _)| *id), base));
+    Some(ResolvedCommand::EditText { node, ops })
 }
 
 #[cfg(test)]

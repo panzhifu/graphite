@@ -3,6 +3,7 @@ use crate::{
     canvas_view::canvas_layout,
     creation::{EmptyClick, preview},
 };
+use graphite_notes::{BlockKind, COMPOSITE_KIND, SIMPLE_NOTE_KIND, blocks_of};
 use pg_model::ResolvedCommand as Cmd;
 use pg_model::*;
 
@@ -202,7 +203,7 @@ fn keyboard_card_uses_live_pointer_after_pan_zoom_and_docking() {
     s.cursor_world = (999., -333.);
     for _ in 0..2 {
         let center = s.screen_to_world(550., 285.);
-        let id = s.create_kind_at(pg_model::COMPOSITE_KIND, center);
+        let id = s.create_kind_at(graphite_notes::COMPOSITE_KIND, center);
         let layout = canvas_layout(&s, |_, _| (0., 18.));
         assert_eq!(
             layout.spatial().bounds_of(id).unwrap().rect.center(),
@@ -236,7 +237,7 @@ fn default_creation_paths_produce_simple_notes_without_composite_blocks() {
     let click_id = *state.engine.roots().last().unwrap();
     let click = state.engine.nodes().get(click_id).unwrap();
     assert_eq!(click.kind, SIMPLE_NOTE_KIND);
-    assert!(click.attributes.get(BLOCKS_KEY).is_none());
+    assert_eq!(graphite_notes::title(click).as_deref(), Some(""));
     assert_eq!(
         click.transform.size,
         crate::node_registry::NodeKindRegistry::default_size_with(
@@ -250,13 +251,13 @@ fn default_creation_paths_produce_simple_notes_without_composite_blocks() {
     let note_id = *state.engine.roots().last().unwrap();
     let note = state.engine.nodes().get(note_id).unwrap();
     assert_eq!(note.kind, SIMPLE_NOTE_KIND);
-    assert!(note.attributes.get(BLOCKS_KEY).is_none());
+    assert_eq!(graphite_notes::title(note).as_deref(), Some(""));
 
     let parent = state.create_kind_at(SIMPLE_NOTE_KIND, Point2D::ORIGIN);
     let child = state.create_child_node(parent, SIMPLE_NOTE_KIND).unwrap();
     let child_node = state.engine.nodes().get(child).unwrap();
     assert_eq!(child_node.kind, SIMPLE_NOTE_KIND);
-    assert!(child_node.attributes.get(BLOCKS_KEY).is_none());
+    assert_eq!(graphite_notes::title(child_node).as_deref(), Some(""));
 }
 
 #[test]
@@ -267,7 +268,7 @@ fn explicit_composite_child_creation_still_writes_default_blocks() {
     let node = state.engine.nodes().get(composite).unwrap();
     assert_eq!(node.kind, COMPOSITE_KIND);
     let blocks = blocks_of(node).expect("composite child keeps default blocks");
-    assert_eq!(blocks.version, 1);
+    assert_eq!(node.content.version, graphite_notes::NOTE_VERSION);
     assert_eq!(blocks.blocks.len(), 2);
     assert_eq!(blocks.blocks[0].kind, BlockKind::Paragraph);
     assert_eq!(blocks.blocks[1].kind, BlockKind::Formula);

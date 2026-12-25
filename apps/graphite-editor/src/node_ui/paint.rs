@@ -408,23 +408,11 @@ pub(crate) fn paint(
                     }
                     Row::BlockStrip => {
                         let doc = &s.document;
-                        let blocks: Vec<_> = pg_model::blocks_of(node)
-                            .map(|blocks| {
-                                blocks
-                                    .blocks
-                                    .iter()
-                                    .filter(|block| {
-                                        block.kind == pg_model::BlockKind::Code
-                                            || block.kind.is_media()
-                                    })
-                                    .cloned()
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                        let blocks = super::block_tiles(node);
                         for (index, block) in blocks.iter().enumerate() {
                             let tile = super::block_tile(r, index);
                             match block.kind {
-                                pg_model::BlockKind::Code => {
+                                graphite_notes::BlockKind::Code => {
                                     p.block(
                                         tile,
                                         bg.blend(ink.alpha(if dark { 0.12 } else { 0.05 })),
@@ -457,7 +445,7 @@ pub(crate) fn paint(
                                         );
                                     }
                                 }
-                                pg_model::BlockKind::Image => {
+                                graphite_notes::BlockKind::Image => {
                                     let missing = block.asset.as_ref().is_some_and(|asset| {
                                         doc.assets().get_by_hash(&asset.hash).is_none()
                                     });
@@ -507,7 +495,7 @@ pub(crate) fn paint(
                                         },
                                         7.,
                                     );
-                                    let glyph = if kind == pg_model::BlockKind::Video {
+                                    let glyph = if kind == graphite_notes::BlockKind::Video {
                                         "▶"
                                     } else {
                                         "♫"
@@ -647,8 +635,12 @@ pub(crate) fn paint(
                                 TextAlign::Left,
                             );
                         }
-                        let text = string(node, key)
-                            .unwrap_or_else(|| items.first().copied().unwrap_or_default());
+                        let value = cell_text(node, key);
+                        let text = if value.is_empty() {
+                            items.first().copied().unwrap_or_default()
+                        } else {
+                            &value
+                        };
                         p.text(
                             rect(x + label_width, y, width - label_width - 7., 34.),
                             &format!("{}   ▾", super::note::label(text)),

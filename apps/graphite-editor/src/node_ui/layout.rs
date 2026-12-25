@@ -492,6 +492,14 @@ impl Panel {
         layout.cells
     }
     pub(crate) fn visit_text(&self, node: &pg_model::Node, mut visit: impl FnMut(&str)) {
+        if graphite_notes::is_note(node.kind) {
+            if let Some(text) =
+                graphite_notes::searchable_text(node).filter(|text| !text.is_empty())
+            {
+                visit(&text);
+            }
+            return;
+        }
         for row in self.rows {
             row.visit(&mut |row| {
                 if let Row::Text { key, .. } = row

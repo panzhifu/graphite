@@ -2,7 +2,7 @@
 
 use super::{Panel, Row};
 
-pub(crate) const NOTE_TITLE: &str = "note.title";
+use graphite_notes::NOTE_TITLE;
 
 const ROWS: &[Row] = &[Row::Text {
     key: NOTE_TITLE,

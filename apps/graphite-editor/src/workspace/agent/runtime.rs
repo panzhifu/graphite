@@ -1,10 +1,13 @@
+mod text;
 #[cfg(feature = "workflow")]
 use super::workflow_executors::{WorkflowServices, configure_services};
 #[cfg(feature = "workflow")]
 use super::workflow_tools::register_workflow_tools;
 use crate::app_state::AppState;
 use async_channel::Sender;
-use pg_agent_canvas_host::{CanvasPort, HostTools, PortError, ToolRegistry, canvas_tool_registry};
+use pg_agent_canvas_host::{
+    CallSource, Caller, CanvasPort, HostTools, PortError, ToolRegistry, canvas_tool_registry,
+};
 use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, AgentStreamEvent, ApprovalResolver, CancellationToken,
     ContextBudget, LocalSubAgentSpawner, MockModelAdapter, ModelAdapter, ModelProviderConfig,
@@ -87,6 +90,7 @@ impl Edit {
         if tx.actor != agent_id() || tx.commands.iter().any(|cmd| cmd.actor != agent_id()) {
             return Err(rejected("Agent 身份不匹配"));
         }
+        text::prepare(&state.engine, &mut tx)?;
         state.cancel_drag();
         let original = tx.commands.len();
         let mut last = tx
@@ -185,10 +189,6 @@ impl Port {
 }
 
 impl CanvasPort for Port {
-    fn text_attribute(&self, kind: pg_model::KindId) -> Option<&'static str> {
-        (kind == pg_model::SIMPLE_NOTE_KIND).then_some(crate::node_ui::NOTE_TITLE)
-    }
-
     fn document(&self) -> &Document {
         &self.snapshot
     }
@@ -204,13 +204,46 @@ impl CanvasPort for Port {
 }
 
 fn base_tools(plugin_tools: Vec<AgentToolDescriptor>) -> ToolRegistry {
-    canvas_tool_registry(pg_model::SIMPLE_NOTE_KIND, plugin_tools)
+    let enabled = plugin_tools.clone();
+    let names: Vec<_> = plugin_tools.iter().map(|p| p.id.clone()).collect();
+    canvas_tool_registry(graphite_notes::SIMPLE_NOTE_KIND, plugin_tools)
+        .with_text_access(text::EditorText)
+        .with_plugin_access(move |descriptor| enabled.contains(descriptor))
+        .with_authorizer(move |caller, spec, _| {
+            if caller.actor != agent_id()
+                || !matches!(caller.source, CallSource::Agent | CallSource::Workflow)
+            {
+                return false;
+            }
+            match spec.name.as_str() {
+                "canvas.query_graph"
+                | "canvas.create_node"
+                | "canvas.edit_text"
+                | "canvas.connect_nodes"
+                | "canvas.undo"
+                | "canvas.set_attribute"
+                | "canvas.delete_node"
+                | "canvas.invoke_node_operation" => true,
+                "workflow.start" | "workflow.status" | "workflow.events" | "workflow.step"
+                | "workflow.run" | "workflow.cancel" => {
+                    caller.source == CallSource::Agent && cfg!(feature = "workflow")
+                }
+                _ => spec.name.starts_with("plugin.") && names.contains(&spec.name),
+            }
+        })
 }
 
 /// Read-only projection of the tool names and descriptions available to the
 /// panel. This never exposes a registry, `Tool`, or any mutable handle.
-pub(super) fn tool_specs(plugin_tools: Vec<AgentToolDescriptor>) -> Vec<ToolSpec> {
-    let mut specs = base_tools(plugin_tools).specs();
+pub(super) fn tool_specs(
+    plugin_tools: Vec<AgentToolDescriptor>,
+    document_id: pg_model::DocumentId,
+) -> Vec<ToolSpec> {
+    let mut specs = base_tools(plugin_tools).discover(Caller {
+        actor: agent_id(),
+        document_id,
+        source: CallSource::Agent,
+    });
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs
 }

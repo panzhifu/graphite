@@ -506,7 +506,9 @@ mod tests {
 
     #[test]
     fn tool_executor_runs_registered_tool_without_approval() {
-        let mut tools = ToolRegistry::new();
+        let mut tools = ToolRegistry::new().with_authorizer(|caller, spec, _| {
+            caller.source == pg_agent_canvas_host::CallSource::Workflow && spec.name == "echo"
+        });
         tools.register(EchoTool);
         let (events, _rx) = async_channel::bounded(4);
         let services = Arc::new(Mutex::new(WorkflowServices {

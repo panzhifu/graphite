@@ -109,3 +109,12 @@ fn format_event_feed_lines_preserves_special_summaries_and_storage_order() {
         ]
     );
 }
+
+#[test]
+fn content_summary_exposes_only_the_operation() {
+    let mut state = crate::app_state::tests::test_state();
+    state.paste_plain_text("confidential text");
+    let event = state.engine.event_log().entries().last().unwrap();
+    assert!(matches!(event.payload, Command::SetNodeContent { .. }));
+    assert_eq!(EventFeedLine::new(event).summary, "编辑节点内容");
+}

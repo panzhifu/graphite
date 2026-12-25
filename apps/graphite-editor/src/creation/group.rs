@@ -124,6 +124,7 @@ impl AppState {
             position: self.engine.nodes().get(group)?.children.len() as u8,
             transform: local,
         }];
+        commands.extend(graphite_notes::initial_command(id, kind, ""));
         if mode == SizeAdjust::Manual {
             commands.push(Cmd::ResizeNode {
                 id,

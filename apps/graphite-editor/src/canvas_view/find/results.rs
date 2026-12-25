@@ -69,8 +69,14 @@ impl Index {
                         |desc| (desc.display_name.clone(), desc.aliases.join(" ")),
                     ),
                 };
-                let mut text = layout.text_of(id);
-                if text.is_empty()
+                let note = graphite_notes::is_note(node.kind);
+                let mut text = if note {
+                    String::new()
+                } else {
+                    layout.text_of(id)
+                };
+                if !note
+                    && text.is_empty()
                     && let Some(label) = node.attributes.get("label").and_then(AttrValue::as_str)
                 {
                     text.push_str(label);
@@ -80,15 +86,6 @@ impl Index {
                         text.push('\n');
                         text.push_str(value);
                     });
-                }
-                if node.kind == pg_model::COMPOSITE_KIND
-                    && let Some(blocks) = pg_model::blocks_of(node)
-                {
-                    let value = blocks.searchable_text();
-                    if !value.is_empty() {
-                        text.push('\n');
-                        text.push_str(&value);
-                    }
                 }
                 let searchable = format!("{name}\n{kind}\n{aliases}\n{text}").to_lowercase();
                 Some(Entry {

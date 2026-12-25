@@ -32,8 +32,8 @@ pub(crate) const WORKFLOW_TOOL: u128 = pg_workflow::WORKFLOW_TOOL_KIND;
 pub(crate) const WORKFLOW_SUBGRAPH: u128 = pg_workflow::WORKFLOW_SUBGRAPH_KIND;
 
 // Kind ID 9 was the retired note card; notes now use SIMPLE_NOTE / COMPOSITE.
-pub(crate) const SIMPLE_NOTE: u128 = pg_model::SIMPLE_NOTE_KIND.get().as_u128();
-pub(crate) const COMPOSITE: u128 = pg_model::COMPOSITE_KIND.get().as_u128();
+pub(crate) const SIMPLE_NOTE: u128 = graphite_notes::SIMPLE_NOTE_KIND.get().as_u128();
+pub(crate) const COMPOSITE: u128 = graphite_notes::COMPOSITE_KIND.get().as_u128();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Body {
@@ -446,7 +446,7 @@ mod tests {
             ),
             Size2D::from_f64(SHAPE_SIZE.0, SHAPE_SIZE.1),
         );
-        let simple_note = NodeKindRegistry::entry(pg_model::SIMPLE_NOTE_KIND).unwrap();
+        let simple_note = NodeKindRegistry::entry(graphite_notes::SIMPLE_NOTE_KIND).unwrap();
         assert_eq!(simple_note.body, Body::SimpleNote);
         assert_eq!(
             simple_note.panel().unwrap().size(false),
@@ -454,7 +454,7 @@ mod tests {
         );
         assert_eq!(
             NodeKindRegistry::default_size_with(
-                pg_model::SIMPLE_NOTE_KIND,
+                graphite_notes::SIMPLE_NOTE_KIND,
                 &pg_model::PluginRegistry::new()
             ),
             Size2D::from_f64(220., 90.),
@@ -474,29 +474,27 @@ mod tests {
             .unwrap()
             .visit_text(&simple_node, |text| simple_keys.push(text.to_owned()));
         assert!(simple_keys.is_empty());
-        simple_node
-            .attributes
-            .insert("note.title", pg_model::AttrValue::Str("主题".into()));
+        simple_node.content = graphite_notes::initial_content(simple_node.kind, "主题").unwrap();
         let mut simple_keys = Vec::new();
         simple_note
             .panel()
             .unwrap()
             .visit_text(&simple_node, |text| simple_keys.push(text.to_owned()));
         assert_eq!(simple_keys, ["主题"]);
-        let note_size = crate::node_ui::panel(pg_model::COMPOSITE_KIND)
+        let note_size = crate::node_ui::panel(graphite_notes::COMPOSITE_KIND)
             .unwrap()
             .size(false);
         assert_eq!(note_size.width.to_f64(), 320.);
         assert_eq!(note_size.height.to_f64(), 378.);
         assert_eq!(
-            crate::node_ui::panel(pg_model::COMPOSITE_KIND)
+            crate::node_ui::panel(graphite_notes::COMPOSITE_KIND)
                 .unwrap()
                 .size(true),
             Size2D::from_f64(320., 40.)
         );
         assert_eq!(
             NodeKindRegistry::default_size_with(
-                pg_model::COMPOSITE_KIND,
+                graphite_notes::COMPOSITE_KIND,
                 &pg_model::PluginRegistry::new()
             ),
             note_size,

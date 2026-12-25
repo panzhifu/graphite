@@ -115,7 +115,7 @@ impl Panel {
             return;
         };
         let plugin_tools = self.target.read(cx).plugins().agent_tools();
-        form.reset(runtime::tool_specs(plugin_tools), window, cx);
+        form.reset(runtime::tool_specs(plugin_tools, self.document), window, cx);
         self.input
             .update(cx, |field, cx| field.set_value("", window, cx));
     }
@@ -153,7 +153,11 @@ impl Workspace {
                     }
                 };
             let plugin_tools = self.state.read(cx).plugins().agent_tools();
-            let form = tool_form::ToolForm::new(runtime::tool_specs(plugin_tools), window, cx);
+            let form = tool_form::ToolForm::new(
+                runtime::tool_specs(plugin_tools, self.state.read(cx).engine.document().id),
+                window,
+                cx,
+            );
             self.agent = Some(Panel {
                 target: self.state.clone(),
                 document: self.state.read(cx).engine.document().id,

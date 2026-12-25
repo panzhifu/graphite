@@ -84,7 +84,7 @@ fn approved_creation_is_one_shared_undo_unit() {
     let id = agent_node(&mut state);
     assert_eq!(
         state.engine.nodes().get(id).unwrap().kind,
-        pg_model::SIMPLE_NOTE_KIND
+        graphite_notes::SIMPLE_NOTE_KIND
     );
     assert_eq!(note_text(state.engine.document(), id), "测试");
     assert_eq!(
@@ -242,7 +242,7 @@ fn approval_does_not_override_editor_only_delete() {
     assert!(ok, "{args}");
     let before = state.engine.change_count();
     let (ok, output) = turn(&mut state, &format!("canvas.delete_node {args}"), true);
-    assert!(!ok && output.contains("permission denied"), "{output}");
+    assert!(!ok && output.contains("request rejected"), "{output}");
     assert_eq!(state.engine.change_count(), before);
 }
 
@@ -252,13 +252,7 @@ fn approved_query_checks_node_read_access() {
     assert!(turn(&mut state, "新建 秘密", true).0);
     let (ok, output) = turn(&mut state, "查询", true);
     assert!(!ok && !output.contains("秘密"));
-    state.engine.policies_mut().add(pg_model::Policy {
-        id: "test-read".into(),
-        effect: pg_model::Decision::Allow,
-        resource: Default::default(),
-        actor: Default::default(),
-        actions: vec![Action::Read],
-    });
+    grant_read(&mut state);
     let (ok, output) = turn(&mut state, "查询", true);
     assert!(ok && output.contains("秘密"), "{output}");
 }
@@ -267,6 +261,7 @@ fn approved_query_checks_node_read_access() {
 fn agent_edit_uses_the_visible_note_field_and_undo_restores_it() {
     let mut state = test_state();
     let id = agent_node(&mut state);
+    grant_read(&mut state);
     let args = json!({"id":id.to_string(),"text":"修改后"});
     let (ok, output) = turn(&mut state, &format!("canvas.edit_text {args}"), true);
     assert!(ok, "{output}");
@@ -568,7 +563,7 @@ fn port_refuses_writes_after_cancel() {
 
 #[test]
 fn tool_specs_are_sorted_and_include_connect_nodes() {
-    let specs = tool_specs(vec![fake_plugin_tool()]);
+    let specs = tool_specs(vec![fake_plugin_tool()], pg_model::DocumentId::new());
     let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     assert!(names.windows(2).all(|pair| pair[0] <= pair[1]));
     assert!(names.contains(&"canvas.connect_nodes"));
@@ -669,4 +664,82 @@ fn turn_registers_plugin_tools_without_error() {
         }
     }
     worker.join().unwrap();
+}
+
+fn grant_read(state: &mut AppState) {
+    state.engine.policies_mut().add(pg_model::Policy {
+        id: "test-read".into(),
+        effect: pg_model::Decision::Allow,
+        resource: Default::default(),
+        actor: Default::default(),
+        actions: vec![Action::Read],
+    });
+}
+
+#[test]
+fn empty_and_cleared_titles_stay_in_content_without_side_channels() {
+    let mut s = test_state();
+    grant_read(&mut s);
+    for kind in [
+        graphite_notes::SIMPLE_NOTE_KIND,
+        graphite_notes::COMPOSITE_KIND,
+    ] {
+        let args = json!({"kind":kind.to_string(),"x":1,"y":2});
+        let (ok, out) = turn(&mut s, &format!("canvas.create_node {args}"), true);
+        assert!(ok, "{out}");
+        let data: Value = serde_json::from_str(&out).unwrap();
+        let id = NodeId::parse(data["id"].as_str().unwrap()).unwrap();
+        let initial = s.engine.nodes().get(id).unwrap().content.clone();
+        let edit = |s: &mut AppState, text: &str| {
+            turn(
+                s,
+                &format!(
+                    "canvas.edit_text {}",
+                    json!({"id":id.to_string(),"text":text})
+                ),
+                true,
+            )
+            .0
+        };
+        assert!(edit(&mut s, "标题"));
+        assert!(edit(&mut s, ""));
+        let before = s.engine.change_count();
+        assert!(edit(&mut s, ""));
+        for key in ["note.title", "blocks", "graphite.composite.blocks"] {
+            let args = json!({"id":id.to_string(),"key":key,"value":"invalid"});
+            assert!(!turn(&mut s, &format!("canvas.set_attribute {args}"), true).0);
+        }
+        assert_eq!(s.engine.change_count(), before);
+        let node = s.engine.nodes().get(id).unwrap();
+        assert_eq!(node.content, initial);
+        assert!(node.attributes.get("note.title").is_none());
+        assert!(s.engine.text_buffer(id).is_none());
+        assert!(s.undo());
+        assert_eq!(note_text(s.engine.document(), id), "标题");
+    }
+}
+
+#[test]
+fn agent_respects_read_permissions_and_unknown_note_versions() {
+    let mut s = test_state();
+    let id = agent_node(&mut s);
+    let args = json!({"id":id.to_string(),"text":"replace"});
+    let input = format!("canvas.edit_text {args}");
+    assert!(!turn(&mut s, &input, true).0);
+    assert_eq!(note_text(s.engine.document(), id), "测试");
+    grant_read(&mut s);
+    let content = pg_model::NodeContent::new(89, b"sensitive".to_vec());
+    s.submit_payload(ResolvedCommand::SetNodeContent {
+        id,
+        content: content.clone(),
+        expected_version: s.engine.version_of(id),
+    });
+    let before = s.engine.change_count();
+    let (ok, output) = turn(&mut s, "查询", true);
+    assert!(ok && !output.contains("sensitive"));
+    let graph: Value = serde_json::from_str(&output).unwrap();
+    assert!(graph["nodes"][0]["text"].is_null());
+    assert!(!turn(&mut s, &input, true).0);
+    assert_eq!(s.engine.change_count(), before);
+    assert_eq!(s.engine.nodes().get(id).unwrap().content, content);
 }

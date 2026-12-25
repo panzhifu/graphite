@@ -10,8 +10,9 @@ mod number;
 mod paint;
 pub(crate) use number::{Number, SliderDrag};
 mod simple_note;
-#[cfg(feature = "agent")]
-pub(crate) use simple_note::NOTE_TITLE;
+#[cfg(all(test, feature = "agent"))]
+pub(crate) use graphite_notes::NOTE_TITLE;
+use graphite_notes::{BlockId, BlockKind};
 pub(crate) use simple_note::simple_note_panel;
 #[cfg(test)]
 mod tests;
@@ -21,10 +22,10 @@ pub(crate) use editor::Editor;
 mod registry;
 pub(crate) use paint::paint_menu;
 use pg_model::{
-    AttrValue, AttributeTarget, BlockId, BlockKind, Document, KindId, Node, NodeFlags, NodeId,
-    Point2D, Rect, ResolvedCommand as Cmd, Size2D,
+    AttrValue, AttributeTarget, Document, KindId, Node, NodeFlags, NodeId, Point2D, Rect,
+    ResolvedCommand as Cmd, Size2D,
 };
-pub(crate) use registry::{paint, paint_missing, read_only};
+pub(crate) use registry::{paint, read_only};
 
 /// Panel layout DSL. Production composite panels currently build only
 /// `Text` / `Choice` / `BlockStrip`; `Group`, `Number`, `Preview`, `Toggle`
@@ -137,7 +138,7 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 pub(crate) fn minimum(node: &Node) -> Size2D {
     let size = panel(node.kind).map_or_else(|| Size2D::from_f64(32., 32.), Panel::minimum);
     let mut size = node.port_layout_size(size);
-    if node.kind == pg_model::COMPOSITE_KIND {
+    if node.kind == graphite_notes::COMPOSITE_KIND {
         size.height = size.height + pg_model::Fixed::from_f64(block_strip_height(node));
     }
     size
@@ -160,7 +161,7 @@ pub(crate) fn size_for(node: &Node) -> Option<Size2D> {
         manual_size(node, node.transform.size)
     } else {
         let mut size = spec.size(false);
-        if node.kind == pg_model::COMPOSITE_KIND {
+        if node.kind == graphite_notes::COMPOSITE_KIND {
             size.height = size.height + pg_model::Fixed::from_f64(block_strip_height(node));
         }
         size
@@ -184,8 +185,8 @@ fn tile_stride() -> f64 {
 }
 
 /// Code and media blocks in list order; paragraph / formula use fixed cells.
-fn block_tiles(node: &Node) -> Vec<pg_model::ContentBlock> {
-    pg_model::blocks_of(node)
+fn block_tiles(node: &Node) -> Vec<graphite_notes::ContentBlock> {
+    graphite_notes::blocks_of(node)
         .map(|blocks| {
             blocks
                 .blocks
@@ -262,70 +263,36 @@ fn string<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
     node.attributes.get(key).and_then(AttrValue::as_str)
 }
 
-/// Text shown in a composite node cell. Composite blocks are stored as one
-/// versioned attribute, so the fixed cells are projections of that list.
 #[cfg(test)]
 pub(crate) const PARAGRAPH_KEY: &str = composite::PARAGRAPH_KEY;
 
 pub(crate) fn cell_text(node: &Node, key: &str) -> String {
-    if node.kind != pg_model::COMPOSITE_KIND {
-        return string(node, key).unwrap_or_default().to_owned();
+    if graphite_notes::is_note(node.kind) {
+        return graphite_notes::field(node, key).unwrap_or_default();
     }
-    let block_kind = composite_block_kind(key);
-    pg_model::CompositeBlocks::from_attributes(&node.attributes)
-        .and_then(|blocks| {
-            blocks
-                .blocks
-                .iter()
-                .find(|block| block.kind == block_kind)
-                .map(|block| block.text.clone())
-        })
-        .unwrap_or_default()
+    string(node, key).unwrap_or_default().to_owned()
 }
 
-fn composite_block_kind(key: &str) -> BlockKind {
-    match key {
-        composite::FORMULA_KEY => BlockKind::Formula,
-        _ => BlockKind::Paragraph,
-    }
-}
-
-/// Write one fixed composite cell back into the block attribute in one command.
 pub(crate) fn set_cell_text(
     state: &mut AppState,
     id: NodeId,
     key: &str,
     value: String,
 ) -> pg_error::AppResult<()> {
-    let Some(node) = state.engine.nodes().get(id) else {
-        return Ok(());
-    };
-    if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
+    if !state
+        .engine
+        .nodes()
+        .get(id)
+        .is_some_and(|n| graphite_notes::is_note(n.kind))
+    {
         return editor::commit_value(state, id, key, value);
     }
-    if !matches!(key, composite::PARAGRAPH_KEY | composite::FORMULA_KEY) {
-        return Ok(());
+    if let Some(cmd) = graphite_notes::edit_field(&state.engine, id, key, &value) {
+        state.submit_payload(cmd);
     }
-    let Some(mut blocks) = pg_model::blocks_of(node) else {
-        return Ok(());
-    };
-    let block_kind = composite_block_kind(key);
-    let Some(block) = blocks
-        .blocks
-        .iter_mut()
-        .find(|block| block.kind == block_kind)
-    else {
-        return Ok(());
-    };
-    if block.text == value {
-        return Ok(());
-    }
-    block.text = value;
-    state.submit_payload(blocks.command(id));
     Ok(())
 }
 
-/// Write one code block back into the block attribute in one command.
 pub(crate) fn set_block_text(
     state: &mut AppState,
     id: NodeId,
@@ -335,10 +302,10 @@ pub(crate) fn set_block_text(
     let Some(node) = state.engine.nodes().get(id) else {
         return Ok(());
     };
-    if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
+    if node.flags.contains(NodeFlags::LOCKED) || node.kind != graphite_notes::COMPOSITE_KIND {
         return Ok(());
     }
-    let Some(mut blocks) = pg_model::blocks_of(node) else {
+    let Some(mut blocks) = graphite_notes::blocks_of(node) else {
         return Ok(());
     };
     let target = match blocks.block(block) {
@@ -349,19 +316,22 @@ pub(crate) fn set_block_text(
         return Ok(());
     }
     blocks.set_block_text(block, value)?;
-    state.submit_payload(blocks.command(id));
+    if let Some(cmd) = blocks.write_command(&state.engine, id) {
+        state.submit_payload(cmd);
+    }
     Ok(())
 }
 
 /// Append an empty code block to a composite note in one undoable command.
 pub(crate) fn insert_code_block(state: &mut AppState, id: NodeId) -> Option<BlockId> {
     let node = state.engine.nodes().get(id)?;
-    if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
+    if node.flags.contains(NodeFlags::LOCKED) || node.kind != graphite_notes::COMPOSITE_KIND {
         return None;
     }
-    let mut blocks = pg_model::blocks_of(node)?;
+    let mut blocks = graphite_notes::blocks_of(node)?;
     let block = blocks.append_code("");
-    state.submit_payload(blocks.command(id));
+    state.submit_payload(blocks.write_command(&state.engine, id)?);
+    graphite_notes::blocks_of(state.engine.nodes().get(id)?)?.block(block)?;
     Some(block)
 }
 
@@ -372,6 +342,16 @@ pub(crate) enum MediaTarget {
     Append,
     /// Replace the bytes of an existing block.
     Replace(BlockId),
+}
+
+impl MediaTarget {
+    pub(super) fn accepts(self, node: &Node, kind: BlockKind) -> bool {
+        kind.is_media()
+            && graphite_notes::blocks_of(node).is_some_and(|blocks| match self {
+                Self::Append => true,
+                Self::Replace(id) => blocks.block(id).is_some_and(|b| b.kind == kind),
+            })
+    }
 }
 
 /// Store `asset` in a composite note, appending a media block or replacing
@@ -386,10 +366,10 @@ pub(crate) fn apply_media_asset(
     let Some(node) = state.engine.nodes().get(id) else {
         return;
     };
-    if node.flags.contains(NodeFlags::LOCKED) || node.kind != pg_model::COMPOSITE_KIND {
+    if node.flags.contains(NodeFlags::LOCKED) || node.kind != graphite_notes::COMPOSITE_KIND {
         return;
     }
-    let Some(mut blocks) = pg_model::blocks_of(node) else {
+    let Some(mut blocks) = graphite_notes::blocks_of(node) else {
         return;
     };
     match target {
@@ -406,12 +386,16 @@ pub(crate) fn apply_media_asset(
             _ => return,
         },
         MediaTarget::Replace(block) => {
-            if blocks.set_block_asset(block, asset).is_err() {
+            if !blocks.block(block).is_some_and(|b| b.kind == kind)
+                || blocks.set_block_asset(block, asset).is_err()
+            {
                 return;
             }
         }
     }
-    state.submit_payload(blocks.command(id));
+    if let Some(cmd) = blocks.write_command(&state.engine, id) {
+        state.submit_payload(cmd);
+    }
 }
 
 /// Paste a clipboard image into the selected composite note or image node.
@@ -421,13 +405,20 @@ pub(crate) fn paste_clipboard_image(
     image: &gpui_kit::Image,
     kind: pg_model::KindId,
 ) {
-    if image.bytes().is_empty() {
+    if image.bytes().is_empty()
+        || !state.engine.nodes().get(id).is_some_and(|n| {
+            n.kind == kind
+                && !n.flags.contains(NodeFlags::LOCKED)
+                && (kind == pg_model::KindId::from_u128(crate::node_registry::IMAGE)
+                    || (kind == graphite_notes::COMPOSITE_KIND && graphite_notes::editable(n)))
+        })
+    {
         return;
     }
     let asset = state
         .engine
         .put_asset(image.format().mime_type(), image.bytes());
-    if kind == pg_model::COMPOSITE_KIND {
+    if kind == graphite_notes::COMPOSITE_KIND {
         apply_media_asset(state, id, BlockKind::Image, asset, MediaTarget::Append);
         return;
     }
@@ -487,6 +478,12 @@ fn hit_in(
                 )
                 .find(|(_, r)| r.contains(local))
         {
+            if graphite_notes::is_note(node.kind) {
+                let commands = graphite_notes::edit_field(doc, owner, key, text)
+                    .into_iter()
+                    .collect();
+                return Some(Hit::Submit(owner, commands));
+            }
             let cmds = (string(node, key) != Some(text))
                 .then(|| property(owner, key, AttrValue::Str(text.into())))
                 .into_iter()
@@ -500,6 +497,9 @@ fn hit_in(
 fn press_panel(doc: &Document, id: NodeId, local: Point2D, view: &View) -> Option<Hit> {
     let node = doc.nodes().get(id)?;
     let spec = panel(node.kind)?;
+    if graphite_notes::is_note(node.kind) && !graphite_notes::editable(node) {
+        return None;
+    }
     if node.flags.contains(NodeFlags::LOCKED) {
         return Some(Hit::Submit(id, vec![]));
     }
@@ -612,7 +612,7 @@ pub(crate) fn media_at(
 ) -> Option<(NodeId, BlockId, BlockKind)> {
     let id = pg_interaction::tool::hit_test(doc, at)?;
     let node = doc.nodes().get(id)?;
-    if node.kind != pg_model::COMPOSITE_KIND
+    if node.kind != graphite_notes::COMPOSITE_KIND
         || node.flags.contains(NodeFlags::LOCKED)
         || node.flags.contains(NodeFlags::COLLAPSED)
     {

@@ -211,7 +211,15 @@ pub(crate) fn seed_with_font(_font: CanvasFont) -> (Document, PluginRegistry) {
     });
 
     let mut plugins = PluginRegistry::new();
-    plugins.register(Box::new(ShapePlugin));
+    plugins
+        .register_with_content(
+            Box::new(ShapePlugin),
+            &[
+                graphite_notes::SIMPLE_NOTE_KIND,
+                graphite_notes::COMPOSITE_KIND,
+            ],
+        )
+        .expect("built-in shape kinds must be unique");
     (document, plugins)
 }
 
@@ -229,6 +237,7 @@ mod tests {
             locked: false,
             attributes,
             components: vec![],
+            content: Default::default(),
         }
     }
 

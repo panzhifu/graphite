@@ -5,7 +5,8 @@
 //! conflict with the existing right-drag wire slicing gesture.
 
 use gpui_kit::{App, Bounds, Pixels, Window, component::ActiveTheme, fill, point, px, size};
-use pg_model::{BlockKind, Document, KindId, PluginRegistry};
+use graphite_notes::BlockKind;
+use pg_model::{Document, KindId, PluginRegistry};
 use std::borrow::Cow;
 
 /// Screen-pixel size of one menu row.
@@ -69,10 +70,9 @@ impl State {
     /// the plain node actions.
     pub fn with_node_actions(mut self, document: &Document) -> Self {
         let composite = self.node.is_some_and(|id| {
-            document
-                .nodes()
-                .get(id)
-                .is_some_and(|n| n.kind == pg_model::COMPOSITE_KIND)
+            document.nodes().get(id).is_some_and(|n| {
+                n.kind == graphite_notes::COMPOSITE_KIND && graphite_notes::editable(n)
+            })
         });
         if composite {
             self.items = Cow::Borrowed(COMPOSITE_ITEMS);

@@ -199,19 +199,8 @@ impl Editor {
                     .map(crate::ui_error::UiError::from);
                 ctx.notify();
                 error
-            } else if s
-                .engine
-                .nodes()
-                .get(d.id)
-                .is_some_and(|node| node.kind == pg_model::COMPOSITE_KIND)
-            {
-                let error = set_cell_text(s, d.id, d.key, value.to_string())
-                    .err()
-                    .map(crate::ui_error::UiError::from);
-                ctx.notify();
-                error
             } else {
-                let error = commit_value(s, d.id, d.key, value.to_string())
+                let error = set_cell_text(s, d.id, d.key, value.to_string())
                     .err()
                     .map(crate::ui_error::UiError::from);
                 ctx.notify();
@@ -285,7 +274,7 @@ impl Editor {
                 let Some(node) = layout.nodes().get(id) else {
                     return false;
                 };
-                let Some(text) = pg_model::blocks_of(node)
+                let Some(text) = graphite_notes::blocks_of(node)
                     .and_then(|blocks| blocks.block(block).map(|b| b.text.clone()))
                 else {
                     return false;
@@ -322,8 +311,7 @@ impl Editor {
                 };
                 let text = match row {
                     Row::Number(n) => n.format(n.read(node)),
-                    _ if node.kind == pg_model::COMPOSITE_KIND => cell_text(node, key),
-                    _ => string(node, key).unwrap_or_default().to_owned(),
+                    _ => cell_text(node, key),
                 };
                 let d = Draft {
                     doc: layout.id,
@@ -358,15 +346,10 @@ impl Editor {
             }
             Hit::Media(id) => (id, vec![]),
             Hit::RemoveBlock(id, block) => {
-                let Some(node) = layout.nodes().get(id) else {
+                let Some(cmd) = graphite_notes::remove_block(layout, id, block) else {
                     return false;
                 };
-                let mut blocks = pg_model::CompositeBlocks::from_attributes(&node.attributes)
-                    .unwrap_or_else(pg_model::CompositeBlocks::with_defaults);
-                if blocks.remove(block).is_err() {
-                    return false;
-                }
-                (id, vec![blocks.command(id)])
+                (id, vec![cmd])
             }
             Hit::Submit(id, commands) => (id, commands),
             Hit::Dismiss => {

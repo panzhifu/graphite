@@ -192,14 +192,14 @@ fn plugin_kind_is_creatable_from_registry_and_blank_menu() {
     );
     assert_eq!(
         colliding
-            .node_type(pg_model::COMPOSITE_KIND)
+            .node_type(graphite_notes::COMPOSITE_KIND)
             .unwrap()
             .display_name,
         "模型节点"
     );
     assert_eq!(
-        NodeKindRegistry::kind_name_with(pg_model::COMPOSITE_KIND, &colliding),
-        NodeKindRegistry::kind_name_with(pg_model::COMPOSITE_KIND, &PluginRegistry::new())
+        NodeKindRegistry::kind_name_with(graphite_notes::COMPOSITE_KIND, &colliding),
+        NodeKindRegistry::kind_name_with(graphite_notes::COMPOSITE_KIND, &PluginRegistry::new())
     );
 }
 
@@ -211,11 +211,11 @@ impl Plugin for CollidingKindPlugin {
         "colliding-plugin"
     }
     fn node_kinds(&self) -> Vec<KindId> {
-        vec![pg_model::COMPOSITE_KIND]
+        vec![graphite_notes::COMPOSITE_KIND]
     }
     fn node_types(&self) -> Vec<NodeTypeDescriptor> {
         vec![TestPlugin::descriptor(
-            pg_model::COMPOSITE_KIND.get().as_u128(),
+            graphite_notes::COMPOSITE_KIND.get().as_u128(),
             "模型节点",
             true,
         )]
