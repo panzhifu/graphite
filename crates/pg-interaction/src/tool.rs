@@ -200,6 +200,10 @@ impl ToolState {
                 moving,
                 ..
             }) => {
+                if point == *start {
+                    self.guides.clear();
+                    return ToolOutcome::PreviewTransform(Vec::new());
+                }
                 let proposed = start.vector_to(point);
                 let snap_result = snap::snap_move(moving, candidates, proposed, self.snap);
                 self.guides = snap_result.guides;
@@ -234,6 +238,9 @@ impl ToolState {
             return None;
         };
         self.guides.clear();
+        if point == start {
+            return Some(Vec::new());
+        }
         let delta = snap::snap_move(&moving, &candidates, start.vector_to(point), self.snap).delta;
         Some(origin.requests(scene.advance(delta)))
     }

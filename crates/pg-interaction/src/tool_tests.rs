@@ -378,3 +378,25 @@ fn drag_keeps_the_pressed_document_and_versions_including_pushed_neighbors() {
     ));
     assert_eq!(seq, 0);
 }
+
+#[test]
+fn release_at_press_never_snaps_or_pushes_neighbors() {
+    let doc = document_with_two_nodes();
+    let mut tool = ToolState::new();
+    tool.set_snap_settings(SnapSettings {
+        enabled: true,
+        threshold: pg_model::Fixed::from_f64(60.),
+        ..Default::default()
+    });
+    let at = Point2D::from_f64(5., 5.);
+    tool.pointer_down(&doc, &mut Selection::new(), at, false);
+    let mut returned = tool.clone();
+    assert!(tool.finish_moves(at).unwrap().is_empty());
+    returned.pointer_move(Point2D::from_f64(55., 55.));
+    assert_eq!(
+        returned.pointer_move(at),
+        ToolOutcome::PreviewTransform(vec![])
+    );
+    assert!(returned.snap_guides().is_empty());
+    assert!(returned.finish_moves(at).unwrap().is_empty());
+}
