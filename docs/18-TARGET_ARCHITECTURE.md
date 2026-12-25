@@ -236,6 +236,10 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 
 ### 文件、资源、索引、恢复与同步
 
+**现行文件格式 [已实现]**　[模型](../crates/pg-model/src/snapshot.rs)只读写二进制容器版本 5、快照版本 3 的画布。4/2 等旧格式、未来版本、错配、截断和多余尾部数据均拒绝。存储不对这些文件执行覆盖保存或自动升级。SQLite 画布登记同时核验两项格式版本。目录导入和导出先校验整批源与目标，按原字节暂存，发布前复核目标是否变化。[恢复副本](../crates/pg-storage/src/recovery.rs)同样保护已有目标。有效快照内无法解释的应用内容仍保留原字节，只读展示。
+
+**旧数据处理**　日常读写没有旧格式开关。操作者须明确运行独立的一次性迁移工具，保留原件和可恢复备份，写入独立目标。逐项核对内容、引用和数量，列明失败、冲突和未处理对象，完成核对后才能切换。详见[节点内容决策](adr/0001-node-data-ownership.md)。
+
 **建议以单画布的已保存版本为文件恢复依据。** 文档负责生成快照，存储适配器校验身份和版本后写临时文件并替换。保存请求带上捕获的文档版本，回执只清除该版本的未保存标记。保存期间发生的新编辑继续保留。
 
 - **独立文件。** 将应用级 SQLite 初始化与文件读写分开。`graphite.db` 不可用时保留原库，暂停依赖它的功能。存储适配器从指定文件直接校验和加载快照，允许另存到可写的新路径，无须登记项目。
@@ -252,11 +256,15 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 | 偏好与工作区 | 配置服务加载版本化偏好，宿主应用窗口、语言、主题和快捷键。项目布局独立保存，凭证由受控接口提供 | 解析失败保留原文件并提示，安全相关设置缺失时默认拒绝。配置回退不得放宽授权 |
 | 软件更新 | 宿主按策略发起检查，更新器选择平台包、验证摘要和签名，待编辑已保存或明确处置后再启动安装 | 校验失败保留当前版本。安装中断提供恢复路径，禁止后台更新覆盖未保存文档 |
 
-## 8. 两条端到端验收路径 [设计中]
+## 8. 两条端到端验收路径
 
-### 移动节点，四种入口只写一次
+### 移动节点，四种入口只写一次 [编辑器已实现]
 
-使用相同初始画布和独立的测试副本。节点初始位置为 `(10, 20)`，版本为 `v7`，没有父组、碰撞或吸附干扰。以下是建议的验收输入和预期结果。
+编辑器的[本地交互回归](../apps/graphite-editor/src/movement/tests.rs)与[Agent 和工作流回归](../apps/graphite-editor/src/workspace/agent/runtime/movement.rs)使用真实命令引擎和合成权限。拖动在按下时捕获操作编号、画布、节点和预期版本，释放只取目标位置。默认快捷键为画布聚焦时按 Shift 加方向键。启用 Agent 时，单节点移动与工作流工具步骤共用[窗口工具注册表](../apps/graphite-editor/src/movement/window.rs)。修改权限模式或重载插件使旧授权失效，排队写入在提交前复核。关闭 Agent 后仍可用本地拖动和快捷键，独立工作流不开放工具步骤。
+
+Agent 重发保留会话和调用编号。工作流按运行编号与计划节点识别重试，改参需要新运行。去重记录只在当前运行时代次有效。移动审批有效期为 60 秒。多选和碰撞推移通过同一移动计划生成一笔本地事务，保留分组调整。
+
+使用相同初始画布和独立的测试副本。节点初始位置为 `(10, 20)`，版本为 `v7`，没有父组、碰撞或吸附干扰。以下是验收输入和预期结果。
 
 | 入口 | 转换成同一移动请求的过程 |
 | --- | --- |
@@ -269,7 +277,7 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 2. 核对坐标、尺寸、变更事件和历史增量。每个副本移动一次，尺寸不变，增加一个撤销单位。相同操作编号重送不重复写入。撤销一次回到 `(10, 20)`，重做一次回到 `(30, 20)`。另一张画布的游标不动。
 3. 分别模拟取消、撤权、审批后节点被修改。前两种在提交前终止，第三种报告版本冲突。均不增加移动事件或历史。按操作编号检查失败阶段、来源、错误码和提交状态，日志不含节点正文。
 
-### 任务换负责人，另一张画布先改了状态
+### 任务换负责人，另一张画布先改了状态 [设计中]
 
 这是业务扩展示例。画布甲和乙的节点都只引用任务 T。业务应用规定已关闭的任务不能换负责人。
 
@@ -280,7 +288,7 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 
 ## 9. 从现有工作区定位实现 [已实现]
 
-单工作区目标是在 `apps/graphite-editor`、`apps/graphite-mindmap`、`apps/graphite-company` 分别编译三个产品，共用根 [Cargo 工作区](../Cargo.toml)中的同一套 `crates/`。应用按需引用纯 Rust 的 `apps/graphite-notes`，公共框架不依赖应用。产品接入进度以根清单为准，见 [DOC-074](22-WORKSPACE_APPS.md)。下表列出公共成员和编辑器的工作区内直接运行依赖。
+[编辑器](../apps/graphite-editor/Cargo.toml)、[导图](../apps/graphite-mindmap/Cargo.toml)和[员工应用](../apps/graphite-company/Cargo.toml)在同一个 [Cargo 工作区](../Cargo.toml)独立编译，共用根目录的 `crates/` 和应用层的 `apps/graphite-notes`。公共框架不依赖应用。构建命令见 [DOC-074](22-WORKSPACE_APPS.md)。下表列出公共成员和编辑器的工作区内直接运行依赖。
 
 | 成员与源码 | 现有职责 | 直接依赖 |
 | --- | --- | --- |
@@ -305,40 +313,34 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 | [pg-updater](../crates/pg-updater/src/lib.rs) | 检查版本、[下载与校验缓存](../crates/pg-updater/src/cache.rs)、[安装辅助程序](../crates/pg-updater/src/bin/apply_update.rs)，由[桌面更新模块](../apps/graphite-editor/src/workspace/updates.rs)调度 | pg-error |
 | [pg-bench](../performance/Cargo.toml) | [performance 基准入口](../performance/src/main.rs)覆盖提交、空间查询、二进制往返、文本、克隆、渲染树、碰撞与撤销 | pg-model |
 
-### 员工应用迁移前的数据归属（历史基线）
+### 产品代码和数据归属
 
-`feature/employee-gallery` 基线 `750648e` 另含 `crates/pg-employee`，该成员依赖 `pg-config`、`pg-model` 和 `pg-storage`，由该树的 `pg-app` 引用。下列路径记录该基线与当时的开发状态，产品迁移目标见 [DOC-074](22-WORKSPACE_APPS.md)。
-
-- **正式名册。** 岗位和任职以 Home 的 `organization/team.toml` 为准。`crates/pg-app/src/employee.rs` 默认通过 `crates/pg-employee/src/roster.rs` 只读展示。
-- **试用目录。** `crates/pg-employee/src/directory/compat.rs` 中的 `DirectoryCompany` 经 `EmployeeDirectory` 读写 `overview.graphite`，见同目录 `store.rs`。`crates/pg-employee/src/company.rs` 和 `crates/pg-employee/src/memory.rs` 对应的旧 v2 库只作迁移来源。
-- **工作台。** `agent-company/agent_company.db` 保存目录指针和工作台任务表 `company_tasks`。任务读写见 `crates/pg-app/src/workspace/company_workbench.rs` 和 `crates/pg-app/src/company_workbench/sqlite_task_repository.rs`。
-- **未提交的节点实现。** `crates/pg-model/src/task_node.rs` 中的 `TaskNode` 自带任务数据，没有工作台 `TaskId`。同目录 `document_node.rs` 中的 `DocumentNode` 自带 Markdown 正文。两者与工作台任务和 `crates/pg-app/src/company_workbench/document_adapter.rs` 操作的复合文档没有自动同步关系。
+- [导图模型](../apps/graphite-mindmap/model/Cargo.toml)负责树关系、导航、折叠、布局与子树移动。导图窗口和手势位于 apps/graphite-mindmap。
+- [员工模型](../apps/graphite-company/model/Cargo.toml)负责员工、组织、任务、文档和引用规则。[工作台](../apps/graphite-company/src/workspace/company_workbench.rs)负责应用接线。[pg-employee](../apps/graphite-company/pg-employee/Cargo.toml)提供无窗口库和命令行入口。正式任职以 Home 名册为准，画布核心不查询名册或业务库。
 
 ### 当前调用和历史
 
-- [交互层](../crates/pg-interaction/src/tool.rs)和[宿主移动实现](../crates/pg-agent-canvas-host/src/movement.rs)使用[模型移动操作](../crates/pg-model/src/operation.rs)检查主体、权限与版本。零位移不产生命令。应用接入移动工具还需提供相应的审批和实际提交端口。
+- [交互层](../crates/pg-interaction/src/tool.rs)和[宿主移动实现](../crates/pg-agent-canvas-host/src/movement.rs)使用[模型移动操作](../crates/pg-model/src/operation.rs)检查主体、权限与版本。零位移不产生命令。编辑器通过[本地端口](../apps/graphite-editor/src/movement/port.rs)与[后台请求端口](../apps/graphite-editor/src/workspace/agent/runtime/port.rs)接入，审批和提交由宿主负责。
 - [文档事务](../crates/pg-model/src/document.rs)登记操作日志、事件和本地撤销条目。[内容逆操作](../crates/pg-model/src/document_history.rs)保留旧内容，外部业务撤销使用[业务回执与补偿接口](../crates/pg-model/src/business_history.rs)。
 - [AgentLoop](../crates/pg-agent-core/src/loop_engine.rs)通过工具分发器调用[HostTools](../crates/pg-agent-canvas-host/src/lib.rs)。[编辑器](../apps/graphite-editor/src/workspace/agent/runtime.rs)保留界面层审批、插件校验和提交桥。[工作流工具步骤](../apps/graphite-editor/src/workspace/agent/workflow_executors.rs)由应用装配。关闭默认功能后，工作流可独立启用，工具步骤不可用。
 - [复制计划](../crates/pg-model/src/clipboard.rs)为副本分配新标识，保留内容字节、属性、组件与文本。复制笔记可以独立修改正文，媒体引用仍指向同一资源。[桌面粘贴](../apps/graphite-editor/src/clipboard_ui.rs)遇到缺少定义的组件仍会记录警告并跳过该组件。
 
 ### 当前持久化、错误与日志
 
-- [单文档文件存储](../crates/pg-storage/src/store.rs)已支持二进制快照。[应用级存储](../apps/graphite-editor/src/app_state.rs#L116)与[文件夹项目](../crates/pg-storage/src/folder/mod.rs#L79)各有数据库入口。文件夹项目还维护[画布索引](../crates/pg-storage/src/folder/index.rs)和[资源引用](../crates/pg-storage/src/folder/assets.rs)。[保存画布](../crates/pg-storage/src/sqlite_store.rs#L450)先替换文件，再提交 SQLite 事务，两个动作可能分开成功。
+- [单文档文件存储](../crates/pg-storage/src/store.rs)已支持二进制快照。[应用级存储](../apps/graphite-editor/src/app_state.rs#L116)与[文件夹项目](../crates/pg-storage/src/folder/mod.rs#L79)各有数据库入口。文件夹项目还维护[画布索引](../crates/pg-storage/src/folder/index.rs)和[资源引用](../crates/pg-storage/src/folder/assets.rs)。[保存画布](../crates/pg-storage/src/sqlite_store/canvas_save.rs)先替换文件，再提交 SQLite 事务，两个动作可能分开成功。
 - [自动保存](../apps/graphite-editor/src/autosave.rs)分准备和发布两个阶段，由[恢复存储](../crates/pg-storage/src/recovery.rs)提供副本与预览。[同步引擎](../crates/pg-storage/src/sync_engine.rs)提供游标与版本向量两条路径，代码包含内存云端实现。
 - [领域错误转换](../crates/pg-model/src/errors.rs)将版本不匹配映射到 `COMMAND_REJECTED`，将权限拒绝映射到 `PERMISSION_DENIED`。[UiError](../apps/graphite-editor/src/ui_error.rs#L23)记录详细错误并提取界面字段。[日志实现](../crates/pg-log/src/logger.rs#L184)的 `safe_path` 只替换主目录前缀，`log_error` 会写入错误字段与原因链。
 - [启动入口](../apps/graphite-editor/src/main.rs#L102)在配置读取失败时采用默认值，日志初始化失败时返回。[应用状态初始化](../apps/graphite-editor/src/app_state.rs#L116)在应用数据库打开失败时触发 `panic`。[画布提交失败](../apps/graphite-editor/src/app_state.rs#L480)先记警告再转界面错误，同一失败可产生多条日志。
 
 ## 10. 最小迁移路线 [设计中]
 
-### 第一阶段 [第一阶段]
+### 第一阶段 [编辑器已实现]
 
-**建议只迁移移动节点。** 先在现有边界内提取移动操作，复用几何、交互、命令引擎和文档历史。把画布工具改为适配器，加入按主体鉴权、操作编号和安全错误字段。完成第 8 节四入口验证，再推广到其他操作。切换前后只能有一个写入口。回退时停用新增绑定，保留原有授权校验，不双写、不转换文件。
-
-当前进度与验收记录见 [DOC-072](20-PHASE1_MOVE_OPERATION.md)。
+编辑器已接通第 8 节的四个移动入口。其他应用可复用交互层、画布宿主和模型校验，在各自窗口内绑定授权、提交和历史。扩展到新的操作前，先检查操作编号重试、撤权和撤销。设计背景见 [DOC-072](20-PHASE1_MOVE_OPERATION.md)。
 
 ### 后续阶段与退出条件
 
-员工树接入前先确定每类任务和文档的唯一写入方，逐项明确保留节点正文还是迁为业务引用，再处理标识映射与版本冲突。
+员工应用扩展时先确定每类任务和文档的唯一写入方，逐项明确保留节点正文还是迁为业务引用，再处理标识映射与版本冲突。
 
 | 阶段 | 复用与改动范围 | 通过条件 | 回退方式 |
 | --- | --- | --- | --- |
