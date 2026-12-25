@@ -85,6 +85,14 @@ graph TD
 | 复制 | 分配新节点标识，原样携带数据，重建所复制子图的内部关系 | 正文独立可编辑，引用继续指向同一业务对象。无法无损复制时明确提示并停止 |
 | 输入 | 坐标转换、缩放、裁剪、选择、拖动、缩放节点和连线 | 优先处理节点内部事件。滑块接管拖动后，画布不能同时移动节点 |
 
+### 节点内容契约 [已实现]
+
+[节点](../crates/pg-model/src/node.rs)的 `content` 字段保存 `NodeContent { version: u32, data: Vec<u8> }`。画布只管理版本和原始字节。应用按 `kind` 注册可复用的交互与渲染行为，自行决定保存正文、外部引用或混合内容，并负责解码、校验与升级。员工工号、任务编号等实例标识保存在应用数据中。
+
+- 新建笔记时，`AddNode` 和初始 `SetNodeContent` 共用一次事务，`expected_version` 为 0。更新时使用读取时的 `document.version_of(id)`。`content.version` 只表示应用编码版本。
+- [笔记库](../apps/graphite-notes/src/lib.rs)负责复合笔记 10、普通笔记 11 和有序块。标题与块只存一份。编辑器不迁移旧笔记，遇到未知字段、未知版本或无效块时保留原始字节，停止编辑和默认值回填。其他类型继续使用自身的文本或属性接口。
+- [注册表](../crates/pg-model/src/plugin.rs)按插件实例和实际类型授予内容读取权。声明类型不会自动获权。[内置形状插件](../apps/graphite-editor/src/seed.rs)显式注册两种笔记。验证器收到脱敏命令，[事件面板](../apps/graphite-editor/src/event_feed.rs)只展示操作名称。历史、同步与快照仍保存重放所需的原始内容。
+
 ### 建议的执行顺序
 
 1. 窗口恢复主题、语言和布局。焦点先交给输入法、文本框或当前控件。快捷键解析器按上下文输出动作标识，指针经相机换算为世界坐标，再转为节点局部坐标。
@@ -135,11 +143,9 @@ Tools.invoke(可信主体, 请求) -> AppResult<结果>
 
 ### 现有重名注册 [已实现]
 
-画布工具集提供 `register_canvas_tools_without_query`；桌面装配只注册该集合和权限包装后的 [CheckedQuery](../apps/graphite-editor/src/workspace/agent/runtime.rs#L79)，不再先注册原始 `canvas.query_graph` 再覆盖。`ToolRegistry::register_unique` 和 `register_plugin_tools` 会拒绝同名插件绑定，保留原检查。
+[画布宿主](../crates/pg-agent-canvas-host/src/lib.rs)先登记内置工具，再登记插件。`ToolRegistry::register_unique` 拒绝重名绑定。[整图查询](../crates/pg-agent-canvas-host/src/canvas_tools.rs)在投影前检查每个节点的读权限。装配方需明确授权调用主体和工具，再用 `CanvasText` 指定可读文本和可提交的命令。编辑器的[文本适配](../apps/graphite-editor/src/workspace/agent/runtime/text.rs)只投影可解码的笔记标题。修改现有标题还要有读写权限，保留其他内容与历史归属。
 
-### 迁移顺序 [已实现]
-
-先用权限检查包装原查询，只登记包装后的实现，再启用重名拒绝。验收时让一个节点不可读，确认整图查询被拒绝，再注册同名插件，确认原检查仍生效。
+[编辑器回归](../apps/graphite-editor/src/workspace/agent/runtime/tests.rs)覆盖整图查询拒绝、同名插件无法替换内置查询、空标题创建、错版内容保护和共享撤销。
 
 ## 5. 每张画布一个撤销游标 [设计中]
 
@@ -274,18 +280,21 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 
 ## 9. 从现有工作区定位实现 [已实现]
 
-框架分支 `feature/agent-company-workbench` 完成应用目录迁移和工具拆分后，[Cargo 工作区](../Cargo.toml) 有 17 个成员。表中依赖只列工作区内的直接运行依赖。现状概览见 [DOC-020](02-ARCHITECTURE.md)，具体路径以清单和源码为准。
+单工作区目标是在 `apps/graphite-editor`、`apps/graphite-mindmap`、`apps/graphite-company` 分别编译三个产品，共用根 [Cargo 工作区](../Cargo.toml)中的同一套 `crates/`。应用按需引用纯 Rust 的 `apps/graphite-notes`，公共框架不依赖应用。产品接入进度以根清单为准，见 [DOC-074](22-WORKSPACE_APPS.md)。下表列出公共成员和编辑器的工作区内直接运行依赖。
 
 | 成员与源码 | 现有职责 | 直接依赖 |
 | --- | --- | --- |
-| [pg-app](../apps/graphite-editor/Cargo.toml) | [桌面启动](../apps/graphite-editor/src/main.rs)、[分栏与标签](../apps/graphite-editor/src/workspace/panes.rs)、[主题](../apps/graphite-editor/src/theme.rs)、[多语言](../apps/graphite-editor/src/i18n/mod.rs)、[节点目录](../apps/graphite-editor/src/node_registry.rs)及各系统装配 | 除自身、pg-geometry、pg-bench 外的成员（pg-workflow 可选） |
+| [pg-app](../apps/graphite-editor/Cargo.toml) | [桌面启动](../apps/graphite-editor/src/main.rs)、[分栏与标签](../apps/graphite-editor/src/workspace/panes.rs)、[主题](../crates/pg-canvas-ui/src/theme.rs)、[多语言](../apps/graphite-editor/src/i18n/mod.rs)、[节点目录](../apps/graphite-editor/src/node_registry.rs)及各系统装配 | graphite-notes、pg-canvas-ui、pg-model、pg-interaction、pg-log、pg-config、pg-history、pg-shortcuts、pg-storage、pg-wasm、pg-error、pg-plugin-host、pg-updater。默认 agent 启用 pg-agent-core 和 pg-agent-canvas-host，workflow 独立启用 pg-workflow |
+| [graphite-notes](../apps/graphite-notes/src/lib.rs) | 笔记类型、严格编解码、[内容块与媒体引用](../apps/graphite-notes/src/blocks.rs)、检索和编辑命令 | pg-model、pg-error |
+| [pg-canvas-ui](../crates/pg-canvas-ui/src/lib.rs) | 视口、指针与键盘交互、绘制、面板布局和内部事件分派 | pg-model、pg-interaction |
+| [pg-agent-canvas-host](../crates/pg-agent-canvas-host/src/lib.rs) | 画布端口、受检查询、文本投影、移动与插件工具适配 | pg-model、pg-error、pg-agent-core、pg-tool-api |
 | [pg-geometry](../crates/pg-geometry/src/lib.rs) | 定点几何、相机、变换和碰撞计算 | 无 |
-| [pg-model](../crates/pg-model/src/lib.rs) | [通用节点](../crates/pg-model/src/node.rs)、边、端口、文本、分组、[移动操作](../crates/pg-model/src/operation.rs)、复合笔记、空间索引、渲染树、事务及权限 | pg-geometry、pg-error |
+| [pg-model](../crates/pg-model/src/lib.rs) | [通用节点](../crates/pg-model/src/node.rs)、边、端口、文本、分组、[移动操作](../crates/pg-model/src/operation.rs)、通用节点内容、空间索引、渲染树、事务及权限 | pg-geometry、pg-error |
 | [pg-interaction](../crates/pg-interaction/src/lib.rs) | 指针状态机、吸附、选择、尺寸调整、布线与[动作分发](../crates/pg-interaction/src/action.rs) | pg-model、pg-geometry、pg-error |
 | [pg-shortcuts](../crates/pg-shortcuts/src/resolver.rs) | 键位和上下文解析，供[桌面快捷键](../apps/graphite-editor/src/workspace/shortcuts.rs)分发 | pg-error |
 | [pg-history](../crates/pg-history/src/lib.rs) | `DocumentHistory` 访问文档内的 [UndoManager](../crates/pg-model/src/undo_manager.rs)，管理容量和撤销重做 | pg-model |
 | [pg-storage](../crates/pg-storage/src/lib.rs) | 文件、项目、资源、SQLite 元数据、恢复和同步 | pg-model、pg-error |
-| [pg-tool-api](../crates/pg-tool-api/src/lib.rs) | 工具描述 `ToolSpec`、风险 `ToolRisk` 与目录 `ToolCatalog` | 无 |
+| [pg-tool-api](../crates/pg-tool-api/src/lib.rs) | 工具描述 `ToolSpec`、风险 `ToolRisk`、工具目录与 [ToolRuntime](../crates/pg-tool-api/src/runtime.rs) | 无 |
 | [pg-agent-core](../crates/pg-agent-core/Cargo.toml) | [模型适配、上下文和工具导出](../crates/pg-agent-core/src/lib.rs)、[会话存取](../crates/pg-agent-core/src/store.rs)、执行循环与本地子任务 | pg-tool-api、pg-error |
 | [pg-workflow](../crates/pg-workflow/src/lib.rs) | [从文档生成执行计划](../crates/pg-workflow/src/plan.rs)，[WorkflowHost](../crates/pg-workflow/src/host.rs) 管运行、单步、事件与取消 | pg-model、pg-error |
 | [pg-plugin-host](../crates/pg-plugin-host/src/catalog.rs) | 插件安装、启停、移除与构建注册表 | pg-model、pg-wasm、pg-error |
@@ -296,7 +305,7 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 | [pg-updater](../crates/pg-updater/src/lib.rs) | 检查版本、[下载与校验缓存](../crates/pg-updater/src/cache.rs)、[安装辅助程序](../crates/pg-updater/src/bin/apply_update.rs)，由[桌面更新模块](../apps/graphite-editor/src/workspace/updates.rs)调度 | pg-error |
 | [pg-bench](../performance/Cargo.toml) | [performance 基准入口](../performance/src/main.rs)覆盖提交、空间查询、二进制往返、文本、克隆、渲染树、碰撞与撤销 | pg-model |
 
-### 员工树的数据归属
+### 员工应用迁移前的数据归属（历史基线）
 
 `feature/employee-gallery` 基线 `750648e` 另含 `crates/pg-employee`，该成员依赖 `pg-config`、`pg-model` 和 `pg-storage`，由该树的 `pg-app` 引用。下列路径记录该基线与当时的开发状态，产品迁移目标见 [DOC-074](22-WORKSPACE_APPS.md)。
 
@@ -307,10 +316,10 @@ Children.spawn(父会话, 任务, 委派范围, 预算) -> 子任务句柄
 
 ### 当前调用和历史
 
-- **拖动与 Agent 共用移动操作。** [指针释放](../crates/pg-interaction/src/tool.rs#L296)与 [MoveNodeTool](../apps/graphite-editor/src/workspace/agent/canvas_tools.rs#L220) 都调用 [plan_move_node](../crates/pg-model/src/operation.rs)。操作校验主体、写权限和版本，保留尺寸并生成带读集的移动计划。零位移不产生命令。[编辑器](../apps/graphite-editor/src/app_state.rs#L468)和 [Agent 适配器](../apps/graphite-editor/src/workspace/agent/runtime.rs#L108)分别补齐分组尺寸，经[命令引擎](../crates/pg-model/src/engine.rs)提交。
-- **文档已登记本地历史。** [事务提交](../crates/pg-model/src/document.rs#L265)追加 `OpLog`、更新状态和事件，历史归属匹配本地主体时推入撤销条目。[自定义逆操作分支](../crates/pg-model/src/document_history.rs#L194)没有执行业务逆操作。[文档快照](../crates/pg-model/src/snapshot.rs#L20)包含操作日志，未包含本地 `UndoManager`。[桌面撤销与重做](../apps/graphite-editor/src/app_state.rs#L616)把空栈和重放错误都返回为 `false`。
-- **工具由宿主分发。** [AgentLoop](../crates/pg-agent-core/src/loop_engine.rs) 通过 [ToolDispatcher](../crates/pg-agent-core/src/tool.rs) 读取描述和风险并调用工具。[子任务](../crates/pg-agent-core/src/subagent.rs)创建独立会话，复用循环的分发器。编辑器的 [HostTools](../apps/graphite-editor/src/workspace/agent/runtime.rs#L233) 持有注册表和画布端口，调用时创建 [ToolContext](../apps/graphite-editor/src/workspace/agent/tool.rs)。[工作流工具步骤](../apps/graphite-editor/src/workspace/agent/workflow_executors.rs)单独处理审批，使用 `runtime::agent_id()` 构造上下文。
-- **扩展已有多处入口。** [节点操作描述](../crates/pg-model/src/node_type.rs)、[插件工具接入](../apps/graphite-editor/src/workspace/agent/plugin_tools.rs)和[插件能力清单](../crates/pg-plugin-host/src/manifest.rs#L23)各有职责。能力字段只表达声明。[复制计划](../crates/pg-model/src/clipboard.rs)处理属性、组件与文本，[桌面粘贴](../apps/graphite-editor/src/clipboard_ui.rs#L70)遇到缺少定义的组件会记录警告，仍可提交其余命令。
+- [交互层](../crates/pg-interaction/src/tool.rs)和[宿主移动实现](../crates/pg-agent-canvas-host/src/movement.rs)使用[模型移动操作](../crates/pg-model/src/operation.rs)检查主体、权限与版本。零位移不产生命令。应用接入移动工具还需提供相应的审批和实际提交端口。
+- [文档事务](../crates/pg-model/src/document.rs)登记操作日志、事件和本地撤销条目。[内容逆操作](../crates/pg-model/src/document_history.rs)保留旧内容，外部业务撤销使用[业务回执与补偿接口](../crates/pg-model/src/business_history.rs)。
+- [AgentLoop](../crates/pg-agent-core/src/loop_engine.rs)通过工具分发器调用[HostTools](../crates/pg-agent-canvas-host/src/lib.rs)。[编辑器](../apps/graphite-editor/src/workspace/agent/runtime.rs)保留界面层审批、插件校验和提交桥。[工作流工具步骤](../apps/graphite-editor/src/workspace/agent/workflow_executors.rs)由应用装配。关闭默认功能后，工作流可独立启用，工具步骤不可用。
+- [复制计划](../crates/pg-model/src/clipboard.rs)为副本分配新标识，保留内容字节、属性、组件与文本。复制笔记可以独立修改正文，媒体引用仍指向同一资源。[桌面粘贴](../apps/graphite-editor/src/clipboard_ui.rs)遇到缺少定义的组件仍会记录警告并跳过该组件。
 
 ### 当前持久化、错误与日志
 
