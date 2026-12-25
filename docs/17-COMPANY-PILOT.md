@@ -1,6 +1,6 @@
 # [DOC-062] 员工公司试用库
 
-> `apps/graphite-company` 提供桌面入口，`apps/graphite-company/pg-employee` 提供命令行与数据访问。本文的首导仅指用合成名册初始化全新试用目录。旧数据另行迁移，见[工作区指南](22-WORKSPACE_APPS.md#数据迁移规则)。
+> `apps/graphite-company` 提供桌面入口，`apps/graphite-company/pg-employee` 提供命令行与数据访问。试用示例使用合成名册初始化目录。迁移前先区分未首导的 v2 库与已有总览，遵循[工作区指南](22-WORKSPACE_APPS.md#数据迁移规则)。
 
 ## 开始试用 [已实现]
 
@@ -45,9 +45,36 @@ New-Item -ItemType Directory -Path $env:GRAPHITE_CONFIG_DIR -ErrorAction Stop | 
 
 - GUI 和 CLI 使用 [DirectoryCompany](#试用库源码定位)。`open()` 读取 `GRAPHITE_CONFIG_DIR`，未指定时使用默认配置目录。隔离测试可用 `open_at_with_home(config_root, home)` 指定两个路径。
 - `agent-company/agent_company.db` 保存总览工程指针与迁移标记。员工和组织数据存入 `agent-company/overview/canvases/overview.graphite`。请为不同的试用环境分别指定配置目录，切换 Home 不会切换已经初始化的总览工程。
-- 日常运行只读写新格式。旧库必须使用独立的一次性迁移工具显式处理，保留原件和可恢复备份，逐项核对员工、组织、任命、评审、形象与关联，报告失败和未处理项。迁移工具未交付前请保留旧库，勿用普通启动或查询代替迁移。
+- 日常启动和查询只处理当前格式，不自动导入 v2 旧库。已有总览时以总览为准。若需要迁移，请先停写，按下节选择对应工具。
 - 员工形象可以作为总览画布的资源保存。首次导入时，程序会尝试从 Home 的 `organization/avatars` 补齐形象。
 - 原始任命保留日期、汇报对象、评审约定和职责限制。工作评审按工号、岗位和任期起点关联，留存文件名和 JSON 原文，按本机日历日检查日期。首导只接受有效的评审文件，目录中混入其他文件也会导致导入失败。
+
+### 旧数据的两条迁移路径
+
+先确认是否已经生成过总览。保留原件，核对可恢复备份。以下作业只使用获准的本地离线副本，来源与输出目录不得重叠。不要在待迁移的配置目录运行普通查询，以免提前初始化。若无法确认首导状态，先核对工程指针、首导标记与总览文件。
+
+**尚未首导的 v2 试用库** 仅在没有既有总览时使用独立示例。在仓库根目录运行以下命令，按参数顺序替换示例路径。
+
+~~~powershell
+cargo run --locked -p pg-employee --example employee_v2 -- --home "D:\原Home" --v2-db "D:\离线副本\agent_company.db" --target "D:\全新配置目录" --json
+~~~
+
+`--home` 指向与 v2 库匹配、含 `organization/team.toml` 的原 Home。`--v2-db` 指向停写的离线副本，程序会在副本旁另建并核对备份。`--target` 指向尚不存在的独立配置目录，父目录须已存在。程序校验版本、Home 归属、表内容和外键，按名册补齐缺少的员工。核对 JSON 中的来源计数、导入与补建数量、形象错误和跳过项。仅在命令成功、`migrated` 为真、无跳过及形象错误且业务核对通过后，才可使用输出的 `agent-company` 目录。报告含路径和标识，请在本地妥善保存。
+
+**已有 4/2 总览** 保留整个 `agent-company` 目录和历史首导标记。即使目录里还留有 v2 归档，也不得再次首导。本机离线包 `offline-tools` 中的 `company-migrate.py`独立转换总览并更新工程索引。请在包目录下运行。`$Source` 指向完整的 `agent-company` 隔离副本，`$Job` 指向父目录已存在的全新短路径。
+
+~~~powershell
+python -I -B ./company-migrate.py --check $Source
+if ($LASTEXITCODE -ne 0) { throw '来源预检失败' }
+python -I -B ./company-migrate.py $Source $Job
+if ($LASTEXITCODE -ne 0) { throw '转换失败，保留现场' }
+python -I -B ./company-migrate.py --check (Join-Path $Job 'ready/agent-company')
+if ($LASTEXITCODE -ne 0) { throw '结果复核失败' }
+~~~
+
+核对 `ready/agent-company` 中的 5/3 总览、指针、索引、资源及历史关联，勿启用 `pending`。普通画布与工程使用[独立画布工具](12-SQLITE_STORAGE.md#9-版本检查与离线迁移)。这两个 Python 工具由本机离线包交付，仓库构建不会生成它们。
+
+两条路径都须逐项核对员工、组织、任命、评审、标签、记忆、形象和关联。命令失败、存在冲突、遗漏或未核对项时保留现场，不切换、不复用已有目标。切换前再次核实来源未变化及备份可恢复。
 
 ### 首次导入的可选设置 [已实现]
 
@@ -211,6 +238,7 @@ foreach ($case in 'headless_company_pilot', 'headless_organization', 'headless_p
 | 功能 | 公司应用源码 |
 | --- | --- |
 | DirectoryCompany | `apps/graphite-company/pg-employee/src/directory/compat.rs` |
-| 独立迁移相关逻辑 | `apps/graphite-company/pg-employee/src/directory/migrate.rs` |
+| v2 独立首导示例 | `apps/graphite-company/pg-employee/examples/employee_v2/main.rs`、`import.rs` |
+| 当前格式的总览初始化 | `apps/graphite-company/pg-employee/src/directory/migrate.rs` |
 | 首导代码 | `apps/graphite-company/pg-employee/src/company/import.rs` |
 | 回归测试 | `apps/graphite-company/pg-employee/src/company/tests.rs` |

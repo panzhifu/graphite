@@ -28,7 +28,7 @@
 - 用一个应用级数据库管理**元数据**：项目、画布索引、素材索引、同步游标、最近工程。
 - 保持画布 `.graphite` 字节与素材二进制在磁盘上，DB 只存路径 / 哈希引用。
 - 用事务保证"项目 + 画布索引 + 素材索引"的一致性。
-- 保留对现有目录式工程的导入 / 导出兼容。
+- 支持当前格式目录式工程的导入与导出。
 
 本节写作时为纯设计批次；后续批次已落地：`rusqlite`（bundled）依赖、`SqliteProjectStore`（schema v1 全表、CRUD、目录导入 / 导出、最近工程、同步游标读写）、`AppState` 已切换持有磁盘 SQLite `SqliteProjectStore`。剩余工作见第 12 节。
 
@@ -41,7 +41,7 @@
 | 素材内容 | 留磁盘，DB 存 hash/mime/相对路径 | 内容寻址、便于共享与增量备份；符合已有 `AssetStore` 的 SHA-256 规则 |
 | ID 编码 | TEXT（UUID 连字符形式） | 与 `ProjectId` / `DocumentId` 的 `Display` 和 `parse` 一致，便于调试和迁移 |
 | DB 与磁盘关系 | DB 为元数据权威，磁盘为字节权威 | 两边各自校验；路径文件缺失视为数据损坏 |
-| 兼容策略 | 目录式工程可导入 / 导出 | 旧工程不丢，便于回滚 |
+| 格式策略 | 仅导入和导出当前格式 | 旧工程在独立副本上离线迁移 |
 
 明确非目标：
 
@@ -81,7 +81,7 @@
 
 ## 5. 详细 Schema
 
-以下为建表草案。ID 统一 TEXT；时间戳为 Unix 秒整数。连接初始化执行：
+以下为建表草案。ID 统一 TEXT；时间戳为 Unix 秒整数。[数据库入口](../crates/pg-storage/src/sqlite_schema.rs)在版本核对或空库初始化成功后配置连接。
 
 ```sql
 PRAGMA foreign_keys = ON;
@@ -362,7 +362,7 @@ impl SyncEngine<'_> {
 - `record_canvas_assets(project, canvas, hashes)`：按画布快照重建 `canvas_assets` 派生引用（保存画布时调用）。
 - `orphan_assets()`：报告未被任何工程引用的素材文件，**只读、不自动删除**。`AssetKind::from_mime` 把 MIME 分为图片 / 视频 / 音频 / 其他，供资源面板分类显示。
 
-`AssetStore` 新增可选的 `mimes` 映射（`serde(default)`），旧快照反序列化后 MIME 为空，但字节数据不受影响。视频 / 音频节点用 `RenderDescriptor::Video` / `Audio` 表达，只保存内容哈希和 MIME；解码播放由宿主提供，画布绘制封面与占位标记。
+`AssetStore` 新增可选的 `mimes` 映射（`serde(default)`）。读取画布仍要求当前容器和快照版本。视频 / 音频节点用 `RenderDescriptor::Video` / `Audio` 表达，只保存内容哈希和 MIME；解码播放由宿主提供，画布绘制封面与占位标记。
 
 保留 `FileSystemStore` 实现 `DocumentStore` trait，供 `SyncEngine` 与其他调用方继续使用；`SqliteProjectStore` 不替代 `DocumentStore`。
 
@@ -374,7 +374,7 @@ impl SyncEngine<'_> {
 - `SyncEngine`：当前顺序是"先推云、后本地保存"，依赖事件 ID 去重保证幂等；DB 事务不假设网络恰好一次。`with_cursor_store` 在传统游标同步中读取并合并持久化 pull 游标，保存 push / pull 游标；VV 路径仍由文档 VersionVector 决定增量。
 - **WAL + busy_timeout**：单连接假设下主要防外部进程并发读取；`busy_timeout = 5000` 避免瞬时锁争用报错。
 
-## 9. 迁移策略
+## 9. 版本检查与离线迁移
 
 DB schema 版本与业务格式版本相互独立：
 
@@ -382,21 +382,27 @@ DB schema 版本与业务格式版本相互独立：
 | --- | --- |
 | `schema_meta.schema_version` | SQLite 表结构版本，从 1 开始 |
 | `ProjectManifest::format_version` | 项目清单格式版本，当前 1 |
-| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | Loro 范式后容器版本为 **4**，快照版本为 2；快照含完整 OpLog（ops + version vector + frontiers）+ shallow snapshot 标记。**版本 4 不兼容旧文件**，旧版本（1/2/3）一律拒绝加载 |
+| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | 当前容器版本为 **5**，快照版本为 **3**。拒绝 4/2、未来版本和版本错配，SQLite 中的画布登记也要核对这两项 |
 | `Document.schema_version` | 组件 schema 版本 |
 
-启动流程：
+应用级 `graphite.db` 和工程 `.graphite/project.db` 共用 [`open_and_migrate`](../crates/pg-storage/src/sqlite_schema.rs)。`user_version` 为 0 且主库没有任何对象时，程序在同一事务内建表并记录版本 1。已有库要求 `PRAGMA user_version` 和 `schema_meta.schema_version` 均为 1。非空无版本库、旧版本、未来版本和元数据版本不符的库均拒绝打开，不为其建表、更改日志模式或执行原地升级。
 
-1. 打开 DB，读 `user_version` 与 `schema_meta`。
-2. 低于当前版本：按升序执行迁移脚本，每步一个事务，写入 `schema_migrations`。
-3. 高于当前版本：拒绝打开并提示升级应用。
-4. 迁移前备份 DB 文件（尤其在破坏性迁移前）。
+[目录导入与导出](../crates/pg-storage/src/sqlite_store.rs)仅处理当前格式。读写前核验画布，保留有效文件的原始字节。不要用导入、导出或重建索引转换旧画布。
 
-目录式工程兼容：
-
-- **导入器**：读取 `project.json` v1（`ProjectManifest::from_json`）→ 插入 `projects` / `canvases` 元数据；`canvases/*.graphite` 与 `assets/<hash>` 文件**原位保留**，DB 只记录相对路径；保留 ID、顺序、active、时间戳；记录 `source_path`。
-- **导出器**：从 DB 元数据 + 磁盘字节还原 `project.json` / `canvases/` / `assets/`，供旧版本读取。
 - `RecentProjectRef.path`：目录模式下仍是目录路径；SQLite 模式下解释为 project id 或 DB locator，由 `backend` 字段区分。
+
+**普通画布与工程的离线转换** 使用本机 `offline-tools` 包中的 `transfer.py`。先停写，保留原件和可恢复备份。在包目录中将 `$Source` 指向独立副本，可选单个画布、仅含画布的目录或完整工程。`$Destination` 须为与来源不重叠的全新路径，父目录已存在，单文件保留 `.graphite` 扩展名。
+
+~~~powershell
+python -I -B ./transfer.py check $Source
+if ($LASTEXITCODE -ne 0) { throw '来源预检失败' }
+python -I -B ./transfer.py convert $Source $Destination
+if ($LASTEXITCODE -ne 0) { throw '转换失败，保留现场' }
+python -I -B ./transfer.py verify $Source $Destination
+if ($LASTEXITCODE -ne 0) { throw '结果复核失败' }
+~~~
+
+核对文件数量、内容、恢复副本、工程登记和资源关联。任何失败或未核对项都须保留现场并停止切换。已有公司总览使用[公司专用离线流程](17-COMPANY-PILOT.md#旧数据的两条迁移路径)，不要单独转换其画布。
 
 ## 10. 并发、备份与运维
 
@@ -408,12 +414,12 @@ DB schema 版本与业务格式版本相互独立：
 
 ## 11. 测试策略 [已实现 + 设计中]
 
-> `sqlite_schema` / `sqlite_store` 已有 `:memory:` schema 迁移与 CRUD 单测；迁移链 fixture、事务回滚、素材去重等覆盖仍按本节补齐。
+> `sqlite_schema` 和 `sqlite_store` 使用内存库和临时目录验证初始化、重开、拒绝路径及读写。
 
 - `rusqlite` 用 `:memory:` 连接跑 schema 与 CRUD 单测；用临时目录放画布 / 素材文件。
 - 覆盖：`create → add_canvas → save/load → remove_canvas`、manifest 顺序与 active 回退、素材 hash 去重与 MIME 区分、事务失败回滚（不留下半写入状态）。
-- 迁移链：为每个历史 schema 版本保留 fixture DB，测试升级到最新版本。
-- 目录导入 / 导出：构造 v1 目录工程，导入后元数据一致，导出后旧格式可再次导入。
+- 版本拒绝用例比对主文件 SHA-256 和目录内容，另查未合并的 WAL 是否原样保留。
+- 目录导入 / 导出：构造 v1 目录工程，导入后元数据一致，导出后当前格式可再次导入。
 - 完整性校验：删除 / 篡改磁盘文件后能报告损坏。
 
 ## 12. 风险与后续批次
@@ -426,7 +432,7 @@ DB schema 版本与业务格式版本相互独立：
 
 实施状态（按原建议顺序核对代码后更新）：
 
-1. [已实现] `rusqlite`（bundled）workspace 依赖与 `SqliteProjectStore`，schema 迁移（`open_and_migrate`，`SCHEMA_VERSION = 1`）与 CRUD 单测。
+1. [已实现] `rusqlite`（bundled）workspace 依赖与 `SqliteProjectStore`，空库初始化与版本检查（`open_and_migrate`，`SCHEMA_VERSION = 1`）与 CRUD 单测。
 2. [已实现] 目录导入 / 导出（`import_directory_project` / `export_directory_project`）；磁盘完整性校验工具仍属 [设计中]。
 3. [已实现] 工程切换 UI：最近工程列表读 `recent_projects` 表（`workspace/home_projects.rs`），首页项目与画布管理已接入。
 4. [已实现] `AppState` 持有磁盘 SQLite `SqliteProjectStore`（`project_store` 字段），默认落盘到 `<配置目录>/graphite.db`（`GRAPHITE_CONFIG_DIR` 优先），文件夹工程经 `open_folder` / `create_folder_with_canvas` 兼容接入。
@@ -436,4 +442,4 @@ DB schema 版本与业务格式版本相互独立：
 
 - 错误类型统一：`SqliteProjectStore` 当前返回 `AppResult<_>`，应接入 `pg_error::AppError`（见第 10 节）。
 - 磁盘完整性校验（文件缺失 / 篡改报告损坏）。
-- 按第 11 节补齐测试覆盖（迁移链 fixture、事务回滚、素材去重）。
+- 按第 11 节补齐测试覆盖（事务回滚、素材去重）。
