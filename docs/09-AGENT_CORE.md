@@ -1,10 +1,22 @@
 # [DOC-041] Agent Core 设计
 
-> 状态：[已实现]（核心 API、九个画布工具、原生插件工具自动注册、多 Provider、取消与任务状态、上下文压缩、可选工作流联动、pg-app 离线与联网面板）
+> [已实现] 核心 API、九个画布工具、原生插件工具自动注册、多 Provider、取消与任务状态、上下文压缩、可选工作流联动、pg-app 离线与联网面板。[设计中] Agent 模块可选，Graphite 统一管理工具注册与调用。
 > 参考：官方 `deepseek-harness` 的核心分层  
 > 相关文档：[02-ARCHITECTURE.md](02-ARCHITECTURE.md)、[08-EXTENSIBILITY.md](08-EXTENSIBILITY.md)、[01-PLATFORM_DESIGN.md](01-PLATFORM_DESIGN.md)
 
 > **使用入口** 打开画布，点击顶栏右侧的 **Agent**。输入 `新建 项目计划` 后回车或点击「发送」，核对工具名和参数，再选择「允许本次调用」或「拒绝」。新节点位于视口中心，可通过画布撤销。面板也接受 `查询`、`撤销`、完整工具调用和 `workflow.*` 工作流工具。默认离线运行。选择「API 设置」可启用 DeepSeek / OpenAI-compatible / Ollama Provider，详见第 8 节。
+
+## 当前接入方式 [已实现]
+
+[`pg-app`](../apps/graphite-editor/Cargo.toml) 当前必须依赖 `pg-agent-core`。[`Plugin::agent_tools`](../crates/pg-model/src/plugin.rs) 默认从每个声明的节点操作派生一个 Agent 工具。
+
+[`ToolContext`](../apps/graphite-editor/src/workspace/agent/tool.rs) 由 `pg-app` 宿主适配器持有并依赖 `CanvasPort`；[`AgentLoop`](../crates/pg-agent-core/src/loop_engine.rs) 构建请求时将 `ToolDispatcher` 提供的工具描述交给模型。
+
+## 目标设计 [设计中]
+
+[目标架构](18-TARGET_ARCHITECTURE.md) 允许 Agent 脱离画布独立运行，系统组合见 [DOC-043](adr/0007-independent-modules.md)。[DOC-029](adr/0005-optional-agent.md) 约定 Agent 提供长期记忆与 Skill 的机制和接口，应用决定记忆归属、范围与策略，并管理 Skill。
+
+Agent、子 Agent 和 Skill 只能通过 [DOC-042](adr/0006-application-tools.md) 规定的统一入口调用获准的工具。
 
 ## 1. 历史与现状 [已废弃]
 旧 `crates/pg-agent-core` 曾实现以下能力，并在 `ebd8e28` 提交中整体删除：
@@ -28,7 +40,7 @@ git show 10878ff:crates/pg-agent-core/src/lib.rs
 
 ## 2. 运行路径 [已实现]
 
-新 `pg-agent-core` 的原则：**Agent 不是旁路，而是文档内核的一等参与者**。
+编辑器通过宿主分发器接入画布工具。Agent 发起的画布写入同样经过命令引擎。
 
 ```text
 用户输入
@@ -37,15 +49,16 @@ AgentLoop（turn / step）
   ↓
 ModelAdapter（DeepSeek / OpenAI-compatible / Ollama / Mock）
   ↓
-ToolCall → ToolRegistry
+ToolCall → ToolDispatcher（HostTools）→ ToolRegistry
   ↓
-画布工具：构造 ResolvedCommand / Transaction
+画布写工具构造 ResolvedCommand / Transaction
   ↓
 CanvasPort（嵌入式 CommandEngine 或 GUI 主线程，先校验插件再经 ABAC 提交）
   ↓
-EventLog + InverseOp（自动进入撤销历史与同步流）
-  ↓
-事件通知 UI 刷新
+Document 记录事件和逆操作
+  ├─ 事件通知 UI 刷新
+  └─ 历史归属匹配本地 actor 时，事务进入文档本地历史
+       └─ 撤销需要可执行的逆操作。InverseOp::Custom 由宿主接入并执行
 ```
 
 与旧设计的关键差异：
@@ -54,7 +67,7 @@ EventLog + InverseOp（自动进入撤销历史与同步流）
 | --- | --- |
 | Agent 直接改 `Graph` | Agent 通过 `CanvasPort` 提交事务或请求宿主撤销 |
 | 独立 `PermissionPolicy` | 复用 `pg-model` ABAC：`PrincipalKind::Agent` + `Policy` |
-| 独立事件模型 | 复用 `Event` / `InverseOp`，Agent 操作天然可撤销 |
+| 独立事件模型 | 复用 `Event` / `InverseOp`。只有进入文档本地历史且支持逆操作的事务才能撤销。自定义业务逆操作须由宿主接入并执行。 |
 | 空工具集 | 工具直接映射到 `ResolvedCommand` |
 | 会话 JSONL 自定义格式 | 面板通过 SessionStore 在本机分画布保存 JSONL |
 
@@ -70,20 +83,18 @@ crates/pg-agent-core/
 │   ├── deepseek.rs       # DeepSeek Chat Completions + SSE
 │   ├── openai_compatible.rs # OpenAI-compatible / Ollama Chat Completions + SSE
 │   ├── provider.rs       # provider 名到 ModelAdapter 的映射
-│   ├── plugin_tools.rs   # 原生插件 Agent 工具执行器
+
 │   ├── cancel.rs         # CancellationToken
-│   ├── tool.rs           # Tool trait、ToolRegistry、工具 spec
-│   ├── canvas_tools.rs   # 画布工具：Transaction 构造（经 CanvasPort）
+│   ├── tool.rs           # ToolDispatcher、ToolSpec 分发契约
 │   ├── permission.rs     # ABAC 之上的审批 UI 决策
 │   ├── streaming.rs      # 流式事件
 │   ├── store.rs          # 多会话存储（JSONL）
-│   ├── port.rs           # CanvasPort 宿主接口
 │   ├── subagent.rs       # 本地子 Agent
 │   └── error.rs
 └── Cargo.toml
 ```
 
-依赖：`pg-model`（必须）、`pg-error`、`serde` / `serde_json`、`thiserror`、`ureq`、`log`；不依赖 GPUI，也不依赖 `pg-workflow`。工作流联动通过 `pg-app` 的 `workflow` feature 注入工具，保持核心边界稳定。
+依赖：`pg-error`、`pg-tool-api`、`serde` / `serde_json`、`thiserror`、`ureq`、`log`；不依赖 `pg-model`、GPUI，也不依赖 `pg-workflow`。画布端口与工具注册由 `pg-app` 宿主适配器提供，工作流联动通过 `pg-app` 的 `workflow` feature 注入工具。
 
 ## 4. 核心类型 [已实现]
 
@@ -113,7 +124,7 @@ pub trait Tool: Send + Sync {
 }
 ```
 
-`ToolContext` 通过 `CanvasPort` 提供对画布的受控访问（提交事务、只读查询），不暴露 `Document` 可变引用。
+`Tool` 与 `ToolContext` 位于 `pg-app` 宿主适配器：`ToolContext` 通过 `CanvasPort` 提供对画布的受控访问（提交事务、只读查询），不暴露 `Document` 可变引用。`pg-agent-core` 只保留 `ToolDispatcher` 分发契约；宿主 [`HostTools`](../apps/graphite-editor/src/workspace/agent/runtime.rs#L233) 实现 `ToolDispatcher` 并委托 `ToolRegistry` 执行工具，工具目录元数据由 `pg-tool-api::ToolCatalog` 管理。
 
 ### ModelAdapter [已实现]
 
@@ -144,7 +155,7 @@ pub trait ModelAdapter: Send + Sync {
 ```rust
 pub struct AgentLoop {
     model: Box<dyn ModelAdapter>,
-    tools: ToolRegistry,
+    tools: Box<dyn ToolDispatcher>,
     max_steps: usize,
     system_prompt: String,
     permission: PermissionPolicy,
@@ -164,7 +175,7 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 | --- | --- |
 | `canvas.create_node` | `ResolvedCommand::AddNode` |
 | `canvas.delete_node` | `ResolvedCommand::RemoveNode` |
-| `canvas.move_node` | `ResolvedCommand::SetTransform` |
+| `canvas.move_node` | `ResolvedCommand::SetTransform`（工具实现位于 `pg-app` 宿主适配器） |
 | `canvas.edit_text` | `ResolvedCommand::EditText`（CRDT `TextOp`） |
 | `canvas.connect_nodes` | 默认 `ResolvedCommand::AddEdge`（普通无端口边，kind 为 `DEFAULT_EDGE_KIND`）；若显式传 `source_port` 或 `target_port`，则走 `ResolvedCommand::ConnectPorts`，缺失的一侧默认 `out` / `in` |
 | `canvas.set_attribute` [已实现] | `ResolvedCommand::SetAttribute`（节点/边，值支持 bool/int/string） |
@@ -174,7 +185,7 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 | `plugin.<plugin_id>.<operation>` [已实现] | 原生插件 `NodeOperationDescriptor` 自动派生的 Agent 工具，经 `ResolvedCommand::Custom` 提交 |
 | `workflow.start/status/events/step/run/cancel` [可选] | `pg-app --features workflow` 下注册，经 `WorkflowHost` 启动、观察、推进和取消工作流 |
 
-工具在 `ToolSpec.risk` 中声明风险。宿主按命令执行插件校验，文档按命令和资源属性做 ABAC 检查。
+工具在 `ToolSpec.risk` 中声明风险。宿主按命令执行插件校验，文档按命令和资源属性做 ABAC 检查。`Port` 在 Agent 执行前把 Agent 主体注册到快照；`canvas.move_node` 经 `pg_model::operation::plan_move_node` 再校验节点写权限与预期版本，其他工具仍由命令引擎统一 ABAC。原生插件工具执行器位于 `pg-app` 的宿主适配器，不再属于 Agent 核心。
 
 `preview_connect_nodes_arguments(arguments)` 可纯校验并归一化 `canvas.connect_nodes` 参数：普通模式不输出端口字段；端口模式补齐缺失的 `out` / `in`；非法 source/target、kind 或非字符串端口返回 `AgentError::InvalidArguments`。`ConnectNodesTool::execute` 复用同一归一化结果；预览只生成 JSON，不访问画布、不提交命令。
 
@@ -192,7 +203,7 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 | `session` | `session.rs` |
 | `session-store` | `store.rs`（JSONL） |
 | `system-prompt` | `AgentLoop::system_prompt` |
-| `tools` | `tool.rs` + `canvas_tools.rs` |
+| `tools` | `pg-app` 宿主：`tool.rs` + `canvas_tools.rs` |
 | `agent-loop` | `loop_engine.rs` |
 | LLM adapter | `ModelAdapter` |
 | mock adapter | `MockModelAdapter` |

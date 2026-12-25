@@ -12,6 +12,7 @@
 | DOC-000 | `README.md` | 项目总览与入口 | 持续更新 |
 | DOC-001 | `AGENTS.md` | 开发硬规则 | 持续更新 |
 | DOC-002 | `AGENT.md` | Agent 阅读与执行规范 | 持续更新 |
+| DOC-003 | `GLOSSARY.md` | Graphite 产品术语表 | 持续更新 |
 | DOC-010 | `docs/01-PLATFORM_DESIGN.md` | 平台化目标与路线 | 设计中 |
 | DOC-011 | `docs/00-DOCUMENT_INDEX.md` | 文档编号索引 | 项目规范 |
 
@@ -23,6 +24,17 @@
 | DOC-021 | `docs/03-DATA_STRUCTURES.md` | 数据结构设计 | 已实现 + 设计中 |
 | DOC-022 | `docs/12-SQLITE_STORAGE.md` | SQLite 数据管理设计 | 已实现 + 设计中 |
 | DOC-023 | `docs/13-UPDATES.md` | 软件更新机制 | 已实现 |
+| DOC-024 | `docs/adr/0001-node-data-ownership.md` | 节点内容的保留与解释 | 设计中 |
+| DOC-025 | `docs/adr/0002-standalone-canvas.md` | 单张画布独立保存 | 设计中 |
+| DOC-027 | `docs/adr/0003-shared-history.md` | 共用操作历史 | 设计中 |
+| DOC-028 | `docs/adr/0004-node-rendering-and-interaction.md` | 节点内部渲染与交互 | 设计中 |
+| DOC-029 | `docs/adr/0005-optional-agent.md` | 可选的 Agent 模块 | 设计中 |
+| DOC-043 | `docs/adr/0007-independent-modules.md` | 画布、Agent 与工具系统独立组合 | 设计中 |
+| DOC-070 | `docs/18-TARGET_ARCHITECTURE.md` | Graphite 目标架构 | 设计中 |
+| DOC-071 | `docs/19-PLATFORM_SERVICES.md` | Graphite 基础服务与故障处理 | 设计中 |
+| DOC-072 | `docs/20-PHASE1_MOVE_OPERATION.md` | 第一阶段迁移 TODO：移动操作收敛 | 第一阶段 |
+| DOC-073 | `docs/21-PHASE2_TOOL_ISOLATION.md` | 第二阶段 TODO：工具目录与宿主适配器拆分 | 第一阶段 |
+| DOC-074 | `docs/22-WORKSPACE_APPS.md` | 工作区结构：框架 crate 与独立应用 | 第一阶段 |
 
 ## API
 
@@ -38,7 +50,8 @@
 | 编号 | 文件 | 标题 | 状态 |
 | --- | --- | --- | --- |
 | DOC-040 | `docs/08-EXTENSIBILITY.md` | 扩展与插件 | 已实现 + 设计中 |
-| DOC-041 | `docs/09-AGENT_CORE.md` | Agent 核心 | 已实现 |
+| DOC-041 | `docs/09-AGENT_CORE.md` | Agent 核心 | 已实现 + 设计中 |
+| DOC-042 | `docs/adr/0006-application-tools.md` | 工具的统一注册与调用 | 设计中 |
 | DOC-060 | `docs/15-WORKFLOW_RUNTIME.md` | 图工作流运行时 | 已实现 |
 
 ## 规范

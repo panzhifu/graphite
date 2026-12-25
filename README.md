@@ -4,7 +4,7 @@
 
 # [DOC-000] Graphite
 
-Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流程图、思维导图、知识图谱、AI Agent 编排画布等场景。它提供确定性文档内核、命令事务、ABAC 权限、撤销历史、二进制持久化与插件扩展点；业务差异通过开放节点模型、插件和 Agent 工具逐步扩展。
+Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流程图、知识图谱、AI Agent 编排画布等场景。它提供确定性文档内核、命令事务、ABAC 权限、撤销历史、二进制持久化与插件扩展点；业务差异通过开放节点模型、插件和 Agent 工具逐步扩展。思维导图产品在独立分支 `canvas-data-structure` 开发，见 [DOC-052](docs/14-BRANCH_STRATEGY.md)。
 
 > 定位：不是某个具体业务软件，而是可二次开发的画布内核。
 
@@ -15,9 +15,7 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 - 无限画布与点阵背景
 - 相机平移、缩放（滚轮以指针为中心）
 - 节点选中、拖拽移动、框选、删除
-- 单选思维导图主题，按住 `Ctrl`（macOS 用 `Cmd`）用左键拖动它和全部子主题，按 `Esc` 取消
-- 思维导图主题：`Tab` 新建子主题、`\` 新建同级主题、`Enter` 编辑、方向键导航，按 `Alt+Shift+F` 一键向右整理当前分支
-- 思维导图主题使用复合笔记：段落与 LaTeX 公式保存在同一节点，公式按源文本缓存渲染，可查找和撤销
+- 内置轻量笔记节点与复合笔记节点，支持文本、公式、代码和图片 / 视频 / 音频内容块
 - 框选或按住 `Shift` 点选多个节点后，在画布左上角的「整理选区」工具栏选择「横排」「纵排」或「网格」
 - `Ctrl+F` 在当前画布按文字、名称或类型查找节点，按 `↑` / `↓` 循环定位，按 `Enter` 确认或 `Esc` 退出
 - 中键拖拽或按住 `WASD` 平移、快捷键动作分发（撤销/重做快捷键可在 `keymap.json` 配置）
@@ -34,7 +32,7 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 
 - `pg-model`：命令 / 事件 / 事务管线，文档是唯一事实来源
 - ABAC 权限：`Principal`（User / Agent / Service）+ `Policy` 决策
-- 撤销与重做（`pg-history` 全局历史栈，精确逆操作）
+- 每份文档由 `UndoManager` 维护本地撤销与重做历史
 - CRDT 文本缓冲、R-tree 空间索引、渲染树裁剪
 - `.graphite` 二进制快照持久化与云同步抽象
 
@@ -75,18 +73,19 @@ python -I scripts/check_file_lines.py
 | --- | --- |
 | `pg-geometry` | 定点数几何原语、相机、变换 |
 | `pg-model` | 文档内核：命令/事件/事务、ABAC、CRDT、空间索引、快照、同步 |
-| `pg-history` | 基于 `undo` crate 的全局撤销历史 |
+| `pg-history` | 提供文档本地历史的撤销、重做和容量控制接口 |
 | `pg-storage` | `.graphite` 二进制持久化、SQLite 工程元数据与云同步引擎 |
 | `pg-wasm` | wasmi 插件运行时 |
 | `pg-updater` | 更新清单解析、下载、SHA-256 / Ed25519 校验 |
 | `pg-workflow` | 图工作流执行引擎最小内核 |
-| `pg-agent-core` | Agent 核心运行时 |
+| `pg-tool-api` | 工具描述、风险分级与目录 |
+| `pg-agent-core` | 模型、会话、审批与工具分发接口 |
 | `pg-interaction` | 选择、工具状态机、动作到命令的映射 |
 | `pg-shortcuts` | 快捷键 keymap 与解析 |
 | `pg-error` | 统一错误码与结构化错误 |
 | `pg-log` | 文件日志、脱敏、轮转 |
 | `pg-config` | 应用配置（JSON）读写 |
-| `pg-app` | GPUI 应用装配层 |
+| `pg-app` | `apps/graphite-editor` 下的 GPUI 编辑器与画布工具宿主 |
 
 核心边界目标（`CommandEngine` 已接入 `pg-app` 真实写路径）：
 
@@ -121,6 +120,8 @@ WASM 插件 ABI 已提供 validate / render / schemas，后续按需求扩展。
 完整编号目录见 [DOC-011 文档索引](docs/00-DOCUMENT_INDEX.md)。常用文档：
 
 - [DOC-020 架构设计](docs/02-ARCHITECTURE.md)
+- [DOC-070 目标架构](docs/18-TARGET_ARCHITECTURE.md)
+- [DOC-071 基础服务与故障处理](docs/19-PLATFORM_SERVICES.md)
 - [DOC-030 API 设计原则](docs/04-API_PRINCIPLES.md)
 - [DOC-031 画布 API](docs/05-CANVAS_API.md)
 - [DOC-032 错误处理](docs/06-ERROR_HANDLING.md)
@@ -156,7 +157,7 @@ cargo test -p <changed-crate>
 
 | 平台 | 图标资源 | 生效方式 |
 | --- | --- | --- |
-| Windows | `assets/graphite.ico` | `crates/pg-app/build.rs` 在编译期把 ICO 作为 ID=1 的 `RT_ICON` 嵌入可执行文件，GPUI 启动时通过 `LoadImageW(ID=1)` 读取，标题栏与任务栏自动生效。 |
+| Windows | `assets/graphite.ico` | `apps/graphite-editor/build.rs` 在编译期把 ICO 作为 ID=1 的 `RT_ICON` 嵌入可执行文件，GPUI 启动时通过 `LoadImageW(ID=1)` 读取，标题栏与任务栏自动生效。 |
 | macOS | `assets/graphite.icns` | 打包 app bundle 时放入 `Contents/Resources/` 并在 `Info.plist` 设置 `CFBundleIconFile`。GPUI 不提供运行时设置应用图标的 API。 |
 | Linux | `assets/graphite.png` + `assets/com.graphite.editor.desktop` | X11 下 `WindowOptions.icon` 在启动时直接设置窗口图标；Wayland 协议无窗口图标属性，由桌面环境按 `app_id = com.graphite.editor` 匹配 `.desktop` 文件的 `Icon=`。安装时把 PNG 放到图标目录、`.desktop` 放到 applications 目录。 |
 

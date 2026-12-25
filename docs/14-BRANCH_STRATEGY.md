@@ -16,8 +16,18 @@
 
 - `main` 不直接承载产品功能开发。
 - `canvas-data-structure` 上的产品改动不得破坏框架层公共 API 约束（见 DOC-030）与 crate 职责边界（见 DOC-001、DOC-020）。
-- 思维导图产品路径使用框架提供的无端口节点连线模型：内置主题不声明端口、不显示端口圆点，树关系只由节点到节点的 `pg_model::mindmap::BRANCH` 边表达，跨链接使用 `DEFAULT_EDGE_KIND` 普通边且不参与树遍历。
+- 思维导图产品路径使用框架提供的无端口节点连线模型：内置主题不声明端口、不显示端口圆点，树关系由产品定义的节点间分支边表达，跨链接使用 `DEFAULT_EDGE_KIND` 普通边且不参与树遍历。
 - `canvas-data-structure` 目前为本地分支；需要跨设备协作时推送到远端。
+
+### 当前工作区记录 [已实现]
+
+- **框架工作区**：`D:/Github/graphite`，当前检出 `feature/agent-company-workbench`；本工作区只保留基础节点软件框架，不包含思维导图专用模型、子树拖动、分支折叠或思维导图快捷键。已从框架 crate 删除 `pg-model::mindmap`、`SubtreeMove`、`BRANCH_COLLAPSED` 及对应 UI 入口。
+- **思维导图工作区**：`D:/Github/graphite-mindmap`，分支 `canvas-data-structure`，从 `8c92558` 创建；应用层已迁到 `apps/graphite-mindmap`，业务模型后续继续从 `crates/pg-model` 迁出。
+- 创建命令已执行：`git worktree add -b canvas-data-structure ../graphite-mindmap HEAD`。
+- 后续框架开发优先按 DOC-070 §10 阶段 2 与 [DOC-073](21-PHASE2_TOOL_ISOLATION.md) 剩余项推进；产品功能不进入框架工作区。
+- 目标工作区结构见 [DOC-074](22-WORKSPACE_APPS.md)：通用框架放 `crates/`，应用放 `apps/`；通用编辑器已迁到 `apps/graphite-editor`，思维导图与公司应用分别在对应工作树迁移。
+
+> 说明：DOC-052 的目标分支分工仍是 `main` / `canvas-data-structure`。当前框架工作区若从临时 feature 分支继续开发，框架改动最终应收敛到 `main`；产品分支定期合并 `origin/main`。
 
 ## 分支同步 [已实现]
 
@@ -26,12 +36,10 @@
 框架更新只发生在 `origin/main`，定期合并进产品分支：
 
 ```bash
-git fetch --all --prune
-git checkout main
-git merge --ff-only origin/main      # main 先与远端框架对齐
-git checkout canvas-data-structure
-git merge origin/main                # 框架更新合入产品分支
-git checkout main
+git -C D:/Github/graphite fetch --all --prune
+git -C D:/Github/graphite checkout main
+git -C D:/Github/graphite merge --ff-only origin/main      # 框架分支先对齐
+git -C D:/Github/graphite-mindmap merge origin/main        # 产品工作区吸收框架更新
 ```
 
 ### 产品 → 框架：产品进化框架
@@ -40,7 +48,7 @@ git checkout main
 
 - 回流内容限于框架层 crate（`pg-model`、`pg-geometry`、`pg-storage`、`pg-history` 等），不携带产品专用 UI 或交互逻辑。
 - 回流以合并或 cherry-pick 方式进行，回流后相关 crate 的测试与 clippy 必须通过（验证顺序见 DOC-001）。
-- 回流完成后，产品分支再次从 `main` 合并，保持两侧一致。
+- 回流完成后，产品分支再次从 `main` 合并，保持两侧一致；使用 `D:/Github/graphite-mindmap` 工作区执行产品侧合并，不需要在主工作区切换分支。
 
 ## 参考项目管理 [已实现]
 

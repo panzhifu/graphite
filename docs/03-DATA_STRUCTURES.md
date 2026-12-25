@@ -55,6 +55,7 @@
 所有领域 ID 由 `pg_model::id` 的宏生成，包装 `Uuid`：
 
 - `NodeId` / `EdgeId` / `DocumentId` / `ProjectId` / `ComponentId` 等均为 **UUID v7**（`Uuid::now_v7()`），带 `Copy` / `Eq` / `Hash` / `Ord` / `Display` / `parse`
+- `OperationId` 为运行时操作编号，参与操作请求与回执，不写入文档持久化格式
 - **删除后不复用**
 - `ActorId`：同步参与者（本地 actor、远程 peer、Agent）
 - `Revision { lamport: u64, actor: ActorId }`：逻辑时钟 + actor 决胜，构成全序
@@ -268,7 +269,7 @@ pub struct ChangeSet {
 | `Attributes` / `AttrValue` | 节点属性（`attribute.rs`） |
 | `NodeStyle` | 节点样式，属性键 `graphite.style`（`style.rs`）；解析顺序：节点覆盖 → 容器继承 → 内置默认 |
 | `DataValue` / `PortValues` | 端口值（`data.rs`）；浮点数据用 `Fixed`，重复执行字节一致 |
-| `CompositeBlocks` / `ContentBlock` | 复合节点的有序内容块（`composite.rs`）；`BlockKind` 为 `Paragraph` / `Formula` / `Code` / `Image` / `Video` / `Audio`，块清单与正文保存在 `graphite.composite.blocks` 的版本化 JSON 属性中；版本 1 为纯文本块，含代码或媒体块时升级到版本 2。媒体只保存 `AssetRef`，字节存在文档 `AssetStore` 中；块不是 `Node`，不进入 `parent/children` 或 `BRANCH` 边集 |
+| `CompositeBlocks` / `ContentBlock` | 复合节点的有序内容块（`composite.rs`）；`BlockKind` 为 `Paragraph` / `Formula` / `Code` / `Image` / `Video` / `Audio`，块清单与正文保存在 `graphite.composite.blocks` 的版本化 JSON 属性中；版本 1 为纯文本块，含代码或媒体块时升级到版本 2。媒体只保存 `AssetRef`，字节存在文档 `AssetStore` 中；块不是 `Node`，不进入 `parent/children` |
 | `TextBuffer` / `CharId` / `TextOp` | CRDT 文本（`text.rs`） |
 | `OrSet<T>` | observed-remove 集合 CRDT（`crdt.rs`） |
 | `ClipboardPayload` | 剪贴板图载荷（`clipboard.rs`，带 `CLIPBOARD_KIND` / `CLIPBOARD_VERSION` / `copy_graph` / `paste_commands`） |
