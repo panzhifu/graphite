@@ -1,0 +1,25 @@
+//! Company task workbench: task ledger and state machine.
+//!
+//! Pure-logic slice: it depends on `pg-model` document pins and never on
+//! GPUI widgets, so transitions are testable without a window. UI panels
+//! are a later ticket; [`ledger::TaskRepository`] is backed by either
+//! [`ledger::MemoryTaskRepository`] or the SQLite implementation in
+//! [`sqlite_task_repository::SqliteTaskRepository`].
+//! Cross-canvas document edits remain the host's job through the unified
+//! command engine — this module records pins, diffs, and review decisions
+//! but never writes documents itself.
+
+pub mod document_adapter;
+pub mod host;
+pub mod ledger;
+pub mod model;
+pub mod roster_adapter;
+pub(crate) mod sqlite;
+pub mod sqlite_task_repository;
+pub mod task;
+pub mod workspace_canvas_engines;
+
+#[cfg(test)]
+mod adapter_tests;
+#[cfg(test)]
+mod tests;

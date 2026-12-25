@@ -19,6 +19,11 @@ members = [
     "crates/pg-canvas-ui",
     "apps/graphite-notes",
     "apps/graphite-editor",
+    "apps/graphite-mindmap",
+    "apps/graphite-mindmap/model",
+    "apps/graphite-company",
+    "apps/graphite-company/model",
+    "apps/graphite-company/pg-employee",
     "performance",
 ]
 default-members = [
@@ -50,6 +55,8 @@ pg-agent-core = { path = "crates/pg-agent-core" }
 pg-agent-canvas-host = { path = "crates/pg-agent-canvas-host" }
 pg-tool-api = { path = "crates/pg-tool-api" }
 pg-workflow = { path = "crates/pg-workflow" }
+graphite-company-model = { path = "apps/graphite-company/model" }
+pg-employee = { path = "apps/graphite-company/pg-employee" }
 bincode = "1.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -60,3 +67,6 @@ log = { version = "0.4", features = ["std"] }
 thiserror = "2"
 ureq = { version = "2", features = ["json"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+
+[profile.dev.package.pg-employee]
+opt-level = 2

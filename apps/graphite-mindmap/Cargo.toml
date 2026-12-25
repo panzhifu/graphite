@@ -1,0 +1,52 @@
+[package]
+name = "graphite-mindmap"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["agent"]
+agent = ["dep:pg-agent-core", "dep:pg-agent-canvas-host", "dep:async-channel"]
+# Optional graph execution engine. Mind-map builds do not need it.
+workflow = ["dep:pg-workflow"]
+
+[dependencies]
+graphite-mindmap-model = { path = "model" }
+graphite-notes = { path = "../graphite-notes" }
+pg-agent-core = { workspace = true, optional = true }
+pg-agent-canvas-host = { workspace = true, optional = true }
+async-channel = { version = "2", optional = true }
+# GPUI 1.1.0 (gpui-fast) owns the Windows activation manifest. Mark it as
+# host-provided so only graphite-mindmap's resource script embeds RT_MANIFEST.
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "test-support"] }
+gpui-fast-platform = { version = "0.1.24", default-features = false, features = ["windows-manifest-provided-by-host"] }
+# RaTeX's GPU-free crates: formula rasterization stays independent of the
+# gpui-pre dependency chain (which would embed a second RT_MANIFEST on Windows).
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
+pg-model.workspace = true
+pg-canvas-ui.workspace = true
+pg-interaction.workspace = true
+pg-log.workspace = true
+pg-config.workspace = true
+pg-history.workspace = true
+pg-shortcuts.workspace = true
+pg-storage.workspace = true
+pg-wasm.workspace = true
+pg-error.workspace = true
+pg-plugin-host.workspace = true
+pg-updater.workspace = true
+pg-workflow = { workspace = true, optional = true }
+serde_json.workspace = true
+log.workspace = true
+toml.workspace = true
+# Pure-Rust decoders matching the formats gpui renders on canvas.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+
+[build-dependencies]
+embed-resource = "3"
+resvg = "0.49"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+bincode.workspace = true

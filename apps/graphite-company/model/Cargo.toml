@@ -1,0 +1,12 @@
+[package]
+name = "graphite-company-model"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+graphite-notes = { path = "../../graphite-notes" }
+pg-model.workspace = true
+pg-error.workspace = true
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,786 @@
+//! Shared application state owned by the UI layer.
+
+use std::{path::PathBuf, sync::Arc};
+
+use pg_history::DocumentHistory;
+use pg_interaction::{Selection, ToolKind, dispatch_action};
+use pg_model::{
+    ActorId, Camera, Command, CommandEngine, Document, PluginRegistry, ProjectId, ProjectManifest,
+    ResolvedCommand, SyncCursor, Transaction,
+};
+use pg_plugin_host::{InstalledPlugin, PluginCatalog};
+use pg_storage::SqliteProjectStore;
+
+use crate::canvas_tab::CanvasTabSnapshot;
+use crate::event_feed::EventFeedLine;
+use crate::pan_keys::PanKeys;
+use crate::seed::seed_document;
+
+/// Short, readable document identity for the title bar.
+pub(crate) fn short_document_id(id: &str) -> &str {
+    id.rsplit('-').next().unwrap_or(id)
+}
+
+/// Creation tools owned by the UI layer (core crates stay GUI-free).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CreateKind {
+    #[default]
+    None,
+    Note,
+    Video,
+    Audio,
+}
+
+/// Footprint of a shape dropped with a double-click, in world units.
+pub(crate) const DEFAULT_SHAPE_SIZE: (f64, f64) = (160.0, 100.0);
+
+/// Screen-pixel travel below which a create press is a click, not a drag.
+pub(crate) const MIN_CREATE_DRAG_PX: f64 = 4.0;
+
+/// Mutable state shared by the canvas and every dock panel.
+pub struct AppState {
+    /// Single write entry: owns the document and validates every transaction
+    /// through plugins before it reaches the kernel. Reads go through `Deref`
+    /// to [`Document`].
+    pub engine: CommandEngine,
+    pub history: DocumentHistory,
+    /// On-disk plugin catalog and display snapshot for the settings page.
+    pub plugin_catalog: Arc<PluginCatalog>,
+    pub installed_plugins: Vec<InstalledPlugin>,
+    pub plugin_error: Option<crate::ui_error::UiError>,
+    pub selection: Selection,
+    pub tool: crate::mindmap::MindmapTool,
+    pub(crate) resize: Option<pg_interaction::resize::ResizeDrag>,
+    pub(crate) slider: Option<pg_canvas_ui::node::Capture<crate::node_ui::SliderDrag>>,
+    pub(crate) edit_error: Option<crate::ui_error::UiError>,
+    pub wiring: pg_interaction::wires::Wiring,
+    pub create_kind: CreateKind,
+    pub create_start: Option<pg_model::Point2D>,
+    pub camera: Camera,
+    pub actor: ActorId,
+    pub viewport: (f32, f32),
+    /// Origin of the canvas element within the window, in pixels. Mouse event
+    /// positions are window-relative, so they must be offset by this before
+    /// converting to world space.
+    pub canvas_origin: (f32, f32),
+    pub grid_visible: bool,
+    pub preferences: pg_config::model::WorkspacePreferences,
+    pub autosave_seconds: u64,
+    /// Base font size for canvas node text, from config.appearance.font_size.
+    pub(crate) font: crate::seed::CanvasFont,
+    pub panning: bool,
+    pub last_screen: Option<(f32, f32)>,
+    pub pan_keys: PanKeys,
+    /// Screen-pixel distance, converted at the start of each gesture.
+    snap_threshold_px: Option<u32>,
+    /// Whether the canvas is running its frame-by-frame keyboard pan loop.
+    pub pan_loop_active: bool,
+    pub cursor_world: (f64, f64),
+    pub document_title: String,
+    pub dirty: bool,
+    /// Collision strategy applied to move and resize gestures.
+    pub collision_options: pg_model::collision::CollisionOptions,
+    /// Snapshots of inactive canvas tabs; the active one lives in the fields above.
+    pub(crate) tabs: Vec<CanvasTabSnapshot>,
+    pub(crate) active_tab: usize,
+    /// The currently open 剧目, if any.
+    pub project: Option<ProjectManifest>,
+    pub project_id: Option<ProjectId>,
+    pub project_store: Option<SqliteProjectStore>,
+    pub catalog: crate::project_tabs::Catalog,
+    /// Typed in-memory clipboard for graph copy/paste.
+    pub internal_clipboard: Option<pg_model::ClipboardPayload>,
+    /// Live drag preview transforms (not committed to history). Applied to the
+    /// render snapshot only so nodes follow the cursor during a drag.
+    pub preview_transforms: std::collections::BTreeMap<pg_model::NodeId, pg_model::Transform2D>,
+    /// Whether the start-up navigation overlay is visible.
+    pub show_welcome: bool,
+    pub(crate) event_cursor: Option<SyncCursor>,
+    pub(crate) event_feed: Vec<EventFeedLine>,
+    pub(crate) last_event_change_count: u64,
+}
+
+impl AppState {
+    /// Plugin registry shared with the write engine.
+    pub fn plugins(&self) -> &Arc<PluginRegistry> {
+        self.engine.plugins_arc()
+    }
+
+    pub fn new() -> Self {
+        Self::new_with_config_dir(pg_config::FileConfigStore::default_directory())
+    }
+
+    pub(crate) fn new_with_config_dir(config_dir: impl Into<PathBuf>) -> Self {
+        let config_dir = config_dir.into();
+        let db_path = config_dir.join("graphite.db");
+        Self::with_projects(SqliteProjectStore::open(db_path, config_dir).ok())
+    }
+
+    pub(crate) fn projects(&self) -> pg_error::AppResult<&SqliteProjectStore> {
+        self.project_store
+            .as_ref()
+            .ok_or_else(|| pg_error::AppError::operation_failed("Project database unavailable"))
+    }
+
+    /// Only the focused pane owns storage bindings.
+    pub fn fork_for_pane(&self, actor: ActorId) -> Self {
+        let mut forked = Self {
+            engine: CommandEngine::with_plugins(
+                self.engine.document().clone(),
+                Arc::clone(self.engine.plugins_arc()),
+            ),
+            history: self.history.clone(),
+            plugin_catalog: self.plugin_catalog.clone(),
+            installed_plugins: self.installed_plugins.clone(),
+            plugin_error: self.plugin_error.clone(),
+            selection: Selection::new(),
+            tool: crate::mindmap::MindmapTool::with_collision_options(self.collision_options),
+            resize: None,
+            slider: None,
+            edit_error: None,
+            wiring: Default::default(),
+            create_kind: CreateKind::None,
+            create_start: None,
+            camera: self.camera.clone(),
+            actor,
+            viewport: self.viewport,
+            canvas_origin: self.canvas_origin,
+            grid_visible: self.grid_visible,
+            preferences: self.preferences.clone(),
+            autosave_seconds: self.autosave_seconds,
+            font: self.font.clone(),
+            panning: false,
+            last_screen: None,
+            pan_keys: PanKeys::default(),
+            snap_threshold_px: self.snap_threshold_px,
+            pan_loop_active: false,
+            cursor_world: self.cursor_world,
+            document_title: self.document_title.clone(),
+            dirty: self.dirty,
+            collision_options: self.collision_options,
+            tabs: self.tabs.clone(),
+            active_tab: self.active_tab,
+            project: None,
+            project_id: None,
+            project_store: None,
+            catalog: crate::project_tabs::Catalog::default(),
+            internal_clipboard: self.internal_clipboard.clone(),
+            preview_transforms: Default::default(),
+            show_welcome: self.show_welcome,
+            event_cursor: self.event_cursor,
+            event_feed: self.event_feed.clone(),
+            last_event_change_count: self.last_event_change_count,
+        };
+        forked.engine.set_local_actor(actor);
+        forked
+    }
+
+    /// Construct state with an explicit project store (used by tests).
+    #[cfg(test)]
+    pub fn new_with_store(project_store: SqliteProjectStore) -> Self {
+        Self::with_projects(Some(project_store))
+    }
+
+    fn with_projects(project_store: Option<SqliteProjectStore>) -> Self {
+        let font = crate::seed::CanvasFont::default();
+        let (document, plugins) = crate::seed::seed_with_font(font.clone());
+        let plugin_catalog = Arc::new(PluginCatalog::new(PluginCatalog::default_directory()));
+        let actor = ActorId::from_u128(1);
+        let document_id = document.id;
+        let document_title = format!("Untitled · {}", short_document_id(&document_id.to_string()));
+        let engine = CommandEngine::with_plugins(document, Arc::new(plugins));
+        let mut state = Self {
+            engine,
+            history: DocumentHistory::new(),
+            plugin_catalog,
+            installed_plugins: Vec::new(),
+            plugin_error: None,
+            selection: Selection::new(),
+            tool: crate::mindmap::MindmapTool::default(),
+            resize: None,
+            slider: None,
+            edit_error: None,
+            wiring: Default::default(),
+            create_kind: CreateKind::None,
+            create_start: None,
+            camera: Camera::default(),
+            actor,
+            viewport: (800.0, 600.0),
+            canvas_origin: (0.0, 0.0),
+            grid_visible: true,
+            preferences: Default::default(),
+            autosave_seconds: 30,
+            font,
+            panning: false,
+            last_screen: None,
+            pan_keys: PanKeys::default(),
+            snap_threshold_px: Some(pg_config::EditorConfig::default().snap_threshold_px),
+            pan_loop_active: false,
+            cursor_world: (0.0, 0.0),
+            document_title,
+            dirty: false,
+            collision_options: pg_model::collision::CollisionOptions::default(),
+            tabs: Vec::new(),
+            active_tab: 0,
+            project: None,
+            project_id: None,
+            project_store,
+            catalog: Default::default(),
+            internal_clipboard: None,
+            preview_transforms: std::collections::BTreeMap::new(),
+            show_welcome: true,
+            event_cursor: None,
+            event_feed: Vec::new(),
+            last_event_change_count: 0,
+        };
+        state.tabs = vec![CanvasTabSnapshot::from_state(&state)];
+        state
+    }
+
+    pub(crate) fn configure_editor(&mut self, editor: &pg_config::EditorConfig) {
+        use pg_model::collision::{CollisionOptions, CollisionStrategy};
+        self.autosave_seconds = if editor.autosave_enabled {
+            editor.autosave_interval_secs.max(1)
+        } else {
+            0
+        };
+        self.grid_visible = editor.grid_visible;
+        self.snap_threshold_px = editor.smart_snap.then_some(editor.snap_threshold_px);
+        self.collision_options = CollisionOptions::new(match editor.collision_strategy.as_str() {
+            "block" => CollisionStrategy::Block,
+            "none" => CollisionStrategy::None,
+            _ => CollisionStrategy::Push,
+        });
+        self.tool = crate::mindmap::MindmapTool::with_collision_options(self.collision_options);
+    }
+
+    /// Apply appearance settings that affect canvas layout.
+    pub(crate) fn configure_appearance(&mut self, font_size: u32) {
+        self.font.set(font_size);
+    }
+
+    pub(crate) fn tool_pointer_down(
+        &mut self,
+        layout: &Document,
+        world: pg_model::Point2D,
+        shift: bool,
+    ) -> pg_interaction::ToolOutcome {
+        self.tool.set_snap_settings(pg_interaction::SnapSettings {
+            enabled: self.snap_threshold_px.is_some(),
+            threshold: pg_interaction::threshold_world(
+                self.snap_threshold_px.unwrap_or_default() as f32,
+                self.camera.scale.to_f32(),
+            ),
+            ..Default::default()
+        });
+        self.tool
+            .pointer_down(layout, &mut self.selection, world, shift)
+    }
+
+    /// Number of open canvas tabs (including the active one).
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    #[cfg(test)]
+    pub fn active_tab_index(&self) -> usize {
+        self.active_tab
+    }
+
+    pub fn tab_titles(&self) -> Vec<String> {
+        let mut titles: Vec<String> = self.tabs.iter().map(|tab| tab.title.clone()).collect();
+        if let Some(title) = titles.get_mut(self.active_tab) {
+            *title = self.document_title.clone();
+        }
+        titles
+    }
+
+    pub(crate) fn sync_active(&mut self) {
+        let snapshot = CanvasTabSnapshot::from_state(self);
+        if self.active_tab < self.tabs.len() {
+            self.tabs[self.active_tab] = snapshot;
+        }
+    }
+
+    /// Persist the active tab and restore `index` as the active one.
+    pub fn switch_tab(&mut self, index: usize) {
+        if index == self.active_tab {
+            self.catalog.reveal(self.engine.document().id);
+            return;
+        }
+        if index >= self.tab_count() {
+            return;
+        }
+        self.sync_active();
+        let next = self.tabs[index].clone();
+        next.restore_into(self);
+        self.active_tab = index;
+        self.catalog.reveal(self.engine.document().id);
+    }
+
+    /// Test convenience for both the project and scratch states.
+    #[cfg(test)]
+    pub fn new_tab(&mut self) {
+        if self.project_id.is_some() {
+            let name = self.catalog.unique_name(std::path::Path::new(""), "Canvas");
+            self.add_file(&PathBuf::from(format!("{name}.graphite")), None)
+                .unwrap();
+            return;
+        }
+        self.open_scratch_canvas();
+    }
+
+    /// Close a clean view without deleting its canvas file.
+    pub fn close_tab(&mut self, index: usize) {
+        if self.tab_dirty(index)
+            || self
+                .tabs
+                .get(index)
+                .is_some_and(|t| self.catalog.repairs.contains_key(&t.document.id))
+        {
+            return;
+        }
+        if index >= self.tab_count() {
+            return;
+        }
+        if index == self.active_tab {
+            self.catalog
+                .cameras
+                .insert(self.engine.document().id, self.camera.clone());
+            self.catalog.forget(self.tabs[index].document.id);
+            self.tabs.remove(index);
+            if self.tabs.is_empty() {
+                self.reset_active_canvas();
+            } else {
+                let next_index = index.min(self.tabs.len() - 1);
+                let next = self.tabs[next_index].clone();
+                next.restore_into(self);
+                self.active_tab = next_index;
+            }
+            return;
+        }
+        self.catalog.cameras.insert(
+            self.tabs[index].document.id,
+            self.tabs[index].camera.clone(),
+        );
+        self.catalog.forget(self.tabs[index].document.id);
+        self.tabs.remove(index);
+        if index < self.active_tab {
+            self.active_tab -= 1;
+        }
+    }
+
+    fn reset_active_canvas(&mut self) {
+        let (mut document, _) = seed_document();
+        document.set_local_actor(self.actor);
+        self.engine
+            .replace_document(crate::mindmap::attach(document));
+        self.reset_canvas_state();
+        self.event_cursor = None;
+        self.event_feed.clear();
+        self.last_event_change_count = 0;
+        self.document_title = format!(
+            "Untitled · {}",
+            short_document_id(&self.engine.document().id.to_string())
+        );
+        self.active_tab = 0;
+        if self.project_id.is_none() {
+            self.show_welcome = true;
+        }
+    }
+
+    pub(crate) fn open_scratch_canvas(&mut self) {
+        let doc = seed_document().0;
+        let name = format!("Untitled · {}", short_document_id(&doc.id.to_string()));
+        self.show_welcome = false;
+        self.append_document(doc, name);
+    }
+
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        if width > 0.0 && height > 0.0 {
+            self.viewport = (width, height);
+        }
+    }
+
+    /// Record where the canvas element sits inside the window so window-space
+    /// mouse coordinates can be converted to canvas-local coordinates.
+    pub fn set_canvas_origin(&mut self, x: f32, y: f32) {
+        self.canvas_origin = (x, y);
+    }
+
+    pub(crate) fn canvas_point(&self, x: f32, y: f32) -> pg_model::Point2D {
+        pg_model::Point2D::from_f64(
+            (x - self.canvas_origin.0) as f64,
+            (y - self.canvas_origin.1) as f64,
+        )
+    }
+
+    /// Convert a window-space mouse position to world coordinates.
+    pub fn screen_to_world(&self, x: f32, y: f32) -> pg_model::Point2D {
+        self.camera.screen_to_world(
+            self.canvas_point(x, y),
+            pg_model::Size2D::from_f64(self.viewport.0 as f64, self.viewport.1 as f64),
+        )
+    }
+
+    pub(crate) fn consume_events_since(&mut self) -> Vec<pg_model::Event> {
+        let events = self.engine.document().events_since(self.event_cursor);
+        if let Some(event) = events.last() {
+            self.event_cursor = Some(SyncCursor::new(event.revision));
+        }
+        events
+    }
+
+    /// The single write path for canvas commands.
+    pub fn commit_commands(&mut self, mut commands: Vec<Command>) {
+        pg_model::group::append_fit_commands(self.engine.document(), &mut commands);
+        self.commit_exact_commands(commands);
+    }
+
+    /// Record one undo unit without changing the set of affected nodes.
+    pub(crate) fn commit_exact_commands(&mut self, commands: Vec<Command>) {
+        let Some(first) = commands.first() else {
+            return;
+        };
+        self.cancel_drag();
+        let tx = Transaction::new(first.transaction, self.actor, commands);
+        match self.engine.submit_silent(tx) {
+            Ok(()) => self.transaction_recorded(),
+            Err(error) => {
+                log::warn!(target: "graphite", "commit rejected: {error:?}");
+                self.edit_error = Some(crate::ui_error::UiError::from(pg_error::AppError::from(
+                    error,
+                )));
+            }
+        }
+    }
+
+    pub(crate) fn transaction_recorded(&mut self) {
+        self.dirty = true;
+        self.clear_folded_selection();
+        self.wiring.selected = self
+            .wiring
+            .selected
+            .filter(|id| self.engine.is_edge_visible(*id));
+    }
+
+    fn clear_folded_selection(&mut self) {
+        for id in self.selection.to_vec() {
+            if self.engine.visibility().hidden.contains(&id) {
+                self.selection.remove(id);
+            }
+        }
+    }
+
+    /// Replace a node's text via the CRDT path (single undo unit). This is the
+    /// canonical text store; rendering projects it into the node view.
+    pub fn set_node_text(&mut self, node: pg_model::NodeId, text: &str) {
+        if crate::node_ui::read_only(&self.engine, node, self.plugins()) {
+            return;
+        }
+        let Some(current) = self.engine.nodes().get(node) else {
+            return;
+        };
+        if current.flags.contains(pg_model::NodeFlags::LOCKED) {
+            return;
+        }
+        if graphite_notes::is_note(current.kind) {
+            if let Some(command) =
+                graphite_notes::edit_field(&self.engine, node, graphite_notes::NOTE_TITLE, text)
+            {
+                self.submit_payload(command);
+            }
+            return;
+        }
+        if matches!(
+            current.kind,
+            graphite_company_model::TEXT_CARD | graphite_company_model::DISPLAY_CARD
+        ) {
+            if let Some(command) = crate::node_ui::company_title(&self.engine, node, text) {
+                self.submit_payload(command);
+            }
+            return;
+        }
+        let base = self.engine.revision_for(self.actor);
+        let Some(payload) = replacement_text(&self.engine, node, text, base) else {
+            return;
+        };
+        // insert_ops assigns CharIds base.lamport..base.lamport+len-1. The
+        // command revision must cover the highest id so Document::lamport
+        // advances past all of them; otherwise the next edit reuses ids and
+        // the CRDT silently drops the new inserts.
+        let revision = if text.is_empty() {
+            base
+        } else {
+            pg_model::Revision::new(base.lamport() + text.chars().count() as u64, self.actor)
+        };
+        let command = Command::new(
+            pg_model::EventId::new(),
+            pg_model::TransactionId::new(),
+            self.actor,
+            revision,
+            vec![],
+            payload,
+        );
+        self.commit_commands(vec![command]);
+    }
+
+    /// Submit one resolved command as its own undo unit.
+    pub fn submit_payload(&mut self, payload: ResolvedCommand) {
+        self.submit_payloads(vec![payload]);
+    }
+
+    pub fn submit_payloads(&mut self, payloads: Vec<ResolvedCommand>) {
+        self.commit_commands(self.commands_for(payloads));
+    }
+
+    pub(crate) fn commands_for(&self, payloads: Vec<ResolvedCommand>) -> Vec<Command> {
+        use pg_model::{EventId, Revision, TransactionId};
+        let tx = TransactionId::new();
+        payloads
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                Command::new(
+                    EventId::new(),
+                    tx,
+                    self.actor,
+                    Revision::new(self.engine.lamport() + i as u64 + 1, self.actor),
+                    vec![],
+                    p,
+                )
+            })
+            .collect()
+    }
+
+    /// Invoke a plugin-declared operation on a node through the command path.
+    pub fn invoke_node_operation(
+        &mut self,
+        node: pg_model::NodeId,
+        operation: &str,
+        payload: serde_json::Value,
+    ) {
+        match operation {
+            "shape.set_label" => {
+                let label = payload
+                    .get("label")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.set_node_text(node, &label);
+            }
+            other => {
+                let kind = self
+                    .engine
+                    .nodes()
+                    .get(node)
+                    .map(|node| node.kind)
+                    .unwrap_or_else(|| pg_model::KindId::from_u128(0));
+                self.submit_payload(ResolvedCommand::Custom {
+                    target: Some(node),
+                    kind,
+                    operation: other.into(),
+                    payload,
+                });
+            }
+        }
+    }
+
+    pub fn drain_external_edits(&mut self) {
+        if !self.engine.drain_pending_edits().is_empty() {
+            self.transaction_recorded();
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.cancel_drag();
+        self.wiring.selected = None;
+        let changed = match self.engine.undo() {
+            Ok(state) => state.is_some(),
+            Err(error) => {
+                log::error!(target: "pg-app", "undo replay failed: {error:?}");
+                false
+            }
+        };
+        self.clear_folded_selection();
+        self.dirty |= changed;
+        changed
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.cancel_drag();
+        self.wiring.selected = None;
+        let changed = match self.engine.redo() {
+            Ok(state) => state.is_some(),
+            Err(error) => {
+                log::error!(target: "pg-app", "redo replay failed: {error:?}");
+                false
+            }
+        };
+        self.clear_folded_selection();
+        self.dirty |= changed;
+        changed
+    }
+
+    pub fn save(&mut self) {
+        if let Err(error) = self.try_save_tab(self.active_tab) {
+            self.edit_error = Some(crate::ui_error::UiError::local(error.code));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn create_project(&mut self, name: &str) -> pg_error::AppResult<()> {
+        let doc = seed_document().0;
+        let (store, manifest) = SqliteProjectStore::create_folder_with_canvas(
+            self.projects()?.projects_root(),
+            name,
+            &doc,
+            std::path::Path::new("主画布.graphite"),
+        )?;
+        self.attach_folder(store, manifest, true)
+    }
+
+    #[cfg(test)]
+    pub fn open_project(&mut self, id: ProjectId) -> pg_error::AppResult<()> {
+        let root = self.projects()?.folder_root().ok_or_else(|| {
+            pg_error::AppError::new(pg_error::ErrorCode::NoOpenCanvas, "no project open")
+        })?;
+        let (store, manifest) = SqliteProjectStore::open_folder(root)?;
+        assert_eq!(manifest.id, id);
+        self.attach_folder(store, manifest, true)
+    }
+
+    pub(crate) fn reset_canvas_state(&mut self) {
+        self.history = DocumentHistory::new();
+        self.selection = Selection::new();
+        self.tool = crate::mindmap::MindmapTool::with_collision_options(self.collision_options);
+        self.resize = None;
+        self.slider = None;
+        self.edit_error = None;
+        self.wiring = Default::default();
+        self.preview_transforms.clear();
+        self.create_kind = CreateKind::None;
+        self.create_start = None;
+        self.camera = Camera::default();
+        self.dirty = false;
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.resize = None;
+        self.slider = None;
+        self.edit_error = None;
+        self.wiring.cancel();
+        self.tool.cancel();
+        self.preview_transforms.clear();
+        self.create_start = None;
+    }
+
+    pub fn set_tool(&mut self, tool: ToolKind) {
+        self.cancel_drag();
+        self.wiring.selected = None;
+        self.panning = false;
+        self.last_screen = None;
+        self.create_kind = CreateKind::None;
+        self.tool.set_tool(tool);
+    }
+
+    pub fn set_create_kind(&mut self, kind: CreateKind) {
+        self.cancel_drag();
+        self.wiring.selected = None;
+        self.create_kind = kind;
+    }
+
+    pub fn zoom(&mut self, factor: f64) {
+        let center = (self.viewport.0 as f64 / 2.0, self.viewport.1 as f64 / 2.0);
+        self.camera.zoom_at_screen(
+            pg_model::Point2D::from_f64(center.0, center.1),
+            pg_model::Fixed::from_f64(factor),
+            pg_model::Size2D::from_f64(self.viewport.0 as f64, self.viewport.1 as f64),
+        );
+    }
+
+    pub fn run_action(&mut self, action: &str) {
+        use pg_interaction::ActionOutcome as O;
+        if action == pg_interaction::action_names::DELETE
+            && self.selection.is_empty()
+            && let Some(id) = self.wiring.selected
+        {
+            self.submit_wires(vec![ResolvedCommand::RemoveEdge { id }]);
+            return;
+        }
+        if action == pg_interaction::action_names::SELECT_ALL {
+            self.wiring.selected = None;
+        }
+        let mut sequence = 0u64;
+        let outcome = dispatch_action(
+            action,
+            self.engine.document(),
+            &self.selection,
+            self.actor,
+            pg_model::TransactionId::new(),
+            &mut sequence,
+        );
+        match outcome {
+            Ok(O::Commands(commands)) => self.commit_commands(commands),
+            Ok(O::CommandsAndSelection {
+                commands,
+                selection,
+            }) => {
+                self.commit_commands(commands);
+                self.selection.set(selection);
+                self.wiring.selected = None;
+            }
+            Ok(O::SetSelection(ids)) => self.selection.set(ids),
+            Ok(O::Zoom(factor)) => self.zoom(factor.to_f64()),
+            Ok(O::Undo) => {
+                self.undo();
+            }
+            Ok(O::Redo) => {
+                self.redo();
+            }
+            Ok(O::Save) => self.save(),
+            Ok(O::SaveAs) => log::warn!(
+                target: "graphite",
+                "save-as requires a workspace destination"
+            ),
+            Ok(O::None) => {}
+            Err(error) => log::warn!(target: "graphite", "action {action} failed: {error}"),
+        }
+        self.drain_external_edits();
+    }
+}
+
+pub(crate) fn replacement_text(
+    doc: &pg_model::Document,
+    node: pg_model::NodeId,
+    text: &str,
+    base: pg_model::Revision,
+) -> Option<ResolvedCommand> {
+    if doc.text_of(node) == text {
+        return None;
+    }
+    let mut buffer = doc.text_buffer(node).cloned().unwrap_or_default();
+    let live = buffer.live_chars();
+    let mut ops: Vec<_> = live
+        .iter()
+        .map(|(target, _)| pg_model::TextOp::Delete { target: *target })
+        .collect();
+    ops.extend(buffer.insert_ops(text, live.last().map(|(id, _)| *id), base));
+    Some(ResolvedCommand::EditText { node, ops })
+}
+
+#[cfg(test)]
+#[path = "app_state_tests.rs"]
+pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "app_state_event_feed_tests.rs"]
+mod event_feed_tests;
+
+#[cfg(test)]
+#[path = "app_state_composite_tests.rs"]
+mod composite_tests;
+
+#[cfg(test)]
+#[path = "app_state_plugin_tests.rs"]
+pub(crate) mod plugin_tests;

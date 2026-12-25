@@ -1,0 +1,8 @@
+[package]
+name = "graphite-mindmap-model"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-model.workspace = true
+pg-interaction.workspace = true
