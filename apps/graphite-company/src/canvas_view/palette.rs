@@ -85,14 +85,19 @@ impl CanvasPanel {
         let Some(palette) = self.palette.take() else {
             return;
         };
+        if palette.document != self.state.read(cx).engine.document().id {
+            return;
+        }
+        if kind.get().as_u128() == crate::node_registry::EMPLOYEE {
+            self.request_reference(palette.world, window, cx);
+            return;
+        }
         self.state.update(cx, |s, ctx| {
-            if s.engine.document().id == palette.document {
-                let id = s.create_registered_kind(kind, palette.world);
-                if s.engine.nodes().contains(id) {
-                    s.selection.select(id);
-                }
-                ctx.notify();
+            let id = s.create_registered_kind(kind, palette.world);
+            if s.engine.nodes().contains(id) {
+                s.selection.select(id);
             }
+            ctx.notify();
         });
         self.focus_handle.focus(window, cx);
         cx.notify();

@@ -284,7 +284,13 @@ fn every_quick_create_item_is_visible_and_pickable_at_the_click() {
     let mut state = test_state();
     let center = Point2D::from_f64(-22., -55.);
     for entry in crate::node_registry::NodeKindRegistry::creatable() {
-        let id = state.create_measured(entry.kind(), center, |_| (36., 18.));
+        let id = if entry.id == crate::node_registry::EMPLOYEE {
+            state
+                .create_employee_reference("GH-9876".parse().unwrap(), center)
+                .unwrap()
+        } else {
+            state.create_measured(entry.kind(), center, |_| (36., 18.))
+        };
         let layout = canvas_layout(&state, |_, _| (36., 18.));
         let tree = pg_model::build_render_tree_for_camera(
             &layout,
@@ -439,5 +445,102 @@ fn seeded_creation_is_one_undo_unit_for_root_group_and_branch() {
             assert!(state.redo());
             assert_eq!(state.engine.nodes().get(id).unwrap().content, initial);
         }
+    }
+}
+
+#[test]
+fn employee_reference_requires_an_id_and_keeps_only_that_id_after_copy_and_reload() {
+    use graphite_company_model::{CompanyContent, DISPLAY_CARD, EmployeeId, TEXT_CARD};
+    let mut s = test_state();
+    s.create_project("引用测试").unwrap();
+    let center = Point2D::from_f64(160., 120.);
+    let before = s.engine.change_count();
+    for kind in [
+        KindId::from_u128(crate::node_registry::EMPLOYEE),
+        DISPLAY_CARD,
+        TEXT_CARD,
+    ] {
+        let missing = s.create_registered_kind(kind, center);
+        assert!(!s.engine.nodes().contains(missing));
+    }
+    assert_eq!(s.engine.change_count(), before);
+    let employee = EmployeeId::parse("GH-9876").unwrap();
+    let group = s.create_node(GROUP_KIND, Transform2D::at(0., 0., 320., 240.), None);
+    let id = s
+        .create_employee_reference(employee.clone(), center)
+        .unwrap();
+    assert_eq!(s.engine.nodes().get(id).unwrap().parent, Some(group));
+    assert!(s.undo());
+    assert!(!s.engine.nodes().contains(id));
+    assert!(s.redo());
+    s.selection.select(id);
+    let payload = s.copy_selection().unwrap();
+    s.paste_payload(&payload).unwrap();
+    let copy = s.selection.anchor().unwrap();
+    assert_ne!(copy, id);
+    let before = s.engine.change_count();
+    s.set_node_text(copy, "伪造档案");
+    crate::node_ui::set_cell_text(&mut s, copy, "employee.name", "伪造档案".into()).unwrap();
+    assert_eq!(s.engine.change_count(), before);
+    s.try_save_tab(s.active_tab_index()).unwrap();
+    s.open_project(s.project_id.unwrap()).unwrap();
+    for key in [id, copy] {
+        let n = s.engine.nodes().get(key).unwrap();
+        assert_eq!(n.kind, DISPLAY_CARD);
+        assert_eq!(
+            CompanyContent::read(n),
+            Ok(CompanyContent::Reference(employee.clone()))
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&n.content.data).unwrap(),
+            serde_json::json!({"type":"reference","value":"GH-9876"})
+        );
+        assert!(s.engine.text_buffer(key).is_none());
+    }
+}
+
+#[test]
+fn copied_company_text_is_independent_and_mismatched_content_stays_opaque() {
+    use graphite_company_model::{CompanyContent, TEXT_CARD};
+    let mut s = test_state();
+    let id = s.create_registered_kind(
+        KindId::from_u128(crate::node_registry::TASK),
+        Point2D::ORIGIN,
+    );
+    crate::node_ui::set_cell_text(&mut s, id, "task.description", "独立正文".into()).unwrap();
+    let original = s.engine.nodes().get(id).unwrap().content.clone();
+    let payload = s.copy_selection().unwrap();
+    s.paste_payload(&payload).unwrap();
+    let copy = s.selection.anchor().unwrap();
+    assert_ne!(id, copy);
+    s.set_node_text(copy, "副本");
+    crate::node_ui::set_cell_text(&mut s, copy, "task.description", "已修改".into()).unwrap();
+    assert_eq!(s.engine.nodes().get(id).unwrap().content, original);
+    let node = s.engine.nodes().get(copy).unwrap();
+    assert_eq!(node.kind, TEXT_CARD);
+    assert_eq!(
+        crate::node_ui::cell_text(node, "task.description"),
+        "已修改"
+    );
+    assert_eq!(CompanyContent::read(node).unwrap().title(), "副本");
+    assert!(s.engine.text_buffer(copy).is_none());
+    for content in [
+        CompanyContent::Reference("GH-9876".parse().unwrap())
+            .content()
+            .unwrap(),
+        NodeContent::new(92, vec![0, 255, 7]),
+    ] {
+        s.submit_payload(Cmd::SetNodeContent {
+            id: copy,
+            content: content.clone(),
+            expected_version: s.engine.version_of(copy),
+        });
+        let before = s.engine.to_bytes().unwrap();
+        assert!(crate::node_ui::read_only(&s.engine, copy, s.plugins()));
+        s.set_node_text(copy, "覆盖");
+        crate::node_ui::set_cell_text(&mut s, copy, "task.title", "覆盖".into()).unwrap();
+        assert_eq!(s.engine.to_bytes().unwrap(), before);
+        let reopened = Document::from_bytes(&before).unwrap();
+        assert_eq!(reopened.nodes().get(copy).unwrap().content, content);
     }
 }

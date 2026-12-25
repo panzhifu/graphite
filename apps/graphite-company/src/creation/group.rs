@@ -97,7 +97,7 @@ impl AppState {
         &mut self,
         group: NodeId,
         transform: Transform2D,
-        kind: KindId,
+        seed: super::nodes::Seed,
         mode: SizeAdjust,
     ) -> Option<NodeId> {
         let local = {
@@ -115,7 +115,8 @@ impl AppState {
             }
         };
         let id = NodeId::new();
-        let mut commands = self.template_commands(id, kind, Some(group), local, mode);
+        let kind = seed.kind;
+        let mut commands = self.template_commands(id, seed, Some(group), local, mode);
         let child_layout = {
             let mut child =
                 pg_model::Node::new(kind, local, pg_model::Revision::new(0, self.actor));

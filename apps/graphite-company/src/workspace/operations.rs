@@ -27,6 +27,7 @@ pub(crate) enum Action {
 }
 #[derive(Clone)]
 pub(crate) enum Dialog {
+    EmployeeReference(DocumentId, pg_model::Point2D),
     HomeCanvas(CanvasTarget, Edit),
     Project,
     Canvas,
@@ -537,6 +538,28 @@ impl Workspace {
         self.error = None;
         let value = |i: usize| self.fields[i].read(cx).value().trim().to_owned();
         let name = value(0);
+        if let Dialog::EmployeeReference(doc, center) = form {
+            let Ok(employee) = graphite_company_model::EmployeeId::parse(&name) else {
+                self.error = Some(UiError::local(ErrorCode::InvalidName));
+                cx.notify();
+                return;
+            };
+            let created = self.state.update(cx, |s, ctx| {
+                if doc != s.engine.document().id || s.show_welcome || s.tabs.is_empty() {
+                    return false;
+                }
+                let created = s.create_employee_reference(employee, center).is_some();
+                ctx.notify();
+                created
+            });
+            if created {
+                self.cancel_modal(window, cx);
+            } else {
+                self.error = Some(UiError::local(ErrorCode::StaleData));
+                cx.notify();
+            }
+            return;
+        }
         if matches!(form, Dialog::Folder | Dialog::Rename(_))
             && (name.is_empty()
                 || name.contains([std::path::MAIN_SEPARATOR, '/'])

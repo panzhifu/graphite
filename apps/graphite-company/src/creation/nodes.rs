@@ -1,7 +1,7 @@
 //! Node creation paths and tools.
 use super::group::{child_center, default_transform};
 use crate::app_state::{AppState, CreateKind, MIN_CREATE_DRAG_PX};
-use graphite_company_model::CompanyContent;
+use graphite_company_model::{CompanyContent, EmployeeId};
 use graphite_company_model::{DocumentNode, TaskNode};
 use pg_model::{
     AttrValue, AttributeTarget, EdgeId, Fixed, KindId, NodeId, Point2D, Rect,
@@ -61,14 +61,33 @@ impl AppState {
             .unwrap_or_else(NodeId::new)
     }
 
+    pub(crate) fn create_employee_reference(
+        &mut self,
+        employee: EmployeeId,
+        center: Point2D,
+    ) -> Option<NodeId> {
+        let seed = Seed::company(CompanyContent::Reference(employee))?;
+        let transform = default_transform(seed.kind, center, self.plugins());
+        self.place_seed(seed, transform, SizeAdjust::Manual)
+    }
+
     fn place_template(
         &mut self,
         kind: KindId,
         transform: Transform2D,
         mode: SizeAdjust,
     ) -> Option<NodeId> {
+        self.place_seed(Seed::from_kind(kind)?, transform, mode)
+    }
+
+    fn place_seed(
+        &mut self,
+        seed: Seed,
+        transform: Transform2D,
+        mode: SizeAdjust,
+    ) -> Option<NodeId> {
         let group = self.group_at(child_center(transform));
-        let id = self.insert_template(kind, transform, mode, group)?;
+        let id = self.insert_template(seed, transform, mode, group)?;
         self.wiring.selected = None;
         self.selection.select(id);
         Some(id)
@@ -76,15 +95,16 @@ impl AppState {
 
     fn insert_template(
         &mut self,
-        kind: KindId,
+        seed: Seed,
         transform: Transform2D,
         mode: SizeAdjust,
         group: Option<NodeId>,
     ) -> Option<NodeId> {
         if let Some(group) = group {
-            return self.add_node_in_group(group, transform, kind, mode);
+            return self.add_node_in_group(group, transform, seed, mode);
         }
-        let id = self.add_node(kind, transform, mode, []);
+        let id = NodeId::new();
+        self.submit_payloads(self.template_commands(id, seed, None, transform, mode));
         self.engine.nodes().contains(id).then_some(id)
     }
 
@@ -107,7 +127,8 @@ impl AppState {
         group: Option<NodeId>,
     ) -> NodeId {
         let transform = default_transform(kind, center, self.plugins());
-        self.insert_template(kind, transform, Self::click_mode(kind), group)
+        Seed::from_kind(kind)
+            .and_then(|seed| self.insert_template(seed, transform, Self::click_mode(kind), group))
             .unwrap_or_else(NodeId::new)
     }
 
@@ -139,7 +160,10 @@ impl AppState {
         attributes: impl IntoIterator<Item = (&'static str, &'a str)>,
     ) -> NodeId {
         let id = NodeId::new();
-        let mut commands = self.template_commands(id, kind, None, transform, mode);
+        let Some(seed) = Seed::from_kind(kind) else {
+            return id;
+        };
+        let mut commands = self.template_commands(id, seed, None, transform, mode);
         commands.extend(
             attributes
                 .into_iter()
@@ -174,7 +198,13 @@ impl AppState {
         };
 
         let id = NodeId::new();
-        let mut commands = self.template_commands(id, kind, None, transform, SizeAdjust::Auto);
+        let mut commands = self.template_commands(
+            id,
+            Seed::from_kind(kind)?,
+            None,
+            transform,
+            SizeAdjust::Auto,
+        );
         commands.push(Cmd::AddEdge {
             id: EdgeId::new(),
             kind: crate::mindmap::BRANCH,
@@ -204,7 +234,7 @@ impl AppState {
     pub(super) fn template_commands(
         &self,
         id: NodeId,
-        template: KindId,
+        seed: Seed,
         parent: Option<NodeId>,
         transform: Transform2D,
         mode: SizeAdjust,
@@ -213,7 +243,7 @@ impl AppState {
             .and_then(|group| self.engine.nodes().get(group))
             .map_or_else(|| self.engine.roots().len(), |group| group.children.len())
             as u8;
-        let (kind, initial) = initialize_template(template, id);
+        let Seed { kind, content } = seed;
         let mut commands = vec![Cmd::AddNode {
             id,
             kind,
@@ -221,7 +251,13 @@ impl AppState {
             position,
             transform,
         }];
-        commands.extend(initial);
+        if let Some(content) = content {
+            commands.push(Cmd::SetNodeContent {
+                id,
+                content,
+                expected_version: 0,
+            });
+        }
         if mode == SizeAdjust::Manual {
             commands.push(Cmd::ResizeNode {
                 id,
@@ -368,19 +404,33 @@ pub(crate) fn preview(state: &AppState) -> Option<(Rect, pg_model::RenderDescrip
     Some((bounds, shape))
 }
 
-fn initialize_template(template: KindId, id: NodeId) -> (KindId, Option<Cmd>) {
-    use crate::node_registry::{DOCUMENT, TASK};
-    let value = match template.get().as_u128() {
-        TASK => CompanyContent::Task(TaskNode::new("新任务")),
-        DOCUMENT => CompanyContent::Document(DocumentNode::new("新文档")),
-        _ => return (template, graphite_notes::initial_command(id, template, "")),
-    };
-    (
-        value.kind(),
-        value.content().ok().map(|content| Cmd::SetNodeContent {
-            id,
-            content,
-            expected_version: 0,
-        }),
-    )
+pub(super) struct Seed {
+    pub(super) kind: KindId,
+    content: Option<pg_model::NodeContent>,
+}
+
+impl Seed {
+    fn company(value: CompanyContent) -> Option<Self> {
+        Some(Self {
+            kind: value.kind(),
+            content: Some(value.content().ok()?),
+        })
+    }
+
+    fn from_kind(kind: KindId) -> Option<Self> {
+        use crate::node_registry::{DISPLAY_CARD, DOCUMENT, EMPLOYEE, TASK, TEXT_CARD};
+        match kind.get().as_u128() {
+            TASK => Self::company(CompanyContent::Task(TaskNode::new("新任务"))),
+            DOCUMENT => Self::company(CompanyContent::Document(DocumentNode::new("新文档"))),
+            EMPLOYEE | DISPLAY_CARD | TEXT_CARD => None,
+            _ if graphite_notes::is_note(kind) => Some(Self {
+                kind,
+                content: Some(graphite_notes::initial_content(kind, "")?),
+            }),
+            _ => Some(Self {
+                kind,
+                content: None,
+            }),
+        }
+    }
 }

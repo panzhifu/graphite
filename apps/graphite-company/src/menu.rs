@@ -17,7 +17,10 @@ pub fn register_with_plugins(cx: &mut App, plugins: &pg_model::PluginRegistry) {
     for entry in crate::node_registry::NodeKindRegistry::creatable_with(plugins) {
         create.push(MenuItem::action(
             entry.name().into_owned(),
-            CreateNode { kind: entry.id() },
+            CreateNode {
+                kind: entry.id(),
+                at: None,
+            },
         ));
     }
     cx.set_menus([

@@ -181,6 +181,7 @@ impl Workspace {
             Dialog::HomeCanvas(_, Edit::Rename) => ui.rename,
             Dialog::HomeCanvas(_, Edit::Copy) => ui.duplicate_canvas,
             Dialog::HomeCanvas(_, Edit::Trash) => ui.move_to_project_trash,
+            Dialog::EmployeeReference(..) => "员工引用",
             Dialog::Project => ui.new_project,
             Dialog::Canvas => ui.new_canvas,
             Dialog::Folder => crate::i18n::ui().new_folder,
@@ -217,6 +218,9 @@ impl Workspace {
                 // Settings is a full gpui-kit Settings component with its own
                 // page navigation and search, not a standard dialog body.
                 return self.settings_view(cx);
+            }
+            Dialog::EmployeeReference(..) => {
+                body = body.child("工号（GH- 加四位数字）").child(field(0));
             }
             Dialog::Shortcut(binding) => {
                 body = body

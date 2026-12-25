@@ -80,6 +80,7 @@ pub struct ToggleGrid;
 #[action(namespace = graphite, no_json)]
 pub struct CreateNode {
     pub kind: u128,
+    pub at: Option<(pg_model::DocumentId, pg_model::Point2D)>,
 }
 
 #[derive(Clone, PartialEq, Default, Debug, Action)]

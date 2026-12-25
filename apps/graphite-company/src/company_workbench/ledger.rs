@@ -14,6 +14,9 @@ use pg_error::{AppError, AppResult, ErrorCode};
 use super::model::{AiSuggestion, ReviewAuthorization, ReviewOutcome, TaskId};
 use super::task::Task;
 
+#[path = "assignment.rs"]
+pub mod assignment;
+
 pub trait TaskRepository {
     fn insert(&mut self, task: Task) -> AppResult<Task>;
     fn get(&self, id: TaskId) -> AppResult<Task>;
@@ -74,7 +77,7 @@ impl TaskRepository for MemoryTaskRepository {
             AppError::new(ErrorCode::ProjectNotFound, "task not found")
                 .with_field("task_id", task.id().to_string())
         })?;
-        if stored.revision() != expected_revision {
+        if stored.revision() != expected_revision || task.revision() <= expected_revision {
             return Err(conflict(task.id(), expected_revision, stored.revision()));
         }
         let saved = task.clone();

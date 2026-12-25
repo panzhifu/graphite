@@ -517,24 +517,31 @@ impl Render for Workspace {
                     }
                     let kind = pg_model::KindId::from_u128(action.kind);
                     let p = window.mouse_position();
-                    this.state.update(cx, |s, ctx| {
-                        let local = s.canvas_point(p.x.as_f32(), p.y.as_f32());
-                        let center = if s.viewport.0 > 0. && s.viewport.1 > 0. {
-                            let viewport = pg_model::Rect::new(
-                                pg_model::Point2D::ORIGIN,
-                                pg_model::Size2D::from_f64(
-                                    s.viewport.0 as f64,
-                                    s.viewport.1 as f64,
-                                ),
-                            );
-                            if viewport.contains(local) {
-                                s.screen_to_world(p.x.as_f32(), p.y.as_f32())
-                            } else {
-                                s.camera.center
-                            }
+                    let s = this.state.read(cx);
+                    let local = s.canvas_point(p.x.as_f32(), p.y.as_f32());
+                    let center = if s.viewport.0 > 0. && s.viewport.1 > 0. {
+                        let viewport = pg_model::Rect::new(
+                            pg_model::Point2D::ORIGIN,
+                            pg_model::Size2D::from_f64(s.viewport.0 as f64, s.viewport.1 as f64),
+                        );
+                        if viewport.contains(local) {
+                            s.screen_to_world(p.x.as_f32(), p.y.as_f32())
                         } else {
                             s.camera.center
-                        };
+                        }
+                    } else {
+                        s.camera.center
+                    };
+                    let doc = s.engine.document().id;
+                    let (target, center) = action.at.unwrap_or((doc, center));
+                    if doc != target {
+                        return;
+                    }
+                    if action.kind == crate::node_registry::EMPLOYEE {
+                        this.dialog(Dialog::EmployeeReference(doc, center), window, cx);
+                        return;
+                    }
+                    this.state.update(cx, |s, ctx| {
                         let id = s.create_registered_kind(kind, center);
                         if s.engine.nodes().contains(id) {
                             s.selection.select(id);

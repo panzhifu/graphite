@@ -163,6 +163,10 @@ impl CanvasPanel {
             Some(menu) => menu,
             None => return false,
         };
+        if item.action == crate::context_menu::Action::Create(crate::node_registry::EMPLOYEE) {
+            self.request_reference(menu.world, window, cx);
+            return true;
+        }
         self.state.update(cx, |state, scx| {
             crate::context_menu::activate(state, menu, item, window);
             scx.notify();
@@ -173,6 +177,24 @@ impl CanvasPanel {
         self.focus_handle.focus(window, cx);
         cx.notify();
         true
+    }
+
+    fn request_reference(
+        &self,
+        at: pg_model::Point2D,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        let document = self.state.read(cx).engine.document().id;
+        window.dispatch_action(
+            Box::new(actions::CreateNode {
+                kind: crate::node_registry::EMPLOYEE,
+                at: Some((document, at)),
+            }),
+            cx,
+        );
+        cx.notify();
     }
 
     /// Feed a key press or release into keyboard panning.

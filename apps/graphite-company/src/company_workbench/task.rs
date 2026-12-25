@@ -151,6 +151,18 @@ impl Task {
         self.revision
     }
 
+    pub(super) fn reassign(&mut self, next: Option<EmployeeId>) -> AppResult<()> {
+        if self.status.is_terminal() || self.assignee_id == next {
+            return Err(self.illegal("reassign"));
+        }
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| invalid("task revision exhausted"))?;
+        self.assignee_id = next;
+        Ok(())
+    }
+
     pub fn mark_ready(&mut self) -> AppResult<()> {
         self.ensure_status(&[TaskStatus::Proposed], "mark_ready")?;
         if self.document_references.is_empty() {

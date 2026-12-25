@@ -48,7 +48,12 @@ fn encode(task: &Task) -> AppResult<String> {
     })
 }
 
-fn decode(task_id: TaskId, text: &str) -> AppResult<Task> {
+fn sql_revision(revision: u64) -> AppResult<i64> {
+    i64::try_from(revision)
+        .map_err(|_| AppError::new(ErrorCode::CommandRejected, "task revision out of range"))
+}
+
+fn decode(task_id: TaskId, revision: i64, text: &str) -> AppResult<Task> {
     let task: Task = serde_json::from_str(text).map_err(|e| {
         AppError::new(
             ErrorCode::ProjectCorrupted,
@@ -57,10 +62,10 @@ fn decode(task_id: TaskId, text: &str) -> AppResult<Task> {
         .with_source(e)
         .with_field("task_id", task_id.to_string())
     })?;
-    if task.id() != task_id {
+    if task.id() != task_id || u64::try_from(revision) != Ok(task.revision()) {
         return Err(AppError::new(
             ErrorCode::ProjectCorrupted,
-            "stored company task id does not match its key",
+            "stored company task does not match its key or revision",
         )
         .with_field("task_id", task_id.to_string()));
     }
@@ -104,7 +109,7 @@ impl SqliteTaskRepository {
 impl TaskRepository for SqliteTaskRepository {
     fn insert(&mut self, task: Task) -> AppResult<Task> {
         let id = task.id().to_string();
-        let revision = task.revision() as i64;
+        let revision = sql_revision(task.revision())?;
         let payload = encode(&task)?;
         let tx = self
             .connection
@@ -136,17 +141,17 @@ impl TaskRepository for SqliteTaskRepository {
 
     fn get(&self, id: TaskId) -> AppResult<Task> {
         let key = id.to_string();
-        let payload: Option<String> = self
+        let payload: Option<(i64, String)> = self
             .connection
             .query_row(
-                "SELECT payload_json FROM company_tasks WHERE task_id = ?1",
+                "SELECT revision, payload_json FROM company_tasks WHERE task_id = ?1",
                 params![key],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|e| sqlite("reading company task", e))?;
         match payload {
-            Some(text) => decode(id, &text),
+            Some((revision, text)) => decode(id, revision, &text),
             None => Err(AppError::new(ErrorCode::ProjectNotFound, "task not found")
                 .with_field("task_id", key)),
         }
@@ -154,32 +159,38 @@ impl TaskRepository for SqliteTaskRepository {
 
     fn update(&mut self, task: Task, expected_revision: u64) -> AppResult<Task> {
         let id = task.id().to_string();
-        let revision = task.revision() as i64;
+        let revision = sql_revision(task.revision())?;
         let payload = encode(&task)?;
         let tx = self
             .connection
             .transaction()
             .map_err(|e| sqlite("starting task update", e))?;
-        let stored_revision: Option<i64> = tx
-            .query_row(
-                "SELECT revision FROM company_tasks WHERE task_id = ?1",
-                params![id],
-                |row| row.get(0),
+        let affected = tx
+            .execute(
+                "UPDATE company_tasks SET revision = ?1, payload_json = ?2
+                 WHERE task_id = ?3 AND revision = ?4 AND revision < ?1",
+                params![revision, payload, id, sql_revision(expected_revision)?],
             )
-            .optional()
-            .map_err(|e| sqlite("reading stored task revision", e))?;
-        let actual = stored_revision.ok_or_else(|| {
-            AppError::new(ErrorCode::ProjectNotFound, "task not found")
-                .with_field("task_id", id.clone())
-        })?;
-        if actual as u64 != expected_revision {
-            return Err(conflict_error(task.id(), expected_revision, actual as u64));
+            .map_err(|e| {
+                sqlite("updating company task", e).with_field("commit_state", "not_committed")
+            })?;
+        if affected != 1 {
+            let actual: i64 = tx
+                .query_row(
+                    "SELECT revision FROM company_tasks WHERE task_id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| sqlite("reading stored task revision", e))?
+                .ok_or_else(|| {
+                    AppError::new(ErrorCode::ProjectNotFound, "task not found")
+                        .with_field("task_id", id)
+                })?;
+            let actual = u64::try_from(actual)
+                .map_err(|_| AppError::new(ErrorCode::ProjectCorrupted, "invalid task revision"))?;
+            return Err(conflict_error(task.id(), expected_revision, actual));
         }
-        tx.execute(
-            "UPDATE company_tasks SET revision = ?1, payload_json = ?2 WHERE task_id = ?3",
-            params![revision, payload, id],
-        )
-        .map_err(|e| sqlite("updating company task", e))?;
         tx.commit()
             .map_err(|e| sqlite("committing task update", e))?;
         Ok(task)
@@ -188,16 +199,21 @@ impl TaskRepository for SqliteTaskRepository {
     fn list(&self) -> AppResult<Vec<Task>> {
         let mut statement = self
             .connection
-            .prepare("SELECT task_id, payload_json FROM company_tasks ORDER BY task_id")
+            .prepare("SELECT task_id, revision, payload_json FROM company_tasks ORDER BY task_id")
             .map_err(|e| sqlite("preparing company task list", e))?;
         let rows = statement
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })
             .map_err(|e| sqlite("listing company tasks", e))?;
         let mut tasks = Vec::new();
         for row in rows {
-            let (key, payload) = row.map_err(|e| sqlite("reading company task row", e))?;
+            let (key, revision, payload) =
+                row.map_err(|e| sqlite("reading company task row", e))?;
             let id = TaskId::parse(&key).map_err(|e| {
                 AppError::new(
                     ErrorCode::ProjectCorrupted,
@@ -206,7 +222,7 @@ impl TaskRepository for SqliteTaskRepository {
                 .with_source(e)
                 .with_field("task_id", key)
             })?;
-            tasks.push(decode(id, &payload)?);
+            tasks.push(decode(id, revision, &payload)?);
         }
         Ok(tasks)
     }
