@@ -29,14 +29,17 @@ pub struct ChangeSet {
     pub events: Vec<Event>,
     /// Original causal dependencies of each op, keyed by OpId. Keeps the
     /// real DAG on the wire instead of substituting local apply-time frontiers.
-    #[serde(default, with = "wire_deps")]
+    #[serde(with = "wire_deps")]
     pub deps: BTreeMap<OpId, Frontiers>,
 }
 
 // JSON object keys cannot represent OpId. Keep the native map for binary codecs.
 mod wire_deps {
     use super::*;
-    use serde::{Deserializer, Serializer};
+    use serde::{
+        Deserializer, Serializer,
+        de::{Error, MapAccess, SeqAccess, Visitor},
+    };
 
     type Deps = BTreeMap<OpId, Frontiers>;
 
@@ -48,20 +51,42 @@ mod wire_deps {
         }
     }
 
+    struct UniqueDeps;
+
+    impl<'de> Visitor<'de> for UniqueDeps {
+        type Value = Deps;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unique operation dependency pairs")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Deps, A::Error> {
+            let mut deps = Deps::new();
+            while let Some((id, frontier)) = seq.next_element()? {
+                if deps.insert(id, frontier).is_some() {
+                    return Err(A::Error::custom("duplicate operation dependency"));
+                }
+            }
+            Ok(deps)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Deps, A::Error> {
+            let mut deps = Deps::new();
+            while let Some((id, frontier)) = map.next_entry()? {
+                if deps.insert(id, frontier).is_some() {
+                    return Err(A::Error::custom("duplicate operation dependency"));
+                }
+            }
+            Ok(deps)
+        }
+    }
+
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Deps, D::Error> {
-        if !deserializer.is_human_readable() {
-            return Deps::deserialize(deserializer);
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_seq(UniqueDeps)
+        } else {
+            deserializer.deserialize_map(UniqueDeps)
         }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Wire {
-            Pairs(Vec<(OpId, Frontiers)>),
-            Legacy(Deps),
-        }
-        Ok(match Wire::deserialize(deserializer)? {
-            Wire::Pairs(pairs) => pairs.into_iter().collect(),
-            Wire::Legacy(map) => map,
-        })
     }
 }
 
@@ -581,23 +606,34 @@ mod tests {
     }
 
     #[test]
-    fn legacy_json_accepts_absent_deps_and_empty_objects() {
-        let [first, second, _] = chain();
-        let mut target = peer(2);
-        let mut legacy = serde_json::to_value(&first).unwrap();
-        legacy.as_object_mut().unwrap().remove("deps");
-        let decoded: ChangeSet = serde_json::from_value(legacy).unwrap();
-        assert!(decoded.deps.is_empty());
-        assert_eq!(target.apply_changes(&decoded).unwrap(), 1);
-
-        let mut legacy = serde_json::to_value(&second).unwrap();
-        legacy["deps"] = serde_json::json!({});
-        let decoded: ChangeSet = serde_json::from_value(legacy).unwrap();
-        assert_eq!(target.apply_changes(&decoded).unwrap(), 1);
+    fn strict_wire_requires_json_pairs_even_when_empty() {
+        let [first, _, _] = chain();
+        let mut wire = serde_json::to_value(&first).unwrap();
+        assert!(wire["deps"].is_array());
         assert_eq!(
-            target.oplog().ops()[1].deps,
-            *second.deps.values().next().unwrap()
+            serde_json::from_value::<ChangeSet>(wire.clone()).unwrap(),
+            first
         );
+        wire.as_object_mut().unwrap().remove("deps");
+        assert!(serde_json::from_value::<ChangeSet>(wire.clone()).is_err());
+        wire["deps"] = serde_json::json!({});
+        assert!(serde_json::from_value::<ChangeSet>(wire).is_err());
+        let empty = ChangeSet::new(first.origin, Vec::new());
+        let value = serde_json::to_value(&empty).unwrap();
+        assert_eq!(value["deps"], serde_json::json!([]));
+        assert_eq!(serde_json::from_value::<ChangeSet>(value).unwrap(), empty);
+    }
+
+    #[test]
+    fn strict_wire_rejects_duplicate_dependency_keys() {
+        let [_, second, _] = chain();
+        let pair = second.deps.first_key_value().unwrap();
+        let pairs = vec![pair, pair];
+        let mut wire = serde_json::to_value(&second).unwrap();
+        wire["deps"] = serde_json::to_value(&pairs).unwrap();
+        assert!(serde_json::from_value::<ChangeSet>(wire).is_err());
+        let bytes = bincode::serialize(&(second.origin, &second.events, pairs)).unwrap();
+        assert!(bincode::deserialize::<ChangeSet>(&bytes).is_err());
     }
 
     #[test]

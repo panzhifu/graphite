@@ -87,22 +87,25 @@ impl FileConfigStore {
                 .with_source(error)
                 .with_field("path", path.display().to_string())
         })?;
-        if config.version != CONFIG_VERSION {
-            return Err(AppError::new(
-                ErrorCode::ProjectVersionUnsupported,
-                format!(
-                    "unsupported config version {} (expected {CONFIG_VERSION})",
-                    config.version
-                ),
-            )
-            .with_field("version", config.version.to_string())
-            .with_field("expected_version", CONFIG_VERSION.to_string()));
-        }
+        Self::check_version(config.version)?;
         config.update.normalize();
         Ok(config)
     }
 
+    fn check_version(version: u32) -> AppResult<()> {
+        if version != CONFIG_VERSION {
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!("unsupported config version {version} (expected {CONFIG_VERSION})"),
+            )
+            .with_field("version", version.to_string())
+            .with_field("expected_version", CONFIG_VERSION.to_string()));
+        }
+        Ok(())
+    }
+
     fn publish(&self, config: &AppConfig, original: Option<&[u8]>) -> AppResult<()> {
+        Self::check_version(config.version)?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let target = self.path();
         let write_error = |e| {
@@ -251,6 +254,19 @@ mod tests {
         let store = FileConfigStore::new(&root);
         for (bytes, code) in [
             (&b"{"[..], ErrorCode::ConfigParseFailed),
+            (&br#"{}"#[..], ErrorCode::ConfigParseFailed),
+            (
+                &br#"{"version":0}"#[..],
+                ErrorCode::ProjectVersionUnsupported,
+            ),
+            (
+                &br#"{"version":1,"future":true}"#[..],
+                ErrorCode::ConfigParseFailed,
+            ),
+            (
+                &br#"{"version":1,"editor":{"future":true}}"#[..],
+                ErrorCode::ConfigParseFailed,
+            ),
             (&b"\xff"[..], ErrorCode::ConfigParseFailed),
             (
                 &br#"{"version":999}"#[..],
@@ -271,6 +287,32 @@ mod tests {
         );
         assert!(store.path().is_dir());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn strict_save_rejects_unsupported_input_for_missing_and_existing_files() {
+        let root = std::env::temp_dir().join(format!("version-write-{}", std::process::id()));
+        let store = FileConfigStore::new(&root);
+        for version in [0, CONFIG_VERSION + 1] {
+            let invalid = AppConfig {
+                version,
+                ..Default::default()
+            };
+            assert_eq!(
+                store.save(&invalid).unwrap_err().code,
+                ErrorCode::ProjectVersionUnsupported
+            );
+            assert!(!store.path().exists());
+        }
+        let config = store.load().unwrap();
+        let bytes = fs::read(store.path()).unwrap();
+        let invalid = AppConfig {
+            version: 0,
+            ..config
+        };
+        assert!(store.save(&invalid).is_err());
+        assert_eq!(fs::read(store.path()).unwrap(), bytes);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
