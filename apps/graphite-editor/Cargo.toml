@@ -4,13 +4,15 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-default = []
+default = ["agent"]
+agent = ["dep:pg-agent-core", "dep:pg-agent-canvas-host", "dep:async-channel"]
 # Optional graph execution engine.
 workflow = ["dep:pg-workflow"]
 
 [dependencies]
-pg-agent-core = { path = "../../crates/pg-agent-core" }
-async-channel = "2"
+pg-agent-core = { workspace = true, optional = true }
+pg-agent-canvas-host = { workspace = true, optional = true }
+async-channel = { version = "2", optional = true }
 # GPUI 1.1.0 (gpui-fast) owns the Windows activation manifest. Mark it as
 # host-provided so only pg-app's resource script embeds RT_MANIFEST.
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "test-support"] }
@@ -22,7 +24,6 @@ ratex-layout = "0.1.16"
 ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
 pg-canvas-ui.workspace = true
 pg-model.workspace = true
-pg-tool-api.workspace = true
 pg-interaction.workspace = true
 pg-log.workspace = true
 pg-config.workspace = true

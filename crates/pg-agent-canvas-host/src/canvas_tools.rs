@@ -14,8 +14,6 @@ use pg_model::{
 };
 use serde_json::{Value, json};
 
-/// Default node kind used by the built-in shape plugin in `pg-app`.
-const DEFAULT_KIND: KindId = KindId::from_u128(1);
 const DEFAULT_WIDTH: f64 = 180.0;
 const DEFAULT_HEIGHT: f64 = 110.0;
 
@@ -35,14 +33,14 @@ fn opt_f64(args: &Value, key: &str) -> Option<f64> {
     args.get(key).and_then(Value::as_f64)
 }
 
-fn parse_kind(args: &Value) -> AgentResult<KindId> {
+fn parse_kind(args: &Value, default_kind: KindId) -> AgentResult<KindId> {
     match args.get("kind") {
         Some(Value::String(text)) => KindId::parse(text)
             .map_err(|error| AgentError::InvalidArguments(format!("invalid `kind`: {error}"))),
         Some(_) => Err(AgentError::InvalidArguments(
             "`kind` must be a uuid string".into(),
         )),
-        None => Ok(DEFAULT_KIND),
+        None => Ok(default_kind),
     }
 }
 
@@ -63,14 +61,18 @@ fn parse_node_id(args: &Value, key: &str) -> AgentResult<NodeId> {
         .map_err(|error| AgentError::InvalidArguments(format!("invalid `{key}`: {error}")))
 }
 
-fn require_node(ctx: &ToolContext<'_>, id: NodeId) -> AgentResult<()> {
-    if ctx.document().nodes().contains(id) {
-        Ok(())
-    } else {
-        Err(AgentError::InvalidArguments(format!(
-            "node {id} does not exist"
-        )))
-    }
+fn require_node<'a>(ctx: &'a ToolContext<'_>, id: NodeId) -> AgentResult<&'a pg_model::Node> {
+    ctx.document()
+        .nodes()
+        .get(id)
+        .ok_or_else(|| AgentError::InvalidArguments(format!("node {id} does not exist")))
+}
+
+fn attribute_text<'a>(node: &'a pg_model::Node, key: &str) -> &'a str {
+    node.attributes
+        .get(key)
+        .and_then(AttrValue::as_str)
+        .unwrap_or_default()
 }
 
 fn to_json(value: &Value) -> AgentResult<String> {
@@ -124,7 +126,9 @@ fn attribute_read(ctx: &ToolContext<'_>, target: &AttributeTarget) -> ReadSet {
 }
 
 /// `canvas.create_node` — add a node, optionally with initial text.
-pub struct CreateNodeTool;
+struct CreateNodeTool {
+    default_kind: KindId,
+}
 
 impl Tool for CreateNodeTool {
     fn spec(&self) -> ToolSpec {
@@ -138,7 +142,7 @@ impl Tool for CreateNodeTool {
                     "y": {"type": "number", "description": "world y"},
                     "width": {"type": "number", "description": "default 180"},
                     "height": {"type": "number", "description": "default 110"},
-                    "kind": {"type": "string", "description": "node kind uuid, default built-in shape"},
+                    "kind": {"type": "string", "description": "node kind uuid, default chosen by host"},
                     "text": {"type": "string", "description": "initial text"}
                 },
                 "required": ["x", "y"]
@@ -152,7 +156,7 @@ impl Tool for CreateNodeTool {
         let y = require_f64(arguments, "y")?;
         let width = opt_f64(arguments, "width").unwrap_or(DEFAULT_WIDTH);
         let height = opt_f64(arguments, "height").unwrap_or(DEFAULT_HEIGHT);
-        let kind = parse_kind(arguments)?;
+        let kind = parse_kind(arguments, self.default_kind)?;
         let text = arguments.get("text").and_then(Value::as_str);
 
         let node = NodeId::new();
@@ -168,7 +172,11 @@ impl Tool for CreateNodeTool {
         )];
 
         if let Some(text) = text.filter(|text| !text.is_empty()) {
-            drafts.push((text_insert_command(ctx, node, text)?, vec![]));
+            let command = match ctx.text_attribute(kind) {
+                Some(key) => set_text_attribute(node, key, text),
+                None => text_insert_command(ctx, node, text),
+            };
+            drafts.push((command, vec![]));
         }
 
         ctx.submit_all(drafts)?;
@@ -176,17 +184,20 @@ impl Tool for CreateNodeTool {
     }
 }
 
-/// Build an `EditText` payload that fills an empty buffer with `text`.
-fn text_insert_command(
-    ctx: &mut ToolContext<'_>,
-    node: NodeId,
-    text: &str,
-) -> AgentResult<ResolvedCommand> {
+fn set_text_attribute(id: NodeId, key: &str, text: &str) -> ResolvedCommand {
+    ResolvedCommand::SetAttribute {
+        target: AttributeTarget::Node(id),
+        key: key.into(),
+        value: AttrValue::Str(text.into()),
+    }
+}
+
+fn text_insert_command(ctx: &mut ToolContext<'_>, node: NodeId, text: &str) -> ResolvedCommand {
     let count = text.chars().count() as u64;
     let base = ctx.reserve(count);
     let mut scratch = TextBuffer::new();
     let ops = scratch.insert_ops(text, None, base);
-    Ok(ResolvedCommand::EditText { node, ops })
+    ResolvedCommand::EditText { node, ops }
 }
 
 /// `canvas.delete_node` — remove a node (edges cascade in the kernel).
@@ -293,8 +304,15 @@ impl Tool for EditTextTool {
 
     fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
         let id = parse_node_id(arguments, "id")?;
-        require_node(ctx, id)?;
+        let node = require_node(ctx, id)?;
         let text = require_str(arguments, "text")?;
+        if let Some(key) = ctx.text_attribute(node.kind) {
+            if attribute_text(node, key) == text {
+                return to_json(&json!({"unchanged": id.to_string()}));
+            }
+            ctx.submit_payload(set_text_attribute(id, key, text), vec![ctx.node_read(id)])?;
+            return to_json(&json!({"edited": id.to_string()}));
+        }
 
         let (live, existing) = {
             let document = ctx.document();
@@ -456,6 +474,20 @@ impl Tool for QueryGraphTool {
 
     fn execute(&self, ctx: &mut ToolContext<'_>, _arguments: &Value) -> AgentResult<String> {
         let document = ctx.document();
+        let readable = document
+            .principals()
+            .get(&ctx.actor().get().as_u128())
+            .is_some_and(|actor| {
+                document.nodes().iter().all(|(key, _)| {
+                    document.can(actor, pg_model::Action::Read, NodeId::from_u128(*key))
+                })
+            });
+        if !readable {
+            return Err(AgentError::ToolFailed {
+                name: self.spec().name,
+                message: "当前文档未授权 Agent 读取全部节点".into(),
+            });
+        }
         let nodes: Vec<Value> = document
             .nodes()
             .iter()
@@ -467,7 +499,10 @@ impl Tool for QueryGraphTool {
                     "y": node.transform.position.y.to_f64(),
                     "width": node.transform.size.width.to_f64(),
                     "height": node.transform.size.height.to_f64(),
-                    "text": document.text_of(NodeId::from_u128(*key)),
+                    "text": match ctx.text_attribute(node.kind) {
+                        Some(field) => attribute_text(node,field).to_owned(),
+                        None => document.text_of(NodeId::from_u128(*key)),
+                    },
                     "ports": node.ports(),
                 })
             })
@@ -606,38 +641,21 @@ impl Tool for UndoTool {
     }
 }
 
-fn register_canvas_tools_inner(registry: &mut ToolRegistry, include_query: bool) {
-    registry.register(CreateNodeTool);
+pub(super) fn register_canvas_tools(registry: &mut ToolRegistry, default_kind: KindId) {
+    registry.register(CreateNodeTool { default_kind });
     registry.register(DeleteNodeTool);
     registry.register(MoveNodeTool);
     registry.register(EditTextTool);
     registry.register(ConnectNodesTool);
-    if include_query {
-        registry.register(QueryGraphTool);
-    }
+    registry.register(QueryGraphTool);
     registry.register(InvokeNodeOperationTool);
     registry.register(SetAttributeTool);
     registry.register(UndoTool);
 }
 
-/// Register the built-in canvas tool set.
-#[cfg(test)]
-pub fn register_canvas_tools(registry: &mut ToolRegistry) {
-    register_canvas_tools_inner(registry, true);
-}
-
-/// Register the built-in canvas tools except `canvas.query_graph`. Hosts use
-/// this when they replace the raw query with a permission-checked wrapper.
-pub fn register_canvas_tools_without_query(registry: &mut ToolRegistry) {
-    register_canvas_tools_inner(registry, false);
-}
-
-/// A registry preloaded with the built-in canvas tools.
 #[cfg(test)]
 pub fn canvas_tool_registry() -> ToolRegistry {
-    let mut registry = ToolRegistry::new();
-    register_canvas_tools(&mut registry);
-    registry
+    crate::canvas_tool_registry(KindId::from_u128(1), vec![])
 }
 
 #[cfg(test)]

@@ -68,6 +68,10 @@ impl From<PortError> for pg_agent_core::AgentError {
 /// user edits. A test embeds [`CommandEngine`] directly; a GUI host forwards
 /// transactions to its UI thread.
 pub trait CanvasPort: Send {
+    fn text_attribute(&self, _kind: pg_model::KindId) -> Option<&'static str> {
+        None
+    }
+
     fn submit(&mut self, transaction: Transaction) -> Result<(), PortError>;
 
     fn document(&self) -> &Document;

@@ -5385,6 +5385,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-agent-canvas-host"
+version = "0.1.1"
+dependencies = [
+ "log",
+ "pg-agent-core",
+ "pg-error",
+ "pg-model",
+ "pg-tool-api",
+ "serde_json",
+]
+
+[[package]]
 name = "pg-agent-core"
 version = "0.1.1"
 dependencies = [
@@ -5409,6 +5421,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+ "pg-agent-canvas-host",
  "pg-agent-core",
  "pg-canvas-ui",
  "pg-config",
@@ -5420,7 +5433,6 @@ dependencies = [
  "pg-plugin-host",
  "pg-shortcuts",
  "pg-storage",
- "pg-tool-api",
  "pg-updater",
  "pg-wasm",
  "pg-workflow",

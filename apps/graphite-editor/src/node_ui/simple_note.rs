@@ -2,8 +2,10 @@
 
 use super::{Panel, Row};
 
+pub(crate) const NOTE_TITLE: &str = "note.title";
+
 const ROWS: &[Row] = &[Row::Text {
-    key: "note.title",
+    key: NOTE_TITLE,
     placeholder: "输入笔记内容",
     lines: 1,
 }];

@@ -31,6 +31,10 @@ impl<'a> ToolContext<'a> {
         self.actor
     }
 
+    pub fn text_attribute(&self, kind: pg_model::KindId) -> Option<&'static str> {
+        self.port.text_attribute(kind)
+    }
+
     pub fn document(&self) -> &pg_model::Document {
         self.port.document()
     }

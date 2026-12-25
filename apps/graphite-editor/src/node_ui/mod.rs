@@ -10,6 +10,8 @@ mod number;
 mod paint;
 pub(crate) use number::{Number, SliderDrag};
 mod simple_note;
+#[cfg(feature = "agent")]
+pub(crate) use simple_note::NOTE_TITLE;
 pub(crate) use simple_note::simple_note_panel;
 #[cfg(test)]
 mod tests;

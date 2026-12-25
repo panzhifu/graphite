@@ -1,3 +1,4 @@
+#[cfg(feature = "agent")]
 mod agent;
 pub(crate) mod browser;
 #[cfg(all(test, target_os = "windows"))]
@@ -8,9 +9,12 @@ pub(crate) mod operations;
 mod panes;
 mod settings;
 mod settings_about;
+#[cfg(feature = "agent")]
 mod settings_ai;
 mod settings_plugins;
 mod shortcuts;
+#[cfg(all(feature = "workflow", not(feature = "agent")))]
+mod standalone_workflow;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) mod ui_test;
 mod updates;
@@ -53,6 +57,7 @@ struct CanvasPane {
 
 pub struct Workspace {
     pub(crate) canvas_search: Entity<InputState>,
+    #[cfg(feature = "agent")]
     agent: Option<agent::Panel>,
     area: Entity<DockArea>,
     canvas: Entity<CanvasPanel>,
@@ -64,8 +69,11 @@ pub struct Workspace {
     pub(super) form: Option<Dialog>,
     pub(super) fields: [Entity<InputState>; 2],
     pub(super) search: Entity<InputState>,
+    #[cfg(feature = "agent")]
     ai_model: Entity<InputState>,
+    #[cfg(feature = "agent")]
     ai_base_url: Entity<InputState>,
+    #[cfg(feature = "agent")]
     ai_api_key: Entity<InputState>,
     pub(super) screen: Screen,
     pub(super) config: pg_config::AppConfig,
@@ -292,6 +300,7 @@ impl Workspace {
         });
         cx.subscribe(&canvas_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
+        #[cfg(feature = "agent")]
         let (ai_model, ai_base_url, ai_api_key) = Self::ai_inputs(config, window, cx);
 
         let workspace = Self {
@@ -306,13 +315,17 @@ impl Workspace {
             focused_pane,
             keymap,
             pending_chord: None,
+            #[cfg(feature = "agent")]
             agent: None,
             config: config.clone(),
             form: None,
             fields,
             search,
+            #[cfg(feature = "agent")]
             ai_model,
+            #[cfg(feature = "agent")]
             ai_base_url,
+            #[cfg(feature = "agent")]
             ai_api_key,
             screen: Screen::Home,
             error: None,
@@ -416,6 +429,7 @@ impl Render for Workspace {
             });
         }
         let empty = state.read(cx).tabs.is_empty();
+        #[cfg(feature = "agent")]
         self.check_agent_target(cx);
         let right = if show_welcome {
             div().into_any_element()
@@ -607,13 +621,16 @@ impl Render for Workspace {
             }))
             .child(body)
             .when(!show_welcome, |d| {
-                d.child(shell::floating_top_bar(&state, &this, window, cx))
+                let d = d
+                    .child(shell::floating_top_bar(&state, &this, window, cx))
                     .child(shell::floating_status_bar(
                         &state,
                         self.event_feed_expanded,
                         cx,
-                    ))
-                    .children(self.agent_view(cx))
+                    ));
+                #[cfg(feature = "agent")]
+                let d = d.children(self.agent_view(cx));
+                d
             })
             .children(popup)
             .children(modal)

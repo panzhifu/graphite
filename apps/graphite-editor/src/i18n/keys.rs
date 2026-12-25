@@ -4,19 +4,21 @@
 //! validate every language file in the test module of `mod.rs`.
 
 macro_rules! keys {
-    ($($key:ident;)*) => {
+    ($($key:ident;)* @agent { $($ai:ident;)* } $($rest:ident;)*) => {
         // In release builds the console panel and its menu item are compiled
         // out, leaving a couple of labels unused. That is intentional.
         #[cfg_attr(not(debug_assertions), allow(dead_code))]
         pub(crate) struct Messages {
             $(pub $key: &'static str,)*
+            $(#[cfg(feature = "agent")] pub $ai: &'static str,)*
+            $(pub $rest: &'static str,)*
         }
 
         /// Every key each language file must contain, in declaration order.
         /// Test-only: the test module of `mod.rs` validates the language
         /// files against this list.
         #[cfg(test)]
-        pub(crate) const KEYS: &[&str] = &[$(stringify!($key),)*];
+        pub(crate) const KEYS: &[&str] = &[$(stringify!($key),)* $(stringify!($ai),)* $(stringify!($rest),)*];
 
         /// Build a `Messages` from a parsed language file. Panics on startup
         /// with the missing key name if the file is out of date: this is the
@@ -33,6 +35,8 @@ macro_rules! keys {
             };
             Messages {
                 $($key: get(stringify!($key)),)*
+                $(#[cfg(feature = "agent")] $ai: get(stringify!($ai)),)*
+                $($rest: get(stringify!($rest)),)*
             }
         }
     };
@@ -317,25 +321,27 @@ keys! {
     language;
 
     // --- AI settings ---
-    settings_ai;
-    ai_provider;
-    ai_provider_deepseek;
-    ai_provider_openai_compatible;
-    ai_provider_ollama;
-    ai_model;
-    ai_base_url;
-    ai_api_key;
-    ai_permission;
-    ai_max_steps;
-    ai_key_hint;
-    ai_save_settings;
-    ai_save_key;
-    ai_delete_key;
-    ai_permission_ask;
-    ai_permission_trust;
-    ai_permission_readonly;
-    ai_permission_deny;
-    ai_permission_yolo;
+    @agent {
+        settings_ai;
+        ai_provider;
+        ai_provider_deepseek;
+        ai_provider_openai_compatible;
+        ai_provider_ollama;
+        ai_model;
+        ai_base_url;
+        ai_api_key;
+        ai_permission;
+        ai_max_steps;
+        ai_key_hint;
+        ai_save_settings;
+        ai_save_key;
+        ai_delete_key;
+        ai_permission_ask;
+        ai_permission_trust;
+        ai_permission_readonly;
+        ai_permission_deny;
+        ai_permission_yolo;
+    }
 
     // --- About & updates ---
     settings_about;

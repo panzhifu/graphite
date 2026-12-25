@@ -5,8 +5,8 @@
 //! `pg_workflow::NodeExecutorRegistry` only when the `workflow` feature is on.
 
 use super::runtime::{self, Event, Port};
-use super::tool::{ToolContext, ToolRegistry};
 use async_channel::Sender;
+use pg_agent_canvas_host::{ToolContext, ToolRegistry};
 use pg_agent_core::{AgentStreamEvent, CancellationToken, Message, ModelAdapter, ModelRequest};
 use pg_model::{AttrValue, Attributes, Document, NodeId};
 use pg_workflow::{
@@ -431,7 +431,7 @@ fn lock_error() -> WorkflowError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::agent::tool::Tool;
+    use pg_agent_canvas_host::Tool;
     use pg_agent_core::{MockModelAdapter, ModelResponse, ToolSpec};
     use pg_model::{
         Action, ActorId, AttrValue, Command, Decision, DocumentId, EdgeId, EventId, KindId, NodeId,

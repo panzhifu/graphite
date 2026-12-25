@@ -1,8 +1,8 @@
 //! Agent tools for the optional graph workflow runtime.
 
 use super::runtime::Event;
-use super::tool::{Tool, ToolContext, ToolRegistry};
 use async_channel::Sender;
+use pg_agent_canvas_host::{Tool, ToolContext, ToolRegistry};
 use pg_agent_core::{AgentError, AgentResult, AgentStreamEvent, ToolRisk, ToolSpec};
 use pg_model::NodeId;
 use pg_workflow::{ExecutionBudget, ExecutionRequest, WorkflowHost};

@@ -352,8 +352,11 @@ mod tests {
                     crate::node_registry::WORKFLOW_INFO,
                     crate::node_registry::WORKFLOW_CONDITION,
                     crate::node_registry::WORKFLOW_END,
+                    #[cfg(feature = "agent")]
                     crate::node_registry::WORKFLOW_LLM_STEP,
+                    #[cfg(feature = "agent")]
                     crate::node_registry::WORKFLOW_TOOL,
+                    #[cfg(feature = "agent")]
                     crate::node_registry::WORKFLOW_SUBGRAPH,
                 ]
                 .into_iter()

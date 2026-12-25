@@ -98,7 +98,7 @@ pub fn register_plugin_tools(registry: &mut ToolRegistry, descriptors: Vec<Agent
         let tool = PluginTool::new(descriptor);
         let name = tool.spec().name.clone();
         if !registry.register_unique(tool) {
-            log::warn!(target: "pg_agent_core::plugin_tools", "ignoring duplicate tool registration: {name}");
+            log::warn!(target: "pg_agent_canvas_host::plugin_tools", "ignoring duplicate tool registration: {name}");
         }
     }
 }

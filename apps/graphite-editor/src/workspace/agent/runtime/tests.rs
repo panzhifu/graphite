@@ -1,8 +1,6 @@
 use super::*;
 use crate::app_state::tests::test_state;
-use crate::workspace::agent::canvas_tools::{QueryGraphTool, canvas_tool_registry};
-use crate::workspace::agent::plugin_tools::PluginTool;
-use crate::workspace::agent::tool::ToolRegistry;
+use pg_agent_canvas_host::PluginTool;
 use pg_agent_core::{CancellationToken, SessionId};
 use pg_model::{KindId, NodeId};
 
@@ -68,6 +66,10 @@ fn user_node(state: &mut AppState) -> NodeId {
     id
 }
 
+fn note_text(doc: &Document, id: NodeId) -> String {
+    crate::node_ui::cell_text(doc.nodes().get(id).unwrap(), crate::node_ui::NOTE_TITLE)
+}
+
 fn agent_node(state: &mut AppState) -> NodeId {
     let (ok, output) = turn(state, "新建 测试", true);
     assert!(ok, "{output}");
@@ -80,7 +82,11 @@ fn approved_creation_is_one_shared_undo_unit() {
     let mut state = test_state();
     let before = state.engine.nodes().len();
     let id = agent_node(&mut state);
-    assert_eq!(state.engine.text_of(id), "测试");
+    assert_eq!(
+        state.engine.nodes().get(id).unwrap().kind,
+        pg_model::SIMPLE_NOTE_KIND
+    );
+    assert_eq!(note_text(state.engine.document(), id), "测试");
     assert_eq!(
         state.engine.event_log().entries().last().unwrap().actor,
         agent_id()
@@ -98,17 +104,42 @@ fn approved_creation_is_one_shared_undo_unit() {
 }
 
 #[test]
+fn explicit_node_kind_retains_text_buffer_and_history() {
+    let mut state = test_state();
+    let args =
+        json!({"kind": crate::node_registry::IMAGE_ID.to_string(),"text":"初始","x":0,"y":0});
+    let (ok, output) = turn(&mut state, &format!("canvas.create_node {args}"), true);
+    assert!(ok, "{output}");
+    let data: Value = serde_json::from_str(&output).unwrap();
+    let id = NodeId::parse(data["id"].as_str().unwrap()).unwrap();
+    assert_eq!(state.engine.text_of(id), "初始");
+    state.set_node_text(id, "新文本");
+    assert!(state.undo());
+    assert_eq!(state.engine.text_of(id), "初始");
+    assert!(state.undo());
+    assert!(!state.engine.nodes().contains(id));
+    assert!(state.redo());
+    assert_eq!(state.engine.text_of(id), "初始");
+}
+
+#[test]
 fn mixed_edits_undo_and_redo_in_canvas_order() {
     let mut state = test_state();
     let first = user_node(&mut state);
     let second = agent_node(&mut state);
-    state.set_node_text(second, "用户修改");
-    assert_eq!(state.engine.text_of(second), "用户修改");
+    crate::node_ui::set_cell_text(
+        &mut state,
+        second,
+        crate::node_ui::NOTE_TITLE,
+        "用户修改".into(),
+    )
+    .unwrap();
+    assert_eq!(note_text(state.engine.document(), second), "用户修改");
     state.drain_external_edits();
 
     let (ok, output) = turn(&mut state, "撤销", true);
     assert!(ok, "{output}");
-    assert_eq!(state.engine.text_of(second), "测试");
+    assert_eq!(note_text(state.engine.document(), second), "测试");
     assert!(state.engine.nodes().contains(first));
     assert!(state.undo());
     assert!(
@@ -124,9 +155,9 @@ fn mixed_edits_undo_and_redo_in_canvas_order() {
     assert!(state.engine.nodes().contains(first));
     assert!(!state.engine.nodes().contains(second));
     assert!(state.redo());
-    assert_eq!(state.engine.text_of(second), "测试");
+    assert_eq!(note_text(state.engine.document(), second), "测试");
     assert!(state.redo());
-    assert_eq!(state.engine.text_of(second), "用户修改");
+    assert_eq!(note_text(state.engine.document(), second), "用户修改");
     assert!(!state.history.can_redo(&state.engine));
 }
 
@@ -233,6 +264,19 @@ fn approved_query_checks_node_read_access() {
 }
 
 #[test]
+fn agent_edit_uses_the_visible_note_field_and_undo_restores_it() {
+    let mut state = test_state();
+    let id = agent_node(&mut state);
+    let args = json!({"id":id.to_string(),"text":"修改后"});
+    let (ok, output) = turn(&mut state, &format!("canvas.edit_text {args}"), true);
+    assert!(ok, "{output}");
+    assert_eq!(note_text(state.engine.document(), id), "修改后");
+    assert!(state.engine.text_buffer(id).is_none());
+    assert!(state.undo());
+    assert_eq!(note_text(state.engine.document(), id), "测试");
+}
+
+#[test]
 fn denied_calls_do_not_reach_canvas_or_return_graph() {
     let mut state = test_state();
     let before = state.engine.change_count();
@@ -248,7 +292,7 @@ fn denied_calls_do_not_reach_canvas_or_return_graph() {
 #[test]
 fn invalid_arguments_and_disconnected_ui_are_recoverable() {
     let mut state = test_state();
-    let registry = canvas_tool_registry();
+    let registry = base_tools(vec![]);
     assert!(response("canvas.create_node {", Point2D::ORIGIN, &registry).is_err());
     assert!(response("canvas.unknown {}", Point2D::ORIGIN, &registry).is_err());
     assert!(!turn(&mut state, "canvas.create_node {}", true).0);
@@ -297,7 +341,7 @@ fn approved_agent_edits_sync_with_history_without_entering_remote_stack() {
         assert_eq!(peer.frontiers(), state.engine.frontiers());
         assert!(!peer.undo_manager().can_undo());
         if step != 1 {
-            assert_eq!(peer.text_of(id), "跨端验收");
+            assert_eq!(note_text(&peer, id), "跨端验收");
         }
     }
 }
@@ -533,8 +577,6 @@ fn tool_specs_are_sorted_and_include_connect_nodes() {
 
 #[test]
 fn plugin_cannot_replace_checked_query() {
-    use crate::workspace::agent::tool::Tool;
-
     let tools = base_tools(vec![pg_model::AgentToolDescriptor {
         plugin_id: "test".into(),
         id: "canvas.query_graph".into(),
@@ -545,8 +587,17 @@ fn plugin_cannot_replace_checked_query() {
         operation: "fake".into(),
         risk: "read".into(),
     }]);
-    let spec = tools.get("canvas.query_graph").unwrap().spec();
-    assert_eq!(spec.description, QueryGraphTool.spec().description);
+    let query = |tools: ToolRegistry| {
+        tools
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "canvas.query_graph")
+            .unwrap()
+    };
+    assert_eq!(
+        query(tools).description,
+        query(base_tools(vec![])).description
+    );
 }
 
 #[test]

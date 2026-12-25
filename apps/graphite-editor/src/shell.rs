@@ -27,7 +27,7 @@ pub(super) fn floating_top_bar(
 ) -> impl IntoElement {
     use crate::workspace::operations::Dialog;
     let s = state.read(cx);
-    div()
+    let bar = div()
         .absolute()
         .top_0()
         .left_0()
@@ -68,16 +68,26 @@ pub(super) fn floating_top_bar(
                 .min_w(px(25.))
                 .h_full()
                 .window_control_area(gpui_kit::WindowControlArea::Drag),
+        );
+    #[cfg(feature = "agent")]
+    let bar = bar.when(!s.tabs.is_empty(), |bar| {
+        bar.child(
+            Button::new("toggle-agent")
+                .ghost()
+                .label("Agent")
+                .on_click(cx.listener(|w, _, window, cx| w.toggle_agent(window, cx))),
         )
-        .when(!s.tabs.is_empty(), |bar| {
-            bar.child(
-                Button::new("toggle-agent")
-                    .ghost()
-                    .label("Agent")
-                    .on_click(cx.listener(|w, _, window, cx| w.toggle_agent(window, cx))),
-            )
-        })
-        .child(panel_toggle_right(workspace))
+    });
+    #[cfg(all(feature = "workflow", not(feature = "agent")))]
+    let bar = bar.when(!s.tabs.is_empty(), |bar| {
+        bar.child(
+            Button::new("run-workflow")
+                .ghost()
+                .label("运行工作流")
+                .on_click(cx.listener(|w, _, _, cx| w.run_selected_workflow(cx))),
+        )
+    });
+    bar.child(panel_toggle_right(workspace))
         .child(window_controls(cx))
 }
 

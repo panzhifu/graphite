@@ -720,3 +720,20 @@ fn undo_with_empty_history_fails() {
             .is_err()
     );
 }
+
+#[test]
+fn query_checks_the_calling_actor_even_when_another_principal_can_read() {
+    let (mut engine, actor) = engine();
+    let registry = crate::canvas_tool_registry(KindId::from_u128(42), vec![]);
+    let node = create_node(&registry, &mut engine, actor);
+    assert_eq!(
+        engine.nodes().get(node).unwrap().kind,
+        KindId::from_u128(42)
+    );
+    let mut ctx = ToolContext::new(&mut engine, ActorId::new());
+    let error = registry
+        .execute("canvas.query_graph", &mut ctx, &json!({}))
+        .unwrap_err();
+    assert!(matches!(error, AgentError::ToolFailed { .. }));
+    assert!(!error.to_string().contains("hello"));
+}

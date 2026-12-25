@@ -14,6 +14,7 @@ members = [
     "crates/pg-config",
     "crates/pg-tool-api",
     "crates/pg-agent-core",
+    "crates/pg-agent-canvas-host",
     "crates/pg-workflow",
     "crates/pg-canvas-ui",
     "apps/graphite-editor",
@@ -44,6 +45,8 @@ pg-interaction = { path = "crates/pg-interaction" }
 pg-error = { path = "crates/pg-error" }
 pg-log = { path = "crates/pg-log" }
 pg-config = { path = "crates/pg-config" }
+pg-agent-core = { path = "crates/pg-agent-core" }
+pg-agent-canvas-host = { path = "crates/pg-agent-canvas-host" }
 pg-tool-api = { path = "crates/pg-tool-api" }
 pg-workflow = { path = "crates/pg-workflow" }
 bincode = "1.3"

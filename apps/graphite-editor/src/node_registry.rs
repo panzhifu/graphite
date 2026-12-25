@@ -24,11 +24,11 @@ pub(crate) const WORKFLOW_INFO: u128 = pg_workflow::WORKFLOW_INFO_KIND;
 pub(crate) const WORKFLOW_CONDITION: u128 = pg_workflow::WORKFLOW_CONDITION_KIND;
 #[cfg(feature = "workflow")]
 pub(crate) const WORKFLOW_END: u128 = pg_workflow::WORKFLOW_END_KIND;
-#[cfg(feature = "workflow")]
+#[cfg(all(feature = "workflow", feature = "agent"))]
 pub(crate) const WORKFLOW_LLM_STEP: u128 = pg_workflow::WORKFLOW_LLM_STEP_KIND;
-#[cfg(feature = "workflow")]
+#[cfg(all(feature = "workflow", feature = "agent"))]
 pub(crate) const WORKFLOW_TOOL: u128 = pg_workflow::WORKFLOW_TOOL_KIND;
-#[cfg(feature = "workflow")]
+#[cfg(all(feature = "workflow", feature = "agent"))]
 pub(crate) const WORKFLOW_SUBGRAPH: u128 = pg_workflow::WORKFLOW_SUBGRAPH_KIND;
 
 // Kind ID 9 was the retired note card; notes now use SIMPLE_NOTE / COMPOSITE.
@@ -231,7 +231,7 @@ const ENTRIES: &[NodeKindEntry] = {
             aliases: "workflow end 结束",
             ..BASIC
         },
-        #[cfg(feature = "workflow")]
+        #[cfg(all(feature = "workflow", feature = "agent"))]
         NodeKindEntry {
             id: WORKFLOW_LLM_STEP,
             name: || "LLM 步骤",
@@ -240,7 +240,7 @@ const ENTRIES: &[NodeKindEntry] = {
             aliases: "workflow llm step prompt 大模型 步骤",
             ..BASIC
         },
-        #[cfg(feature = "workflow")]
+        #[cfg(all(feature = "workflow", feature = "agent"))]
         NodeKindEntry {
             id: WORKFLOW_TOOL,
             name: || "工具调用",
@@ -249,7 +249,7 @@ const ENTRIES: &[NodeKindEntry] = {
             aliases: "workflow tool 工具调用",
             ..BASIC
         },
-        #[cfg(feature = "workflow")]
+        #[cfg(all(feature = "workflow", feature = "agent"))]
         NodeKindEntry {
             id: WORKFLOW_SUBGRAPH,
             name: || "子流程",
@@ -366,8 +366,11 @@ mod tests {
             WORKFLOW_INFO,
             WORKFLOW_CONDITION,
             WORKFLOW_END,
+            #[cfg(feature = "agent")]
             WORKFLOW_LLM_STEP,
+            #[cfg(feature = "agent")]
             WORKFLOW_TOOL,
+            #[cfg(feature = "agent")]
             WORKFLOW_SUBGRAPH,
         ];
         assert_eq!(ids, expected);
@@ -399,8 +402,11 @@ mod tests {
             WORKFLOW_INFO,
             WORKFLOW_CONDITION,
             WORKFLOW_END,
+            #[cfg(feature = "agent")]
             WORKFLOW_LLM_STEP,
+            #[cfg(feature = "agent")]
             WORKFLOW_TOOL,
+            #[cfg(feature = "agent")]
             WORKFLOW_SUBGRAPH,
         ] {
             let entry = NodeKindRegistry::entry(KindId::from_u128(id)).unwrap();
