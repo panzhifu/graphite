@@ -46,14 +46,14 @@ class Checks(unittest.TestCase):
             self.assertIn(f"801  {Path(path)}", errors)
         self.assertNotIn("output.rs", errors)
 
-    def package(self, path, manifest=""):
-        name = Path(path).name
+    def package(self, path, manifest="", *, name=None):
+        name = name or Path(path).name
         self.write(f"{path}/src/lib.rs", "")
         self.write(f"{path}/Cargo.toml", f'[package]\nname="{name}"\nversion="0.1.0"\n'
                    f'edition="2021"\n{manifest}')
 
     def workspace(self):
-        self.write("Cargo.toml", '[workspace]\nresolver="2"\nmembers=["crates/*","apps/*"]')
+        self.write("Cargo.toml", '[workspace]\nresolver="2"\nmembers=["crates/*","apps/*","apps/graphite-company/pg-employee","apps/graphite-mindmap/model"]')
         for name in ["pg-model", "pg-interaction", "pg-canvas-ui", "pg-agent-canvas-host",
                      "pg-workflow", "gpui-kit"]:
             self.package(f"crates/{name}")
@@ -64,10 +64,15 @@ pg-tool-api = {path="../pg-tool-api", default-features=false}
 [dev-dependencies]
 pg-tool-api = {path="../pg-tool-api", features=["runtime"]}
 ''')
-        self.package("apps/pg-employee")
+        self.package("apps/graphite-notes")
+        self.package("apps/graphite-mindmap/model", name="mindmap-model")
+        self.package("apps/graphite-company/pg-employee")
+        self.write("apps/graphite-company/pg-employee/src/main.rs", "fn main() {}")
         self.package("apps/graphite-company/model")
         for app in ["pg-app", "graphite-mindmap", "graphite-company"]:
-            self.package(f"apps/{app}", '''
+            folder = "graphite-editor" if app == "pg-app" else app
+            self.write(f"apps/{folder}/src/main.rs", "fn main() {}")
+            self.package(f"apps/{folder}", '''
 [features]
 default = ["agent"]
 agent = ["dep:pg-agent-core"]
@@ -76,7 +81,10 @@ workflow = ["dep:pg-workflow"]
 model = {path="../graphite-company/model"}
 pg-agent-core = {path="../../crates/pg-agent-core", optional=true}
 pg-workflow = {path="../../crates/pg-workflow", optional=true}
-''')
+''', name=app)
+
+        with (self.root / "apps/graphite-company/Cargo.toml").open("a", encoding="utf-8") as file:
+            file.write('pg-employee={path="pg-employee"}\n')
 
     def architecture(self, expected):
         subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.root,
@@ -99,7 +107,7 @@ pg-workflow = {path="../../crates/pg-workflow", optional=true}
         self.package("crates/pg-model", '[dependencies]\nbridge={path="../bridge"}')
         self.package("crates/pg-workflow", '[dependencies]\nbridge={path="../bridge"}')
         self.package("crates/pg-interaction", '[dependencies]\nmodel={path="../../apps/graphite-company/model"}')
-        with (self.root / "apps/pg-app/Cargo.toml").open("a", encoding="utf-8") as file:
+        with (self.root / "apps/graphite-editor/Cargo.toml").open("a", encoding="utf-8") as file:
             file.write('graphite-company={path="../graphite-company",optional=true}\n')
         errors = self.architecture(1)
         for expected in [
@@ -124,6 +132,55 @@ pg-model = {path="../pg-model", optional=true}
         errors = self.architecture(1)
         self.assertIn("pg-tool-api --all-features reaches pg-model", errors)
         self.assertNotIn("pg-agent-core --all-features reaches", errors)
+
+    def test_one_missing_product_and_missing_libraries(self):
+        self.workspace()
+        self.write("Cargo.toml", '[workspace]\nresolver="2"\nmembers=["crates/*", "apps/graphite-editor", "apps/graphite-company"]')
+        errors = self.architecture(1)
+        for text in ("missing product under apps/graphite-mindmap", "apps/graphite-mindmap/model",
+                     "apps/graphite-notes"):
+            self.assertIn(text, errors)
+
+    def test_shared_libraries_cannot_wrap_a_product_or_ui(self):
+        self.workspace()
+        self.package("apps/graphite-notes", '[dependencies]\npg-app={path="../graphite-editor"}')
+        self.package("apps/graphite-mindmap/model", '[dependencies]\ngpui-kit={path="../../../crates/gpui-kit"}',
+                     name="mindmap-model")
+        errors = self.architecture(1)
+        self.assertRegex(errors, r"graphite-notes --all-features reaches .*pg-app")
+        self.assertIn("mindmap-model --all-features reaches gpui-kit", errors)
+
+    def test_separate_binary_names_and_feature_wiring(self):
+        self.workspace()
+        self.write("apps/graphite-company/src/bin/pg-app.rs", "fn main() {}")
+        path = self.root / "apps/graphite-mindmap/Cargo.toml"
+        text = path.read_text(encoding="utf-8").replace('agent = ["dep:pg-agent-core"]', 'agent = []')
+        path.write_text(text.replace('workflow = ["dep:pg-workflow"]', 'disabled = []'), encoding="utf-8")
+        errors = self.architecture(1)
+        self.assertIn("duplicate binary pg-app", errors)
+        self.assertIn("missing feature: graphite-mindmap/workflow", errors)
+        self.assertIn("graphite-mindmap --no-default-features --features agent does not include pg-agent-core", errors)
+
+    def test_employee_code_is_private_to_company(self):
+        self.workspace()
+        with (self.root / "apps/graphite-editor/Cargo.toml").open("a", encoding="utf-8") as file:
+            file.write('pg-employee={path="../graphite-company/pg-employee"}\n')
+        errors = self.architecture(1)
+        self.assertIn("pg-app --all-features reaches pg-employee", errors)
+        self.assertNotIn("graphite-company --all-features reaches pg-employee", errors)
+
+    def test_cannot_substitute_a_private_copy_of_a_framework_crate(self):
+        self.workspace()
+        with (self.root / "Cargo.toml").open("a", encoding="utf-8") as file:
+            file.write('\nexclude=["private/pg-model"]\n')
+        self.package("private/pg-model")
+        private = self.root / "private/pg-model/Cargo.toml"
+        text = private.read_text(encoding="utf-8").replace("0.1.0", "0.2.0")
+        private.write_text(text, encoding="utf-8")
+        with (self.root / "apps/graphite-editor/Cargo.toml").open("a", encoding="utf-8") as file:
+            file.write('pg-model={path="../../private/pg-model"}\n')
+        errors = self.architecture(1)
+        self.assertIn("pg-app must use the workspace copy of pg-model", errors)
 
     def test_missing_lock_is_not_generated(self):
         self.workspace()

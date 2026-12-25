@@ -9,7 +9,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-PRODUCTS = {"pg-app", "graphite-mindmap", "graphite-company"}
+PRODUCTS = {"pg-app": "graphite-editor", "graphite-mindmap": "graphite-mindmap",
+            "graphite-company": "graphite-company"}
+LIBRARIES = ("graphite-notes", "graphite-mindmap/model", "graphite-company/model")
 CANVAS = {"pg-model", "pg-interaction", "pg-canvas-ui"}
 CORE = "pg-agent-core"
 HOST = "pg-agent-canvas-host"
@@ -41,11 +43,16 @@ def tree(root: Path, package: str, *flags: str) -> dict[str, set[str]]:
     return graph
 
 
-def violations(package: str, graph: dict[str, set[str]], apps: set[str]) -> set[str]:
+def violations(package: str, graph: dict[str, set[str]], apps: set[str], shared: set[str]) -> set[str]:
     deps = graph.keys() - {package}
-    if package in PRODUCTS:
-        return deps & PRODUCTS
-    bad = deps & (apps | PRODUCTS)
+    bad = deps & (apps | PRODUCTS.keys())
+    if package in apps:
+        bad.difference_update(shared)
+    if package == "graphite-company":
+        bad.discard("pg-employee")
+    if package in shared:
+        bad.update(name for name in deps if name == "gpui" or name.startswith(("gpui-", "gpui_")))
+        bad.update(name for name in deps if name.startswith(AGENT_TOOLS) or name == "pg-workflow")
     if package in CANVAS:
         bad.update(name for name in deps if name.startswith(AGENT_TOOLS))
     if package in {CORE, HOST, TOOLS}:
@@ -60,19 +67,60 @@ def violations(package: str, graph: dict[str, set[str]], apps: set[str]) -> set[
     return bad
 
 
-def check_editor(root: Path, product: str, features: dict) -> list[str]:
+def check_product(root: Path, product: str, features: dict) -> list[str]:
     errors = []
-    for flags in [(), ("--features", "workflow")]:
-        if flags and "workflow" not in features:
-            errors.append(f"missing feature: {product}/workflow")
+    for feature in ("agent", "workflow"):
+        if feature not in features:
+            errors.append(f"missing feature: {product}/{feature}")
+    for feature in (None, "workflow", "agent"):
+        if feature and feature not in features:
             continue
-        graph = tree(root, product, "--no-default-features", *flags)
-        label = " ".join([product, "--no-default-features", *flags])
-        bad = sorted(name for name in graph if name.startswith(AGENT_TOOLS))
-        if bad:
-            errors.append(f"{label} reaches {', '.join(bad)}")
-        if flags and "pg-workflow" not in graph:
+        flags = ["--no-default-features"]
+        if feature:
+            flags.extend(["--features", feature])
+        graph = tree(root, product, *flags)
+        label = " ".join([product, *flags])
+        if feature != "agent":
+            bad = sorted(name for name in graph if name.startswith(AGENT_TOOLS))
+            if bad:
+                errors.append(f"{label} reaches {', '.join(bad)}")
+        elif CORE not in graph:
+            errors.append(f"{label} does not include {CORE}")
+        if feature == "workflow" and "pg-workflow" not in graph:
             errors.append(f"{label} does not include pg-workflow")
+        if feature != "workflow" and "pg-workflow" in graph:
+            errors.append(f"{label} reaches pg-workflow")
+    return errors
+
+
+def check_layout(root: Path, packages: dict, paths: dict[str, Path]) -> list[str]:
+    errors = []
+    binaries: dict[str, str] = {}
+    for name, package in packages.items():
+        for target in package["targets"]:
+            if "bin" not in target["kind"]:
+                continue
+            binary = target["name"]
+            owner = binaries.setdefault(binary, name)
+            if owner != name:
+                errors.append(f"duplicate binary {binary}: {owner}, {name}")
+    for name, folder in PRODUCTS.items():
+        if paths.get(name) != root / "apps" / folder / "Cargo.toml":
+            errors.append(f"missing product under apps/{folder}: {name}")
+        elif binaries.get(name) != name:
+            errors.append(f"missing product binary: {name}")
+    employee = binaries.get("pg-employee")
+    if employee != "pg-employee" or paths[employee] != root / "apps/graphite-company/pg-employee/Cargo.toml":
+        errors.append("missing pg-employee binary under apps/graphite-company")
+    for folder in LIBRARIES:
+        path = root / "apps" / folder / "Cargo.toml"
+        name = next((name for name, file in paths.items() if file == path), None)
+        if not name:
+            errors.append(f"missing shared library under apps/{folder}")
+            continue
+        kinds = {kind for target in packages[name]["targets"] for kind in target["kind"]}
+        if "lib" not in kinds or "bin" in kinds:
+            errors.append(f"expected a pure library under apps/{folder}: {name}")
     return errors
 
 
@@ -81,22 +129,32 @@ def check(root: Path) -> list[str]:
     if Path(metadata["workspace_root"]) != root:
         raise ValueError(f"not a workspace root: {root}")
     packages = {p["name"]: p for p in metadata["packages"]}
-    paths = {name: Path(p["manifest_path"]) for name, p in packages.items()}
+    paths = {name: Path(p["manifest_path"]).resolve() for name, p in packages.items()}
     crates = {name for name, path in paths.items() if path.is_relative_to(root / "crates")}
     apps = {name for name, path in paths.items() if path.is_relative_to(root / "apps")}
-    products = apps & PRODUCTS
-    errors = [f"missing crate: {name}" for name in sorted(REQUIRED - crates)]
-    if not products:
-        errors.append(f"missing product under apps: expected one of {sorted(PRODUCTS)}")
+    products = apps & PRODUCTS.keys()
+    shared = {name for name in apps if paths[name].parent.relative_to(root / "apps").as_posix() in LIBRARIES}
+    errors = check_layout(root, packages, paths)
+    errors.extend(f"missing crate: {name}" for name in sorted(REQUIRED - crates))
+    wrong_sources = []
+    for name, package in packages.items():
+        for dep in package["dependencies"]:
+            target = dep["name"]
+            if target in crates and (not dep.get("path") or
+                                     Path(dep["path"]).resolve() != paths[target].parent):
+                wrong_sources.append(f"{name} must use the workspace copy of {target}")
+    if wrong_sources:
+        # Cargo cannot resolve a bare -p name against multiple copies.
+        return errors + wrong_sources
     if TOOLS in crates and "runtime" not in packages[TOOLS]["features"]:
         errors.append(f"missing feature: {TOOLS}/runtime")
-    for package in sorted(crates | products):
+    for package in sorted(crates | apps):
         graph = tree(root, package, "--all-features")
-        bad = violations(package, graph, apps)
+        bad = violations(package, graph, apps, shared)
         if bad:
             errors.append(f"{package} --all-features reaches {', '.join(sorted(bad))}")
     for product in sorted(products):
-        errors.extend(check_editor(root, product, packages[product]["features"]))
+        errors.extend(check_product(root, product, packages[product]["features"]))
     print(f"checked {len(crates)} crates and products: {', '.join(sorted(products))}")
     return errors
 
