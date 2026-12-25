@@ -13,7 +13,7 @@ use crate::{
     },
     session::{Session, SessionEvent, ToolCallId},
     streaming::{AgentStreamEvent, ModelStreamEvent},
-    tool::{ToolContext, ToolRegistry, ToolSpec},
+    tool::{ToolDispatcher, ToolSpec},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,7 +123,7 @@ pub enum TurnEndReason {
 
 pub struct AgentLoop {
     model: Box<dyn ModelAdapter>,
-    tools: ToolRegistry,
+    tools: Box<dyn ToolDispatcher>,
     max_steps: usize,
     system_prompt: String,
     permission: PermissionPolicy,
@@ -132,10 +132,14 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
-    pub fn new(model: Box<dyn ModelAdapter>, tools: ToolRegistry, max_steps: usize) -> Self {
+    pub fn new<D: ToolDispatcher + 'static>(
+        model: Box<dyn ModelAdapter>,
+        tools: D,
+        max_steps: usize,
+    ) -> Self {
         Self {
             model,
-            tools,
+            tools: Box::new(tools),
             max_steps: max_steps.max(1),
             system_prompt: "You are a helpful assistant.".into(),
             permission: PermissionPolicy::new(PermissionMode::Yolo),
@@ -172,20 +176,18 @@ impl AgentLoop {
         self.model.name()
     }
 
-    pub fn tools(&self) -> &ToolRegistry {
-        &self.tools
+    pub fn tools(&self) -> &dyn ToolDispatcher {
+        self.tools.as_ref()
     }
 
     pub fn run_turn(
         &self,
         session: &mut Session,
         input: impl Into<String>,
-        ctx: &mut ToolContext<'_>,
     ) -> AgentResult<TurnEndReason> {
         self.run_turn_stream_with_cancel(
             session,
             input,
-            ctx,
             &mut |_| Ok(()),
             &CancellationToken::default(),
         )
@@ -195,23 +197,15 @@ impl AgentLoop {
         &self,
         session: &mut Session,
         input: impl Into<String>,
-        ctx: &mut ToolContext<'_>,
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<TurnEndReason> {
-        self.run_turn_stream_with_cancel(
-            session,
-            input,
-            ctx,
-            on_event,
-            &CancellationToken::default(),
-        )
+        self.run_turn_stream_with_cancel(session, input, on_event, &CancellationToken::default())
     }
 
     pub fn run_turn_stream_with_cancel(
         &self,
         session: &mut Session,
         input: impl Into<String>,
-        ctx: &mut ToolContext<'_>,
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
     ) -> AgentResult<TurnEndReason> {
@@ -249,17 +243,12 @@ impl AgentLoop {
                 return self.cancel_turn(session, on_event);
             }
 
-            let used_tool = match self.apply_response_with_cancel(
-                session,
-                response,
-                ctx,
-                on_event,
-                cancellation,
-            ) {
-                Ok(used) => used,
-                Err(AgentError::Cancelled) => return self.cancel_turn(session, on_event),
-                Err(error) => return Err(error),
-            };
+            let used_tool =
+                match self.apply_response_with_cancel(session, response, on_event, cancellation) {
+                    Ok(used) => used,
+                    Err(AgentError::Cancelled) => return self.cancel_turn(session, on_event),
+                    Err(error) => return Err(error),
+                };
 
             if !used_tool {
                 let reason = TurnEndReason::Completed;
@@ -290,7 +279,6 @@ impl AgentLoop {
         &self,
         session: &mut Session,
         response: ModelResponse,
-        ctx: &mut ToolContext<'_>,
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
     ) -> AgentResult<bool> {
@@ -341,7 +329,7 @@ impl AgentLoop {
                         return Err(AgentError::Cancelled);
                     }
 
-                    match self.tools.execute(&name, ctx, &arguments) {
+                    match self.tools.execute(&name, &arguments) {
                         Ok(output) => {
                             session.append(SessionEvent::ToolResult {
                                 call_id,
@@ -428,25 +416,26 @@ impl ModelAdapter for MockModelAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::port::register_agent_principal;
-    use crate::tool::{Tool, ToolContext, ToolSpec};
     use crate::{AGENT_SESSION_VERSION, SessionId};
-    use pg_model::{ActorId, CommandEngine, Document, DocumentId};
     use serde_json::json;
 
-    struct EchoTool;
+    struct EchoDispatcher;
 
-    impl Tool for EchoTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
+    impl ToolDispatcher for EchoDispatcher {
+        fn specs(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
                 name: "echo".into(),
                 description: "Echo text".into(),
                 parameters: json!({"type": "object"}),
                 risk: ToolRisk::ReadOnly,
-            }
+            }]
         }
 
-        fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+        fn risk(&self, name: &str) -> Option<ToolRisk> {
+            (name == "echo").then_some(ToolRisk::ReadOnly)
+        }
+
+        fn execute(&self, _name: &str, arguments: &Value) -> AgentResult<String> {
             Ok(arguments
                 .get("text")
                 .and_then(Value::as_str)
@@ -455,11 +444,20 @@ mod tests {
         }
     }
 
-    fn test_engine() -> (CommandEngine, ActorId) {
-        let mut document = Document::new(DocumentId::new());
-        let actor = ActorId::from_u128(1);
-        register_agent_principal(&mut document, actor);
-        (CommandEngine::new(document), actor)
+    struct EmptyDispatcher;
+
+    impl ToolDispatcher for EmptyDispatcher {
+        fn specs(&self) -> Vec<ToolSpec> {
+            Vec::new()
+        }
+
+        fn risk(&self, _: &str) -> Option<ToolRisk> {
+            None
+        }
+
+        fn execute(&self, name: &str, _: &Value) -> AgentResult<String> {
+            Err(AgentError::UnknownTool(name.into()))
+        }
     }
 
     #[test]
@@ -468,16 +466,9 @@ mod tests {
         model.push_response(ModelResponse::tool_call("echo", json!({"text": "hi"})));
         model.push_response(ModelResponse::text("done"));
 
-        let mut tools = ToolRegistry::new();
-        tools.register(EchoTool);
-        let loop_engine = AgentLoop::new(Box::new(model), tools, 4);
-
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher, 4);
         let mut session = Session::new(SessionId::new("s1"));
-        let reason = loop_engine
-            .run_turn(&mut session, "say hi", &mut ctx)
-            .unwrap();
+        let reason = loop_engine.run_turn(&mut session, "say hi").unwrap();
 
         assert_eq!(reason, TurnEndReason::Completed);
         assert_eq!(session.len(), 5);
@@ -489,6 +480,33 @@ mod tests {
             event,
             SessionEvent::Assistant { text } if text == "done"
         )));
+    }
+
+    struct RecordingAdapter {
+        seen: std::sync::Arc<std::sync::Mutex<Option<ModelRequest>>>,
+    }
+
+    impl ModelAdapter for RecordingAdapter {
+        fn name(&self) -> &str {
+            "recording"
+        }
+
+        fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
+            *self.seen.lock().unwrap() = Some(request.clone());
+            Ok(ModelResponse::text("done"))
+        }
+    }
+
+    #[test]
+    fn no_tools_reaches_model_as_empty_list() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let adapter = RecordingAdapter { seen: seen.clone() };
+        let loop_engine = AgentLoop::new(Box::new(adapter), EmptyDispatcher, 1);
+
+        let mut session = Session::new(SessionId::new("s-no-tools"));
+        loop_engine.run_turn(&mut session, "hello").unwrap();
+
+        assert_eq!(seen.lock().unwrap().as_ref().unwrap().tools, Vec::new());
     }
 
     struct CancelOnCallAdapter {
@@ -510,15 +528,13 @@ mod tests {
     fn cancelled_before_start_appends_turn_end() {
         let model = MockModelAdapter::new();
         model.push_response(ModelResponse::text("unused"));
-        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
         let mut session = Session::new(SessionId::new("s1"));
         let token = CancellationToken::default();
         token.cancel();
 
         let error = loop_engine
-            .run_turn_stream_with_cancel(&mut session, "hi", &mut ctx, &mut |_| Ok(()), &token)
+            .run_turn_stream_with_cancel(&mut session, "hi", &mut |_| Ok(()), &token)
             .unwrap_err();
 
         assert!(matches!(error, AgentError::Cancelled));
@@ -534,13 +550,11 @@ mod tests {
         let model = CancelOnCallAdapter {
             token: token.clone(),
         };
-        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
         let mut session = Session::new(SessionId::new("s1"));
 
         let error = loop_engine
-            .run_turn_stream_with_cancel(&mut session, "hi", &mut ctx, &mut |_| Ok(()), &token)
+            .run_turn_stream_with_cancel(&mut session, "hi", &mut |_| Ok(()), &token)
             .unwrap_err();
 
         assert!(matches!(error, AgentError::Cancelled));
@@ -557,16 +571,9 @@ mod tests {
             model.push_response(ModelResponse::tool_call("echo", json!({"text": "again"})));
         }
 
-        let mut tools = ToolRegistry::new();
-        tools.register(EchoTool);
-        let loop_engine = AgentLoop::new(Box::new(model), tools, 2);
-
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher, 2);
         let mut session = Session::new(SessionId::new("s1"));
-        let reason = loop_engine
-            .run_turn(&mut session, "loop", &mut ctx)
-            .unwrap();
+        let reason = loop_engine.run_turn(&mut session, "loop").unwrap();
 
         assert_eq!(reason, TurnEndReason::MaxSteps);
         assert_eq!(session.header.version, AGENT_SESSION_VERSION);

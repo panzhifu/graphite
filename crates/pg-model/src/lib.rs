@@ -29,6 +29,7 @@ pub mod migration;
 pub mod mindmap;
 pub mod node;
 pub mod node_type;
+pub mod operation;
 pub mod oplog;
 pub mod plugin;
 pub mod ports;
@@ -77,13 +78,16 @@ pub use group::{
     world_rect,
 };
 pub use id::{
-    ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, ProjectId, Revision,
-    TransactionId,
+    ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, OperationId,
+    ProjectId, Revision, TransactionId,
 };
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
 pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
 pub use node_type::{
     NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor, SIMPLE_NOTE_KIND,
+};
+pub use operation::{
+    MOVE_NODE, MoveNodeError, MoveNodeOutcome, MoveNodePlan, MoveNodeRequest, plan_move_node,
 };
 pub use oplog::{OpEntry, OpLog};
 pub use plugin::{

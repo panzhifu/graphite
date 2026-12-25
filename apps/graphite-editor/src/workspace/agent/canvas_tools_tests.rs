@@ -1,7 +1,7 @@
-use crate::canvas_tools::*;
-use crate::error::AgentError;
-use crate::port::{CanvasPort, PortError, register_agent_principal};
-use crate::tool::Tool;
+use super::super::port::{CanvasPort, PortError, register_agent_principal};
+use super::super::tool::Tool;
+use super::*;
+use pg_agent_core::AgentError;
 use pg_model::{
     ActorId, AttrValue, CommandEngine, Document, DocumentId, Port, PortDirection, ResolvedCommand,
     Transaction,
@@ -157,6 +157,47 @@ fn move_updates_position_and_text_can_be_replaced() {
             .unwrap();
     }
     assert_eq!(engine.document().text_of(id), "");
+}
+
+#[test]
+fn move_preserves_size_and_zero_displacement_is_a_no_op() {
+    let registry = canvas_tool_registry();
+    let (mut engine, actor) = engine();
+    let id = create_node(&registry, &mut engine, actor);
+    let before = engine.document().nodes().get(id).unwrap().transform;
+    let edits = engine.change_count();
+
+    {
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        let out = registry
+            .execute(
+                "canvas.move_node",
+                &mut ctx,
+                &json!({
+                    "id": id.to_string(),
+                    "x": before.position.x.to_f64(),
+                    "y": before.position.y.to_f64(),
+                }),
+            )
+            .unwrap();
+        let value: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["unchanged"], id.to_string());
+    }
+    assert_eq!(engine.change_count(), edits);
+
+    {
+        let mut ctx = ToolContext::new(&mut engine, actor);
+        registry
+            .execute(
+                "canvas.move_node",
+                &mut ctx,
+                &json!({"id": id.to_string(), "x": 50.0, "y": 60.0}),
+            )
+            .unwrap();
+    }
+    let after = engine.document().nodes().get(id).unwrap().transform;
+    assert_eq!(after.size, before.size);
+    assert_eq!(after.position, pg_model::Point2D::from_f64(50.0, 60.0));
 }
 
 #[test]

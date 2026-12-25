@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-pg-model.workspace = true
 pg-error.workspace = true
+pg-tool-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

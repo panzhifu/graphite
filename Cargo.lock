@@ -5390,7 +5390,7 @@ version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
- "pg-model",
+ "pg-tool-api",
  "serde",
  "serde_json",
  "tempfile",
@@ -5419,6 +5419,7 @@ dependencies = [
  "pg-plugin-host",
  "pg-shortcuts",
  "pg-storage",
+ "pg-tool-api",
  "pg-updater",
  "pg-wasm",
  "pg-workflow",
@@ -5535,6 +5536,14 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "pg-tool-api"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

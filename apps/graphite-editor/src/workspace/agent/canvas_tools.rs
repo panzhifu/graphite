@@ -4,17 +4,15 @@
 //! call through the host's [`CanvasPort`]. That means agent edits share the
 //! plugin validation, ABAC, event log and history path with user edits.
 
+use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+
+use super::tool::{Tool, ToolContext, ToolRegistry};
 use pg_model::{
-    AttrValue, AttributeTarget, CharId, DEFAULT_EDGE_KIND, EdgeId, KindId, NodeId, ReadSet,
-    ResolvedCommand, TextBuffer, TextOp, Transform2D,
+    AttrValue, AttributeTarget, CharId, DEFAULT_EDGE_KIND, EdgeId, KindId, MOVE_NODE,
+    MoveNodeOutcome, MoveNodeRequest, NodeId, OperationId, Point2D, ReadSet, ResolvedCommand,
+    TextBuffer, TextOp, Transform2D, plan_move_node,
 };
 use serde_json::{Value, json};
-
-use crate::{
-    error::{AgentError, AgentResult},
-    permission::ToolRisk,
-    tool::{Tool, ToolContext, ToolRegistry, ToolSpec},
-};
 
 /// Default node kind used by the built-in shape plugin in `pg-app`.
 const DEFAULT_KIND: KindId = KindId::from_u128(1);
@@ -225,7 +223,7 @@ pub struct MoveNodeTool;
 impl Tool for MoveNodeTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "canvas.move_node".into(),
+            name: MOVE_NODE.into(),
             description: "Move a node to a new world position.".into(),
             parameters: json!({
                 "type": "object",
@@ -244,22 +242,32 @@ impl Tool for MoveNodeTool {
         let id = parse_node_id(arguments, "id")?;
         let x = require_f64(arguments, "x")?;
         let y = require_f64(arguments, "y")?;
-        let current = {
-            let node =
-                ctx.document().nodes().get(id).ok_or_else(|| {
-                    AgentError::InvalidArguments(format!("node {id} does not exist"))
-                })?;
-            node.transform
+        let request = {
+            let document = ctx.document();
+            MoveNodeRequest {
+                operation_id: OperationId::new(),
+                document_id: document.id,
+                node_id: id,
+                expected_version: document.version_of(id),
+                target: Point2D::from_f64(x, y),
+            }
         };
-        let transform = Transform2D::at(
-            x,
-            y,
-            current.size.width.to_f64(),
-            current.size.height.to_f64(),
-        );
-        let reads = vec![ctx.node_read(id)];
-        ctx.submit_payload(ResolvedCommand::SetTransform { id, transform }, reads)?;
-        to_json(&json!({"moved": id.to_string(), "x": x, "y": y}))
+        let outcome = {
+            let document = ctx.document();
+            plan_move_node(document, ctx.actor(), request)
+        };
+        match outcome {
+            Ok(MoveNodeOutcome::Planned(plan)) => {
+                let plan = *plan;
+                ctx.submit_payload(plan.command, vec![plan.read_set])?;
+                to_json(&json!({"moved": id.to_string(), "x": x, "y": y}))
+            }
+            Ok(MoveNodeOutcome::Unchanged { .. }) => to_json(&json!({"unchanged": id.to_string()})),
+            Err(error) => Err(AgentError::ToolFailed {
+                name: MOVE_NODE.into(),
+                message: error.to_string(),
+            }),
+        }
     }
 }
 
@@ -598,20 +606,34 @@ impl Tool for UndoTool {
     }
 }
 
-/// Register the built-in canvas tool set.
-pub fn register_canvas_tools(registry: &mut ToolRegistry) {
+fn register_canvas_tools_inner(registry: &mut ToolRegistry, include_query: bool) {
     registry.register(CreateNodeTool);
     registry.register(DeleteNodeTool);
     registry.register(MoveNodeTool);
     registry.register(EditTextTool);
     registry.register(ConnectNodesTool);
-    registry.register(QueryGraphTool);
+    if include_query {
+        registry.register(QueryGraphTool);
+    }
     registry.register(InvokeNodeOperationTool);
     registry.register(SetAttributeTool);
     registry.register(UndoTool);
 }
 
+/// Register the built-in canvas tool set.
+#[cfg(test)]
+pub fn register_canvas_tools(registry: &mut ToolRegistry) {
+    register_canvas_tools_inner(registry, true);
+}
+
+/// Register the built-in canvas tools except `canvas.query_graph`. Hosts use
+/// this when they replace the raw query with a permission-checked wrapper.
+pub fn register_canvas_tools_without_query(registry: &mut ToolRegistry) {
+    register_canvas_tools_inner(registry, false);
+}
+
 /// A registry preloaded with the built-in canvas tools.
+#[cfg(test)]
 pub fn canvas_tool_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register_canvas_tools(&mut registry);

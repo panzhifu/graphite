@@ -1,13 +1,10 @@
 //! Agent tools derived from `pg_model::AgentToolDescriptor` declarations.
 
+use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+
+use super::tool::{Tool, ToolContext, ToolRegistry};
 use pg_model::{AgentToolDescriptor, KindId, NodeId, ResolvedCommand};
 use serde_json::{Value, json};
-
-use crate::{
-    error::{AgentError, AgentResult},
-    permission::ToolRisk,
-    tool::{Tool, ToolContext, ToolRegistry, ToolSpec},
-};
 
 fn risk_from_str(value: &str) -> ToolRisk {
     match value {
@@ -26,10 +23,6 @@ pub struct PluginTool {
 impl PluginTool {
     pub fn new(descriptor: AgentToolDescriptor) -> Self {
         Self { descriptor }
-    }
-
-    pub fn descriptor(&self) -> &AgentToolDescriptor {
-        &self.descriptor
     }
 }
 
@@ -102,14 +95,20 @@ impl Tool for PluginTool {
 
 pub fn register_plugin_tools(registry: &mut ToolRegistry, descriptors: Vec<AgentToolDescriptor>) {
     for descriptor in descriptors {
-        registry.register(PluginTool::new(descriptor));
+        let tool = PluginTool::new(descriptor);
+        let name = tool.spec().name.clone();
+        if !registry.register_unique(tool) {
+            log::warn!(target: "pg_agent_core::plugin_tools", "ignoring duplicate tool registration: {name}");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::canvas_tools::canvas_tool_registry;
+    use super::super::port::register_agent_principal;
+    use super::super::tool::ToolRegistry;
     use super::*;
-    use crate::{canvas_tool_registry, port::register_agent_principal, tool::ToolRegistry};
     use pg_model::{ActorId, CommandEngine, Document, DocumentId, Event, ResolvedCommand};
     use serde_json::json;
 

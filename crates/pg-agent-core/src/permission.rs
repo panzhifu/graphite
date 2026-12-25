@@ -3,16 +3,7 @@ use serde_json::Value;
 
 use crate::error::AgentResult;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolRisk {
-    #[default]
-    ReadOnly,
-    Write,
-    Shell,
-    Network,
-    Unknown,
-}
+pub use pg_tool_api::ToolRisk;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -2,8 +2,8 @@
 
 use pg_geometry::{Point2D, Rect, Size2D, Vector2D};
 use pg_model::{
-    Command, Document, EventId, NodeId, ResolvedCommand, Revision, TransactionId, Transform2D,
-    mindmap::SubtreeMove,
+    Command, Document, EventId, MoveNodeOutcome, MoveNodeRequest, NodeId, OperationId, Revision,
+    TransactionId, Transform2D, mindmap::SubtreeMove,
 };
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,12 @@ pub enum ToolOutcome {
     /// Screen-space pan delta produced by the Hand tool; the host applies it
     /// to its camera.
     CameraPan(pg_geometry::Vector2D),
+    /// The gesture could not produce a valid operation. The host should surface
+    /// the stable error code without committing any partial commands.
+    Rejected {
+        code: pg_error::ErrorCode,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -327,7 +333,7 @@ impl ToolState {
                 // Panning or zooming can change the world point under a
                 // stationary mouse. Commit exactly the last visible offset.
                 let changes = subtree.translated(preview_delta);
-                move_commands(changes.into_iter(), actor, transaction, sequence)
+                move_commands(document, changes.into_iter(), actor, transaction, sequence)
             }
             Some(Drag::MoveNodes {
                 start,
@@ -350,36 +356,58 @@ impl ToolState {
                         },
                     ))
                 });
-                move_commands(moves, actor, transaction, sequence)
+                move_commands(document, moves, actor, transaction, sequence)
             }
         }
     }
 }
 
 fn move_commands(
+    document: &Document,
     moves: impl Iterator<Item = (NodeId, Transform2D)>,
     actor: pg_model::ActorId,
     transaction: TransactionId,
     sequence: &mut u64,
 ) -> ToolOutcome {
-    let commands: Vec<_> = moves
-        .map(|(id, transform)| {
+    let operation_id = OperationId::new();
+    let mut plans = Vec::new();
+    for (id, transform) in moves {
+        let request = MoveNodeRequest {
+            operation_id,
+            document_id: document.id,
+            node_id: id,
+            expected_version: document.version_of(id),
+            target: transform.position,
+        };
+        match pg_model::plan_move_node(document, actor, request) {
+            Ok(MoveNodeOutcome::Planned(plan)) => plans.push(*plan),
+            Ok(MoveNodeOutcome::Unchanged { .. }) => {}
+            Err(error) => {
+                return ToolOutcome::Rejected {
+                    code: error.code,
+                    message: error.message,
+                };
+            }
+        }
+    }
+    if plans.is_empty() {
+        return ToolOutcome::None;
+    }
+    let commands = plans
+        .into_iter()
+        .map(|plan| {
             *sequence += 1;
             Command::new(
                 EventId::new(),
                 transaction,
                 actor,
                 Revision::new(*sequence, actor),
-                vec![],
-                ResolvedCommand::SetTransform { id, transform },
+                vec![plan.read_set],
+                plan.command,
             )
         })
         .collect();
-    if commands.is_empty() {
-        ToolOutcome::None
-    } else {
-        ToolOutcome::Commands(commands)
-    }
+    ToolOutcome::Commands(commands)
 }
 
 fn rect_from_points(a: Point2D, b: Point2D) -> Rect {
@@ -436,322 +464,5 @@ pub fn hit_test(document: &Document, point: Point2D) -> Option<NodeId> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pg_model::{
-        Action, ActorId, AttrValue, Attributes, Decision, DocumentId, KindId, Policy, Principal,
-        PrincipalKind,
-    };
-
-    fn document_with_two_nodes() -> Document {
-        let mut document = Document::new(DocumentId::new());
-        let actor = ActorId::from_u128(1);
-        let mut principal = Principal::new(actor, PrincipalKind::Agent);
-        principal
-            .attributes
-            .insert("role", AttrValue::Str("test".into()));
-        document.register_principal(principal);
-        document.policies_mut().add(Policy {
-            id: "allow".into(),
-            effect: Decision::Allow,
-            resource: Attributes::new(),
-            actor: Attributes::new(),
-            actions: vec![Action::Create],
-        });
-        let tx = TransactionId::from_u128(1);
-        document
-            .commit(pg_model::Transaction::new(
-                tx,
-                actor,
-                vec![
-                    Command::new(
-                        EventId::new(),
-                        tx,
-                        actor,
-                        Revision::new(1, actor),
-                        vec![],
-                        ResolvedCommand::AddNode {
-                            id: NodeId::from_u128(1),
-                            kind: KindId::from_u128(1),
-                            parent: None,
-                            position: 0,
-                            transform: Transform2D::at(0.0, 0.0, 10.0, 10.0),
-                        },
-                    ),
-                    Command::new(
-                        EventId::new(),
-                        tx,
-                        actor,
-                        Revision::new(2, actor),
-                        vec![],
-                        ResolvedCommand::AddNode {
-                            id: NodeId::from_u128(2),
-                            kind: KindId::from_u128(1),
-                            parent: None,
-                            position: 1,
-                            transform: Transform2D::at(50.0, 50.0, 10.0, 10.0),
-                        },
-                    ),
-                ],
-            ))
-            .unwrap();
-        document
-    }
-
-    #[test]
-    fn click_selects_node() {
-        let document = document_with_two_nodes();
-        let mut selection = Selection::new();
-        let mut tool = ToolState::new();
-        let outcome = tool.pointer_down(
-            &document,
-            &mut selection,
-            Point2D::from_f64(5.0, 5.0),
-            false,
-        );
-        assert_eq!(outcome, ToolOutcome::SelectionChanged);
-        assert_eq!(selection.to_vec(), vec![NodeId::from_u128(1)]);
-    }
-
-    #[test]
-    fn marquee_selects_intersecting_nodes() {
-        let document = document_with_two_nodes();
-        let mut selection = Selection::new();
-        let mut tool = ToolState::new();
-        tool.pointer_down(
-            &document,
-            &mut selection,
-            Point2D::from_f64(-1.0, -1.0),
-            false,
-        );
-        tool.pointer_up(
-            &document,
-            &mut selection,
-            Point2D::from_f64(60.0, 60.0),
-            ActorId::from_u128(1),
-            TransactionId::from_u128(2),
-            &mut 0,
-        );
-        assert_eq!(
-            selection.to_vec(),
-            vec![NodeId::from_u128(1), NodeId::from_u128(2)]
-        );
-    }
-
-    #[test]
-    fn subtree_move_requires_a_single_hit_and_a_current_document() {
-        let mut doc = document_with_two_nodes();
-        let root = NodeId::from_u128(1);
-        let child = NodeId::from_u128(2);
-        let actor = ActorId::from_u128(1);
-        let connect = |doc: &mut Document, kind| {
-            let tx = TransactionId::new();
-            let command = Command::new(
-                EventId::new(),
-                tx,
-                actor,
-                doc.revision_for(actor),
-                vec![],
-                ResolvedCommand::AddEdge {
-                    id: pg_model::EdgeId::new(),
-                    kind,
-                    source: root,
-                    target: child,
-                },
-            );
-            doc.commit(pg_model::Transaction::new(tx, actor, vec![command]))
-                .unwrap();
-        };
-        connect(&mut doc, pg_model::mindmap::BRANCH);
-        let mut selection = Selection::new();
-        let mut tool = ToolState::new();
-        let start = Point2D::from_f64(5., 5.);
-        let end = Point2D::from_f64(55., 5.);
-        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, start));
-        selection.select(root);
-        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, end));
-        selection.add(child);
-        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, start));
-        selection.select(root);
-        tool.set_tool(ToolKind::Hand);
-        assert!(!tool.begin_subtree_move(&doc, &doc, &selection, start));
-        tool.set_tool(ToolKind::Select);
-        assert!(tool.begin_subtree_move(&doc, &doc, &selection, start));
-        assert!(tool.is_moving_subtree());
-        tool.pointer_move(end);
-        assert_eq!(
-            tool.pointer_move(start),
-            ToolOutcome::PreviewTransform(vec![])
-        );
-        let mut sequence = doc.lamport();
-        let initial = sequence;
-        assert_eq!(
-            tool.pointer_up(
-                &doc,
-                &mut selection,
-                start,
-                actor,
-                TransactionId::new(),
-                &mut sequence
-            ),
-            ToolOutcome::None
-        );
-        let layout = doc.clone();
-        assert!(tool.begin_subtree_move(&doc, &layout, &selection, start));
-        tool.pointer_move(end);
-        connect(&mut doc, KindId::from_u128(1));
-        assert_eq!(
-            tool.pointer_up(
-                &doc,
-                &mut selection,
-                end,
-                actor,
-                TransactionId::new(),
-                &mut sequence
-            ),
-            ToolOutcome::None
-        );
-        assert!(!tool.begin_subtree_move(&doc, &layout, &selection, start));
-        assert!(!tool.is_dragging());
-        assert_eq!(selection.to_vec(), [root]);
-        assert_eq!(sequence, initial);
-    }
-
-    #[test]
-    fn drag_produces_transform_commands() {
-        let document = document_with_two_nodes();
-        let mut selection = Selection::new();
-        let mut tool = ToolState::new();
-        let actor = ActorId::from_u128(1);
-        tool.pointer_down(
-            &document,
-            &mut selection,
-            Point2D::from_f64(5.0, 5.0),
-            false,
-        );
-        let outcome = tool.pointer_up(
-            &document,
-            &mut selection,
-            Point2D::from_f64(25.0, 35.0),
-            actor,
-            TransactionId::from_u128(3),
-            &mut 0,
-        );
-        let ToolOutcome::Commands(commands) = outcome else {
-            panic!("expected move commands");
-        };
-        assert_eq!(commands.len(), 1);
-        match &commands[0].payload {
-            ResolvedCommand::SetTransform { id, transform } => {
-                assert_eq!(*id, NodeId::from_u128(1));
-                assert_eq!(transform.position, Point2D::from_f64(20.0, 30.0));
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn drag_preview_follows_pointer_without_mutating_document() {
-        let document = document_with_two_nodes();
-        let original = document
-            .nodes()
-            .get(NodeId::from_u128(1))
-            .unwrap()
-            .transform;
-        let mut selection = Selection::new();
-        let mut tool = ToolState::new();
-        tool.pointer_down(
-            &document,
-            &mut selection,
-            Point2D::from_f64(5.0, 5.0),
-            false,
-        );
-
-        let outcome = tool.pointer_move(Point2D::from_f64(25.0, 35.0));
-        let ToolOutcome::PreviewTransform(previews) = outcome else {
-            panic!("expected preview transforms");
-        };
-        assert_eq!(previews.len(), 1);
-        let (id, transform) = previews[0];
-        assert_eq!(id, NodeId::from_u128(1));
-        assert_eq!(transform.position, Point2D::from_f64(20.0, 30.0));
-        // The committed document is untouched during preview.
-        assert_eq!(
-            document
-                .nodes()
-                .get(NodeId::from_u128(1))
-                .unwrap()
-                .transform,
-            original
-        );
-    }
-
-    #[test]
-    fn hand_tool_produces_camera_pan() {
-        let document = document_with_two_nodes();
-        let mut selection = Selection::new();
-        let mut tool = ToolState::new();
-        tool.set_tool(ToolKind::Hand);
-        tool.pointer_down(
-            &document,
-            &mut selection,
-            Point2D::from_f64(100.0, 100.0),
-            false,
-        );
-        tool.pointer_move(Point2D::from_f64(120.0, 90.0));
-        let outcome = tool.pointer_up(
-            &document,
-            &mut selection,
-            Point2D::from_f64(120.0, 90.0),
-            ActorId::from_u128(1),
-            TransactionId::from_u128(9),
-            &mut 0,
-        );
-        assert_eq!(
-            outcome,
-            ToolOutcome::CameraPan(pg_geometry::Vector2D::from_f64(20.0, -10.0))
-        );
-    }
-
-    #[test]
-    fn fast_drag_keeps_pushed_neighbour_on_retreat_and_release() {
-        let mut doc = document_with_two_nodes();
-        let b = NodeId::from_u128(2);
-        doc.preview_transform(b, Transform2D::at(50., 0., 10., 10.));
-        let mut tool = ToolState::new();
-        // This test verifies collision propagation, not snapping.
-        tool.set_snap_settings(crate::snap::SnapSettings {
-            enabled: false,
-            ..Default::default()
-        });
-        let mut selection = Selection::new();
-        tool.pointer_down(&doc, &mut selection, Point2D::from_f64(5., 5.), false);
-        tool.pointer_move(Point2D::from_f64(105., 5.));
-        let end = Point2D::from_f64(25., 5.);
-        let ToolOutcome::PreviewTransform(preview) = tool.pointer_move(end) else {
-            panic!()
-        };
-        assert!(
-            preview
-                .iter()
-                .any(|(id, t)| *id == b && t.position.x.to_f64() == 110.)
-        );
-        let ToolOutcome::Commands(commands) = tool.pointer_up(
-            &doc,
-            &mut selection,
-            end,
-            ActorId::from_u128(1),
-            TransactionId::new(),
-            &mut 0,
-        ) else {
-            panic!()
-        };
-        assert_eq!(commands.len(), preview.len());
-        for cmd in commands {
-            let ResolvedCommand::SetTransform { id, transform } = cmd.payload else {
-                panic!()
-            };
-            assert!(preview.contains(&(id, transform)));
-        }
-    }
-}
+#[path = "tool_tests.rs"]
+mod tests;

@@ -12,6 +12,7 @@ members = [
     "crates/pg-error",
     "crates/pg-log",
     "crates/pg-config",
+    "crates/pg-tool-api",
     "crates/pg-agent-core",
     "crates/pg-workflow",
     "apps/graphite-editor",
@@ -41,6 +42,7 @@ pg-interaction = { path = "crates/pg-interaction" }
 pg-error = { path = "crates/pg-error" }
 pg-log = { path = "crates/pg-log" }
 pg-config = { path = "crates/pg-config" }
+pg-tool-api = { path = "crates/pg-tool-api" }
 pg-workflow = { path = "crates/pg-workflow" }
 bincode = "1.3"
 serde = { version = "1", features = ["derive"] }

@@ -2,10 +2,9 @@
 
 use std::fmt;
 
-use pg_model::{
-    Action, ActorId, AttrValue, Attributes, CommandEngine, Decision, Document, EngineError, Policy,
-    Principal, PrincipalKind, Revision, Transaction,
-};
+#[cfg(test)]
+use pg_model::{Action, AttrValue, Attributes, Decision, Policy, Principal, PrincipalKind};
+use pg_model::{ActorId, CommandEngine, Document, EngineError, Revision, Transaction};
 
 /// Why a tool submission failed at the port boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +49,15 @@ impl pg_error::StructuredError for PortError {
 impl From<PortError> for pg_error::AppError {
     fn from(error: PortError) -> Self {
         pg_error::AppError::from_structured(error)
+    }
+}
+
+impl From<PortError> for pg_agent_core::AgentError {
+    fn from(error: PortError) -> Self {
+        pg_agent_core::AgentError::ToolFailed {
+            name: "canvas".into(),
+            message: error.to_string(),
+        }
     }
 }
 
@@ -98,6 +106,7 @@ impl CanvasPort for CommandEngine {
 ///
 /// ABAC still evaluates every transaction, so tightening or removing the
 /// policy is enough to revoke agent writes without touching tool code.
+#[cfg(test)]
 pub fn register_agent_principal(document: &mut Document, actor: ActorId) {
     let mut principal = Principal::new(actor, PrincipalKind::Agent);
     principal

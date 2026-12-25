@@ -98,6 +98,11 @@ impl CanvasPanel {
                 state.preview_transforms = transforms.into_iter().collect();
             }
             ToolOutcome::CameraPan(delta) => state.camera.pan_by_screen_delta(delta),
+            ToolOutcome::Rejected { code, message } => {
+                state.edit_error = Some(crate::ui_error::UiError::from(pg_error::AppError::new(
+                    code, message,
+                )));
+            }
             ToolOutcome::SelectionChanged | ToolOutcome::None => {}
         }
         state.drain_external_edits();

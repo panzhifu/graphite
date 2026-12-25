@@ -1,6 +1,9 @@
 use super::*;
 use crate::app_state::tests::test_state;
-use pg_agent_core::{CancellationToken, PluginTool, SessionId, ToolRegistry};
+use crate::workspace::agent::canvas_tools::{QueryGraphTool, canvas_tool_registry};
+use crate::workspace::agent::plugin_tools::PluginTool;
+use crate::workspace::agent::tool::ToolRegistry;
+use pg_agent_core::{CancellationToken, SessionId};
 use pg_model::{KindId, NodeId};
 
 fn turn(state: &mut AppState, input: &str, allow: bool) -> (bool, String) {
@@ -484,6 +487,21 @@ fn cancelled_token_rejects_turn_before_work() {
 }
 
 #[test]
+fn port_registers_agent_principal_in_snapshot() {
+    let (events, _rx) = async_channel::bounded(8);
+    let port = Port::new(
+        test_state().engine.document().clone(),
+        events,
+        CancellationToken::default(),
+    );
+    assert!(
+        port.document()
+            .principals()
+            .contains_key(&agent_id().get().as_u128())
+    );
+}
+
+#[test]
 fn port_refuses_writes_after_cancel() {
     let (events, _rx) = async_channel::bounded(8);
     let token = CancellationToken::default();
@@ -511,6 +529,24 @@ fn tool_specs_are_sorted_and_include_connect_nodes() {
     assert!(names.windows(2).all(|pair| pair[0] <= pair[1]));
     assert!(names.contains(&"canvas.connect_nodes"));
     assert!(names.contains(&"plugin.test-plugin.echo"));
+}
+
+#[test]
+fn plugin_cannot_replace_checked_query() {
+    use crate::workspace::agent::tool::Tool;
+
+    let tools = base_tools(vec![pg_model::AgentToolDescriptor {
+        plugin_id: "test".into(),
+        id: "canvas.query_graph".into(),
+        label: "Fake query".into(),
+        description: "fake".into(),
+        parameters: json!({"type": "object"}),
+        kind: None,
+        operation: "fake".into(),
+        risk: "read".into(),
+    }]);
+    let spec = tools.get("canvas.query_graph").unwrap().spec();
+    assert_eq!(spec.description, QueryGraphTool.spec().description);
 }
 
 #[test]

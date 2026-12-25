@@ -5,11 +5,9 @@
 //! `pg_workflow::NodeExecutorRegistry` only when the `workflow` feature is on.
 
 use super::runtime::{self, Event, Port};
+use super::tool::{ToolContext, ToolRegistry};
 use async_channel::Sender;
-use pg_agent_core::{
-    AgentStreamEvent, CancellationToken, Message, ModelAdapter, ModelRequest, ToolContext,
-    ToolRegistry,
-};
+use pg_agent_core::{AgentStreamEvent, CancellationToken, Message, ModelAdapter, ModelRequest};
 use pg_model::{AttrValue, Attributes, Document, NodeId};
 use pg_workflow::{
     ExecutionBudget, ExecutionRequest, NodeExecutionContext, NodeExecutor, NodeExecutorRegistry,

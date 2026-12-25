@@ -2,7 +2,6 @@ use crate::{
     error::{AgentError, AgentResult},
     loop_engine::{AgentLoop, TurnEndReason},
     session::{Session, SessionEvent, SessionId},
-    tool::ToolContext,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,12 +46,7 @@ pub struct SubAgentResult {
 }
 
 pub trait SubAgentSpawner {
-    fn spawn(
-        &self,
-        request: SubAgentRequest,
-        parent: &Session,
-        ctx: &mut ToolContext<'_>,
-    ) -> AgentResult<SubAgentResult>;
+    fn spawn(&self, request: SubAgentRequest, parent: &Session) -> AgentResult<SubAgentResult>;
 }
 
 pub struct LocalSubAgentSpawner {
@@ -70,13 +64,8 @@ impl LocalSubAgentSpawner {
 }
 
 impl SubAgentSpawner for LocalSubAgentSpawner {
-    fn spawn(
-        &self,
-        request: SubAgentRequest,
-        parent: &Session,
-        ctx: &mut ToolContext<'_>,
-    ) -> AgentResult<SubAgentResult> {
-        self.run_child(request, parent, ctx, None)
+    fn spawn(&self, request: SubAgentRequest, parent: &Session) -> AgentResult<SubAgentResult> {
+        self.run_child(request, parent, None)
     }
 }
 impl LocalSubAgentSpawner {
@@ -84,17 +73,15 @@ impl LocalSubAgentSpawner {
         &self,
         request: SubAgentRequest,
         parent: &Session,
-        ctx: &mut ToolContext<'_>,
         callback: &mut dyn FnMut(crate::AgentStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<SubAgentResult> {
-        self.run_child(request, parent, ctx, Some(callback))
+        self.run_child(request, parent, Some(callback))
     }
 
     fn run_child(
         &self,
         request: SubAgentRequest,
         parent: &Session,
-        ctx: &mut ToolContext<'_>,
         callback: Option<&mut dyn FnMut(crate::AgentStreamEvent) -> AgentResult<()>>,
     ) -> AgentResult<SubAgentResult> {
         let parent_depth = parent.header.delegation_depth;
@@ -123,9 +110,9 @@ impl LocalSubAgentSpawner {
         let reason = match callback {
             Some(callback) => {
                 self.loop_engine
-                    .run_turn_stream(&mut child, request.prompt, ctx, callback)?
+                    .run_turn_stream(&mut child, request.prompt, callback)?
             }
-            None => self.loop_engine.run_turn(&mut child, request.prompt, ctx)?,
+            None => self.loop_engine.run_turn(&mut child, request.prompt)?,
         };
         let final_text = child
             .events()
@@ -147,35 +134,36 @@ impl LocalSubAgentSpawner {
 mod tests {
     use super::*;
     use crate::{
-        AgentStreamEvent, MockModelAdapter, ModelResponse, ToolRegistry,
-        port::register_agent_principal, tool::ToolContext,
+        AgentStreamEvent, MockModelAdapter, ModelResponse, ToolDispatcher, ToolRisk, ToolSpec,
     };
-    use pg_model::{ActorId, CommandEngine, Document, DocumentId};
+    use serde_json::Value;
 
-    fn test_ctx(engine: &mut CommandEngine) -> (ToolContext<'_>, ActorId) {
-        let actor = ActorId::from_u128(1);
-        (ToolContext::new(engine, actor), actor)
-    }
+    struct EmptyDispatcher;
 
-    fn engine_with_agent() -> (CommandEngine, ActorId) {
-        let mut document = Document::new(DocumentId::new());
-        let actor = ActorId::from_u128(1);
-        register_agent_principal(&mut document, actor);
-        (CommandEngine::new(document), actor)
+    impl ToolDispatcher for EmptyDispatcher {
+        fn specs(&self) -> Vec<ToolSpec> {
+            Vec::new()
+        }
+
+        fn risk(&self, _: &str) -> Option<ToolRisk> {
+            None
+        }
+
+        fn execute(&self, name: &str, _: &Value) -> AgentResult<String> {
+            Err(AgentError::UnknownTool(name.into()))
+        }
     }
 
     #[test]
     fn spawns_subagent_with_parent_link() {
         let model = MockModelAdapter::new();
         model.push_response(ModelResponse::text("child done"));
-        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
         let spawner = LocalSubAgentSpawner::new(loop_engine, 2);
 
         let parent = Session::new(SessionId::new("parent"));
-        let (mut engine, _actor) = engine_with_agent();
-        let (mut ctx, _actor) = test_ctx(&mut engine);
         let result = spawner
-            .spawn(SubAgentRequest::task("do task"), &parent, &mut ctx)
+            .spawn(SubAgentRequest::task("do task"), &parent)
             .unwrap();
 
         assert_eq!(
@@ -190,13 +178,11 @@ mod tests {
     #[test]
     fn enforces_depth_limit() {
         let model = MockModelAdapter::new();
-        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
         let spawner = LocalSubAgentSpawner::new(loop_engine, 1);
 
         let parent = Session::with_parent(SessionId::new("child"), SessionId::new("parent"), 1);
-        let (mut engine, _actor) = engine_with_agent();
-        let (mut ctx, _actor) = test_ctx(&mut engine);
-        let result = spawner.spawn(SubAgentRequest::task("too deep"), &parent, &mut ctx);
+        let result = spawner.spawn(SubAgentRequest::task("too deep"), &parent);
 
         assert!(matches!(
             result,
