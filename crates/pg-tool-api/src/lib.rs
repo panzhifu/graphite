@@ -1,8 +1,15 @@
-//! Tool metadata shared by the Agent loop, canvas and host adapters.
-//!
-//! This crate intentionally has no dependency on `pg-model`, GPUI or the
-//! Agent runtime. A host registers descriptors here; the Agent loop only sees
-//! the resulting [`ToolSpec`] list.
+//! Shared tool contracts and optional host-side dispatch.
+
+mod operation;
+pub use operation::{
+    Decision, OperationError, OperationKind, OperationOutcome, OperationPhase, OperationRequest,
+    OperationStatus, Receipt, ToolMetadata,
+};
+
+#[cfg(feature = "runtime")]
+mod runtime;
+#[cfg(feature = "runtime")]
+pub use runtime::{AccessDenied, Principal, ToolRuntime};
 
 use std::collections::BTreeMap;
 

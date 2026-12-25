@@ -1,16 +1,18 @@
 //! OpenAI-compatible Chat Completions adapter (also used for Ollama).
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     cancel::CancellationToken,
-    deepseek::{local_name, wire_name},
+    chat_wire::{append_name, local_name, request_body},
+    deepseek::{check_cancelled, stream_http},
     error::{AgentError, AgentResult},
-    loop_engine::{Message, ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
+    loop_engine::{ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
     streaming::{ModelStreamEvent, ToolCallDelta},
 };
 
@@ -72,6 +74,7 @@ impl OpenAiCompatibleAdapter {
         request
     }
 
+    /// Returns JSON null for an invalid request. Use try_build_request_body for details.
     pub fn build_request_body(
         request: &ModelRequest,
         model: &str,
@@ -80,73 +83,24 @@ impl OpenAiCompatibleAdapter {
         Self::build_request_body_with_stream(request, model, thinking_disabled, false)
     }
 
+    /// Returns JSON null for an invalid request. The transport uses the checked builder.
     pub fn build_request_body_with_stream(
         request: &ModelRequest,
         model: &str,
         thinking_disabled: bool,
         stream: bool,
     ) -> Value {
-        let messages: Vec<Value> = request
-            .messages
-            .iter()
-            .map(|message| match message {
-                Message::System { text } => json!({"role": "system", "content": text}),
-                Message::User { text } => json!({"role": "user", "content": text}),
-                Message::Assistant { text } => json!({"role": "assistant", "content": text}),
-                Message::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                } => json!({
-                    "role": "assistant",
-                    "content": null,
-                    "tool_calls": [{
-                        "id": id,
-                        "type": "function",
-                        "function": {
-                            "name": wire_name(name),
-                            "arguments": arguments.to_string()
-                        }
-                    }]
-                }),
-                Message::ToolResult {
-                    call_id,
-                    output,
-                    ok,
-                    ..
-                } => json!({
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": format!("{}: {}", if *ok { "ok" } else { "error" }, output),
-                }),
-            })
-            .collect();
+        Self::try_build_request_body(request, model, thinking_disabled, stream)
+            .unwrap_or(Value::Null)
+    }
 
-        let tools: Vec<Value> = request
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": wire_name(&tool.name),
-                        "description": tool.description,
-                        "parameters": tool.parameters,
-                    }
-                })
-            })
-            .collect();
-
-        let mut body = json!({
-            "model": model,
-            "messages": messages,
-            "tools": tools,
-            "stream": stream,
-        });
-        if thinking_disabled {
-            body["thinking"] = json!({"type": "disabled"});
-        }
-        body
+    pub fn try_build_request_body(
+        request: &ModelRequest,
+        model: &str,
+        thinking_disabled: bool,
+        stream: bool,
+    ) -> AgentResult<Value> {
+        request_body(request, model, thinking_disabled, stream)
     }
 
     pub fn parse_response_body(body: &str) -> AgentResult<ModelResponse> {
@@ -173,7 +127,7 @@ impl OpenAiCompatibleAdapter {
                         ))
                     })?;
                 actions.push(ModelAction::ToolCall {
-                    name: local_name(&call.function.name),
+                    name: local_name(&call.function.name)?,
                     arguments,
                 });
             }
@@ -198,15 +152,14 @@ impl OpenAiCompatibleAdapter {
         on_event: &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
     ) -> AgentResult<ModelResponse> {
+        check_cancelled(cancellation)?;
         let reader = BufReader::new(reader);
         let mut full_text = String::new();
-        let mut tool_calls: Vec<StreamToolCallAccumulator> = Vec::new();
+        let mut tool_calls: BTreeMap<usize, StreamToolCallAccumulator> = BTreeMap::new();
         let mut usage = None;
 
         for line_result in reader.lines() {
-            if cancellation.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
+            check_cancelled(cancellation)?;
             let line = line_result.map_err(AgentError::Io)?;
             let Some(data) = line.strip_prefix("data:") else {
                 continue;
@@ -235,15 +188,13 @@ impl OpenAiCompatibleAdapter {
             {
                 full_text.push_str(content);
                 on_event(ModelStreamEvent::TextDelta(content.clone()))?;
+                check_cancelled(cancellation)?;
             }
             if let Some(deltas) = choice.delta.tool_calls.as_ref() {
                 for delta in deltas {
-                    while tool_calls.len() <= delta.index {
-                        tool_calls.push(StreamToolCallAccumulator::default());
-                    }
-                    let accumulator = &mut tool_calls[delta.index];
+                    let accumulator = tool_calls.entry(delta.index).or_default();
                     if let Some(name) = delta.function.name.as_ref() {
-                        accumulator.name.push_str(name);
+                        append_name(&mut accumulator.name, name)?;
                     }
                     if let Some(arguments) = delta.function.arguments.as_ref() {
                         accumulator.arguments.push_str(arguments);
@@ -253,19 +204,18 @@ impl OpenAiCompatibleAdapter {
                         name: delta.function.name.clone(),
                         arguments: delta.function.arguments.clone().unwrap_or_default(),
                     }))?;
+                    check_cancelled(cancellation)?;
                 }
             }
         }
 
-        if cancellation.is_cancelled() {
-            return Err(AgentError::Cancelled);
-        }
+        check_cancelled(cancellation)?;
 
         let mut actions = Vec::new();
         if !full_text.trim().is_empty() {
             actions.push(ModelAction::Text(full_text));
         }
-        for call in tool_calls {
+        for call in tool_calls.into_values() {
             let arguments: Value = serde_json::from_str(&call.arguments).map_err(|_| {
                 AgentError::InvalidEvent(format!(
                     "invalid streamed tool arguments for {}",
@@ -273,12 +223,13 @@ impl OpenAiCompatibleAdapter {
                 ))
             })?;
             actions.push(ModelAction::ToolCall {
-                name: local_name(&call.name),
+                name: local_name(&call.name)?,
                 arguments,
             });
         }
 
         let response = ModelResponse { actions, usage };
+        check_cancelled(cancellation)?;
         on_event(ModelStreamEvent::Done(response.clone()))?;
         Ok(response)
     }
@@ -291,8 +242,12 @@ impl ModelAdapter for OpenAiCompatibleAdapter {
 
     fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
         self.config.validate()?;
-        let body =
-            Self::build_request_body(request, &self.config.model, self.config.thinking_disabled);
+        let body = Self::try_build_request_body(
+            request,
+            &self.config.model,
+            self.config.thinking_disabled,
+            false,
+        )?;
         let response = self
             .post(false)
             .send_json(body)
@@ -318,20 +273,20 @@ impl ModelAdapter for OpenAiCompatibleAdapter {
         cancellation: &CancellationToken,
     ) -> AgentResult<ModelResponse> {
         self.config.validate()?;
-        if cancellation.is_cancelled() {
-            return Err(AgentError::Cancelled);
-        }
-        let body = Self::build_request_body_with_stream(
+        check_cancelled(cancellation)?;
+        let body = Self::try_build_request_body(
             request,
             &self.config.model,
             self.config.thinking_disabled,
             true,
-        );
-        let response = self
-            .post(true)
-            .send_json(body)
-            .map_err(|error| AgentError::Http(error.to_string()))?;
-        Self::parse_sse_stream_with_cancel(response.into_reader(), on_event, cancellation)
+        )?;
+        stream_http(
+            self.post(true),
+            body,
+            Self::parse_sse_stream_with_cancel,
+            on_event,
+            cancellation,
+        )
     }
 }
 
@@ -410,7 +365,8 @@ struct StreamToolCallAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ToolRisk, ToolSpec};
+    use crate::{Message, ToolRisk, ToolSpec};
+    use serde_json::json;
 
     fn config() -> OpenAiCompatibleConfig {
         OpenAiCompatibleConfig {

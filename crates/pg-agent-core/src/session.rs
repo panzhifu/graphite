@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -8,8 +9,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{AgentError, AgentResult};
+use crate::{AgentMessage, collaboration::Snapshot};
 
 pub const AGENT_SESSION_VERSION: u32 = 1;
+
+fn unique_id(prefix: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos}-{sequence}")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -17,11 +29,7 @@ pub struct SessionId(String);
 
 impl SessionId {
     pub fn generate() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        Self(format!("session-{nanos}"))
+        Self(unique_id("session"))
     }
 
     pub fn new(value: impl Into<String>) -> Self {
@@ -51,11 +59,7 @@ pub struct ToolCallId(String);
 
 impl ToolCallId {
     pub fn generate() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        Self(format!("call-{nanos}"))
+        Self(unique_id("call"))
     }
 
     pub fn new(value: impl Into<String>) -> Self {
@@ -70,6 +74,10 @@ impl ToolCallId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEvent {
+    /// Untrusted agent input, admitted only between complete model steps.
+    Inbox {
+        messages: Vec<AgentMessage>,
+    },
     User {
         text: String,
     },
@@ -114,6 +122,7 @@ pub struct SessionHeader {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     pub header: SessionHeader,
+    pub(crate) collaboration: Option<Snapshot>,
     records: Vec<SessionRecord>,
     index: HashMap<SessionSeq, usize>,
 }
@@ -127,6 +136,7 @@ impl Session {
                 parent_session: None,
                 delegation_depth: 0,
             },
+            collaboration: None,
             records: Vec::new(),
             index: HashMap::new(),
         }
@@ -183,31 +193,79 @@ impl Session {
 
     pub fn to_jsonl(&self) -> AgentResult<String> {
         let mut output = String::new();
-        for record in &self.records {
-            output.push_str(&serde_json::to_string(record)?);
+        // Existing histories need no migration. New Inbox events require an
+        // inbox-aware reader. Store one snapshot on the final record.
+        #[derive(Serialize)]
+        struct WithSnapshot<'a> {
+            #[serde(flatten)]
+            record: &'a SessionRecord,
+            collaboration: &'a Snapshot,
+        }
+        if let Some(snapshot) = &self.collaboration {
+            snapshot.validate(self)?;
+        } else if self
+            .events()
+            .any(|e| matches!(e, SessionEvent::Inbox { .. }))
+        {
+            return Err(AgentError::InvalidEvent(
+                "inbox without collaboration scope".into(),
+            ));
+        }
+        for (i, record) in self.records.iter().enumerate() {
+            if let Some(collaboration) = self.collaboration.as_ref().filter(|_| i + 1 == self.len())
+            {
+                output.push_str(&serde_json::to_string(&WithSnapshot {
+                    record,
+                    collaboration,
+                })?);
+            } else {
+                output.push_str(&serde_json::to_string(record)?);
+            }
             output.push('\n');
         }
         Ok(output)
     }
 
     pub fn from_jsonl(text: &str) -> AgentResult<Self> {
-        let records: Vec<SessionRecord> = text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(serde_json::from_str)
-            .collect::<Result<_, _>>()?;
+        #[derive(Deserialize)]
+        struct StoredRecord {
+            seq: SessionSeq,
+            event: SessionEvent,
+            collaboration: Option<Snapshot>,
+        }
 
         let mut session = Self::new(SessionId::new("restored"));
-        for record in records {
-            if session.index.contains_key(&record.seq) {
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            if session.collaboration.is_some() {
+                return Err(AgentError::InvalidEvent("snapshot must be last".into()));
+            }
+            let StoredRecord {
+                seq,
+                event,
+                collaboration,
+            } = serde_json::from_str(line)?;
+            session.collaboration = collaboration;
+            let record = SessionRecord { seq, event };
+            if record.seq.get() != session.len() as u64 {
                 return Err(AgentError::InvalidEvent(format!(
-                    "duplicate sequence {}",
+                    "unexpected sequence {}",
                     record.seq.get()
                 )));
             }
             let index = session.records.len();
             session.index.insert(record.seq, index);
             session.records.push(record);
+        }
+        if let Some(snapshot) = &session.collaboration {
+            session.header.id = snapshot.root.clone();
+            snapshot.validate(&session)?;
+        } else if session
+            .events()
+            .any(|e| matches!(e, SessionEvent::Inbox { .. }))
+        {
+            return Err(AgentError::InvalidEvent(
+                "inbox without collaboration scope".into(),
+            ));
         }
         Ok(session)
     }
@@ -227,6 +285,11 @@ impl Session {
     pub fn load(path: &Path, id: SessionId) -> AgentResult<Self> {
         let text = std::fs::read_to_string(path)?;
         let mut session = Self::from_jsonl(&text)?;
+        if session.collaboration.is_some() && session.id() != &id {
+            return Err(AgentError::InvalidEvent(
+                "collaboration root mismatch".into(),
+            ));
+        }
         session.header.id = id;
         session.header.version = AGENT_SESSION_VERSION;
         Ok(session)
@@ -236,6 +299,15 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_sequences_remain_appendable() {
+        for seq in [0, 2, u64::MAX] {
+            let first = r#"{"seq":0,"event":{"type":"user","text":"one"}}"#;
+            let next = serde_json::json!({"seq":seq,"event":{"type":"user","text":"two"}});
+            assert!(Session::from_jsonl(&format!("{first}\n{next}")).is_err());
+        }
+    }
 
     #[test]
     fn append_is_monotonic() {

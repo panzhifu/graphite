@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::AgentResult;
+use crate::{AgentResult, CancellationToken, SessionId, ToolCallId};
 
 pub use pg_tool_api::ToolRisk;
 
@@ -48,8 +48,40 @@ impl PermissionPolicy {
     }
 }
 
+pub struct ApprovalRequest<'a> {
+    pub agent: &'a str,
+    pub session_id: &'a SessionId,
+    pub call_id: &'a ToolCallId,
+    pub tool: &'a str,
+    pub arguments: &'a Value,
+    pub cancellation: &'a CancellationToken,
+    pub expires_at: std::time::Instant,
+}
+
 pub trait ApprovalResolver: Send + Sync {
     fn approve(&self, tool: &str, arguments: &Value) -> AgentResult<bool>;
+
+    fn approve_request(&self, request: &ApprovalRequest<'_>) -> AgentResult<bool> {
+        self.approve_for(
+            request.agent,
+            request.tool,
+            request.arguments,
+            request.cancellation,
+        )
+    }
+
+    /// Collaboration binds the caller and cancellation token at dispatch.
+    /// Hosts that wait for user input should observe this member's token.
+    fn approve_for(
+        &self,
+        agent: &str,
+        tool: &str,
+        arguments: &Value,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<bool> {
+        let _ = (agent, cancellation);
+        self.approve(tool, arguments)
+    }
 }
 
 pub struct AllowAllApproval;

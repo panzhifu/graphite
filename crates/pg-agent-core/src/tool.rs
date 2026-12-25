@@ -8,7 +8,19 @@ use pg_tool_api::ToolRisk;
 pub use pg_tool_api::ToolSpec;
 use serde_json::Value;
 
-use crate::error::AgentResult;
+use crate::{
+    AgentError, AgentResult, CancellationToken, SessionId, ToolCallId, collaboration::Member,
+};
+
+pub struct ToolInvocation<'a> {
+    pub name: &'a str,
+    pub arguments: &'a Value,
+    pub agent: Option<&'a str>,
+    pub session_id: &'a SessionId,
+    pub call_id: &'a ToolCallId,
+    pub cancellation: &'a CancellationToken,
+    pub(crate) member: Option<&'a Member>,
+}
 
 pub trait ToolDispatcher: Send + Sync {
     fn specs(&self) -> Vec<ToolSpec>;
@@ -16,4 +28,27 @@ pub trait ToolDispatcher: Send + Sync {
     fn risk(&self, name: &str) -> Option<ToolRisk>;
 
     fn execute(&self, name: &str, arguments: &Value) -> AgentResult<String>;
+
+    /// Additional target and argument restrictions, including on delegated calls.
+    /// Hosts must still check live access at execution time.
+    fn allows(&self, name: &str, _arguments: &Value) -> bool {
+        self.risk(name).is_some()
+    }
+
+    fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
+        self.execute(call.name, call.arguments)
+    }
+}
+
+pub struct NoTools;
+impl ToolDispatcher for NoTools {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+    fn risk(&self, _: &str) -> Option<ToolRisk> {
+        None
+    }
+    fn execute(&self, name: &str, _: &Value) -> AgentResult<String> {
+        Err(AgentError::UnknownTool(name.into()))
+    }
 }

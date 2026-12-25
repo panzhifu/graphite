@@ -1,11 +1,16 @@
-use std::io::{BufRead, BufReader};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
+    cancel::CancellationToken,
+    chat_wire::{append_name, local_name, request_body},
     error::{AgentError, AgentResult},
-    loop_engine::{Message, ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
+    loop_engine::{ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
     streaming::{ModelStreamEvent, ToolCallDelta},
 };
 
@@ -40,11 +45,66 @@ impl DeepSeekConfig {
     }
 }
 
-pub(crate) fn wire_name(name: &str) -> String {
-    name.replacen("canvas.", "canvas__", 1)
+pub(crate) fn check_cancelled(token: &CancellationToken) -> AgentResult<()> {
+    if token.is_cancelled() {
+        return Err(AgentError::Cancelled);
+    }
+    Ok(())
 }
-pub(crate) fn local_name(name: &str) -> String {
-    name.replacen("canvas__", "canvas.", 1)
+
+type HttpStreamParser = fn(
+    Box<dyn Read + Send + Sync>,
+    &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
+    &CancellationToken,
+) -> AgentResult<ModelResponse>;
+
+// ureq's blocking reader cannot be woken by a token. Keep callbacks on the
+// caller's thread and bound the reader's lifetime by the HTTP request timeout.
+pub(crate) fn stream_http(
+    request: ureq::Request,
+    body: Value,
+    parse: HttpStreamParser,
+    on_event: &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
+    cancellation: &CancellationToken,
+) -> AgentResult<ModelResponse> {
+    let token = cancellation.clone();
+    let (sender, receiver) = mpsc::sync_channel(0);
+    let (resume, ready) = mpsc::sync_channel(1);
+    let reader = std::thread::Builder::new()
+        .name("agent-sse".into())
+        .spawn(move || {
+            check_cancelled(&token)?;
+            let response = request
+                .send_json(body)
+                .map_err(|error| AgentError::Http(error.to_string()))?;
+            parse(
+                response.into_reader(),
+                &mut |event| {
+                    sender.send(event).map_err(|_| AgentError::Cancelled)?;
+                    // Don't start another blocking read if the callback stops the stream.
+                    ready.recv().map_err(|_| AgentError::Cancelled)
+                },
+                &token,
+            )
+        })?;
+
+    loop {
+        let next = receiver.recv_timeout(Duration::from_millis(25));
+        check_cancelled(cancellation)?;
+        match next {
+            Ok(event) => {
+                on_event(event)?;
+                check_cancelled(cancellation)?;
+                let _ = resume.send(());
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return reader
+                    .join()
+                    .map_err(|_| AgentError::Stream("SSE reader panicked".into()))?;
+            }
+        }
+    }
 }
 
 pub struct DeepSeekAdapter {
@@ -71,65 +131,26 @@ impl DeepSeekAdapter {
         &self.config
     }
 
+    /// Returns JSON null for an invalid request. Use try_build_request_body for details.
     pub fn build_request_body(request: &ModelRequest, model: &str) -> Value {
         Self::build_request_body_with_stream(request, model, false)
     }
 
+    /// Returns JSON null for an invalid request. The transport uses the checked builder.
     pub fn build_request_body_with_stream(
         request: &ModelRequest,
         model: &str,
         stream: bool,
     ) -> Value {
-        let messages: Vec<Value> = request
-            .messages
-            .iter()
-            .map(|message| match message {
-                Message::System { text } => json!({"role": "system", "content": text}),
-                Message::User { text } => json!({"role": "user", "content": text}),
-                Message::Assistant { text } => json!({"role": "assistant", "content": text}),
-                Message::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                } => json!({
-                    "role":"assistant","content":null,"tool_calls":[{"id":id,"type":"function",
-                    "function":{"name":wire_name(name),"arguments":arguments.to_string()}}]
-                }),
-                Message::ToolResult {
-                    call_id,
-                    output,
-                    ok,
-                    ..
-                } => json!({
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": format!("{}: {}", if *ok { "ok" } else { "error" }, output),
-                }),
-            })
-            .collect();
+        Self::try_build_request_body(request, model, stream).unwrap_or(Value::Null)
+    }
 
-        let tools: Vec<Value> = request
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": wire_name(&tool.name),
-                        "description": tool.description,
-                        "parameters": tool.parameters,
-                    }
-                })
-            })
-            .collect();
-
-        json!({
-            "model": model,
-            "thinking":{"type":"disabled"},
-            "messages": messages,
-            "tools": tools,
-            "stream": stream,
-        })
+    pub fn try_build_request_body(
+        request: &ModelRequest,
+        model: &str,
+        stream: bool,
+    ) -> AgentResult<Value> {
+        request_body(request, model, true, stream)
     }
 
     pub fn parse_response_body(body: &str) -> AgentResult<ModelResponse> {
@@ -158,7 +179,7 @@ impl DeepSeekAdapter {
                         ))
                     })?;
                 actions.push(ModelAction::ToolCall {
-                    name: local_name(&call.function.name),
+                    name: local_name(&call.function.name)?,
                     arguments,
                 });
             }
@@ -181,7 +202,7 @@ impl ModelAdapter for DeepSeekAdapter {
     fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
         self.config.validate()?;
 
-        let body = Self::build_request_body(request, &self.config.model);
+        let body = Self::try_build_request_body(request, &self.config.model, false)?;
         let response = ureq::post(&self.config.chat_completions_url())
             .timeout(std::time::Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {}", self.config.api_key))
@@ -199,18 +220,32 @@ impl ModelAdapter for DeepSeekAdapter {
         request: &ModelRequest,
         on_event: &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<ModelResponse> {
-        self.config.validate()?;
+        self.complete_stream_with_cancel(request, on_event, &CancellationToken::default())
+    }
 
-        let body = Self::build_request_body_with_stream(request, &self.config.model, true);
-        let response = ureq::post(&self.config.chat_completions_url())
+    fn complete_stream_with_cancel(
+        &self,
+        request: &ModelRequest,
+        on_event: &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<ModelResponse> {
+        self.config.validate()?;
+        check_cancelled(cancellation)?;
+
+        let body = Self::try_build_request_body(request, &self.config.model, true)?;
+        let post = ureq::post(&self.config.chat_completions_url())
             .timeout(std::time::Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {}", self.config.api_key))
             .set("Content-Type", "application/json")
-            .set("Accept", "text/event-stream")
-            .send_json(body)
-            .map_err(|error| AgentError::Http(error.to_string()))?;
+            .set("Accept", "text/event-stream");
 
-        Self::parse_sse_stream(response.into_reader(), on_event)
+        stream_http(
+            post,
+            body,
+            Self::parse_sse_stream_with_cancel,
+            on_event,
+            cancellation,
+        )
     }
 }
 
@@ -244,16 +279,26 @@ struct DeepSeekFunctionCall {
 }
 
 impl DeepSeekAdapter {
-    pub fn parse_sse_stream<R: std::io::Read>(
+    pub fn parse_sse_stream<R: Read>(
         reader: R,
         on_event: &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<ModelResponse> {
+        Self::parse_sse_stream_with_cancel(reader, on_event, &CancellationToken::default())
+    }
+
+    pub fn parse_sse_stream_with_cancel<R: Read>(
+        reader: R,
+        on_event: &mut dyn FnMut(ModelStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<ModelResponse> {
+        check_cancelled(cancellation)?;
         let reader = BufReader::new(reader);
         let mut full_text = String::new();
-        let mut tool_calls: Vec<StreamToolCallAccumulator> = Vec::new();
+        let mut tool_calls: BTreeMap<usize, StreamToolCallAccumulator> = BTreeMap::new();
         let mut usage = None;
 
         for line_result in reader.lines() {
+            check_cancelled(cancellation)?;
             let line = line_result.map_err(AgentError::Io)?;
             let Some(data) = line.strip_prefix("data:") else {
                 continue;
@@ -284,16 +329,14 @@ impl DeepSeekAdapter {
             {
                 full_text.push_str(content);
                 on_event(ModelStreamEvent::TextDelta(content.clone()))?;
+                check_cancelled(cancellation)?;
             }
 
             if let Some(deltas) = choice.delta.tool_calls.as_ref() {
                 for delta in deltas {
-                    while tool_calls.len() <= delta.index {
-                        tool_calls.push(StreamToolCallAccumulator::default());
-                    }
-                    let accumulator = &mut tool_calls[delta.index];
+                    let accumulator = tool_calls.entry(delta.index).or_default();
                     if let Some(name) = delta.function.name.as_ref() {
-                        accumulator.name.push_str(name);
+                        append_name(&mut accumulator.name, name)?;
                     }
                     if let Some(arguments) = delta.function.arguments.as_ref() {
                         accumulator.arguments.push_str(arguments);
@@ -303,16 +346,18 @@ impl DeepSeekAdapter {
                         name: delta.function.name.clone(),
                         arguments: delta.function.arguments.clone().unwrap_or_default(),
                     }))?;
+                    check_cancelled(cancellation)?;
                 }
             }
         }
 
+        check_cancelled(cancellation)?;
         let mut actions = Vec::new();
         if !full_text.trim().is_empty() {
             actions.push(ModelAction::Text(full_text));
         }
 
-        for call in tool_calls {
+        for call in tool_calls.into_values() {
             let arguments: Value = serde_json::from_str(&call.arguments).map_err(|_| {
                 AgentError::InvalidEvent(format!(
                     "invalid streamed tool arguments for {}",
@@ -320,12 +365,13 @@ impl DeepSeekAdapter {
                 ))
             })?;
             actions.push(ModelAction::ToolCall {
-                name: local_name(&call.name),
+                name: local_name(&call.name)?,
                 arguments,
             });
         }
 
         let response = ModelResponse { actions, usage };
+        check_cancelled(cancellation)?;
         on_event(ModelStreamEvent::Done(response.clone()))?;
         Ok(response)
     }
@@ -374,9 +420,12 @@ struct DeepSeekUsage {
 }
 
 #[cfg(test)]
+mod agent_stream_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ToolRisk, ToolSpec};
+    use crate::{Message, ToolRisk, ToolSpec};
     use serde_json::json;
 
     fn request() -> ModelRequest {

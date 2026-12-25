@@ -11,15 +11,29 @@ use std::sync::{
 /// same underlying flag, so cancelling one clone is visible through every
 /// other clone while an unrelated token stays independent.
 #[derive(Debug, Default, Clone)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken(Arc<Flag>);
+
+#[derive(Debug, Default)]
+struct Flag {
+    cancelled: AtomicBool,
+    parent: Option<CancellationToken>,
+}
 
 impl CancellationToken {
+    pub fn child(&self) -> Self {
+        Self(Arc::new(Flag {
+            cancelled: AtomicBool::new(false),
+            parent: Some(self.clone()),
+        }))
+    }
+
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.cancelled.store(true, Ordering::Release);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.cancelled.load(Ordering::Acquire)
+            || self.0.parent.as_ref().is_some_and(Self::is_cancelled)
     }
 }
 

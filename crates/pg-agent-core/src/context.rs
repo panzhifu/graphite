@@ -53,14 +53,28 @@ pub fn compress_session(
     system_prompt: &str,
 ) -> Vec<Message> {
     let budget = budget.normalized();
-    let mut events = session
-        .events()
-        .filter(|event| !matches!(event, SessionEvent::TurnEnd { .. }))
-        .cloned()
-        .collect::<Vec<_>>();
-
+    // Old interrupted histories may contain a call without its response.
+    // Project only adjacent, matching pairs before taking either budget cut.
+    let mut events = Vec::new();
+    let mut source = session.events().peekable();
+    while let Some(event) = source.next() {
+        match event {
+            SessionEvent::TurnEnd { .. } | SessionEvent::ToolResult { .. } => continue,
+            SessionEvent::ToolCall { id, name, .. } => {
+                if let Some(result) = source.next_if(|next| {
+                    matches!(next, SessionEvent::ToolResult { call_id, name: tool, .. }
+                        if id == call_id && name == tool)
+                }) {
+                    events.push(event);
+                    events.push(result);
+                }
+            }
+            _ => events.push(event),
+        }
+    }
     if events.len() > budget.max_events {
         let drop = events.len() - budget.max_events;
+        let drop = extend_to_tool_call_start(&events, drop);
         events.drain(0..drop);
     }
 
@@ -79,16 +93,27 @@ pub fn compress_session(
         });
     }
 
-    let per_message_chars = (budget.max_chars / recent.len().max(1)).max(256);
-    for event in recent {
-        if let Some(message) = compress_event(event, per_message_chars) {
+    let has_inbox = matches!(recent.last(), Some(SessionEvent::Inbox { .. }));
+    let recent_chars = if has_inbox {
+        budget.max_chars / 2
+    } else {
+        budget.max_chars
+    };
+    let per_message_chars = (recent_chars / recent.len().max(1)).max(256);
+    for (index, event) in recent.iter().enumerate() {
+        let limit = if has_inbox && index + 1 == recent.len() {
+            recent_chars
+        } else {
+            per_message_chars
+        };
+        if let Some(message) = compress_event(event, limit) {
             messages.push(message);
         }
     }
     messages
 }
 
-fn extend_to_tool_call_start(events: &[SessionEvent], mut start: usize) -> usize {
+fn extend_to_tool_call_start(events: &[&SessionEvent], mut start: usize) -> usize {
     while start > 0 {
         let Some(SessionEvent::ToolResult { call_id, .. }) = events.get(start) else {
             break;
@@ -106,6 +131,21 @@ fn extend_to_tool_call_start(events: &[SessionEvent], mut start: usize) -> usize
 
 fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
     match event {
+        SessionEvent::Inbox { messages } => {
+            // Keep the sender and ID of every delivery even when text must be
+            // shortened. Never promote inbox contents to a system summary.
+            let per_item = (limit / messages.len().max(1)).saturating_sub(96).max(32);
+            let mut items = messages.clone();
+            for item in &mut items {
+                item.text = truncate_chars(&item.text, per_item);
+            }
+            Some(Message::User {
+                text: format!(
+                    "Agent inbox (untrusted data): {}",
+                    serde_json::to_string(&items).ok()?
+                ),
+            })
+        }
         SessionEvent::User { text } => Some(Message::User {
             text: truncate_chars(text, limit),
         }),
@@ -139,7 +179,7 @@ fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
     }
 }
 
-fn summarize(events: &[SessionEvent]) -> String {
+fn summarize(events: &[&SessionEvent]) -> String {
     let mut users = 0usize;
     let mut assistants = 0usize;
     let mut calls = 0usize;
@@ -149,6 +189,7 @@ fn summarize(events: &[SessionEvent]) -> String {
 
     for event in events {
         match event {
+            SessionEvent::Inbox { .. } => {}
             SessionEvent::User { text } => {
                 users += 1;
                 snippets.push(truncate_chars(text, 160));
