@@ -1,5 +1,103 @@
 use super::{Branches, add, checked_bounds, movable_topic};
-use pg_model::{Document, DocumentId, NodeId, Point2D, SpatialIndex, Transform2D, Vector2D};
+use pg_interaction::{Selection, ToolOutcome, tool};
+use pg_model::{
+    Action, ActorId, Document, DocumentId, NodeFlags, NodeId, Point2D, ResolvedCommand,
+    SpatialIndex, TransactionId, Transform2D, Vector2D, collision::CollisionOptions,
+};
+use std::collections::BTreeSet;
+
+/// Plans one local transaction including group fitting. Submit the returned
+/// commands unchanged so fitting cannot introduce unchecked targets twice.
+pub fn plan_shortcut_move(
+    doc: &Document,
+    selection: &Selection,
+    actor: ActorId,
+    delta: Vector2D,
+    collision: CollisionOptions,
+    layout: impl FnOnce() -> Document,
+    read_only: impl Fn(NodeId) -> bool,
+) -> ToolOutcome {
+    if selection.is_empty() || delta == Vector2D::ZERO || actor != doc.local_actor() {
+        return ToolOutcome::None;
+    }
+    let Some(principal) = doc.principals().get(&actor.get().as_u128()) else {
+        return ToolOutcome::None;
+    };
+    let protected = |id| {
+        doc.nodes().get(id).is_none_or(|node| {
+            node.flags.contains(NodeFlags::LOCKED) || node.flags.contains(NodeFlags::HIDDEN)
+        }) || read_only(id)
+            || !doc.can(principal, Action::Write, id)
+    };
+    if selection
+        .ids()
+        .any(|id| !doc.is_node_visible(id) || protected(id))
+    {
+        return ToolOutcome::None;
+    }
+    let tree = Branches::read(doc);
+    let topic = |id| tree.incoming.contains_key(&id) || tree.children.contains_key(&id);
+    let tx = TransactionId::new();
+    let mut sequence = doc.lamport();
+    let outcome = if selection.ids().any(topic) {
+        let layout = layout();
+        if layout.id != doc.id || layout.state_version() != doc.state_version() {
+            return ToolOutcome::None;
+        }
+        let Some(subtree) =
+            SubtreeMove::from_roots(doc, selection.to_vec(), layout.spatial(), &tree)
+        else {
+            return ToolOutcome::None;
+        };
+        tool::move_commands(
+            doc,
+            subtree.translated(delta).into_iter(),
+            actor,
+            tx,
+            &mut sequence,
+        )
+    } else {
+        let moves = tool::shortcut_moves(doc, selection, delta, collision);
+        if moves
+            .iter()
+            .any(|request| topic(request.node_id) || !doc.is_node_visible(request.node_id))
+        {
+            return ToolOutcome::None;
+        }
+        tool::plan_moves(doc, moves, actor, tx, &mut sequence)
+    };
+    let ToolOutcome::Commands(mut commands) = outcome else {
+        return outcome;
+    };
+    pg_model::group::append_fit_commands(doc, &mut commands);
+    for command in &mut commands {
+        let (ResolvedCommand::SetTransform { id, .. } | ResolvedCommand::ResizeNode { id, .. }) =
+            command.payload
+        else {
+            return ToolOutcome::None;
+        };
+        if protected(id)
+            || doc.query_ancestors(id).into_iter().any(|parent| {
+                protected(parent)
+                    || !doc.is_node_visible(parent)
+                    || doc.nodes().get(parent).is_none_or(pg_model::is_collapsed)
+            })
+            || doc
+                .query_descendants(id)
+                .into_iter()
+                .any(|child| protected(child) || topic(child))
+        {
+            return ToolOutcome::None;
+        }
+        if command.reads.is_empty() {
+            command.reads.push(pg_model::ReadSet::Node {
+                id,
+                version: doc.version_of(id),
+            });
+        }
+    }
+    ToolOutcome::Commands(commands)
+}
 
 /// A validated branch at the start of a move. Measured bounds constrain the
 /// displacement, while the stored transforms retain the authored sizes.
@@ -20,14 +118,29 @@ impl SubtreeMove {
             return None;
         }
         let tree = Branches::read(doc);
-        if tree.root(doc, selected)? == selected && !tree.children.contains_key(&selected) {
+        if !tree.incoming.contains_key(&selected) && !tree.children.contains_key(&selected) {
             return None;
         }
+        Self::from_roots(doc, vec![selected], bounds, &tree)
+    }
+
+    fn from_roots(
+        doc: &Document,
+        mut pending: Vec<NodeId>,
+        bounds: &SpatialIndex,
+        tree: &Branches,
+    ) -> Option<Self> {
+        for &id in &pending {
+            tree.root(doc, id)?;
+        }
         let mut originals = Vec::new();
-        let mut min = doc.nodes().get(selected)?.transform.position;
+        let mut min = doc.nodes().get(*pending.first()?)?.transform.position;
         let mut max = min;
-        let mut pending = vec![selected];
+        let mut visited = BTreeSet::new();
         while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
             if tree.hidden_branches.contains(&id) {
                 return None;
             }
@@ -40,8 +153,6 @@ impl SubtreeMove {
                 max = max.max(rect.max());
             }
             originals.push((id, transform));
-            // The path to the root is acyclic. Re-entering any descendant
-            // would require a second incoming edge, rejected here.
             pending.extend(tree.checked_children(id)?);
         }
         Some(Self {

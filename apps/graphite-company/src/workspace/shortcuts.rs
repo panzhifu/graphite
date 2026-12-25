@@ -6,9 +6,13 @@ use super::{
 };
 use crate::{
     actions,
+    app_state::AppState,
+    canvas_view::{canvas_layout, measure_text},
     clipboard_ui::{GpuiClipboard, SystemClipboard},
 };
 use gpui_kit::{ClipboardEntry, Context, KeyDownEvent, Window};
+use pg_interaction::ToolOutcome;
+use pg_model::Vector2D;
 use pg_shortcuts::{Chord, ContextId, KeyCode, KeyCombo, Modifiers, actions as keys, contexts};
 use std::time::{Duration, Instant};
 
@@ -52,6 +56,33 @@ impl Workspace {
                 _ if self.state.read(cx).show_welcome => return,
                 keys::NEW_CANVAS => self.new_canvas(window, cx),
                 _ if self.state.read(cx).tabs.is_empty() => return,
+                action if let Some(delta) = shortcut_delta(action) => {
+                    let editor = &self.canvas.read(cx).editor;
+                    if event.prefer_character_input
+                        || self.menu.is_some()
+                        || self.tab_menu.is_some()
+                        || self.resizing
+                        || self.panes.is_empty()
+                        || !self.canvas_focus_handle(cx).is_focused(window)
+                        || editor.is_editing()
+                        || editor.menu.is_some()
+                    {
+                        return;
+                    }
+                    let handled = self.state.update(cx, |state, scx| {
+                        let handled = move_selection(state, delta, |text, size| {
+                            measure_text(window, text, size)
+                        });
+                        if handled {
+                            scx.notify();
+                        }
+                        handled
+                    });
+                    if !handled {
+                        return;
+                    }
+                    cx.stop_propagation();
+                }
                 keys::FIND => {
                     if self.menu.is_none() && self.tab_menu.is_none() {
                         window.dispatch_action(Box::new(actions::FindNodes), cx);
@@ -121,6 +152,51 @@ impl Workspace {
     }
 }
 
+fn shortcut_delta(action: &str) -> Option<Vector2D> {
+    let (x, y) = match action {
+        keys::MOVE_LEFT => (-20., 0.),
+        keys::MOVE_RIGHT => (20., 0.),
+        keys::MOVE_UP => (0., -20.),
+        keys::MOVE_DOWN => (0., 20.),
+        _ => return None,
+    };
+    Some(Vector2D::from_f64(x, y))
+}
+
+fn move_selection(
+    state: &mut AppState,
+    delta: Vector2D,
+    measure: impl FnMut(&str, i32) -> (f64, f64),
+) -> bool {
+    if state.tool.is_dragging()
+        || state.resize.is_some()
+        || state.slider.is_some()
+        || state.create_start.is_some()
+        || state.wiring.active()
+        || state.panning
+        || !state.preview_transforms.is_empty()
+    {
+        return false;
+    }
+    match crate::mindmap::plan_shortcut_move(
+        &state.engine,
+        &state.selection,
+        state.actor,
+        delta,
+        state.collision_options,
+        || canvas_layout(state, measure),
+        |id| crate::node_ui::read_only(&state.engine, id, state.plugins()),
+    ) {
+        ToolOutcome::Commands(commands) => state.commit_exact_commands(commands),
+        ToolOutcome::Rejected { code, .. } => {
+            state.edit_error = Some(crate::ui_error::UiError::local(code))
+        }
+        _ => return false,
+    }
+    state.drain_external_edits();
+    true
+}
+
 fn shortcut_combo(keystroke: &gpui_kit::Keystroke) -> Option<KeyCombo> {
     use KeyCode::*;
     let key = match keystroke.key.as_str() {
@@ -166,10 +242,10 @@ fn shortcut_combo(keystroke: &gpui_kit::Keystroke) -> Option<KeyCombo> {
         "tab" => Tab,
         "backspace" => Backspace,
         "delete" => Delete,
-        "arrowup" => ArrowUp,
-        "arrowdown" => ArrowDown,
-        "arrowleft" => ArrowLeft,
-        "arrowright" => ArrowRight,
+        "up" | "arrowup" => ArrowUp,
+        "down" | "arrowdown" => ArrowDown,
+        "left" | "arrowleft" => ArrowLeft,
+        "right" | "arrowright" => ArrowRight,
         "f1" => F1,
         "f2" => F2,
         "f3" => F3,
@@ -199,3 +275,6 @@ fn shortcut_combo(keystroke: &gpui_kit::Keystroke) -> Option<KeyCombo> {
     }
     Some(KeyCombo::new(bits, key))
 }
+
+#[cfg(test)]
+mod tests;

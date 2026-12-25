@@ -14,7 +14,7 @@ mod movement;
 pub use folding::branch_collapsed;
 pub use gesture::MindmapTool;
 pub use layout::layout_right;
-pub use movement::SubtreeMove;
+pub use movement::{SubtreeMove, plan_shortcut_move};
 
 // Persisted by pre-migration canvases as the fourth node flag.
 pub const BRANCH_COLLAPSED: NodeFlags = NodeFlags::from_bits(1 << 3);
