@@ -110,16 +110,13 @@ fn move_updates_position_and_text_can_be_replaced() {
     let (mut engine, actor) = engine();
     let id = create_node(&registry, &mut engine, actor);
 
-    {
-        let mut ctx = ToolContext::new(&mut engine, actor);
-        registry
-            .execute(
-                "canvas.move_node",
-                &mut ctx,
-                &json!({"id": id.to_string(), "x": 50.0, "y": 60.0}),
-            )
-            .unwrap();
-    }
+    move_to(
+        &registry,
+        &mut engine,
+        actor,
+        id,
+        pg_model::Point2D::from_f64(50., 60.),
+    );
     assert_eq!(
         engine
             .document()
@@ -167,34 +164,19 @@ fn move_preserves_size_and_zero_displacement_is_a_no_op() {
     let before = engine.document().nodes().get(id).unwrap().transform;
     let edits = engine.change_count();
 
-    {
-        let mut ctx = ToolContext::new(&mut engine, actor);
-        let out = registry
-            .execute(
-                "canvas.move_node",
-                &mut ctx,
-                &json!({
-                    "id": id.to_string(),
-                    "x": before.position.x.to_f64(),
-                    "y": before.position.y.to_f64(),
-                }),
-            )
-            .unwrap();
-        let value: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(value["unchanged"], id.to_string());
-    }
+    assert_eq!(
+        move_to(&registry, &mut engine, actor, id, before.position),
+        crate::OperationStatus::Committed(None)
+    );
     assert_eq!(engine.change_count(), edits);
 
-    {
-        let mut ctx = ToolContext::new(&mut engine, actor);
-        registry
-            .execute(
-                "canvas.move_node",
-                &mut ctx,
-                &json!({"id": id.to_string(), "x": 50.0, "y": 60.0}),
-            )
-            .unwrap();
-    }
+    move_to(
+        &registry,
+        &mut engine,
+        actor,
+        id,
+        pg_model::Point2D::from_f64(50., 60.),
+    );
     let after = engine.document().nodes().get(id).unwrap().transform;
     assert_eq!(after.size, before.size);
     assert_eq!(after.position, pg_model::Point2D::from_f64(50.0, 60.0));
@@ -423,9 +405,10 @@ fn default_connect_without_kind_keeps_default_edge_kind() {
 #[test]
 fn portless_connect_schema_declares_optional_edge_kind() {
     let spec = canvas_tool_registry()
-        .get("canvas.connect_nodes")
-        .unwrap()
-        .spec();
+        .specs()
+        .into_iter()
+        .find(|s| s.name == "canvas.connect_nodes")
+        .unwrap();
     assert_eq!(spec.parameters["properties"]["kind"]["type"], "string");
     assert_eq!(spec.parameters["required"], json!(["source", "target"]));
 }
@@ -724,7 +707,9 @@ fn undo_with_empty_history_fails() {
 #[test]
 fn query_checks_the_calling_actor_even_when_another_principal_can_read() {
     let (mut engine, actor) = engine();
-    let registry = crate::canvas_tool_registry(KindId::from_u128(42), vec![]);
+    let registry = crate::canvas_tool_registry(KindId::from_u128(42), vec![])
+        .with_authorizer(|_, _, _| true)
+        .with_text_access(crate::text::TestText);
     let node = create_node(&registry, &mut engine, actor);
     assert_eq!(
         engine.nodes().get(node).unwrap().kind,
@@ -736,4 +721,28 @@ fn query_checks_the_calling_actor_even_when_another_principal_can_read() {
         .unwrap_err();
     assert!(matches!(error, AgentError::ToolFailed { .. }));
     assert!(!error.to_string().contains("hello"));
+}
+fn move_to(
+    tools: &ToolRegistry,
+    engine: &mut CommandEngine,
+    actor: ActorId,
+    node_id: NodeId,
+    target: pg_model::Point2D,
+) -> crate::OperationStatus {
+    let request = pg_model::MoveNodeRequest {
+        operation_id: pg_model::OperationId::new(),
+        document_id: engine.id,
+        node_id,
+        expected_version: engine.version_of(node_id),
+        target,
+    };
+    tools
+        .move_node(
+            engine,
+            actor,
+            crate::CallSource::Drag,
+            request,
+            &Default::default(),
+        )
+        .unwrap()
 }

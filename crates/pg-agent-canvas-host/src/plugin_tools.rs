@@ -2,7 +2,7 @@
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 
-use super::tool::{Tool, ToolContext, ToolRegistry};
+use crate::{Tool, ToolContext, ToolRegistry};
 use pg_model::{AgentToolDescriptor, KindId, NodeId, ResolvedCommand};
 use serde_json::{Value, json};
 
@@ -27,6 +27,9 @@ impl PluginTool {
 }
 
 impl Tool for PluginTool {
+    fn plugin_descriptor(&self) -> Option<&AgentToolDescriptor> {
+        Some(&self.descriptor)
+    }
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: self.descriptor.id.clone(),
@@ -69,6 +72,15 @@ impl Tool for PluginTool {
             },
         };
 
+        if let Some(id) = target
+            && ctx
+                .document()
+                .nodes()
+                .get(id)
+                .is_none_or(|node| node.kind != kind)
+        {
+            return Err(AgentError::InvalidArguments("invalid plugin target".into()));
+        }
         let payload = arguments.get("payload").cloned().unwrap_or(Value::Null);
         let reads = match target {
             Some(id) => vec![ctx.node_read(id)],
@@ -96,9 +108,9 @@ impl Tool for PluginTool {
 pub fn register_plugin_tools(registry: &mut ToolRegistry, descriptors: Vec<AgentToolDescriptor>) {
     for descriptor in descriptors {
         let tool = PluginTool::new(descriptor);
-        let name = tool.spec().name.clone();
+
         if !registry.register_unique(tool) {
-            log::warn!(target: "pg_agent_canvas_host::plugin_tools", "ignoring duplicate tool registration: {name}");
+            log::warn!(target: "pg_agent_canvas_host::plugin_tools", "ignoring duplicate tool registration");
         }
     }
 }
@@ -107,8 +119,8 @@ pub fn register_plugin_tools(registry: &mut ToolRegistry, descriptors: Vec<Agent
 mod tests {
     use super::super::canvas_tools::canvas_tool_registry;
     use super::super::port::register_agent_principal;
-    use super::super::tool::ToolRegistry;
     use super::*;
+    use crate::ToolRegistry;
     use pg_model::{ActorId, CommandEngine, Document, DocumentId, Event, ResolvedCommand};
     use serde_json::json;
 

@@ -1,11 +1,12 @@
 //! Tools are agent-facing intents that read a document snapshot and write
 //! through [`CanvasPort`], never touching `&mut Document` directly.
 
-use std::collections::HashMap;
+use crate::CanvasText;
+use std::sync::Arc;
 
-use pg_agent_core::{AgentError, AgentResult};
+use pg_agent_core::AgentResult;
 use pg_model::{ActorId, NodeId, ReadSet, ResolvedCommand, TransactionId};
-use pg_tool_api::{ToolCatalog, ToolRisk, ToolSpec};
+use pg_tool_api::ToolSpec;
 use serde_json::Value;
 
 use super::port::CanvasPort;
@@ -14,16 +15,17 @@ use super::port::CanvasPort;
 pub struct ToolContext<'a> {
     port: &'a mut dyn CanvasPort,
     actor: ActorId,
-    seq: u64,
+    seq: Option<u64>,
+    pub(crate) text: Option<Arc<dyn CanvasText>>,
 }
 
 impl<'a> ToolContext<'a> {
     pub fn new(port: &'a mut dyn CanvasPort, actor: ActorId) -> Self {
-        let revision = port.next_revision(actor);
         Self {
             port,
             actor,
-            seq: revision.lamport() + 1,
+            seq: None,
+            text: None,
         }
     }
 
@@ -39,10 +41,13 @@ impl<'a> ToolContext<'a> {
         self.port.document()
     }
 
-    /// Next revision, unique per actor via the document's lamport clock.
+    /// Allocate a revision in this transaction, starting at the document clock.
     pub fn next_revision(&mut self) -> pg_model::Revision {
-        let revision = pg_model::Revision::new(self.seq, self.actor);
-        self.seq = self.seq.saturating_add(1);
+        let revision = self.seq.map_or_else(
+            || self.port.next_revision(self.actor),
+            |seq| pg_model::Revision::new(seq, self.actor),
+        );
+        self.seq = Some(revision.lamport().saturating_add(1));
         revision
     }
 
@@ -50,7 +55,7 @@ impl<'a> ToolContext<'a> {
     /// CRDT text insertions consume one number per character.
     pub fn reserve(&mut self, count: u64) -> pg_model::Revision {
         let revision = self.next_revision();
-        self.seq = self.seq.saturating_add(count.saturating_sub(1));
+        self.seq = Some(revision.lamport().saturating_add(count.max(1)));
         revision
     }
 
@@ -113,78 +118,20 @@ impl<'a> ToolContext<'a> {
 
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
-
+    fn plugin_descriptor(&self) -> Option<&pg_model::AgentToolDescriptor> {
+        None
+    }
     fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String>;
-}
-
-#[derive(Default)]
-pub struct ToolRegistry {
-    catalog: ToolCatalog,
-    tools: HashMap<String, Box<dyn Tool>>,
-}
-
-impl ToolRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn register<T: Tool + 'static>(&mut self, tool: T) {
-        let spec = tool.spec();
-        self.catalog.upsert(spec.clone());
-        self.tools.insert(spec.name, Box::new(tool));
-    }
-
-    /// Register only when the stable tool name is unused. Returns whether the
-    /// tool was inserted; callers use this to reject duplicate plugin bindings.
-    pub fn register_unique<T: Tool + 'static>(&mut self, tool: T) -> bool {
-        let spec = tool.spec();
-        if !self.catalog.insert(spec.clone()) {
-            return false;
-        }
-        self.tools.insert(spec.name, Box::new(tool));
-        true
-    }
-
-    pub fn specs(&self) -> Vec<ToolSpec> {
-        self.catalog.specs()
-    }
-
-    pub fn risk(&self, name: &str) -> Option<ToolRisk> {
-        self.catalog.risk(name)
-    }
-
-    pub fn contains(&self, name: &str) -> bool {
-        self.catalog.contains(name)
-    }
-
-    #[cfg(test)]
-    pub fn get(&self, name: &str) -> Option<&dyn Tool> {
-        self.tools.get(name).map(|tool| tool.as_ref())
-    }
-
-    pub fn execute(
-        &self,
-        name: &str,
-        ctx: &mut ToolContext<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        let tool = self
-            .tools
-            .get(name)
-            .ok_or_else(|| AgentError::UnknownTool(name.to_string()))?;
-        tool.execute(ctx, arguments)
-            .map_err(|error| AgentError::ToolFailed {
-                name: name.to_string(),
-                message: error.to_string(),
-            })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::port::register_agent_principal;
     use super::*;
+    use crate::ToolRegistry;
+    use pg_agent_core::AgentError;
     use pg_model::{CommandEngine, Document, DocumentId};
+    use pg_tool_api::ToolRisk;
     use serde_json::json;
 
     fn engine() -> (CommandEngine, ActorId) {
@@ -216,7 +163,7 @@ mod tests {
         }
 
         let (mut engine, actor) = engine();
-        let mut registry = ToolRegistry::new();
+        let mut registry = ToolRegistry::new().with_authorizer(|_, _, _| true);
         registry.register(Echo);
         let mut ctx = ToolContext::new(&mut engine, actor);
         assert_eq!(
@@ -244,7 +191,7 @@ mod tests {
             }
         }
 
-        let mut registry = ToolRegistry::new();
+        let mut registry = ToolRegistry::new().with_authorizer(|_, _, _| true);
         assert!(registry.register_unique(Echo));
         assert!(!registry.register_unique(Echo));
         assert!(registry.contains("echo"));

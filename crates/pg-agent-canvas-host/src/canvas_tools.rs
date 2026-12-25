@@ -6,11 +6,10 @@
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 
-use super::tool::{Tool, ToolContext, ToolRegistry};
+use crate::{Tool, ToolContext, ToolRegistry};
 use pg_model::{
-    AttrValue, AttributeTarget, CharId, DEFAULT_EDGE_KIND, EdgeId, KindId, MOVE_NODE,
-    MoveNodeOutcome, MoveNodeRequest, NodeId, OperationId, Point2D, ReadSet, ResolvedCommand,
-    TextBuffer, TextOp, Transform2D, plan_move_node,
+    AttrValue, AttributeTarget, DEFAULT_EDGE_KIND, EdgeId, KindId, NodeId, ReadSet,
+    ResolvedCommand, Transform2D,
 };
 use serde_json::{Value, json};
 
@@ -66,13 +65,6 @@ fn require_node<'a>(ctx: &'a ToolContext<'_>, id: NodeId) -> AgentResult<&'a pg_
         .nodes()
         .get(id)
         .ok_or_else(|| AgentError::InvalidArguments(format!("node {id} does not exist")))
-}
-
-fn attribute_text<'a>(node: &'a pg_model::Node, key: &str) -> &'a str {
-    node.attributes
-        .get(key)
-        .and_then(AttrValue::as_str)
-        .unwrap_or_default()
 }
 
 fn to_json(value: &Value) -> AgentResult<String> {
@@ -157,7 +149,10 @@ impl Tool for CreateNodeTool {
         let width = opt_f64(arguments, "width").unwrap_or(DEFAULT_WIDTH);
         let height = opt_f64(arguments, "height").unwrap_or(DEFAULT_HEIGHT);
         let kind = parse_kind(arguments, self.default_kind)?;
-        let text = arguments.get("text").and_then(Value::as_str);
+        let text = arguments
+            .get("text")
+            .map(|_| require_str(arguments, "text"))
+            .transpose()?;
 
         let node = NodeId::new();
         let mut drafts = vec![(
@@ -171,33 +166,15 @@ impl Tool for CreateNodeTool {
             vec![],
         )];
 
-        if let Some(text) = text.filter(|text| !text.is_empty()) {
-            let command = match ctx.text_attribute(kind) {
-                Some(key) => set_text_attribute(node, key, text),
-                None => text_insert_command(ctx, node, text),
-            };
+        if let Some(text) = text.filter(|text| !text.is_empty())
+            && let Some(command) = ctx.plan_text(node, kind, text)?
+        {
             drafts.push((command, vec![]));
         }
 
         ctx.submit_all(drafts)?;
         to_json(&json!({"id": node.to_string()}))
     }
-}
-
-fn set_text_attribute(id: NodeId, key: &str, text: &str) -> ResolvedCommand {
-    ResolvedCommand::SetAttribute {
-        target: AttributeTarget::Node(id),
-        key: key.into(),
-        value: AttrValue::Str(text.into()),
-    }
-}
-
-fn text_insert_command(ctx: &mut ToolContext<'_>, node: NodeId, text: &str) -> ResolvedCommand {
-    let count = text.chars().count() as u64;
-    let base = ctx.reserve(count);
-    let mut scratch = TextBuffer::new();
-    let ops = scratch.insert_ops(text, None, base);
-    ResolvedCommand::EditText { node, ops }
 }
 
 /// `canvas.delete_node` — remove a node (edges cascade in the kernel).
@@ -228,60 +205,6 @@ impl Tool for DeleteNodeTool {
     }
 }
 
-/// `canvas.move_node` — reposition a node, keeping its size.
-pub struct MoveNodeTool;
-
-impl Tool for MoveNodeTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: MOVE_NODE.into(),
-            description: "Move a node to a new world position.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "node uuid"},
-                    "x": {"type": "number"},
-                    "y": {"type": "number"}
-                },
-                "required": ["id", "x", "y"]
-            }),
-            risk: ToolRisk::Write,
-        }
-    }
-
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
-        let id = parse_node_id(arguments, "id")?;
-        let x = require_f64(arguments, "x")?;
-        let y = require_f64(arguments, "y")?;
-        let request = {
-            let document = ctx.document();
-            MoveNodeRequest {
-                operation_id: OperationId::new(),
-                document_id: document.id,
-                node_id: id,
-                expected_version: document.version_of(id),
-                target: Point2D::from_f64(x, y),
-            }
-        };
-        let outcome = {
-            let document = ctx.document();
-            plan_move_node(document, ctx.actor(), request)
-        };
-        match outcome {
-            Ok(MoveNodeOutcome::Planned(plan)) => {
-                let plan = *plan;
-                ctx.submit_payload(plan.command, vec![plan.read_set])?;
-                to_json(&json!({"moved": id.to_string(), "x": x, "y": y}))
-            }
-            Ok(MoveNodeOutcome::Unchanged { .. }) => to_json(&json!({"unchanged": id.to_string()})),
-            Err(error) => Err(AgentError::ToolFailed {
-                name: MOVE_NODE.into(),
-                message: error.to_string(),
-            }),
-        }
-    }
-}
-
 /// `canvas.edit_text` — replace a node's whole text buffer.
 pub struct EditTextTool;
 
@@ -306,42 +229,11 @@ impl Tool for EditTextTool {
         let id = parse_node_id(arguments, "id")?;
         let node = require_node(ctx, id)?;
         let text = require_str(arguments, "text")?;
-        if let Some(key) = ctx.text_attribute(node.kind) {
-            if attribute_text(node, key) == text {
-                return to_json(&json!({"unchanged": id.to_string()}));
-            }
-            ctx.submit_payload(set_text_attribute(id, key, text), vec![ctx.node_read(id)])?;
-            return to_json(&json!({"edited": id.to_string()}));
-        }
-
-        let (live, existing) = {
-            let document = ctx.document();
-            let live = document
-                .text_buffer(id)
-                .map(TextBuffer::live_chars)
-                .unwrap_or_default();
-            (live, document.text_buffer(id).cloned().unwrap_or_default())
+        let kind = node.kind;
+        let Some(command) = ctx.plan_text(id, kind, text)? else {
+            return to_json(&json!({"unchanged":id.to_string()}));
         };
-
-        let anchor: Option<CharId> = live.last().map(|(id, _)| *id);
-        let mut ops: Vec<TextOp> = live
-            .iter()
-            .map(|(target, _)| TextOp::Delete { target: *target })
-            .collect();
-
-        if !text.is_empty() {
-            let mut scratch = existing;
-            let count = text.chars().count() as u64;
-            let base = ctx.reserve(count);
-            ops.extend(scratch.insert_ops(text, anchor, base));
-        }
-
-        if ops.is_empty() {
-            return to_json(&json!({"unchanged": id.to_string()}));
-        }
-
-        let reads = vec![ctx.node_read(id)];
-        ctx.submit_payload(ResolvedCommand::EditText { node: id, ops }, reads)?;
+        ctx.submit_payload(command, vec![ctx.node_read(id)])?;
         to_json(&json!({"edited": id.to_string()}))
     }
 }
@@ -466,7 +358,9 @@ impl Tool for QueryGraphTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.query_graph".into(),
-            description: "List all nodes (id, kind, position, size, text) and edges.".into(),
+            description:
+                "Read document_id, node IDs, versions, positions, sizes, permitted text and edges."
+                    .into(),
             parameters: json!({"type": "object", "properties": {}}),
             risk: ToolRisk::ReadOnly,
         }
@@ -499,10 +393,8 @@ impl Tool for QueryGraphTool {
                     "y": node.transform.position.y.to_f64(),
                     "width": node.transform.size.width.to_f64(),
                     "height": node.transform.size.height.to_f64(),
-                    "text": match ctx.text_attribute(node.kind) {
-                        Some(field) => attribute_text(node,field).to_owned(),
-                        None => document.text_of(NodeId::from_u128(*key)),
-                    },
+                    "version": document.version_of(NodeId::from_u128(*key)),
+                    "text": ctx.text.as_ref().and_then(|adapter| adapter.read(document, NodeId::from_u128(*key), node.kind)),
                     "ports": node.ports(),
                 })
             })
@@ -520,7 +412,7 @@ impl Tool for QueryGraphTool {
                 })
             })
             .collect();
-        to_json(&json!({"nodes": nodes, "edges": edges}))
+        to_json(&json!({"document_id": document.id,"nodes": nodes, "edges": edges}))
     }
 }
 
@@ -644,7 +536,7 @@ impl Tool for UndoTool {
 pub(super) fn register_canvas_tools(registry: &mut ToolRegistry, default_kind: KindId) {
     registry.register(CreateNodeTool { default_kind });
     registry.register(DeleteNodeTool);
-    registry.register(MoveNodeTool);
+    registry.register_move();
     registry.register(EditTextTool);
     registry.register(ConnectNodesTool);
     registry.register(QueryGraphTool);
@@ -656,6 +548,8 @@ pub(super) fn register_canvas_tools(registry: &mut ToolRegistry, default_kind: K
 #[cfg(test)]
 pub fn canvas_tool_registry() -> ToolRegistry {
     crate::canvas_tool_registry(KindId::from_u128(1), vec![])
+        .with_authorizer(|_, _, _| true)
+        .with_text_access(crate::text::TestText)
 }
 
 #[cfg(test)]

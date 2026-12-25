@@ -3,11 +3,11 @@
 use std::fmt;
 
 #[cfg(test)]
-use pg_model::{Action, AttrValue, Attributes, Decision, Policy, Principal, PrincipalKind};
+use pg_model::{Action, Attributes, Decision, Policy, Principal, PrincipalKind};
 use pg_model::{ActorId, CommandEngine, Document, EngineError, Revision, Transaction};
 
 /// Why a tool submission failed at the port boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PortError {
     /// Plugin validation or ABAC / optimistic-lock rejection.
     Rejected(EngineError),
@@ -18,12 +18,17 @@ pub enum PortError {
 impl fmt::Display for PortError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Rejected(error) => write!(f, "command rejected: {error:?}"),
+            Self::Rejected(_) => f.write_str("command rejected"),
             Self::Closed => write!(f, "canvas port closed"),
         }
     }
 }
 
+impl fmt::Debug for PortError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
 impl std::error::Error for PortError {}
 
 impl pg_error::StructuredError for PortError {
@@ -37,7 +42,7 @@ impl pg_error::StructuredError for PortError {
     fn fields(&self) -> std::collections::BTreeMap<String, String> {
         let mut fields = std::collections::BTreeMap::new();
         match self {
-            Self::Rejected(error) => fields.extend(pg_error::StructuredError::fields(error)),
+            Self::Rejected(_) => {}
             Self::Closed => {
                 fields.insert("reason".into(), "canvas port closed".into());
             }
@@ -74,6 +79,19 @@ pub trait CanvasPort: Send {
 
     fn submit(&mut self, transaction: Transaction) -> Result<(), PortError>;
 
+    /// Queued hosts must carry the guard to the actual transaction boundary.
+    fn submit_move(
+        &mut self,
+        tx: Transaction,
+        guard: crate::MoveGuard,
+    ) -> Result<crate::Receipt, crate::MoveFailure> {
+        guard.check(self.document())?;
+        self.submit(tx)?;
+        Ok(crate::Receipt {
+            version: self.document().version_of(guard.request().node_id),
+            change_id: self.document().change_count(),
+        })
+    }
     fn document(&self) -> &Document;
 
     /// Allocate the next revision for `actor` from the document's lamport clock.
@@ -112,11 +130,7 @@ impl CanvasPort for CommandEngine {
 /// policy is enough to revoke agent writes without touching tool code.
 #[cfg(test)]
 pub fn register_agent_principal(document: &mut Document, actor: ActorId) {
-    let mut principal = Principal::new(actor, PrincipalKind::Agent);
-    principal
-        .attributes
-        .insert("role", AttrValue::Str("agent".into()));
-    document.register_principal(principal);
+    document.register_principal(Principal::new(actor, PrincipalKind::Agent));
     document.policies_mut().add(Policy {
         id: format!("agent-{actor}"),
         effect: Decision::Allow,
