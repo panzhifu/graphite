@@ -275,7 +275,7 @@ impl Editor {
             Hit::Slide(slider) => {
                 self.state.update(cx, |s, ctx| {
                     apply(s, slider.id, vec![]);
-                    s.slider = Some(slider);
+                    s.slider = pg_canvas_ui::node::Capture::begin(&s.engine, slider.id, slider);
                     ctx.notify();
                 });
                 cx.notify();

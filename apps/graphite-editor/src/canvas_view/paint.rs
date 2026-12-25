@@ -1,9 +1,6 @@
 use super::CanvasSnapshot;
-use gpui_kit::{
-    App, Bounds, Hsla, Pixels, SharedString, TextRun, Window, component::ActiveTheme, fill, point,
-    px, size,
-};
-use pg_model::Camera;
+use gpui_kit::{App, Bounds, Pixels, Window, component::ActiveTheme, fill, point, px, size};
+use pg_canvas_ui::paint::{paint_grid, paint_guides, selection_ring};
 
 pub(super) fn paint_canvas(
     bounds: Bounds<Pixels>,
@@ -33,6 +30,7 @@ pub(super) fn paint_canvas(
         &snapshot.camera,
         viewport,
     );
+    crate::node_ui::paint_missing(bounds, snapshot, viewport, &tree, window, cx);
     for node in tree.visible() {
         let Some(screen_bounds) = node.screen_bounds else {
             continue;
@@ -54,17 +52,7 @@ pub(super) fn paint_canvas(
             _ => 10.,
         };
         if selected {
-            let ring = node_bounds.dilate(px(3.));
-            let accent = crate::edges::BLUE;
-            window.paint_quad(
-                fill(ring.dilate(px(3.)), accent.alpha(0.1)).corner_radii(px(radius * zoom + 6.)),
-            );
-            window.paint_quad(
-                fill(ring, gpui_kit::transparent_black())
-                    .border_color(accent)
-                    .border_widths(px(1.75))
-                    .corner_radii(px(radius * zoom + 3.)),
-            );
+            selection_ring(node_bounds, crate::edges::BLUE, radius, zoom, window);
         }
         if !crate::node_ui::paint(node.id, node_bounds, snapshot, window, cx) {
             crate::node_paint::paint_node(
@@ -108,14 +96,14 @@ pub(super) fn paint_canvas(
         }
     }
     if !snapshot.snap_guides.is_empty() {
-        super::guides::paint_guides(bounds, snapshot, window, cx);
+        paint_guides(bounds, &snapshot.camera, &snapshot.snap_guides, window);
     }
     if let Some((rect, shape)) = &snapshot.creation {
         crate::node_paint::paint_preview(*rect, shape, bounds, snapshot, viewport, window, cx);
     }
     crate::edges::paint_ports(bounds, snapshot, viewport, window, cx);
     if let Some(handles) = snapshot.handles {
-        handles.paint(bounds, snapshot, viewport, window, cx);
+        handles.paint(bounds, &snapshot.camera, viewport, window, cx);
     }
     crate::node_ui::paint_menu(bounds, snapshot, viewport, window, cx);
     if let Some(menu) = snapshot.context_menu.as_ref() {
@@ -128,62 +116,4 @@ pub(super) fn paint_canvas(
             cx,
         );
     }
-}
-
-/// A 20-unit dot grid that scales with the camera.
-fn paint_grid(bounds: Bounds<Pixels>, camera: &Camera, color: Hsla, window: &mut Window) {
-    let step = 20.0 * camera.scale.to_f64() as f32;
-    if step < 4.0 {
-        return;
-    }
-    let mut x = 0.0;
-    while x <= bounds.size.width.as_f32() {
-        let mut y = 0.0;
-        while y <= bounds.size.height.as_f32() {
-            let dot = Bounds::new(
-                point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
-                size(px(1.0), px(1.0)),
-            );
-            window.paint_quad(fill(dot, color));
-            y += step;
-        }
-        x += step;
-    }
-}
-
-pub(crate) fn label(
-    text: &str,
-    at: gpui_kit::Point<Pixels>,
-    color: Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if text.is_empty() {
-        return;
-    }
-    let text = text.lines().next().unwrap_or_default();
-    let run = TextRun {
-        len: text.len(),
-        font: window.text_style().font(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_owned()), px(12.), &[run], None);
-    let background = cx.theme().colors.background;
-    window.paint_quad(
-        fill(
-            Bounds::new(
-                at - point(px(4.), px(2.)),
-                size(line.width() + px(8.), px(19.)),
-            ),
-            background,
-        )
-        .corner_radii(px(4.)),
-    );
-    let _ = line.paint(at, px(15.), gpui_kit::TextAlign::Left, None, window, cx);
 }

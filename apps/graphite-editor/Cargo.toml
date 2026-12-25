@@ -20,6 +20,7 @@ gpui-fast-platform = { version = "0.1.24", default-features = false, features = 
 ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
 ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
+pg-canvas-ui.workspace = true
 pg-model.workspace = true
 pg-tool-api.workspace = true
 pg-interaction.workspace = true

@@ -1,15 +1,15 @@
 //! Keyboard panning state.
 
 /// Screen pixels panned per second while a pan key is held.
-pub(crate) const PAN_SPEED: f64 = 600.0;
+pub const PAN_SPEED: f64 = 600.0;
 
 /// Canvas pan keys (W/A/S/D) that are currently held down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PanKeys {
-    pub(crate) up: bool,
-    pub(crate) left: bool,
-    pub(crate) down: bool,
-    pub(crate) right: bool,
+    up: bool,
+    left: bool,
+    down: bool,
+    right: bool,
 }
 
 impl PanKeys {

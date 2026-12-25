@@ -54,7 +54,7 @@ pub struct AppState {
     pub selection: Selection,
     pub tool: ToolState,
     pub(crate) resize: Option<pg_interaction::resize::ResizeDrag>,
-    pub(crate) slider: Option<crate::node_ui::SliderDrag>,
+    pub(crate) slider: Option<pg_canvas_ui::node::Capture<crate::node_ui::SliderDrag>>,
     pub(crate) edit_error: Option<crate::ui_error::UiError>,
     pub wiring: pg_interaction::wires::Wiring,
     pub create_kind: CreateKind,

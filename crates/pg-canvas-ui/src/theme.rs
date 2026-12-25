@@ -11,7 +11,7 @@ use gpui_kit::{
 /// Built-in preset palettes. "Default" is gpui-kit's embedded theme; the rest
 /// are bundled as JSON and registered at startup. Each variant has a
 /// `{variant} Light` and `{variant} Dark` `ThemeConfig`.
-pub(super) const PRESET_THEMES: &[&str] = &["Default", "Ocean", "Forest", "Rose", "Slate"];
+pub const PRESET_THEMES: &[&str] = &["Default", "Ocean", "Forest", "Rose", "Slate"];
 
 const PRESET_JSON: &[&str] = &[
     include_str!("../assets/themes/ocean.json"),
@@ -22,11 +22,11 @@ const PRESET_JSON: &[&str] = &[
 
 /// Register all bundled presets into gpui-kit's theme registry. Call once,
 /// right after `gpui_kit::init(cx)`.
-pub(super) fn register_presets(cx: &mut App) {
+pub fn register_presets(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
     for json in PRESET_JSON {
         if let Err(error) = registry.load_themes_from_str(json) {
-            log::warn!(target: "pg_app", "failed to load a preset theme: {error}");
+            log::warn!(target: "pg_canvas_ui", "failed to load a preset theme: {error}");
         }
     }
 }
@@ -36,7 +36,7 @@ pub(super) fn register_presets(cx: &mut App) {
 /// `Theme::change` reloads the mode's registered config and discards our
 /// contrast overrides, so `tune_contrast` must run after it. Unknown variants
 /// fall back to gpui-kit's default light/dark config.
-pub(super) fn apply_theme(variant: &str, mode: ThemeMode, cx: &mut App) {
+pub fn apply_theme(variant: &str, mode: ThemeMode, cx: &mut App) {
     let (light, dark) = {
         let registry = ThemeRegistry::global(cx);
         let light_name = format!("{variant} Light");
@@ -62,7 +62,7 @@ pub(super) fn apply_theme(variant: &str, mode: ThemeMode, cx: &mut App) {
 }
 
 /// Resolve the configured mode string ("light" / "dark" / otherwise system).
-pub(super) fn mode_from_config(theme: &str, appearance: WindowAppearance) -> ThemeMode {
+pub fn mode_from_config(theme: &str, appearance: WindowAppearance) -> ThemeMode {
     match theme {
         "light" => ThemeMode::Light,
         "dark" => ThemeMode::Dark,
@@ -73,7 +73,7 @@ pub(super) fn mode_from_config(theme: &str, appearance: WindowAppearance) -> The
 /// Raise the contrast of the muted text tokens that gpui-component ships too
 /// faint, so dock tab titles ("canvas", "inspector", "console") and secondary
 /// labels stay legible in both light and dark modes.
-pub(super) fn tune_contrast(cx: &mut App) {
+pub fn tune_contrast(cx: &mut App) {
     let dark = Theme::global(cx).mode.is_dark();
     let (muted, tab) = if dark {
         (hsla(0.0, 0.0, 0.78, 1.0), hsla(0.0, 0.0, 0.85, 1.0))

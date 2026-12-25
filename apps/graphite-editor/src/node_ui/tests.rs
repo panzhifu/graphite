@@ -404,25 +404,11 @@ fn grouped_numbers_stay_within_bands_and_both_decrement_buttons_are_reachable() 
                 assert!(cell.bounds.contains(part.min()) && cell.bounds.contains(part.max()));
             }
             assert!(matches!(
-                hit_cell(
-                    &s.engine,
-                    id,
-                    n,
-                    parts.minus.center(),
-                    cell,
-                    &View::default()
-                ),
+                hit_cell(id, n, parts.minus.center(), cell, &View::default()),
                 Some(Hit::Submit(..))
             ));
             assert!(matches!(
-                hit_cell(
-                    &s.engine,
-                    id,
-                    n,
-                    parts.input.center(),
-                    cell,
-                    &View::default()
-                ),
+                hit_cell(id, n, parts.input.center(), cell, &View::default()),
                 Some(Hit::Edit(..))
             ));
         }
@@ -588,4 +574,68 @@ fn composite_code_tile_edits_independently_and_removes() {
     assert_eq!(blocks.blocks.len(), 4);
     assert!(blocks.block(first).is_none());
     assert_eq!(blocks.block(second).unwrap().text, "second");
+}
+
+#[test]
+fn registered_panel_consumes_control_but_lets_header_drag_through() {
+    let (s, id) = setup();
+    let doc = layout(&s);
+    let view = View::default();
+    let title = world(&s, id, row("note.title"));
+    assert!(
+        matches!(registry::press(&doc,title,&view),Some(Hit::Edit(owner,"note.title")) if owner==id)
+    );
+    let origin = doc.spatial().bounds_of(id).unwrap().rect.origin;
+    let header = origin + Vector2D::from_f64(80., 20.);
+    assert_eq!(pg_interaction::tool::hit_test(&doc, header), Some(id));
+    assert!(registry::press(&doc, header, &view).is_none());
+}
+
+#[test]
+fn slider_capture_finishes_once_and_cancel_does_not_edit() {
+    let (mut s, id) = setup();
+    let number = Number {
+        key: "progress",
+        label: "progress",
+        min: 0,
+        max: 100,
+        step: 5,
+        default: 0,
+        decimals: 0,
+        slider: true,
+    };
+    let area = rect(0., 0., 300., 60.);
+    let track = number::parts(area).track;
+    let Some(Hit::Slide(slider)) =
+        number.hit(id, s.engine.nodes().get(id).unwrap(), area, track.center())
+    else {
+        panic!()
+    };
+    let start = s.engine.change_count();
+    let at = Point2D::from_f64(2000., 0.);
+    s.slider = pg_canvas_ui::node::Capture::begin(&s.engine, id, slider);
+    assert!(s.move_slider(at));
+    assert!(!s.tool.is_dragging());
+    s.cancel_drag();
+    assert!(!s.release_slider(at));
+    assert_eq!(s.engine.change_count(), start);
+    s.slider = pg_canvas_ui::node::Capture::begin(&s.engine, id, slider);
+    assert!(s.release_slider(at));
+    assert!(!s.release_slider(at));
+    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 100);
+    assert!(s.undo());
+    assert_eq!(number.read(s.engine.nodes().get(id).unwrap()), 0);
+    let capture = pg_canvas_ui::node::Capture::begin(&s.engine, id, slider).unwrap();
+    s.submit_payload(property(id, "progress", AttrValue::Int(15)));
+    assert!(capture.release(&s.engine).is_none());
+}
+
+#[test]
+fn unknown_kind_has_no_editable_controls() {
+    let (mut s, _) = setup();
+    let kind = KindId::from_u128(90101);
+    let id = s.create_kind_at(kind, Point2D::from_f64(1500., 1000.));
+    assert!(registry::read_only(&s.engine, id, s.plugins()));
+    let at = s.engine.spatial().bounds_of(id).unwrap().rect.center();
+    assert!(registry::press(&s.engine, at, &View::default()).is_none());
 }

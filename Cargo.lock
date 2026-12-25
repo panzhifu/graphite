@@ -5410,6 +5410,7 @@ dependencies = [
  "image",
  "log",
  "pg-agent-core",
+ "pg-canvas-ui",
  "pg-config",
  "pg-error",
  "pg-history",
@@ -5436,6 +5437,17 @@ name = "pg-bench"
 version = "0.1.1"
 dependencies = [
  "pg-model",
+]
+
+[[package]]
+name = "pg-canvas-ui"
+version = "0.1.1"
+dependencies = [
+ "gpui-kit",
+ "log",
+ "pg-interaction",
+ "pg-model",
+ "serde_json",
 ]
 
 [[package]]

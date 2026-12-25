@@ -1,20 +1,18 @@
 //! Canvas presentation and command dispatch for the selected node.
 use crate::{
     app_state::{AppState, CreateKind},
-    canvas_view::{CanvasSnapshot, auto_size, canvas_layout, measure_text},
+    canvas_view::{auto_size, canvas_layout, measure_text},
     node_ui,
 };
-use gpui_kit::{App, Bounds, CursorStyle, Pixels, Window, component::ActiveTheme, point, px};
+use gpui_kit::Window;
+pub(crate) use pg_canvas_ui::resize::{Handles, cursor};
 use pg_interaction::{
     ToolKind,
     resize::{Handle, ResizeDrag, commands},
 };
 use pg_model::{
-    Document, NodeFlags, NodeId, Point2D, Rect, Size2D, SizeAdjust, Transform2D,
-    collision::CollisionDrag,
+    Document, NodeFlags, NodeId, Point2D, Size2D, SizeAdjust, Transform2D, collision::CollisionDrag,
 };
-
-const BAND: f64 = 10.;
 
 fn eligible(node: &pg_model::Node) -> bool {
     !node.flags.contains(NodeFlags::LOCKED)
@@ -22,122 +20,30 @@ fn eligible(node: &pg_model::Node) -> bool {
         && node.transform.rotation.is_zero()
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Handles {
-    pub id: NodeId,
-    rect: Rect,
-    scale: f64,
-    active: Option<Handle>,
+pub(crate) fn handles(s: &AppState, layout: &Document) -> Option<Handles> {
+    if s.selection.len() != 1
+        || s.create_kind != CreateKind::None
+        || s.tool.tool() != ToolKind::Select
+        || s.wiring.active()
+        || s.slider.is_some()
+        || s.tool.is_dragging()
+        || s.panning
+    {
+        return None;
+    }
+    let id = s.selection.anchor()?;
+    let node = layout.nodes().get(id)?;
+    if !layout.is_node_visible(id) || !eligible(node) {
+        return None;
+    }
+    let rect = layout.spatial().bounds_of(id)?.rect;
+    Some(Handles::new(
+        id,
+        rect,
+        s.camera.scale.to_f64(),
+        s.resize.as_ref().map(|drag| drag.handle),
+    ))
 }
-
-impl Handles {
-    pub fn new(s: &AppState, layout: &Document) -> Option<Self> {
-        if s.selection.len() != 1
-            || s.create_kind != CreateKind::None
-            || s.tool.tool() != ToolKind::Select
-            || s.wiring.active()
-            || s.slider.is_some()
-            || s.tool.is_dragging()
-            || s.panning
-        {
-            return None;
-        }
-        let id = s.selection.anchor()?;
-        let node = layout.nodes().get(id)?;
-        if !layout.is_node_visible(id) || !eligible(node) {
-            return None;
-        }
-        let rect = layout.spatial().bounds_of(id)?.rect;
-        Some(Self {
-            id,
-            rect,
-            scale: s.camera.scale.to_f64(),
-            active: s.resize.as_ref().map(|drag| drag.handle),
-        })
-    }
-    /// Anchor point of an edge/corner on the node itself, used by gesture
-    /// tests to start a drag from the grabbed edge.
-    #[cfg(test)]
-    pub fn position(self, handle: Handle) -> Point2D {
-        handle.position(self.rect, 0.)
-    }
-    /// Resolve a point inside the selected node's bounds to a resize handle by
-    /// proximity to an edge. The center stays free for the normal move drag.
-    /// The band is measured in screen pixels so it feels the same at any zoom.
-    pub fn hit(self, at: Point2D) -> Option<Handle> {
-        if !self.rect.contains(at) {
-            return None;
-        }
-        let min = self.rect.min();
-        let max = self.rect.max();
-        let scale = self.scale;
-        let left = (at.x - min.x).to_f64() * scale;
-        let right = (max.x - at.x).to_f64() * scale;
-        let top = (at.y - min.y).to_f64() * scale;
-        let bottom = (max.y - at.y).to_f64() * scale;
-        // Keep at least the middle half of each axis for the move drag, even
-        // when the node is tiny on screen.
-        let band_x = BAND.min((left + right) * 0.25);
-        let band_y = BAND.min((top + bottom) * 0.25);
-        let near_left = left <= band_x;
-        let near_right = right <= band_x;
-        let near_top = top <= band_y;
-        let near_bottom = bottom <= band_y;
-        let west = left <= right;
-        let north = top <= bottom;
-        match (near_left || near_right, near_top || near_bottom) {
-            (true, true) => Some(match (west, north) {
-                (true, true) => Handle::NW,
-                (false, true) => Handle::NE,
-                (true, false) => Handle::SW,
-                (false, false) => Handle::SE,
-            }),
-            (true, false) => Some(if west { Handle::W } else { Handle::E }),
-            (false, true) => Some(if north { Handle::N } else { Handle::S }),
-            (false, false) => None,
-        }
-    }
-
-    /// Paint the live size readout during a resize. The static handles are
-    /// intentionally not drawn: resizing starts from the node's edges.
-    pub fn paint(
-        self,
-        bounds: Bounds<Pixels>,
-        snapshot: &CanvasSnapshot,
-        viewport: Size2D,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let Some(handle) = self.active else {
-            return;
-        };
-        let center = handle.position(self.rect, 0.);
-        let pos = snapshot.camera.world_to_screen(center, viewport);
-        let at = bounds.origin + point(px(pos.x.to_f32()), px(pos.y.to_f32()));
-        let x = (at.x + px(12.))
-            .min(bounds.origin.x + bounds.size.width - px(114.))
-            .max(bounds.origin.x + px(6.));
-        let y = (at.y + px(12.))
-            .min(bounds.origin.y + bounds.size.height - px(22.))
-            .max(bounds.origin.y + px(6.));
-        let text = format!(
-            "{:.1} × {:.1}",
-            self.rect.size.width.to_f64(),
-            self.rect.size.height.to_f64()
-        );
-        crate::canvas_view::label(&text, point(x, y), cx.theme().foreground, window, cx);
-    }
-}
-
-pub fn cursor(handle: Handle) -> CursorStyle {
-    match handle {
-        Handle::N | Handle::S => CursorStyle::ResizeUpDown,
-        Handle::W | Handle::E => CursorStyle::ResizeLeftRight,
-        Handle::NW | Handle::SE => CursorStyle::ResizeUpLeftDownRight,
-        Handle::NE | Handle::SW => CursorStyle::ResizeUpRightDownLeft,
-    }
-}
-
 impl AppState {
     pub fn begin_resize(&mut self, layout: &Document, id: NodeId, handle: Handle, at: Point2D) {
         let Some(node) = layout.nodes().get(id).filter(|n| eligible(n)) else {

@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 /// Renderer that replaces only the canvas tab bar; other docks keep DockSkin.
-pub(crate) struct GraphiteDockArea {
+pub struct GraphiteDockArea {
     skin: Rc<DockSkin>,
 }
 

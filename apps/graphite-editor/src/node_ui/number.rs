@@ -1,8 +1,6 @@
 use super::{Hit, property, rect};
 use crate::app_state::AppState;
-use pg_model::{
-    AttrValue, DocumentId, Fixed, Node, NodeFlags, NodeId, Point2D, Rect, ResolvedCommand,
-};
+use pg_model::{AttrValue, Fixed, Node, NodeId, Point2D, Rect, ResolvedCommand};
 
 /// Values and limits use integer units of 10^(-decimals).
 #[derive(Clone, Copy)]
@@ -117,14 +115,7 @@ impl Number {
     pub(super) fn change(self, node: &Node, id: NodeId, value: i32) -> Option<ResolvedCommand> {
         (self.read(node) != value).then(|| property(id, self.key, AttrValue::Int(i64::from(value))))
     }
-    pub(super) fn hit(
-        self,
-        doc: DocumentId,
-        id: NodeId,
-        node: &Node,
-        r: Rect,
-        at: Point2D,
-    ) -> Option<Hit> {
+    pub(super) fn hit(self, id: NodeId, node: &Node, r: Rect, at: Point2D) -> Option<Hit> {
         let p = parts(r);
         if p.input.contains(at) {
             return Some(Hit::Edit(id, self.key));
@@ -134,7 +125,6 @@ impl Number {
                 .track
                 .translate(Point2D::ORIGIN.vector_to(node.transform.position));
             return Some(Hit::Slide(SliderDrag {
-                doc,
                 id,
                 number: self,
                 track,
@@ -158,7 +148,6 @@ impl Number {
 
 #[derive(Clone, Copy)]
 pub(crate) struct SliderDrag {
-    doc: DocumentId,
     pub(super) id: NodeId,
     pub(super) number: Number,
     track: Rect,
@@ -167,20 +156,22 @@ pub(crate) struct SliderDrag {
 
 impl AppState {
     pub(crate) fn move_slider(&mut self, point: Point2D) -> bool {
-        let Some(slider) = self.slider.as_mut() else {
+        let Some(capture) = self.slider.as_mut() else {
             return false;
+        };
+        let Some(slider) = capture.update(&self.engine) else {
+            self.slider = None;
+            return true;
         };
         slider.value = slider.number.at(slider.track, point.x);
         true
     }
     pub(crate) fn release_slider(&mut self, point: Point2D) -> bool {
-        let Some(slider) = self.slider.take() else {
+        let Some(capture) = self.slider.take() else {
             return false;
         };
-        if self.engine.document().id == slider.doc
+        if let Some(slider) = capture.release(&self.engine)
             && let Some(node) = self.engine.nodes().get(slider.id)
-            && !node.flags.contains(NodeFlags::LOCKED)
-            && self.engine.is_node_visible(slider.id)
             && let Some(cmd) =
                 slider
                     .number

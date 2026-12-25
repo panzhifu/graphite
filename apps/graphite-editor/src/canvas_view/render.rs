@@ -17,7 +17,7 @@ impl Render for CanvasPanel {
             .layout
             .get(state, |text, size| measure_text(window, text, size));
         let find = self.find_overlay(&layout, cx);
-        let handles = crate::resize::Handles::new(state, &layout);
+        let handles = crate::resize::handles(state, &layout);
         let mouse = window.mouse_position();
         let hovered =
             handles.and_then(|h| h.hit(state.screen_to_world(mouse.x.as_f32(), mouse.y.as_f32())));
@@ -49,7 +49,7 @@ impl Render for CanvasPanel {
             context_menu: self.context_menu.clone(),
             context_menu_hovered: menu_hovered,
             handles,
-            slider: state.slider,
+            slider: state.slider.as_ref().map(|capture| *capture.state()),
             card_menu: self.editor.menu,
             wires: Arc::clone(&wires),
             edge: state.wiring.selected,
@@ -208,6 +208,13 @@ impl Render for CanvasPanel {
                     let (x, y) = (event.position.x.as_f32(), event.position.y.as_f32());
                     let at = this.state.read(cx).screen_to_world(x, y);
                     let node = pg_interaction::tool::hit_test(&menu_layout, at);
+                    if node.is_some_and(|id| {
+                        crate::node_ui::read_only(&menu_layout, id, this.state.read(cx).plugins())
+                    }) {
+                        this.right_press = None;
+                        cx.stop_propagation();
+                        return;
+                    }
                     let origin = this.state.read(cx).canvas_origin;
                     this.right_press = Some(crate::context_menu::Press {
                         at: (x - origin.0, y - origin.1),
@@ -292,6 +299,15 @@ impl Render for CanvasPanel {
                     if this.editor.menu.is_some()
                         && this.editor.press(&layout, position, window, cx)
                     {
+                        return;
+                    }
+                    let state = this.state.read(cx);
+                    let world = state.screen_to_world(position.0, position.1);
+                    if pg_interaction::tool::hit_test(&layout, world)
+                        .is_some_and(|id| crate::node_ui::read_only(&layout, id, state.plugins()))
+                    {
+                        this.empty_click.clear();
+                        cx.stop_propagation();
                         return;
                     }
                     let over_port = wires
@@ -431,6 +447,10 @@ impl Render for CanvasPanel {
                         } else {
                             state.cancel_drag();
                         }
+                        return;
+                    }
+                    if state.slider.is_some() && event.pressed_button != Some(MouseButton::Left) {
+                        state.cancel_drag();
                         return;
                     }
                     if state.move_slider(world) {

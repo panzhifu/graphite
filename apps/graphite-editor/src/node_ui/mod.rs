@@ -16,11 +16,13 @@ mod tests;
 
 use crate::app_state::AppState;
 pub(crate) use editor::Editor;
-pub(crate) use paint::{paint, paint_menu};
+mod registry;
+pub(crate) use paint::paint_menu;
 use pg_model::{
     AttrValue, AttributeTarget, BlockId, BlockKind, Document, KindId, Node, NodeFlags, NodeId,
     Point2D, Rect, ResolvedCommand as Cmd, Size2D,
 };
+pub(crate) use registry::{paint, paint_missing, read_only};
 
 /// Panel layout DSL. Production composite panels currently build only
 /// `Text` / `Choice` / `BlockStrip`; `Group`, `Number`, `Preview`, `Toggle`
@@ -491,13 +493,14 @@ fn hit_in(
         }
         return Some(Hit::Dismiss);
     }
-    let id = pg_interaction::tool::hit_test(doc, at)?;
+    registry::press(doc, at, view)
+}
+fn press_panel(doc: &Document, id: NodeId, local: Point2D, view: &View) -> Option<Hit> {
     let node = doc.nodes().get(id)?;
     let spec = panel(node.kind)?;
     if node.flags.contains(NodeFlags::LOCKED) {
         return Some(Hit::Submit(id, vec![]));
     }
-    let local = Point2D::ORIGIN + doc.spatial().bounds_of(id)?.rect.origin.vector_to(at);
     let folded = node.flags.contains(NodeFlags::COLLAPSED);
     if spec
         .fold(node.transform.size.width.to_f64())
@@ -538,17 +541,10 @@ fn hit_in(
         .into_iter()
         .rev()
         .filter(|c| c.clip.contains(local) && c.bounds.contains(local))
-        .find_map(|cell| hit_cell(doc, id, node, local, cell, view))
+        .find_map(|cell| hit_cell(id, node, local, cell, view))
 }
 
-fn hit_cell(
-    doc: &Document,
-    id: NodeId,
-    node: &Node,
-    local: Point2D,
-    cell: Cell,
-    view: &View,
-) -> Option<Hit> {
+fn hit_cell(id: NodeId, node: &Node, local: Point2D, cell: Cell, view: &View) -> Option<Hit> {
     let bounds = cell.bounds;
     match cell.row {
         Row::Section { key, .. } => Some(Hit::View(id, key, usize::from(view.get(id, key) == 0))),
@@ -579,7 +575,7 @@ fn hit_cell(
             }
         }
         Row::Text { key, .. } => Some(Hit::Edit(id, key)),
-        Row::Number(n) => n.hit(doc.id, id, node, bounds, local),
+        Row::Number(n) => n.hit(id, node, bounds, local),
         Row::Choice { key, .. } => Some(Hit::Choose(id, key)),
         Row::Toggle { key, .. } => {
             let value = node

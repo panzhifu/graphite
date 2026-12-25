@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_state::tests::test_state;
-use gpui_kit::size;
+use gpui_kit::{Bounds, point, px, size};
 use pg_interaction::wires::WireLayout;
 use pg_model::{
     Connection, EdgeId, Endpoint, KindId, Port, PortDirection as Dir, ResolvedCommand as Cmd,
@@ -41,7 +41,7 @@ fn edge_drag_hits_near_edges_and_center_stays_movable_at_zoom() {
     let doc = layout(&s);
     for scale in [0.1, 1., 4.] {
         s.camera.set_scale(pg_model::Fixed::from_f64(scale));
-        let handles = Handles::new(&s, &doc).unwrap();
+        let handles = handles(&s, &doc).unwrap();
         for handle in Handle::ALL {
             // Grabbing the edge/corner anchor resolves to that handle.
             let p = handles.position(handle);
@@ -56,7 +56,7 @@ fn edge_drag_hits_near_edges_and_center_stays_movable_at_zoom() {
         flag: NodeFlags::LOCKED.bits(),
         enabled: true,
     });
-    assert!(Handles::new(&s, &layout(&s)).is_none());
+    assert!(handles(&s, &layout(&s)).is_none());
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn preview_updates_wires_and_chain_then_commits_as_one_undo() {
         },
     });
     let doc = layout(&s);
-    let at = Handles::new(&s, &doc).unwrap().position(Handle::E);
+    let at = handles(&s, &doc).unwrap().position(Handle::E);
     let end = at + Vector2D::from_f64(35., 0.);
     let original = s.engine.document().clone();
     s.begin_resize(&doc, a, Handle::E, at);
@@ -160,7 +160,7 @@ fn preview_updates_wires_and_chain_then_commits_as_one_undo() {
 fn cancel_and_click_do_not_change_mode_or_move_neighbours() {
     let (mut s, [a, _, _]) = setup();
     let doc = layout(&s);
-    let start = Handles::new(&s, &doc).unwrap().position(Handle::SE);
+    let start = handles(&s, &doc).unwrap().position(Handle::SE);
     let before = s.engine.document().clone();
     s.begin_resize(&doc, a, Handle::SE, start);
     s.update_resize(start + Vector2D::from_f64(45., 15.), true, true);
@@ -214,7 +214,7 @@ fn image_is_centered_without_stretching() {
 fn fast_growth_keeps_neighbours_on_the_expanding_side() {
     let (mut s, [a, b, c]) = setup();
     let doc = layout(&s);
-    let start = Handles::new(&s, &doc).unwrap().position(Handle::E);
+    let start = handles(&s, &doc).unwrap().position(Handle::E);
     s.begin_resize(&doc, a, Handle::E, start);
     s.finish_resize(start + Vector2D::from_f64(210., 0.), false, false);
     for (id, x) in [(b, 250.), (c, 290.)] {

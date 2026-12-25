@@ -4,14 +4,13 @@
 
 pub(crate) mod arrange;
 pub(crate) mod find;
-mod guides;
 mod image;
 mod layout;
 mod paint;
 pub(crate) mod palette;
 mod render;
 pub(crate) use layout::{TEXT_PADDING, auto_size, canvas_layout, measure_text};
-pub(crate) use paint::label;
+pub(crate) use pg_canvas_ui::paint::label;
 use std::sync::Arc;
 
 use crate::{actions, app_state::AppState, canvas_view::image::MediaKind};
