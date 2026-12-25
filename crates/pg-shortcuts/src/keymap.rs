@@ -42,6 +42,10 @@ pub mod actions {
     pub const DELETE: &str = "canvas.delete";
     pub const SELECT_ALL: &str = "canvas.select_all";
     pub const FIND: &str = "canvas.find";
+    pub const MOVE_LEFT: &str = "canvas.move_left";
+    pub const MOVE_RIGHT: &str = "canvas.move_right";
+    pub const MOVE_UP: &str = "canvas.move_up";
+    pub const MOVE_DOWN: &str = "canvas.move_down";
     pub const ZOOM_IN: &str = "canvas.zoom_in";
     pub const ZOOM_OUT: &str = "canvas.zoom_out";
     pub const COPY: &str = "canvas.copy";
@@ -224,6 +228,10 @@ impl Keymap {
             ("Super+A", actions::SELECT_ALL, &canvas),
             ("Ctrl+F", actions::FIND, &canvas),
             ("Super+F", actions::FIND, &canvas),
+            ("Shift+ArrowLeft", actions::MOVE_LEFT, &canvas),
+            ("Shift+ArrowRight", actions::MOVE_RIGHT, &canvas),
+            ("Shift+ArrowUp", actions::MOVE_UP, &canvas),
+            ("Shift+ArrowDown", actions::MOVE_DOWN, &canvas),
             ("Ctrl+0", actions::ZOOM_IN, &canvas),
             ("Ctrl+9", actions::ZOOM_OUT, &canvas),
             ("Super+0", actions::ZOOM_IN, &canvas),

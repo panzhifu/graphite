@@ -347,3 +347,34 @@ fn focused_shortcut_moves_twenty_with_the_same_read_set_as_drag() {
     });
     assert!(plan_move_shortcut(&doc, actor, op, id, delta).is_err());
 }
+
+#[test]
+fn drag_keeps_the_pressed_document_and_versions_including_pushed_neighbors() {
+    let doc = document_with_two_nodes();
+    let mut tool = ToolState::new();
+    let mut selection = Selection::new();
+    tool.pointer_down(&doc, &mut selection, Point2D::from_f64(5., 5.), false);
+    let mut retry = tool.clone();
+    let end = Point2D::from_f64(55., 55.);
+    let moves = tool.finish_moves(end).unwrap();
+    assert_eq!(moves, retry.finish_moves(end).unwrap());
+    assert_eq!(moves.len(), 2);
+    assert!(tool.finish_moves(end).is_none());
+    for request in &moves {
+        assert_eq!(request.document_id, doc.id);
+        assert_eq!(request.expected_version, doc.version_of(request.node_id));
+    }
+    let other = document_with_two_nodes();
+    let mut seq = 0;
+    assert!(matches!(
+        plan_moves(
+            &other,
+            moves,
+            doc.local_actor(),
+            TransactionId::new(),
+            &mut seq
+        ),
+        ToolOutcome::Rejected { .. }
+    ));
+    assert_eq!(seq, 0);
+}

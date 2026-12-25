@@ -52,6 +52,7 @@ enum Drag {
     },
     MoveNodes {
         start: Point2D,
+        origin: MoveOrigin,
         scene: Box<pg_model::collision::CollisionDrag>,
         /// World-space footprints of other nodes captured at drag start.
         candidates: Vec<pg_geometry::Rect>,
@@ -149,16 +150,7 @@ impl ToolState {
                     } else if !selection.contains(id) {
                         selection.select(id);
                     }
-                    let selected: std::collections::BTreeSet<NodeId> = selection
-                        .ids()
-                        .filter(|&id| document.is_node_visible(id))
-                        .filter(|&id| {
-                            !document
-                                .query_ancestors(id)
-                                .iter()
-                                .any(|&parent| selection.contains(parent))
-                        })
-                        .collect();
+                    let selected = selected_roots(document, selection);
                     let (candidates, moving) = if self.snap.enabled {
                         snap_candidates(document, &selected)
                     } else {
@@ -167,6 +159,7 @@ impl ToolState {
                     self.guides.clear();
                     self.drag = Some(Drag::MoveNodes {
                         start: point,
+                        origin: MoveOrigin::capture(document),
                         scene: Box::new(pg_model::collision::CollisionDrag::new(
                             document,
                             selected,
@@ -205,6 +198,7 @@ impl ToolState {
                 scene,
                 candidates,
                 moving,
+                ..
             }) => {
                 let proposed = start.vector_to(point);
                 let snap_result = snap::snap_move(moving, candidates, proposed, self.snap);
@@ -225,6 +219,25 @@ impl ToolState {
         }
     }
 
+    pub fn finish_moves(&mut self, point: Point2D) -> Option<Vec<MoveNodeRequest>> {
+        if !matches!(self.drag, Some(Drag::MoveNodes { .. })) {
+            return None;
+        }
+        let Some(Drag::MoveNodes {
+            start,
+            mut scene,
+            candidates,
+            moving,
+            origin,
+        }) = self.drag.take()
+        else {
+            return None;
+        };
+        self.guides.clear();
+        let delta = snap::snap_move(&moving, &candidates, start.vector_to(point), self.snap).delta;
+        Some(origin.requests(scene.advance(delta)))
+    }
+
     /// Pointer up: finalize the drag and produce commands / selection changes.
     pub fn pointer_up(
         &mut self,
@@ -235,6 +248,9 @@ impl ToolState {
         transaction: TransactionId,
         sequence: &mut u64,
     ) -> ToolOutcome {
+        if let Some(requests) = self.finish_moves(point) {
+            return plan_moves(document, requests, actor, transaction, sequence);
+        }
         self.guides.clear();
         let drag = self.drag.take();
         match drag {
@@ -266,31 +282,90 @@ impl ToolState {
                 }
                 ToolOutcome::SelectionChanged
             }
-            Some(Drag::MoveNodes {
-                start,
-                mut scene,
-                candidates,
-                moving,
-            }) => {
-                let proposed = start.vector_to(point);
-                let snap_result = snap::snap_move(&moving, &candidates, proposed, self.snap);
-                let changes = scene.advance(snap_result.delta);
-                // Only positions belong to the gesture. Preserve authored sizes
-                // even when the host used measured bounds for picking.
-                let moves = changes.iter().filter_map(|(&id, t)| {
-                    let original = document.nodes().get(id)?.transform;
-                    (original.position != t.position).then_some((
-                        id,
-                        Transform2D {
-                            position: t.position,
-                            ..original
-                        },
-                    ))
-                });
-                move_commands(document, moves, actor, transaction, sequence)
-            }
+            Some(Drag::MoveNodes { .. }) => unreachable!(),
         }
     }
+}
+
+fn selected_roots(
+    document: &Document,
+    selection: &Selection,
+) -> std::collections::BTreeSet<NodeId> {
+    selection
+        .ids()
+        .filter(|&id| document.is_node_visible(id))
+        .filter(|&id| {
+            !document
+                .query_ancestors(id)
+                .iter()
+                .any(|&parent| selection.contains(parent))
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct MoveOrigin {
+    operation_id: OperationId,
+    document_id: pg_model::DocumentId,
+    versions: std::collections::BTreeMap<NodeId, u64>,
+}
+
+impl MoveOrigin {
+    fn capture(doc: &Document) -> Self {
+        Self {
+            operation_id: OperationId::new(),
+            document_id: doc.id,
+            versions: doc
+                .nodes()
+                .iter()
+                .map(|(key, _)| {
+                    let id = NodeId::from_u128(*key);
+                    (id, doc.version_of(id))
+                })
+                .collect(),
+        }
+    }
+
+    fn requests(
+        self,
+        changes: &std::collections::BTreeMap<NodeId, Transform2D>,
+    ) -> Vec<MoveNodeRequest> {
+        changes
+            .iter()
+            .map(|(&node_id, t)| MoveNodeRequest {
+                operation_id: self.operation_id,
+                document_id: self.document_id,
+                node_id,
+                expected_version: self.versions[&node_id],
+                target: t.position,
+            })
+            .collect()
+    }
+}
+
+pub fn shortcut_moves(
+    document: &Document,
+    selection: &Selection,
+    delta: pg_geometry::Vector2D,
+    options: pg_model::collision::CollisionOptions,
+) -> Vec<MoveNodeRequest> {
+    let selected = selected_roots(document, selection);
+    if selected.is_empty() || delta == pg_geometry::Vector2D::ZERO {
+        return vec![];
+    }
+    let mut scene = pg_model::collision::CollisionDrag::new(document, selected, options);
+    let operation_id = OperationId::new();
+    scene
+        .advance(delta)
+        .iter()
+        .map(|(&node_id, t)| MoveNodeRequest {
+            operation_id,
+            document_id: document.id,
+            node_id,
+            expected_version: document.version_of(node_id),
+            target: t.position,
+        })
+        .collect()
 }
 
 /// The host resolves the focused shortcut and supplies a movement in canvas units.
@@ -327,15 +402,25 @@ pub fn move_commands(
     sequence: &mut u64,
 ) -> ToolOutcome {
     let operation_id = OperationId::new();
+    let requests = moves.map(|(id, transform)| MoveNodeRequest {
+        operation_id,
+        document_id: document.id,
+        node_id: id,
+        expected_version: document.version_of(id),
+        target: transform.position,
+    });
+    plan_moves(document, requests, actor, transaction, sequence)
+}
+
+pub fn plan_moves(
+    document: &Document,
+    requests: impl IntoIterator<Item = MoveNodeRequest>,
+    actor: pg_model::ActorId,
+    transaction: TransactionId,
+    sequence: &mut u64,
+) -> ToolOutcome {
     let mut plans = Vec::new();
-    for (id, transform) in moves {
-        let request = MoveNodeRequest {
-            operation_id,
-            document_id: document.id,
-            node_id: id,
-            expected_version: document.version_of(id),
-            target: transform.position,
-        };
+    for request in requests {
         match pg_model::plan_move_node(document, actor, request) {
             Ok(MoveNodeOutcome::Planned(plan)) => plans.push(*plan),
             Ok(MoveNodeOutcome::Unchanged { .. }) => {}
