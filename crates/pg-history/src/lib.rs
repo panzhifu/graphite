@@ -1,6 +1,12 @@
 //! Canvas history policy. The document owns the only undo/redo cursor.
 
-use pg_model::{ActorId, CommittedEdit, Conflict, Document, Transaction};
+use pg_model::{
+    ActorId, CommandEngine, CommittedEdit, Conflict, Document, Transaction, TransactionId,
+};
+pub use pg_model::{
+    BusinessChange, BusinessHandler, BusinessReceipt, BusinessRejection, HistoryDirection,
+    HistoryError, PendingRecovery,
+};
 
 #[derive(Clone, Default)]
 pub struct DocumentHistory {
@@ -16,6 +22,21 @@ impl DocumentHistory {
         Self {
             limit: Some(limit.max(1)),
         }
+    }
+
+    pub fn execute_business(
+        &self,
+        engine: &mut CommandEngine,
+        actor: ActorId,
+        canvas: Option<Transaction>,
+        changes: Vec<BusinessChange>,
+        handler: &mut dyn BusinessHandler,
+    ) -> Result<TransactionId, HistoryError> {
+        let id = engine.execute_business(actor, canvas, changes, handler)?;
+        if let Some(limit) = self.limit {
+            engine.trim_history(limit);
+        }
+        Ok(id)
     }
 
     pub fn record(

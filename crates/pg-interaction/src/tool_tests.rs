@@ -270,3 +270,80 @@ fn fast_drag_keeps_pushed_neighbour_on_retreat_and_release() {
         assert!(preview.contains(&(id, transform)));
     }
 }
+
+#[test]
+fn focused_shortcut_moves_twenty_with_the_same_read_set_as_drag() {
+    use pg_model::{Fixed, Transaction, Vector2D};
+    let mut doc = document_with_two_nodes();
+    let actor = doc.local_actor();
+    let id = NodeId::from_u128(1);
+    let from = Transform2D::at(10., 20., 140., 90.);
+    for n in 3..=8 {
+        let tx = TransactionId::new();
+        doc.commit_silent(Transaction::new(
+            tx,
+            actor,
+            vec![Command::new(
+                EventId::new(),
+                tx,
+                actor,
+                Revision::new(n, actor),
+                vec![],
+                ResolvedCommand::SetTransform {
+                    id,
+                    transform: from,
+                },
+            )],
+        ))
+        .unwrap();
+    }
+    assert_eq!(doc.version_of(id), 7);
+    let op = OperationId::new();
+    let delta = Vector2D::new(Fixed::from_f64(20.), Fixed::ZERO);
+    let MoveNodeOutcome::Planned(plan) = plan_move_shortcut(&doc, actor, op, id, delta).unwrap()
+    else {
+        panic!("expected move")
+    };
+    assert_eq!(plan.operation_id, op);
+    assert_eq!(plan.expected_version, 7);
+    assert_eq!(plan.to, Transform2D::at(30., 20., 140., 90.));
+    let tx = TransactionId::new();
+    let mut seq = doc.lamport();
+    let ToolOutcome::Commands(commands) =
+        move_commands(&doc, [(id, plan.to)].into_iter(), actor, tx, &mut seq)
+    else {
+        panic!("expected commands")
+    };
+    assert_eq!(commands[0].reads, vec![plan.read_set.clone()]);
+    assert_eq!(commands[0].payload, plan.command);
+    let count = doc.undo_manager().len();
+    let events = doc.event_log().len();
+    let command = Command::new(
+        EventId::new(),
+        tx,
+        actor,
+        Revision::new(seq, actor),
+        vec![plan.read_set],
+        plan.command,
+    );
+    doc.commit_silent(Transaction::new(tx, actor, vec![command.clone()]))
+        .unwrap();
+    assert!(
+        doc.commit_silent(Transaction::new(TransactionId::new(), actor, vec![command]))
+            .is_err()
+    );
+    assert_eq!(doc.event_log().len(), events + 1);
+    assert_eq!(doc.undo_manager().len(), count + 1);
+    doc.undo_last().unwrap();
+    assert_eq!(doc.nodes().get(id).unwrap().transform, from);
+    doc.redo_via_manager().unwrap();
+    assert_eq!(doc.nodes().get(id).unwrap().transform, plan.to);
+    doc.policies_mut().add(Policy {
+        id: "deny".into(),
+        effect: Decision::Deny,
+        actor: Attributes::new(),
+        resource: Attributes::new(),
+        actions: vec![Action::Write],
+    });
+    assert!(plan_move_shortcut(&doc, actor, op, id, delta).is_err());
+}

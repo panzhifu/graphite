@@ -197,9 +197,10 @@ impl Edge {
 impl ResolvedCommand {
     pub(crate) fn touches_wiring(&self) -> bool {
         match self {
-            Self::ConnectPorts { .. } | Self::ReconnectPorts { .. } | Self::RemoveEdge { .. } => {
-                true
-            }
+            Self::AddEdge { .. }
+            | Self::ConnectPorts { .. }
+            | Self::ReconnectPorts { .. }
+            | Self::RemoveEdge { .. } => true,
             Self::SetAttribute {
                 value: AttrValue::Ports(_) | AttrValue::PortPair(_),
                 ..
@@ -239,6 +240,7 @@ fn invalid(reason: &str) -> Conflict {
 
 impl Document {
     pub(crate) fn check_wiring(&self, cmd: &ResolvedCommand) -> Result<(), Conflict> {
+        self.check_edge_rules(cmd)?;
         match cmd {
             ResolvedCommand::ConnectPorts { id, connection, .. }
             | ResolvedCommand::ReconnectPorts { id, connection } => {

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{KindId, Port};
 
+pub const NOTE_KIND: KindId = crate::COMPOSITE_KIND;
+
 /// Stable node kind for the lightweight default note (title + body attributes,
 /// no composite block list).
 pub const SIMPLE_NOTE_KIND: KindId = KindId::from_u128(11);
@@ -64,11 +66,44 @@ impl NodeOperationRegistry {
     }
 
     pub fn register_type(&mut self, descriptor: NodeTypeDescriptor) {
+        if let Err(error) = self.register_type_unique(descriptor) {
+            log::warn!("{}", error.reason);
+        }
+    }
+
+    pub fn register_type_unique(
+        &mut self,
+        descriptor: NodeTypeDescriptor,
+    ) -> Result<(), crate::ValidationError> {
+        if self.node_type(descriptor.kind).is_some() {
+            return Err(crate::ValidationError {
+                reason: "duplicate node type".into(),
+            });
+        }
+        self.replace_type(descriptor);
+        Ok(())
+    }
+
+    pub(crate) fn replace_type(&mut self, descriptor: NodeTypeDescriptor) {
         self.types
             .insert(descriptor.kind.get().as_u128(), descriptor);
     }
 
     pub fn register_operation(&mut self, operation: NodeOperationDescriptor) {
+        if let Err(error) = self.register_operation_unique(operation) {
+            log::warn!("{}", error.reason);
+        }
+    }
+
+    pub fn register_operation_unique(
+        &mut self,
+        operation: NodeOperationDescriptor,
+    ) -> Result<(), crate::ValidationError> {
+        if self.operations.contains_key(&operation.id) {
+            return Err(crate::ValidationError {
+                reason: "duplicate node operation".into(),
+            });
+        }
         let id = operation.id.clone();
         if let Some(kind) = operation.kind {
             self.by_kind
@@ -77,6 +112,7 @@ impl NodeOperationRegistry {
                 .push(id.clone());
         }
         self.operations.insert(id, operation);
+        Ok(())
     }
 
     pub fn descriptor(&self, id: &str) -> Option<&NodeOperationDescriptor> {

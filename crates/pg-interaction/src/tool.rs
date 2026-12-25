@@ -293,7 +293,33 @@ impl ToolState {
     }
 }
 
-fn move_commands(
+/// The host resolves the focused shortcut and supplies a movement in canvas units.
+pub fn plan_move_shortcut(
+    document: &Document,
+    actor: pg_model::ActorId,
+    operation_id: OperationId,
+    node_id: NodeId,
+    delta: pg_geometry::Vector2D,
+) -> pg_error::AppResult<MoveNodeOutcome> {
+    let node = document
+        .nodes()
+        .get(node_id)
+        .ok_or(pg_model::MoveNodeError::UnknownNode(node_id))?;
+    pg_model::plan_move_node(
+        document,
+        actor,
+        MoveNodeRequest {
+            operation_id,
+            document_id: document.id,
+            node_id,
+            expected_version: document.version_of(node_id),
+            target: node.transform.position.translate(delta),
+        },
+    )
+}
+
+/// Plan one drag transaction. Rejection leaves the sequence and document unchanged.
+pub fn move_commands(
     document: &Document,
     moves: impl Iterator<Item = (NodeId, Transform2D)>,
     actor: pg_model::ActorId,

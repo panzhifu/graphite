@@ -212,7 +212,16 @@ fn descriptor_for(
         attributes: view_attrs,
         components: document.components().components_for_node(id),
     };
-    plugins.render(&view)
+    plugins.render(&view).or_else(|| {
+        (!plugins.recognizes_kind(node.kind)).then_some(RenderDescriptor::Rect {
+            corner_radius: 4,
+            fill: Some(crate::Color::rgba(128, 128, 128, 32)),
+            stroke: Some(crate::Stroke {
+                color: crate::Color::rgba(128, 128, 128, 180),
+                width: 1,
+            }),
+        })
+    })
 }
 
 #[cfg(test)]

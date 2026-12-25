@@ -220,11 +220,58 @@ impl PluginRegistry {
     }
 
     pub fn register(&mut self, plugin: Box<dyn Plugin>) {
+        if let Err(error) = self.install(plugin, false) {
+            log::warn!("{}", error.reason);
+        }
+    }
+
+    /// Use for new registrations. Legacy register permits a descriptor overlay
+    /// for built-in kinds, as required by existing editor plugins.
+    pub fn register_unique(&mut self, plugin: Box<dyn Plugin>) -> Result<(), ValidationError> {
+        self.install(plugin, true)
+    }
+
+    fn install(&mut self, plugin: Box<dyn Plugin>, strict: bool) -> Result<(), ValidationError> {
+        if self
+            .plugins
+            .iter()
+            .any(|existing| existing.id() == plugin.id())
+        {
+            return Err(ValidationError {
+                reason: "duplicate plugin id".into(),
+            });
+        }
+        let mut operations = self.operations.clone();
         let mut descriptors = plugin.node_types();
-        for kind in plugin.node_kinds() {
+        let kinds = plugin.node_kinds();
+        if strict {
+            let existing = self.kinds();
+            if kinds
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != kinds.len()
+                || kinds
+                    .iter()
+                    .copied()
+                    .chain(descriptors.iter().map(|d| d.kind))
+                    .any(|kind| existing.contains(&kind) || self.node_type(kind).is_some())
+            {
+                return Err(ValidationError {
+                    reason: "duplicate node kind".into(),
+                });
+            }
+        }
+        for kind in kinds {
             let Some(descriptor) = plugin.node_type(kind) else {
                 continue;
             };
+            if strict && descriptor.kind != kind {
+                return Err(ValidationError {
+                    reason: "inconsistent node kind".into(),
+                });
+            }
             if let Some(existing) = descriptors.iter_mut().find(|d| d.kind == kind) {
                 *existing = descriptor;
             } else {
@@ -233,12 +280,18 @@ impl PluginRegistry {
         }
         for descriptor in descriptors {
             let descriptor = self.complete_descriptor(plugin.id(), descriptor);
-            self.operations.register_type(descriptor);
+            if strict {
+                operations.register_type_unique(descriptor)?;
+            } else {
+                operations.replace_type(descriptor);
+            }
         }
         for operation in plugin.operations() {
-            self.operations.register_operation(operation);
+            operations.register_operation_unique(operation)?;
         }
+        self.operations = operations;
         self.plugins.push(plugin);
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -287,6 +340,14 @@ impl PluginRegistry {
             .iter()
             .flat_map(|plugin| plugin.component_schemas())
             .collect()
+    }
+
+    pub fn recognizes_kind(&self, kind: KindId) -> bool {
+        self.node_type(kind).is_some()
+            || self
+                .plugins
+                .iter()
+                .any(|plugin| plugin.node_kinds().contains(&kind))
     }
 
     pub fn kinds(&self) -> Vec<KindId> {

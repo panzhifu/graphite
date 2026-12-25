@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    AssetRef, AttrValue, AttributeTarget, Attributes, KindId, Node, NodeId, ResolvedCommand,
+    AssetRef, AttrValue, AttributeTarget, Attributes, KindId, Node, NodeId, NodePayload,
+    ResolvedCommand,
 };
 
 /// Stable node kind for a composite note container.
@@ -184,6 +185,18 @@ fn current_version() -> u32 {
     BLOCKS_VERSION
 }
 
+impl NodePayload for CompositeBlocks {
+    const KIND: KindId = crate::NOTE_KIND;
+    const KEY: &'static str = BLOCKS_KEY;
+    const VERSION: u32 = BLOCKS_VERSION;
+    fn schema_version(&self) -> u32 {
+        self.version
+    }
+    fn version_ok(&self) -> bool {
+        (TEXT_ONLY_VERSION..=BLOCKS_VERSION).contains(&self.version)
+    }
+}
+
 impl Default for CompositeBlocks {
     fn default() -> Self {
         Self {
@@ -207,12 +220,12 @@ impl CompositeBlocks {
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
+        self.encode().unwrap_or_else(|_| "{}".to_owned())
     }
 
     /// Parse and validate; `None` means malformed, unsupported or unknown.
     pub fn from_json(value: &str) -> Option<Self> {
-        let blocks: Self = serde_json::from_str(value).ok()?;
+        let blocks = Self::decode(value).ok()?;
         blocks.validate().ok()?;
         Some(blocks)
     }
@@ -229,7 +242,7 @@ impl CompositeBlocks {
     }
 
     pub fn validate(&self) -> Result<(), CompositeError> {
-        if self.version == 0 || self.version > BLOCKS_VERSION {
+        if !self.version_ok() {
             return Err(CompositeError::UnsupportedVersion(self.version));
         }
         let mut seen = Vec::with_capacity(self.blocks.len());
@@ -377,7 +390,7 @@ pub fn blocks_of(node: &Node) -> Option<CompositeBlocks> {
 }
 
 pub fn is_composite(node: &Node) -> bool {
-    node.kind == COMPOSITE_KIND
+    node.attributes.get(BLOCKS_KEY).is_some()
 }
 
 #[cfg(test)]
@@ -524,7 +537,7 @@ mod tests {
         let mut blocks = CompositeBlocks::with_defaults();
         let paragraph = blocks.blocks[0].id;
         blocks.set_block_text(paragraph, "勾股定理").unwrap();
-        assert!(is_composite(doc.nodes().get(id).unwrap()));
+        assert!(!is_composite(doc.nodes().get(id).unwrap()));
 
         let actor = ActorId::from_u128(1);
         let tx = TransactionId::from_u128(3);
@@ -542,6 +555,7 @@ mod tests {
         ))
         .unwrap();
 
+        assert!(is_composite(doc.nodes().get(id).unwrap()));
         let stored = blocks_of(doc.nodes().get(id).unwrap()).unwrap();
         assert_eq!(stored, blocks);
         assert_eq!(stored.blocks[0].text, "勾股定理");

@@ -162,6 +162,9 @@ impl Document {
     /// authorized at the origin, so no local ABAC or optimistic-lock check is
     /// performed here; only idempotency and deterministic ordering matter.
     pub fn apply_changes(&mut self, changes: &ChangeSet) -> AppResult<usize> {
+        self.undo_manager
+            .check_available()
+            .map_err(AppError::from)?;
         for event in &changes.events {
             if self.has_event(event.id) {
                 continue;
@@ -214,11 +217,16 @@ impl Document {
                 }
                 let inverse = match self.apply(&event.payload, event.revision) {
                     Ok(inverse) => inverse,
-                    // Add-wins: a concurrent create of the same id is already
-                    // represented locally; the event is still recorded so the
-                    // change is idempotent on future exchanges.
+                    // A concurrent create can conflict with the local graph. Keep
+                    // its event so the peer does not retransmit it indefinitely.
                     Err(crate::Conflict::Invalid { reason })
-                        if reason == "duplicate node" || reason == "invalid edge endpoints" =>
+                        if reason == "duplicate node"
+                            || reason == "invalid edge endpoints"
+                            || (self.has_rules()
+                                && matches!(
+                                    event.payload,
+                                    crate::ResolvedCommand::AddEdge { .. }
+                                )) =>
                     {
                         crate::InverseOp::None
                     }
@@ -245,6 +253,7 @@ impl Document {
                 ));
                 self.state.bump_state_version();
                 self.append_event(event);
+                self.undo_manager.external_epoch += 1;
                 applied += 1;
                 made_progress = true;
             }

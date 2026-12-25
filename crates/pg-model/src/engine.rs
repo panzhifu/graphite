@@ -33,7 +33,7 @@ pub struct CommittedEdit {
 }
 
 pub struct CommandEngine {
-    document: Document,
+    pub(crate) document: Document,
     plugins: Arc<PluginRegistry>,
 }
 

@@ -117,6 +117,8 @@ impl Document {
         revision: Revision,
     ) -> Result<crate::event::InverseOp, Conflict> {
         use crate::event::InverseOp;
+        self.check_edge_rules(command)?;
+        self.invalidate_visibility();
         match command {
             ResolvedCommand::AddNode {
                 id,
@@ -257,7 +259,12 @@ impl Document {
                 self.refresh_subtree_bounds(*id);
                 Ok(InverseOp::SetTransform { id: *id, old })
             }
-            ResolvedCommand::SetNodeFlag { id, flag, enabled } => {
+            ResolvedCommand::SetNodeFlag { id, flag, enabled }
+            | ResolvedCommand::SetNodeFlags {
+                id,
+                flags: flag,
+                enabled,
+            } => {
                 let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
                     reason: "missing node".into(),
                 })?;
@@ -460,24 +467,6 @@ impl Document {
                     key: "name".into(),
                     old,
                 })
-            }
-            ResolvedCommand::SetNodeFlags { id, flags, enabled } => {
-                let node = self.nodes.get_mut(*id).ok_or(Conflict::Invalid {
-                    reason: "missing node".into(),
-                })?;
-                let old = node.flags;
-                let flags = NodeFlags::from_bits(*flags);
-                for bit in [NodeFlags::HIDDEN, NodeFlags::LOCKED, NodeFlags::COLLAPSED] {
-                    if flags.contains(bit) {
-                        if *enabled {
-                            node.flags.set(bit);
-                        } else {
-                            node.flags.clear(bit);
-                        }
-                    }
-                }
-                self.bump_version(*id);
-                Ok(InverseOp::SetFlags { id: *id, old })
             }
             ResolvedCommand::RemoveAttribute { target, key } => {
                 self.validate_port_attribute(target, key, None)?;

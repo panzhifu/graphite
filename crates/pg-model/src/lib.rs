@@ -5,6 +5,11 @@
 
 pub mod abac;
 pub mod attribute;
+mod business_history;
+pub use business_history::{
+    BusinessChange, BusinessHandler, BusinessReceipt, BusinessRejection, HistoryDirection,
+    HistoryError, PendingRecovery,
+};
 pub mod clipboard;
 pub mod collision;
 pub mod command;
@@ -18,6 +23,7 @@ pub mod document;
 pub mod document_access;
 pub mod document_apply;
 mod document_history;
+mod document_rules;
 pub mod engine;
 pub mod errors;
 pub mod event;
@@ -30,6 +36,7 @@ pub mod node;
 pub mod node_type;
 pub mod operation;
 pub mod oplog;
+pub mod payload;
 pub mod plugin;
 pub mod ports;
 pub mod principal;
@@ -66,6 +73,7 @@ pub use conflict::{CommitResult, Conflict};
 pub use data::{DataValue, PortValues};
 pub use doc_state::DocState;
 pub use document::Document;
+pub use document_rules::{DocumentRules, NodeVisibility};
 pub use engine::{CommandEngine, CommittedEdit, EngineError};
 pub use event::{Event, EventLog, InverseOp, Transaction};
 pub use frontier::{Frontiers, OpId};
@@ -83,12 +91,13 @@ pub use id::{
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
 pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
 pub use node_type::{
-    NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor, SIMPLE_NOTE_KIND,
+    NOTE_KIND, NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor, SIMPLE_NOTE_KIND,
 };
 pub use operation::{
     MOVE_NODE, MoveNodeError, MoveNodeOutcome, MoveNodePlan, MoveNodeRequest, plan_move_node,
 };
 pub use oplog::{OpEntry, OpLog};
+pub use payload::{NodePayload, from_attr_json, to_attr_json};
 pub use plugin::{
     AgentToolDescriptor, Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke,
     ToolDescriptor, ValidationError,

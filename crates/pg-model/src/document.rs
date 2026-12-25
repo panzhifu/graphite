@@ -140,6 +140,7 @@ impl Document {
     /// Validate a transaction without mutating the document. Used by history
     /// adapters so a rejected transaction never enters the undo stack.
     pub fn check_transaction(&self, transaction: &Transaction) -> Result<(), Conflict> {
+        self.undo_manager.check_available()?;
         if transaction.is_empty() {
             return Err(Conflict::Invalid {
                 reason: "empty transaction".into(),
@@ -314,6 +315,8 @@ impl Document {
                 undo_op_ids,
                 inverses.clone(),
             ));
+        } else {
+            self.undo_manager.external_epoch += 1;
         }
         Ok(inverses)
     }
@@ -422,7 +425,7 @@ impl Document {
     }
 }
 
-fn action_for(command: &ResolvedCommand) -> Action {
+pub(crate) fn action_for(command: &ResolvedCommand) -> Action {
     match command {
         ResolvedCommand::AddNode { .. }
         | ResolvedCommand::AddEdge { .. }

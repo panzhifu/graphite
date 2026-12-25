@@ -119,18 +119,18 @@ impl ClipboardPayload {
         }
         let payload: Self = serde_json::from_str(input)
             .map_err(|error| ClipboardError::Malformed(error.to_string()))?;
-        if payload.kind != CLIPBOARD_KIND {
-            return Err(ClipboardError::WrongKind(payload.kind));
-        }
-        if payload.version > CLIPBOARD_VERSION {
-            return Err(ClipboardError::UnsupportedVersion(payload.version));
-        }
         validate(&payload)?;
         Ok(payload)
     }
 }
 
 fn validate(payload: &ClipboardPayload) -> Result<(), ClipboardError> {
+    if payload.kind != CLIPBOARD_KIND {
+        return Err(ClipboardError::WrongKind(payload.kind.clone()));
+    }
+    if payload.version != CLIPBOARD_VERSION {
+        return Err(ClipboardError::UnsupportedVersion(payload.version));
+    }
     if payload.nodes.is_empty() {
         return Err(ClipboardError::Malformed("no nodes".into()));
     }
@@ -140,6 +140,39 @@ fn validate(payload: &ClipboardPayload) -> Result<(), ClipboardError> {
     }
     if payload.root_ids.is_empty() || payload.root_ids.iter().any(|id| !ids.contains(id)) {
         return Err(ClipboardError::Malformed("invalid root ids".into()));
+    }
+    let mut parents = BTreeMap::new();
+    let mut roots = BTreeSet::new();
+    for node in &payload.nodes {
+        if node.children.len() > usize::from(u8::MAX) + 1 {
+            return Err(ClipboardError::Malformed(
+                "child position exceeds command range".into(),
+            ));
+        }
+        if node.parent.is_none() {
+            roots.insert(node.id);
+        }
+        if parents.get(&node.id).copied() != node.parent {
+            return Err(ClipboardError::Malformed(
+                "invalid parent or node order".into(),
+            ));
+        }
+        for child in &node.children {
+            if !ids.contains(child)
+                || parents.insert(*child, node.id).is_some()
+                || roots.contains(child)
+            {
+                return Err(ClipboardError::Malformed("invalid child reference".into()));
+            }
+        }
+        let components: BTreeSet<_> = node.components.iter().map(|c| c.id).collect();
+        if components.len() != node.components.len() {
+            return Err(ClipboardError::Malformed("duplicate component".into()));
+        }
+    }
+    if roots.len() != payload.root_ids.len() || roots != payload.root_ids.iter().copied().collect()
+    {
+        return Err(ClipboardError::Malformed("inconsistent roots".into()));
     }
     let edge_ids: BTreeSet<EdgeId> = payload.edges.iter().map(|edge| edge.id).collect();
     if edge_ids.len() != payload.edges.len() {
@@ -176,6 +209,14 @@ pub fn copy_graph(
     if included.is_empty() {
         return Err(ClipboardError::Empty);
     }
+    if included
+        .iter()
+        .any(|id| document.components().has_unregistered_component(*id))
+    {
+        return Err(ClipboardError::Malformed(
+            "source component schema missing".into(),
+        ));
+    }
     let root_ids: Vec<NodeId> = included
         .iter()
         .copied()
@@ -196,8 +237,6 @@ pub fn copy_graph(
         .edges()
         .iter()
         .filter_map(|(key, edge)| {
-            let source = NodeId::from_u128(*key);
-            let _ = source;
             let edge_id = EdgeId::from_u128(*key);
             if included.contains(&edge.source) && included.contains(&edge.target) {
                 Some(ClipboardEdge {
@@ -226,7 +265,14 @@ pub fn copy_graph(
         }
     }
 
-    Ok(ClipboardPayload {
+    if document.edges().iter().any(|(_, edge)| {
+        included.contains(&edge.source)
+            && included.contains(&edge.target)
+            && edge.flags != crate::EdgeFlags::NONE
+    }) {
+        return Err(ClipboardError::Malformed("unsupported edge flags".into()));
+    }
+    let payload = ClipboardPayload {
         kind: CLIPBOARD_KIND.into(),
         version: CLIPBOARD_VERSION,
         source_document: document.id,
@@ -234,7 +280,9 @@ pub fn copy_graph(
         edges,
         root_ids,
         bounds,
-    })
+    };
+    validate(&payload)?;
+    Ok(payload)
 }
 
 fn collect_preorder(
@@ -293,6 +341,7 @@ pub struct PasteParams {
 pub struct PastePlan {
     pub commands: Vec<Command>,
     pub new_root_ids: Vec<NodeId>,
+    /// Corresponds one-to-one to ClipboardPayload::nodes in payload order.
     pub new_node_ids: Vec<NodeId>,
     pub skipped_components: usize,
 }
@@ -306,6 +355,28 @@ pub fn paste_commands(
     sequence: &mut u64,
 ) -> Result<PastePlan, ClipboardError> {
     validate(payload)?;
+    for node in &payload.nodes {
+        for component in &node.components {
+            document
+                .components()
+                .validate_values(component.id, &component.values)
+                .map_err(|_| {
+                    ClipboardError::Malformed("missing or incompatible component schema".into())
+                })?;
+        }
+    }
+    let mut next = *sequence;
+    let plan = build_paste(payload, document, params, &mut next)?;
+    *sequence = next;
+    Ok(plan)
+}
+
+fn build_paste(
+    payload: &ClipboardPayload,
+    document: &Document,
+    params: &PasteParams,
+    sequence: &mut u64,
+) -> Result<PastePlan, ClipboardError> {
     let mut node_map = BTreeMap::new();
     for node in &payload.nodes {
         node_map.insert(node.id, NodeId::new());
@@ -362,6 +433,16 @@ pub fn paste_commands(
             },
             sequence,
         );
+        if node.flags != 0 {
+            push(
+                ResolvedCommand::SetNodeFlag {
+                    id: new_id,
+                    flag: node.flags,
+                    enabled: true,
+                },
+                sequence,
+            );
+        }
         if node.size_adjust == crate::SizeAdjust::Manual {
             push(
                 ResolvedCommand::ResizeNode {
@@ -386,14 +467,9 @@ pub fn paste_commands(
             );
         }
     }
-    let mut skipped_components = 0;
     for node in &payload.nodes {
         let new_id = node_map[&node.id];
         for component in &node.components {
-            if document.components().schema(component.id).is_none() {
-                skipped_components += 1;
-                continue;
-            }
             push(
                 ResolvedCommand::SetComponent {
                     node: new_id,
@@ -461,8 +537,12 @@ pub fn paste_commands(
     Ok(PastePlan {
         commands,
         new_root_ids: payload.root_ids.iter().map(|id| node_map[id]).collect(),
-        new_node_ids: node_map.values().copied().collect(),
-        skipped_components,
+        new_node_ids: payload
+            .nodes
+            .iter()
+            .map(|node| node_map[&node.id])
+            .collect(),
+        skipped_components: 0,
     })
 }
 
