@@ -36,6 +36,7 @@ pub(crate) enum UpdatePhase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UpdateState {
     pub phase: UpdatePhase,
+    checked_feed: Option<pg_config::UpdateConfig>,
     pub version: String,
     pub notes: String,
     /// Asset for the available version, kept so the download step has it.
@@ -51,6 +52,7 @@ impl Default for UpdateState {
     fn default() -> Self {
         Self {
             phase: UpdatePhase::Idle,
+            checked_feed: None,
             version: String::new(),
             notes: String::new(),
             asset: None,
@@ -68,6 +70,7 @@ fn cache_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("updates")
+        .join(env!("CARGO_PKG_NAME"))
 }
 
 pub(crate) fn is_update_busy(phase: &UpdatePhase) -> bool {
@@ -79,6 +82,30 @@ pub(crate) fn is_update_busy(phase: &UpdatePhase) -> bool {
             | UpdatePhase::Installing
             | UpdatePhase::Replacing
     )
+}
+
+fn product_feed(config: &pg_config::UpdateConfig) -> bool {
+    let url = config
+        .manifest_url
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    !url.is_empty()
+        && ![target_key().as_str(), "linux-x86_64", "windows-x86_64"]
+            .iter()
+            .any(|target| {
+                url.eq_ignore_ascii_case(&pg_config::model::default_update_manifest_url(target))
+            })
+}
+
+fn same_feed(checked: Option<&pg_config::UpdateConfig>, current: &pg_config::UpdateConfig) -> bool {
+    checked.is_some_and(|previous| {
+        previous.manifest_url == current.manifest_url
+            && previous.public_key == current.public_key
+            && product_feed(current)
+    })
 }
 
 fn needs_helper(install: &Option<InstallPlan>) -> bool {
@@ -93,16 +120,13 @@ impl Workspace {
             return;
         }
         let config = self.config.update.clone();
-        if config.manifest_url.is_empty() {
+        self.update = UpdateState::default();
+        if !product_feed(&config) {
             self.update.phase = UpdatePhase::Error(UiError::local(ErrorCode::UpdateFailed));
             cx.notify();
             return;
         }
         self.update.phase = UpdatePhase::Checking;
-        self.update.asset = None;
-        self.update.cached = None;
-        self.update.helper = None;
-        self.update.install = None;
         cx.notify();
         let manifest_url = config.manifest_url.clone();
         let public_key = config.public_key.clone();
@@ -115,6 +139,11 @@ impl Workspace {
                 })
                 .await;
             let _ = weak.update(cx, |w, cx| {
+                if !same_feed(Some(&config), &w.config.update) {
+                    w.update = UpdateState::default();
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(UpdateCheck::UpToDate) => {
                         w.update.phase = UpdatePhase::UpToDate;
@@ -137,6 +166,7 @@ impl Workspace {
                         };
                         let ready = cached.is_some()
                             && (!needs_helper(&Some(install.as_ref().clone())) || helper.is_some());
+                        w.update.checked_feed = Some(config);
                         w.update.version = version;
                         w.update.notes = notes;
                         w.update.asset = Some(asset);
@@ -167,6 +197,11 @@ impl Workspace {
     /// Download and verify the available update into the cache.
     pub(crate) fn download_update(&mut self, cx: &mut Context<Self>) {
         if is_update_busy(&self.update.phase) {
+            return;
+        }
+        if !same_feed(self.update.checked_feed.as_ref(), &self.config.update) {
+            self.update = UpdateState::default();
+            cx.notify();
             return;
         }
         let version = self.update.version.clone();
@@ -215,6 +250,11 @@ impl Workspace {
                 None => None,
             };
             let _ = weak.update(cx, |w, cx| {
+                if !same_feed(w.update.checked_feed.as_ref(), &w.config.update) {
+                    w.update = UpdateState::default();
+                    cx.notify();
+                    return;
+                }
                 match (app_result, helper_result) {
                     (Ok(cached), None) => {
                         w.update.cached = Some(cached);
@@ -244,6 +284,14 @@ impl Workspace {
     pub(crate) fn install_update(&mut self, cx: &mut Context<Self>) -> AppResult<()> {
         if is_update_busy(&self.update.phase) {
             return Ok(());
+        }
+        if !same_feed(self.update.checked_feed.as_ref(), &self.config.update) {
+            self.update = UpdateState::default();
+            cx.notify();
+            return Err(AppError::new(
+                ErrorCode::UpdateFailed,
+                "update source unavailable or changed",
+            ));
         }
         let cached = self
             .update
@@ -359,6 +407,42 @@ fn open_path(path: &std::path::Path) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_feed_cannot_stage_a_product_update() {
+        let mut config = pg_config::UpdateConfig::default();
+        assert!(!product_feed(&config));
+        for target in ["windows-x86_64", "linux-x86_64"] {
+            config.manifest_url = format!(
+                " {}?test=1 ",
+                pg_config::model::default_update_manifest_url(target)
+            );
+            assert!(!same_feed(Some(&config), &config));
+        }
+        config.manifest_url.clear();
+        assert!(!product_feed(&config));
+    }
+
+    #[test]
+    fn explicit_feed_must_still_match_when_downloading_or_installing() {
+        let config = pg_config::UpdateConfig {
+            manifest_url: "https://updates.example.invalid/product.json".into(),
+            ..Default::default()
+        };
+        assert!(product_feed(&config));
+        assert!(!same_feed(None, &config));
+        assert!(same_feed(Some(&config), &config));
+        let mut changed = config.clone();
+        changed.public_key.push('x');
+        assert!(!same_feed(Some(&config), &changed));
+        changed = config.clone();
+        changed.manifest_url.push_str("?change=1");
+        assert!(!same_feed(Some(&config), &changed));
+        assert!(!same_feed(
+            Some(&config),
+            &pg_config::UpdateConfig::default()
+        ));
+    }
 
     #[test]
     fn busy_phases_block_new_update_operations() {
