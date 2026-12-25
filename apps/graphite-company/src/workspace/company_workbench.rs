@@ -1,14 +1,12 @@
 //! Workspace overlay. Keep the task aggregate and all decisions behind the host.
 use super::Workspace;
 use crate::company_workbench::{
+    assignment_ui::Desk,
     document_adapter::{DocumentWorkbenchService, default_document_transform},
-    host::{CompanyWorkbenchHost, RosterReviewerAuthority},
-    ledger::TaskLedger,
     model::{EmployeeId, ReviewOutcome, TaskId, TaskStatus},
-    roster_adapter::{TomlRoster, roster_authority},
+    roster_adapter::TomlRoster,
     sqlite_task_repository::SqliteTaskRepository,
     task::Task,
-    workspace_canvas_engines::CachedWorkspaceCanvasEngines,
 };
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Entity, Focusable, Window,
@@ -26,13 +24,6 @@ use gpui_kit::{
 use graphite_company_model::CanvasRef;
 use pg_config::ConfigStore;
 use pg_error::{AppError, AppResult, ErrorCode};
-use pg_model::CommandEngine;
-
-type Host = CompanyWorkbenchHost<
-    SqliteTaskRepository,
-    CachedWorkspaceCanvasEngines,
-    RosterReviewerAuthority<TomlRoster>,
->;
 
 struct Draft {
     reference: CanvasRef,
@@ -41,15 +32,13 @@ struct Draft {
 }
 
 pub(super) struct Panel {
-    host: Host,
+    assignee: Entity<InputState>,
     reviewer: Option<EmployeeId>,
-    tasks: Vec<Task>,
     selected: Option<TaskId>,
     title: Entity<InputState>,
     comment: Entity<InputState>,
     body: Entity<TextareaState>,
     draft: Option<Draft>,
-    notice: String,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +46,10 @@ enum Operation {
     Refresh,
     Create,
     Select(TaskId),
+    Assign(TaskId, u64),
+    Unassign(TaskId, u64),
+    Undo,
+    Redo,
     Ready,
     Start,
     Propose,
@@ -86,12 +79,7 @@ fn status(status: TaskStatus) -> &'static str {
 impl Panel {
     // Only the host may supply a verified session identity. Never infer it from
     // the task, the local canvas actor, or an editable reviewer field.
-    fn new(
-        roster: TomlRoster,
-        reviewer: Option<EmployeeId>,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> AppResult<Self> {
+    fn open(roster: TomlRoster) -> AppResult<Desk> {
         let store = pg_config::FileConfigStore::with_default_directory();
         let dir = store
             .path()
@@ -101,46 +89,44 @@ impl Panel {
         std::fs::create_dir_all(&dir).map_err(|e| {
             AppError::new(ErrorCode::StorageIoError, "无法创建工作台目录").with_source(e)
         })?;
-        let repository = SqliteTaskRepository::open(&dir.join("agent_company.db"))?;
-        let host = CompanyWorkbenchHost::new(
-            TaskLedger::new(repository),
-            CachedWorkspaceCanvasEngines::new(),
-            roster_authority(roster),
-        );
-        let tasks = host.list_tasks()?;
-        Ok(Self {
-            selected: tasks.first().map(Task::id),
-            tasks,
-            host,
+        Desk::new(
+            SqliteTaskRepository::open(&dir.join("agent_company.db"))?,
+            roster,
+        )
+    }
+
+    fn new(
+        desk: &Desk,
+        reviewer: Option<EmployeeId>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        Self {
+            selected: desk.tasks.first().map(Task::id),
+            assignee: cx.new(|cx| InputState::new(window, cx).placeholder("新负责人工号")),
             reviewer,
             title: cx.new(|cx| InputState::new(window, cx).placeholder("任务标题")),
             comment: cx.new(|cx| InputState::new(window, cx).placeholder("审阅意见（可选）")),
             body: cx.new(|cx| TextareaState::new(window, cx).placeholder("Markdown 正文")),
             draft: None,
-            notice: String::new(),
-        })
+        }
     }
 
-    fn refresh_canvases(&mut self, workspace: &Workspace, cx: &Context<Workspace>) {
-        self.host.engines_mut().refresh(|| {
+    fn refresh_canvases(desk: &mut Desk, workspace: &Workspace, cx: &Context<Workspace>) {
+        desk.host.engines_mut().refresh(|| {
             workspace
                 .panes
                 .iter()
                 .filter_map(|pane| {
                     let state = pane.state.read(cx);
-                    (!state.show_welcome && !state.tabs.is_empty()).then(|| {
-                        CommandEngine::with_plugins(
-                            state.engine.document().clone(),
-                            state.engine.plugins_arc().clone(),
-                        )
-                    })
+                    Desk::preview(state)
                 })
                 .collect()
         });
     }
 
-    fn selected_task(&self) -> AppResult<&Task> {
-        self.tasks
+    fn selected_task<'a>(&self, desk: &'a Desk) -> AppResult<&'a Task> {
+        desk.tasks
             .iter()
             .find(|task| Some(task.id()) == self.selected)
             .ok_or_else(|| invalid("请先选择任务"))
@@ -148,12 +134,15 @@ impl Panel {
 
     fn run(
         &mut self,
+        desk: &mut Desk,
         op: Operation,
         workspace: &Workspace,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> AppResult<&'static str> {
-        self.refresh_canvases(workspace, cx);
+        if !matches!(op, Operation::Assign(..) | Operation::Unassign(..)) {
+            Self::refresh_canvases(desk, workspace, cx);
+        }
         if self.draft.is_some()
             && !matches!(
                 op,
@@ -170,6 +159,8 @@ impl Panel {
             }
             Operation::Select(id) => {
                 self.selected = Some(id);
+                self.assignee
+                    .update(cx, |v, cx| v.set_value("", window, cx));
                 self.comment.update(cx, |v, cx| v.set_value("", window, cx));
                 return Ok("");
             }
@@ -196,19 +187,21 @@ impl Panel {
                     return Err(invalid("请先在画布中选中文档或复合笔记"));
                 }
                 let task = Task::new(self.title.read(cx).value().to_string(), None, None, refs)?;
-                self.selected = Some(self.host.create_task(task)?.id());
+                self.selected = Some(desk.host.create_task(task)?.id());
+                self.assignee
+                    .update(cx, |v, cx| v.set_value("", window, cx));
                 self.title.update(cx, |v, cx| v.set_value("", window, cx));
                 self.comment.update(cx, |v, cx| v.set_value("", window, cx));
                 return Ok("已创建任务");
             }
             Operation::Export(reference) => {
-                let markdown = self.host.export_document_markdown(reference)?;
+                let markdown = desk.host.export_document_markdown(reference)?;
                 cx.write_to_clipboard(ClipboardItem::new_string(markdown));
                 return Ok("已导出当前画布中的 Markdown 到剪贴板");
             }
             Operation::Load(reference) => {
-                let version = self.host.pin_document(reference)?.version;
-                let original = self.host.export_document_markdown(reference)?;
+                let version = desk.host.pin_document(reference)?.version;
+                let original = desk.host.export_document_markdown(reference)?;
                 self.body
                     .update(cx, |v, cx| v.set_value(original.clone(), window, cx));
                 self.draft = Some(Draft {
@@ -220,16 +213,40 @@ impl Panel {
             }
             _ => {}
         }
-        let shown = self.selected_task()?;
+        let shown = self.selected_task(desk)?;
+        if let Operation::Assign(id, revision) | Operation::Unassign(id, revision) = op {
+            if id != shown.id() || revision != shown.revision() {
+                return Err(invalid("任务选择已变，请重新确认"));
+            }
+            let next = if matches!(op, Operation::Assign(..)) {
+                Some(
+                    EmployeeId::new(self.assignee.read(cx).value().to_string())
+                        .map_err(|_| invalid("请输入新负责人工号"))?,
+                )
+            } else {
+                None
+            };
+            if next.as_ref() == shown.assignee_id() {
+                return Err(invalid("负责人没有变化"));
+            }
+            let notice = workspace.state.update(cx, |state, cx| {
+                let result = desk.assign(state, id, revision, next.as_ref());
+                cx.notify();
+                result
+            })?;
+            self.assignee
+                .update(cx, |v, cx| v.set_value("", window, cx));
+            return Ok(notice);
+        }
         let id = shown.id();
-        let current = self.host.get_task(id)?;
+        let current = desk.host.get_task(id)?;
         if current.revision() != shown.revision() {
             return Err(invalid("任务已更新，请重新核对后操作"));
         }
         match op {
-            Operation::Ready => self.host.mark_ready(id)?,
-            Operation::Start => self.host.start_task(id)?,
-            Operation::Propose => self.host.propose_completion(id)?,
+            Operation::Ready => desk.host.mark_ready(id)?,
+            Operation::Start => desk.host.start_task(id)?,
+            Operation::Propose => desk.host.propose_completion(id)?,
             Operation::Review(outcome) => {
                 let reviewer = self.reviewer.as_ref().ok_or_else(|| {
                     AppError::new(
@@ -238,7 +255,7 @@ impl Panel {
                     )
                 })?;
                 let comment = self.comment.read(cx).value().trim().to_owned();
-                let reviewed = self.host.apply_review(
+                let reviewed = desk.host.apply_review(
                     id,
                     reviewer,
                     outcome,
@@ -265,7 +282,7 @@ impl Panel {
                     .iter()
                     .find(|p| p.state.read(cx).engine.document().id == draft.reference.canvas_id)
                     .ok_or_else(|| invalid("请重新打开关联画布"))?;
-                self.host.pin_document(draft.reference)?;
+                desk.host.pin_document(draft.reference)?;
                 pane.state.update(cx, |state, cx| {
                     DocumentWorkbenchService::import_markdown(
                         &mut state.engine,
@@ -280,7 +297,7 @@ impl Panel {
                     Ok::<_, AppError>(())
                 })?;
                 self.draft = None;
-                self.refresh_canvases(workspace, cx);
+                Self::refresh_canvases(desk, workspace, cx);
                 return Ok("已写入画布，请保存画布");
             }
             _ => return Err(invalid("操作不可用")),
@@ -291,23 +308,40 @@ impl Panel {
 
 impl Workspace {
     pub(crate) fn toggle_company(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let access = self.state.read(cx).company.clone();
+        let mut slot = access.desk.borrow_mut();
         if let Some(panel) = &mut self.company {
             if panel.draft.is_some() {
-                panel.notice = "请先保存或放弃当前编辑".into();
+                if let Some(desk) = slot.as_mut() {
+                    desk.notice = "请先保存或放弃当前编辑".into();
+                }
             } else {
+                if let Some(desk) = slot.as_mut() {
+                    desk.host.engines_mut().refresh(Vec::new);
+                }
                 self.company = None;
                 self.canvas_focus_handle(cx).focus(window, cx);
             }
         } else {
-            // No authenticated company session in the canvas shell yet.
-            match Panel::new(TomlRoster::default(), None, window, cx) {
-                Ok(mut panel) => {
-                    panel.refresh_canvases(self, cx);
-                    panel.title.focus_handle(cx).focus(window, cx);
-                    self.company = Some(panel);
+            let desk = match slot.as_mut() {
+                Some(desk) => {
+                    desk.notice.clear();
+                    desk.refresh();
+                    desk
                 }
-                Err(e) => self.error = Some(crate::ui_error::UiError::from(e)),
-            }
+                None => match Panel::open(TomlRoster::default()) {
+                    Ok(desk) => slot.insert(desk),
+                    Err(e) => {
+                        self.error = Some(crate::ui_error::UiError::from(e));
+                        cx.notify();
+                        return;
+                    }
+                },
+            };
+            Panel::refresh_canvases(desk, self, cx);
+            let panel = Panel::new(desk, None, window, cx);
+            panel.title.focus_handle(cx).focus(window, cx);
+            self.company = Some(panel);
         }
         cx.notify();
     }
@@ -316,15 +350,34 @@ impl Workspace {
         let Some(mut panel) = self.company.take() else {
             return;
         };
-        let result = panel.run(op, self, window, cx);
-        panel.notice = result.map(str::to_owned).unwrap_or_else(|e| e.to_string());
-        // Even an error may have persisted a blocked or invalidated review.
-        match panel.host.list_tasks() {
-            Ok(tasks) => panel.tasks = tasks,
-            Err(e) => {
-                panel.tasks.clear();
-                panel.notice = e.to_string();
+        let access = self.state.read(cx).company.clone();
+        if matches!(op, Operation::Undo | Operation::Redo) && panel.draft.is_none() {
+            let redo = matches!(op, Operation::Redo);
+            let result = self.state.update(cx, |state, cx| {
+                if state.show_welcome || state.tabs.is_empty() {
+                    return Err(invalid("请先打开画布"));
+                }
+                let replay = state.replay_ui(redo);
+                cx.notify();
+                replay
+            });
+            if let Some(desk) = access.desk.borrow_mut().as_mut() {
+                if !desk.tasks.is_empty() {
+                    desk.notice = match result {
+                        Ok(true) if redo => "已重做当前画布的操作".into(),
+                        Ok(true) => "已撤销当前画布的操作".into(),
+                        Ok(false) => "没有可回放的操作".into(),
+                        Err(error) => error.message,
+                    };
+                }
+                Panel::refresh_canvases(desk, self, cx);
             }
+        } else if let Some(desk) = access.desk.borrow_mut().as_mut() {
+            desk.notice = panel
+                .run(desk, op, self, window, cx)
+                .map(str::to_owned)
+                .unwrap_or_else(|e| e.to_string());
+            desk.refresh();
         }
         self.company = Some(panel);
         cx.notify();
@@ -332,6 +385,9 @@ impl Workspace {
 
     pub(super) fn company_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let panel = self.company.as_ref()?;
+        let access = &self.state.read(cx).company;
+        let slot = access.desk.borrow();
+        let desk = slot.as_ref()?;
         let muted = cx.theme().muted_foreground;
         let button = |key: &'static str, label: &'static str, op: Operation| {
             Button::new(key)
@@ -361,7 +417,7 @@ impl Workspace {
                         .child(
                             div()
                                 .flex_1()
-                                .child(format!("公司工作台 · {} 项任务", panel.tasks.len())),
+                                .child(format!("公司工作台 · {} 项任务", desk.tasks.len())),
                         )
                         .child(button("company-refresh", "刷新", Operation::Refresh))
                         .child(Button::new("company-close").ghost().label("关闭").on_click(
@@ -378,14 +434,9 @@ impl Workspace {
                             Operation::Create,
                         )),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(panel.notice.clone()),
-                );
+                .child(div().text_xs().text_color(muted).child(desk.notice.clone()));
         let mut list = div().id("company-list").max_h(px(135.)).overflow_y_scroll();
-        for (i, task) in panel.tasks.iter().enumerate() {
+        for (i, task) in desk.tasks.iter().enumerate() {
             let id = task.id();
             list = list.child(
                 div()
@@ -403,7 +454,7 @@ impl Workspace {
             );
         }
         view = view.child(list);
-        let Ok(task) = panel.selected_task() else {
+        let Ok(task) = panel.selected_task(desk) else {
             return Some(
                 view.child("选择任务，或打开画布后新建任务")
                     .into_any_element(),
@@ -426,6 +477,37 @@ impl Workspace {
                 task.assignee_id().map_or("未指派", EmployeeId::as_str)
             ))
             .children(task.blocked_reason().map(str::to_owned));
+        if panel.draft.is_none() {
+            detail = detail.child(
+                h_flex()
+                    .gap_2()
+                    .child(button("company-undo", "撤销当前画布", Operation::Undo))
+                    .child(button("company-redo", "重做当前画布", Operation::Redo)),
+            );
+            if task.status().is_terminal() {
+                detail = detail.child("任务已关闭，无法变更负责人");
+            } else if access.session.borrow().is_none() {
+                detail = detail.child("宿主未提供可信分配授权，无法变更负责人");
+            } else {
+                detail = detail.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&panel.assignee)))
+                        .child(button(
+                            "company-assign",
+                            "变更负责人",
+                            Operation::Assign(task.id(), task.revision()),
+                        ))
+                        .when(task.assignee_id().is_some(), |d| {
+                            d.child(button(
+                                "company-unassign",
+                                "解除分配",
+                                Operation::Unassign(task.id(), task.revision()),
+                            ))
+                        }),
+                );
+            }
+        }
         for (i, reference) in task.document_references().iter().copied().enumerate() {
             let baseline = task
                 .baseline_pins()
@@ -435,7 +517,7 @@ impl Workspace {
                 .candidate_pins()
                 .iter()
                 .find(|p| p.reference == reference);
-            let live = match panel.host.pin_document(reference) {
+            let live = match desk.host.pin_document(reference) {
                 Ok(pin) => {
                     let state = match baseline {
                         None => "未固定",

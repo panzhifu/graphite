@@ -9,6 +9,7 @@
 //! command engine — this module records pins, diffs, and review decisions
 //! but never writes documents itself.
 
+pub(crate) mod assignment_ui;
 pub mod document_adapter;
 pub mod host;
 pub mod ledger;

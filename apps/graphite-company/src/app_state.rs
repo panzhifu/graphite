@@ -44,6 +44,7 @@ pub struct AppState {
     /// to [`Document`].
     pub engine: CommandEngine,
     pub history: DocumentHistory,
+    pub(crate) company: crate::company_workbench::assignment_ui::CompanyAccess,
     /// On-disk plugin catalog and display snapshot for the settings page.
     pub plugin_catalog: Arc<PluginCatalog>,
     pub installed_plugins: Vec<InstalledPlugin>,
@@ -130,6 +131,7 @@ impl AppState {
                 Arc::clone(self.engine.plugins_arc()),
             ),
             history: self.history.clone(),
+            company: self.company.clone(),
             plugin_catalog: self.plugin_catalog.clone(),
             installed_plugins: self.installed_plugins.clone(),
             plugin_error: self.plugin_error.clone(),
@@ -192,6 +194,7 @@ impl AppState {
         let mut state = Self {
             engine,
             history: DocumentHistory::new(),
+            company: Default::default(),
             plugin_catalog,
             installed_plugins: Vec::new(),
             plugin_error: None,
@@ -733,10 +736,10 @@ impl AppState {
             Ok(O::SetSelection(ids)) => self.selection.set(ids),
             Ok(O::Zoom(factor)) => self.zoom(factor.to_f64()),
             Ok(O::Undo) => {
-                self.undo();
+                let _ = self.replay_ui(false);
             }
             Ok(O::Redo) => {
-                self.redo();
+                let _ = self.replay_ui(true);
             }
             Ok(O::Save) => self.save(),
             Ok(O::SaveAs) => log::warn!(
