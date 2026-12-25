@@ -1,5 +1,5 @@
 # Textos de interfaz de Graphite en español. Tabla plana de claves; los nombres
-# de clave corresponden a los campos de Messages (crates/pg-app/src/i18n/keys.rs).
+# de clave corresponden a los campos de Messages (apps/graphite-editor/src/i18n/keys.rs).
 # El conjunto de claves debe coincidir exactamente con en.toml y ningún valor
 # puede estar vacío (prueba language_files_have_identical_complete_key_sets).
 #

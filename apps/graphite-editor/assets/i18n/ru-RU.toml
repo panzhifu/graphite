@@ -1,5 +1,5 @@
 # Тексты интерфейса Graphite на русском. Плоский список ключей; имена ключей
-# соответствуют полям структуры Messages (crates/pg-app/src/i18n/keys.rs).
+# соответствуют полям структуры Messages (apps/graphite-editor/src/i18n/keys.rs).
 # Набор ключей должен точно совпадать с en.toml, все значения непусты
 # (тест language_files_have_identical_complete_key_sets).
 #

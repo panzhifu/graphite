@@ -1,5 +1,5 @@
 # Graphite 日本語 UI テキスト。フラットなキー表。キー名は Messages 構造体のフィールド
-# (crates/pg-app/src/i18n/keys.rs) に対応。キー集合は en.toml と完全一致し、
+# (apps/graphite-editor/src/i18n/keys.rs) に対応。キー集合は en.toml と完全一致し、
 # すべての値が非空である必要があります（language_files_have_identical_complete_key_sets テスト）。
 #
 # テンプレートプレースホルダー（{nodes}、{value}、{count}、{preview}、{label}、{min}、{max}、

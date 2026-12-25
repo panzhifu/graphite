@@ -1,5 +1,5 @@
 # English UI copy for Graphite. One flat table; key = Rust field name on the
-# Messages struct (crates/pg-app/src/i18n/keys.rs). The key set MUST match
+# Messages struct (apps/graphite-editor/src/i18n/keys.rs). The key set MUST match
 # zh-CN.toml exactly and every value must be non-empty — enforced by the
 # `language_files_have_identical_complete_key_sets` test.
 #

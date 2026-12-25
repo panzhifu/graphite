@@ -1,5 +1,5 @@
 # Graphite Türkçe arayüz metinleri. Düz anahtar tablosu; anahtar adları Messages
-# yapısındaki alanlara karşılık gelir (crates/pg-app/src/i18n/keys.rs).
+# yapısındaki alanlara karşılık gelir (apps/graphite-editor/src/i18n/keys.rs).
 # Anahtar kümesi en.toml ile birebir aynı olmalı ve hiçbir değer boş olmamalıdır
 # (language_files_have_identical_complete_key_sets testi).
 #

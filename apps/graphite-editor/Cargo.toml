@@ -9,7 +9,7 @@ default = []
 workflow = ["dep:pg-workflow"]
 
 [dependencies]
-pg-agent-core = { path = "../pg-agent-core" }
+pg-agent-core = { path = "../../crates/pg-agent-core" }
 async-channel = "2"
 # GPUI 1.1.0 (gpui-fast) owns the Windows activation manifest. Mark it as
 # host-provided so only pg-app's resource script embeds RT_MANIFEST.

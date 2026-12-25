@@ -1,6 +1,6 @@
 # Graphite-Oberflächentexte auf Deutsch. Flache Schlüsseltabelle; die
 # Schlüsselnamen entsprechen den Feldern der Messages-Struktur
-# (crates/pg-app/src/i18n/keys.rs). Die Schlüsselmenge muss exakt mit en.toml
+# (apps/graphite-editor/src/i18n/keys.rs). Die Schlüsselmenge muss exakt mit en.toml
 # übereinstimmen und alle Werte müssen nicht leer sein (Test
 # language_files_have_identical_complete_key_sets).
 #

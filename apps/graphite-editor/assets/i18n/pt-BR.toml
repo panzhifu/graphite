@@ -1,6 +1,6 @@
 # Textos da interface do Graphite em português (Brasil). Tabela plana de
 # chaves; os nomes correspondem aos campos da estrutura Messages
-# (crates/pg-app/src/i18n/keys.rs). O conjunto de chaves deve coincidir
+# (apps/graphite-editor/src/i18n/keys.rs). O conjunto de chaves deve coincidir
 # exatamente com en.toml e nenhum valor pode estar vazio (teste
 # language_files_have_identical_complete_key_sets).
 #

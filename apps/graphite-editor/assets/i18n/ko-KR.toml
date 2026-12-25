@@ -1,5 +1,5 @@
 # Graphite 한국어 UI 문구. 평면 키 테이블. 키 이름은 Messages 구조체 필드
-# (crates/pg-app/src/i18n/keys.rs) 에 대응합니다. 키 집합은 en.toml 과 정확히
+# (apps/graphite-editor/src/i18n/keys.rs) 에 대응합니다. 키 집합은 en.toml 과 정확히
 # 일치해야 하며 모든 값이 비어 있지 않아야 합니다 (language_files_have_identical_complete_key_sets 테스트).
 #
 # 템플릿 자리표시자({nodes}, {value}, {count}, {preview}, {label}, {min}, {max},

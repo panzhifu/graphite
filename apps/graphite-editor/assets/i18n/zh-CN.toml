@@ -1,5 +1,5 @@
 # Graphite 简体中文界面文案。扁平键表；键名对应 Messages 结构体字段名
-# (crates/pg-app/src/i18n/keys.rs)。键集合必须与 en.toml 完全一致且所有值
+# (apps/graphite-editor/src/i18n/keys.rs)。键集合必须与 en.toml 完全一致且所有值
 # 非空——由 language_files_have_identical_complete_key_sets 测试强制。
 #
 # 模板占位符（{nodes}、{value}、{count}、{preview}、{label}、{min}、{max}、

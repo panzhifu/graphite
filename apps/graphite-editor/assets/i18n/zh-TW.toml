@@ -1,5 +1,5 @@
 # Graphite 繁體中文介面文案。扁平鍵表；鍵名對應 Messages 結構體欄位
-# (crates/pg-app/src/i18n/keys.rs)。鍵集合必須與 en.toml 完全一致且所有值
+# (apps/graphite-editor/src/i18n/keys.rs)。鍵集合必須與 en.toml 完全一致且所有值
 # 非空——由 language_files_have_identical_complete_key_sets 測試強制。
 #
 # 範本佔位符（{nodes}、{value}、{count}、{preview}、{label}、{min}、{max}、

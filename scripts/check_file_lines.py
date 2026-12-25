@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -11,14 +12,15 @@ DEFAULT_LIMIT = 800
 
 
 def rust_sources(root: Path) -> list[Path]:
-    crates = root / "crates"
-    if not crates.is_dir():
-        return []
-    return sorted(
-        path
-        for path in crates.glob("*/src/**/*.rs")
-        if path.is_file()
-    )
+    sources = []
+    for directory in ("crates", "apps"):
+        base = root / directory
+        for current, children, names in os.walk(base):
+            children[:] = [child for child in children if child != "target"]
+            folder = Path(current)
+            if "src" in folder.relative_to(base).parts:
+                sources.extend(folder / name for name in names if name.endswith(".rs"))
+    return sorted(sources)
 
 
 def line_count(path: Path) -> int:

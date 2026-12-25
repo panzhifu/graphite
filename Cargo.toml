@@ -14,10 +14,14 @@ members = [
     "crates/pg-config",
     "crates/pg-agent-core",
     "crates/pg-workflow",
-    "crates/pg-app",
+    "apps/graphite-editor",
     "performance",
 ]
-default-members = ["crates/pg-geometry", "crates/pg-model", "crates/pg-app"]
+default-members = [
+    "crates/pg-geometry",
+    "crates/pg-model",
+    "apps/graphite-editor",
+]
 resolver = "3"
 
 [workspace.package]

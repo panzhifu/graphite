@@ -1,6 +1,6 @@
 # Textes de l'interface Graphite en français. Table plate de clés ; les noms
 # de clé correspondent aux champs de la structure Messages
-# (crates/pg-app/src/i18n/keys.rs). L'ensemble des clés doit correspondre
+# (apps/graphite-editor/src/i18n/keys.rs). L'ensemble des clés doit correspondre
 # exactement à en.toml et aucune valeur ne doit être vide (test
 # language_files_have_identical_complete_key_sets).
 #
