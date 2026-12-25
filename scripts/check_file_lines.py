@@ -18,8 +18,7 @@ def rust_sources(root: Path) -> list[Path]:
         for current, children, names in os.walk(base):
             children[:] = [child for child in children if child != "target"]
             folder = Path(current)
-            if "src" in folder.relative_to(base).parts:
-                sources.extend(folder / name for name in names if name.endswith(".rs"))
+            sources.extend(folder / name for name in names if name.endswith(".rs"))
     return sorted(sources)
 
 
@@ -33,14 +32,19 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     args = parser.parse_args()
 
+    sources = rust_sources(args.root)
+    if not sources:
+        print(f"no Rust sources found under {args.root}/crates or apps", file=sys.stderr)
+        return 1
+
     offenders = [
         (path, count)
-        for path in rust_sources(args.root)
+        for path in sources
         if (count := line_count(path)) > args.max
     ]
 
     if not offenders:
-        print(f"file-length check passed: max {args.max} lines")
+        print(f"file-length check passed: {len(sources)} files, max {args.max} lines")
         return 0
 
     print(f"file-length check failed: limit is {args.max} lines", file=sys.stderr)
