@@ -32,6 +32,7 @@ impl Workspace {
                 self.editing_page(&weak),
                 #[cfg(feature = "agent")]
                 self.ai_page(&weak),
+                self.voice_page(&weak),
                 self.plugin_page(&weak, cx),
                 self.about_page(&weak),
             ])

@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 pub const CONFIG_VERSION: u32 = 1;
 
+/// Supported voice-input backends.
+pub const VOICE_PROVIDER_LOCAL: &str = "local";
+pub const VOICE_PROVIDER_CLOUD: &str = "cloud";
+
 /// Supported AI providers.
 pub const AI_PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const AI_PROVIDER_OPENAI: &str = "openai";
@@ -46,6 +50,37 @@ pub struct AppConfig {
     pub plugins: PluginConfig,
     #[serde(default)]
     pub ai: AiConfig,
+    #[serde(default)]
+    pub voice: VoiceConfig,
+}
+
+/// General voice-input configuration shared by all apps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceConfig {
+    /// `local` (system sherpa-onnx) or `cloud` (OpenAI-compatible transcription).
+    pub provider: String,
+    /// Recognition language hint, e.g. `zh`, `en`, `zh-en`.
+    pub language: String,
+    /// Optional explicit local model directory. Empty auto-detects the active
+    /// local model installed by the system voice-input package.
+    pub local_model_dir: String,
+    /// Cloud transcription endpoint root, e.g. `https://api.openai.com/v1`.
+    pub cloud_base_url: String,
+    /// Cloud transcription model id.
+    pub cloud_model: String,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            provider: "local".into(),
+            language: "zh".into(),
+            local_model_dir: String::new(),
+            cloud_base_url: "https://api.openai.com/v1".into(),
+            cloud_model: "whisper-1".into(),
+        }
+    }
 }
 
 /// Non-secret AI provider settings. API keys are stored in the system
@@ -208,6 +243,7 @@ impl Default for AppConfig {
             workspace: Default::default(),
             plugins: Default::default(),
             ai: AiConfig::default(),
+            voice: VoiceConfig::default(),
         }
     }
 }
@@ -516,6 +552,8 @@ mod tests {
         assert_eq!(config.ai.context_max_events, 64);
         assert_eq!(config.ai.context_max_chars, 24_000);
         assert_eq!(config.ai.context_keep_recent, 12);
+        assert_eq!(config.voice.provider, "local");
+        assert_eq!(config.voice.language, "zh");
         assert!(config.editor.grid_visible);
         assert!(!config.sync.enabled);
         assert!(

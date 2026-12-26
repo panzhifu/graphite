@@ -5615,8 +5615,10 @@ version = "0.1.1"
 dependencies = [
  "gpui-kit",
  "log",
+ "pg-config",
  "pg-interaction",
  "pg-model",
+ "pg-voice",
  "serde_json",
 ]
 
@@ -5763,6 +5765,17 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
+name = "pg-voice"
+version = "0.1.1"
+dependencies = [
+ "pg-config",
+ "serde",
+ "serde_json",
+ "tempfile",
  "ureq",
 ]
 

@@ -14,6 +14,7 @@ mod settings_about;
 #[cfg(feature = "agent")]
 mod settings_ai;
 mod settings_plugins;
+mod settings_voice;
 mod shortcuts;
 #[cfg(all(feature = "workflow", not(feature = "agent")))]
 mod standalone_workflow;
@@ -78,6 +79,10 @@ pub struct Workspace {
     ai_base_url: Entity<InputState>,
     #[cfg(feature = "agent")]
     ai_api_key: Entity<InputState>,
+    voice_local_dir: Entity<InputState>,
+    voice_cloud_base: Entity<InputState>,
+    voice_cloud_model: Entity<InputState>,
+    voice_api_key: Entity<InputState>,
     pub(super) screen: Screen,
     pub(super) config: pg_config::AppConfig,
     pub(super) error: Option<crate::ui_error::UiError>,
@@ -257,6 +262,8 @@ impl Workspace {
             .detach();
         #[cfg(feature = "agent")]
         let (ai_model, ai_base_url, ai_api_key) = Self::ai_inputs(config, window, cx);
+        let (voice_local_dir, voice_cloud_base, voice_cloud_model, voice_api_key) =
+            Self::voice_inputs(config, window, cx);
 
         let workspace = Self {
             home_canvases: Default::default(),
@@ -285,6 +292,10 @@ impl Workspace {
             ai_base_url,
             #[cfg(feature = "agent")]
             ai_api_key,
+            voice_local_dir,
+            voice_cloud_base,
+            voice_cloud_model,
+            voice_api_key,
             screen: Screen::Home,
             error: None,
             info: None,

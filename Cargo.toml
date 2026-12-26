@@ -17,6 +17,7 @@ members = [
     "crates/pg-agent-canvas-host",
     "crates/pg-workflow",
     "crates/pg-canvas-ui",
+    "crates/pg-voice",
     "apps/graphite-notes",
     "apps/graphite-editor",
     "apps/graphite-mindmap",
@@ -40,6 +41,7 @@ edition = "2024"
 [workspace.dependencies]
 pg-geometry = { path = "crates/pg-geometry" }
 pg-canvas-ui = { path = "crates/pg-canvas-ui" }
+pg-voice = { path = "crates/pg-voice" }
 pg-model = { path = "crates/pg-model" }
 pg-storage = { path = "crates/pg-storage" }
 pg-history = { path = "crates/pg-history" }

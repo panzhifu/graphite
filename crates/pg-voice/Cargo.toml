@@ -1,0 +1,11 @@
+[package]
+name = "pg-voice"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-config.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3.27"
+ureq.workspace = true

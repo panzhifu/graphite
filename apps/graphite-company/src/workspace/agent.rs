@@ -31,12 +31,17 @@ use pg_agent_core::{
     AgentError, AgentStreamEvent, CancellationToken, ModelProviderConfig, Session, SessionId,
     SessionStore,
 };
+use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent};
 use pg_model::DocumentId;
 #[cfg(feature = "workflow")]
 use pg_workflow::WorkflowHost;
 use runtime::Event;
 #[cfg(feature = "workflow")]
 use std::sync::{Arc, Mutex};
+
+pub(crate) fn voice_credential_key() -> &'static str {
+    "graphite://voice/cloud"
+}
 
 /// Credential key for an AI provider. DeepSeek keeps its legacy key so saved
 /// secrets survive the provider expansion.
@@ -52,6 +57,7 @@ pub(super) struct Panel {
     document: DocumentId,
     version: u64,
     input: Entity<InputState>,
+    voice: Entity<VoiceInput>,
     tool_form: Option<tool_form::ToolForm>,
     lines: Vec<String>,
     scroll: ScrollHandle,
@@ -139,9 +145,53 @@ impl Workspace {
             use pg_config::ConfigStore as _;
             if let Ok(config) = pg_config::FileConfigStore::with_default_directory().load() {
                 self.config.ai = config.ai;
+                self.config.voice = config.voice;
             }
             let ai = self.config.ai.clone();
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入消息…"));
+            let voice = cx.new(|_| VoiceInput::new(self.config.voice.clone(), None));
+            let voice_task = cx.read_credentials(voice_credential_key());
+            let voice_for_key = voice.clone();
+            cx.spawn(async move |weak, cx| {
+                if let Ok(Some((_, bytes))) = voice_task.await {
+                    let key = String::from_utf8_lossy(&bytes).into_owned();
+                    let _ = weak.update(cx, |w, cx| {
+                        let config = w.config.voice.clone();
+                        voice_for_key.update(cx, |voice, cx| {
+                            voice.set_config(config, Some(key));
+                            cx.notify();
+                        });
+                    });
+                }
+            })
+            .detach();
+            cx.subscribe_in(
+                &voice,
+                window,
+                |this, _, event: &VoiceInputEvent, window, cx| {
+                    if let Some(panel) = &mut this.agent {
+                        match event {
+                            VoiceInputEvent::Transcript(text) => {
+                                let current = panel.input.read(cx).value().to_string();
+                                let next = if current.trim().is_empty() {
+                                    text.clone()
+                                } else {
+                                    format!("{} {}", current.trim_end(), text)
+                                };
+                                panel
+                                    .input
+                                    .update(cx, |input, cx| input.set_value(next, window, cx));
+                                panel.input.focus_handle(cx).focus(window, cx);
+                            }
+                            VoiceInputEvent::Error(error) => {
+                                panel.lines.push(format!("语音输入失败 · {error}"));
+                            }
+                        }
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.send_agent(window, cx);
@@ -172,6 +222,7 @@ impl Workspace {
                 document: self.state.read(cx).engine.document().id,
                 version: self.state.read(cx).engine.change_count(),
                 input,
+                voice,
                 tool_form: Some(form),
                 lines: vec![],
                 scroll: ScrollHandle::new(),
@@ -573,6 +624,7 @@ impl Workspace {
         } else {
             controls = controls
                 .child(div().flex_1().child(Input::new(&panel.input)))
+                .child(panel.voice.clone())
                 .child(
                     Button::new("send-agent")
                         .primary()

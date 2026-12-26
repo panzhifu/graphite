@@ -5,3 +5,4 @@ pub mod pan_keys;
 pub mod resize;
 pub mod theme;
 pub mod viewport;
+pub mod voice;

@@ -723,6 +723,8 @@ fn save_preferences(
             .theme_variant
             .clone_from(&config.appearance.theme_variant);
         c.plugins.clone_from(&config.plugins);
+        c.ai.clone_from(&config.ai);
+        c.voice.clone_from(&config.voice);
     })
 }
 
