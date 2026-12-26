@@ -141,12 +141,13 @@
 - [x] 新建 crate 并加入 workspace/Cargo.lock；`pg-tool-api` 保持无 UI/无 agent-loop 依赖
 - [x] 实现基础 `Tool<C>` trait 与 `ToolCall`（spec/capability/output/execute，携带 session/call/取消）
 - [x] 实现 `ToolRegistry<C, A>` 基础核心：注册/唯一名/authorizer 可见性与参数级检查/discover/allows/execute/取消检查/能力与输出查询
-- [ ] 补全注册 disposer、scoped layers、restrict(allow/deny)、条件激活/when、step resolve
-- [ ] 实现统一执行管线（pre / approval / guard / around / body / post / finalize / result）
-- [ ] 实现结构化错误/拒绝/未知工具/超时/取消结果
-- [ ] 实现输出 schema 校验与 `render` 投影；模型 schema 只暴露 name/description/parameters
+- [x] 补全注册 disposer、restriction(allow/deny)、条件激活/when、step resolve
+- [ ] 补全按 agent/scope 分层的工具覆盖存储（当前为单层 + restriction 参数）
+- [x] 实现基础执行管线（pre/ask+approval/guard/post/result；around timeout/metrics 待补）
+- [x] 取消检查、未知工具/拒绝/guard 拒绝错误路径（结构化结果和超时待补）
+- [ ] 补 around wrapper、timeout、结构化输出 schema 校验与 `render` 投影；模型 schema 只暴露 name/description/parameters
 - [ ] 提供 `AgentLoop` 的 step 工具集适配器（`ToolDispatcher`）
-- [ ] 单测覆盖：重名、作用域覆盖、restrict、条件、disposer、管线、取消、结构化错误、输出 render
+- [x] 单测覆盖：重名、restriction、条件、disposer、step resolve 失效、pre/guard/post/result 管线、取消、未知工具
 
 ### 阶段 3：把画布职责并入统一工具层（改造 `pg-agent-canvas-host` 为画布工具包）
 
@@ -214,7 +215,8 @@
 ## 3.1 进度记录
 
 - 2026-12-26：完成阶段 1 基础契约（`208070d`）：`ToolCapability`、`ToolContent`、`ToolOutputSpec`、`ToolErrorInfo`、`ToolFailure`、`ToolDecision`、`ToolGuardDenial`；清理未引用的 `permission_types.rs`。
-- 2026-12-26：开始阶段 2（本提交）：新增 `crates/pg-tool-runtime`，实现泛型 context 的基础 `Tool<C>` / `ToolRegistry<C, A>` 注册、唯一名、authorizer、discover/allows/execute、取消检查与能力/输出查询，并补充单测。
+- 2026-12-26：开始阶段 2（8176df7）：新增 `crates/pg-tool-runtime`，实现泛型 context 的基础 `Tool<C>` / `ToolRegistry<C, A>` 注册、唯一名、authorizer、discover/allows/execute、取消检查与能力/输出查询，并补充单测。
+- 2026-12-26：继续阶段 2：拆分 `tool/policy/registry` 模块；增加 registration disposer、`ToolRestriction`、条件激活、`resolve/execute_resolved` 失效检查、pre/approve/guard/post/result 管线钩子与 `AllowAllApproval`；单测 9 项通过。
 
 ## 4. 待确认问题（开始编码前）
 
