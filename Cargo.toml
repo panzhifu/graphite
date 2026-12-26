@@ -43,6 +43,7 @@ edition = "2024"
 pg-geometry = { path = "crates/pg-geometry" }
 pg-canvas-ui = { path = "crates/pg-canvas-ui" }
 pg-voice = { path = "crates/pg-voice" }
+pg-developer = { path = "crates/pg-developer" }
 pg-model = { path = "crates/pg-model" }
 pg-storage = { path = "crates/pg-storage" }
 pg-history = { path = "crates/pg-history" }

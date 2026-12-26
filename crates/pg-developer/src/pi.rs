@@ -333,9 +333,24 @@ impl DeveloperBackend for PiBackend {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command.spawn().map_err(|error| {
-            DeveloperError::Spawn(format!("{}: {error}", self.executable.display()))
-        })?;
+        let mut child = {
+            let mut attempt = 0;
+            loop {
+                match command.spawn() {
+                    Ok(child) => break child,
+                    Err(error) if error.raw_os_error() == Some(26) && attempt < 20 => {
+                        attempt += 1;
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => {
+                        return Err(DeveloperError::Spawn(format!(
+                            "{}: {error}",
+                            self.executable.display()
+                        )));
+                    }
+                }
+            }
+        };
         let stdout = child
             .stdout
             .take()

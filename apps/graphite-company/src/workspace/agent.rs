@@ -1,6 +1,7 @@
 mod approval;
 mod collaboration;
 mod controls;
+mod developer_tool;
 mod runtime;
 mod tool_form;
 mod tool_form_args;

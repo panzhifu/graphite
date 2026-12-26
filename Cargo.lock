@@ -3416,6 +3416,7 @@ dependencies = [
  "pg-agent-core",
  "pg-canvas-ui",
  "pg-config",
+ "pg-developer",
  "pg-employee",
  "pg-error",
  "pg-history",
