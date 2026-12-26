@@ -77,5 +77,11 @@ thiserror = "2"
 ureq = { version = "2", features = ["json"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+
 [profile.dev.package.pg-employee]
 opt-level = 2
