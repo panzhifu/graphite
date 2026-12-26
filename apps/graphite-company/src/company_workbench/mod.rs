@@ -17,6 +17,7 @@ pub mod host;
 pub mod knowledge;
 pub mod ledger;
 pub mod member_tool;
+pub mod memory_tool;
 pub mod model;
 pub mod permission_policy;
 pub mod permission_tool;

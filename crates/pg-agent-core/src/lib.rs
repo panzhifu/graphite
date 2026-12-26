@@ -33,8 +33,9 @@ pub use deepseek::{DeepSeekAdapter, DeepSeekConfig};
 pub use error::{AgentError, AgentResult};
 pub use google::{GoogleGenerativeAiAdapter, GoogleGenerativeAiConfig};
 pub use knowledge::{
-    Knowledge, KnowledgeAction, KnowledgeArchive, KnowledgeBudget, KnowledgeItem, KnowledgeKey,
-    KnowledgeKind, KnowledgeStore,
+    Knowledge, KnowledgeAction, KnowledgeArchive, KnowledgeAudit, KnowledgeBudget,
+    KnowledgeFileStore, KnowledgeHit, KnowledgeItem, KnowledgeKey, KnowledgeKind,
+    KnowledgeMetadata, KnowledgeOutcome, KnowledgeQuery, KnowledgeStore,
 };
 pub use loop_engine::{
     AgentLoop, Message, MockModelAdapter, ModelAction, ModelAdapter, ModelRequest, ModelResponse,

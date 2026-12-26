@@ -545,12 +545,23 @@ impl AgentLoop {
                 Some(member) => member.ancestors(),
                 None => session.header.parent_session.iter().cloned().collect(),
             };
+            let query = messages
+                .iter()
+                .rev()
+                .find_map(|message| match message {
+                    Message::User { text } | Message::UserWithImages { text, .. } => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
             if ancestors.len() == session.header.delegation_depth as usize
                 && let Some(text) = knowledge.context(
                     session.id(),
                     &ancestors,
                     &tools,
                     self.context_budget.max_chars / 2,
+                    query,
                 )?
             {
                 messages.insert(1, Message::User { text });

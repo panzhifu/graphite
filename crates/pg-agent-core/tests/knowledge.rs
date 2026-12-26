@@ -229,3 +229,170 @@ fn only_the_current_version_is_recalled_under_the_exact_encoded_budget() {
     assert!(k.load(&admin(), &disabled).unwrap().is_none());
     assert!(recall(1, 1024).is_empty());
 }
+
+#[test]
+fn file_store_persists_every_replace_and_round_trips_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("knowledge.json");
+    let store = Arc::new(KnowledgeFileStore::open(&path).unwrap());
+    let k = Knowledge::new("scope", store.clone(), budget(), |_, _, _| true);
+    let metadata = KnowledgeMetadata::new("部署规范")
+        .with_tag("rust")
+        .with_tag("ci")
+        .with_source("doc:deploy")
+        .with_timestamps(10, 20)
+        .with_attribute("module", "release");
+    let key = k
+        .propose_memory_with_metadata(
+            &admin(),
+            "deploy",
+            0,
+            "cargo build --locked --offline",
+            metadata.clone(),
+        )
+        .unwrap();
+    assert_eq!(key.version, 1);
+    assert!(k.propose_memory(&admin(), "deploy", 0, "stale").is_err());
+
+    let reopened = Knowledge::new(
+        "scope",
+        Arc::new(KnowledgeFileStore::open(&path).unwrap()),
+        budget(),
+        |_, _, _| true,
+    );
+    let loaded = reopened.load(&admin(), &key).unwrap().unwrap();
+    assert_eq!(loaded.metadata, metadata);
+    assert_eq!(loaded.text, "cargo build --locked --offline");
+    reopened.disable(&admin(), &key).unwrap();
+    let reopened = Knowledge::new(
+        "scope",
+        Arc::new(KnowledgeFileStore::open(&path).unwrap()),
+        budget(),
+        |_, _, _| true,
+    );
+    assert!(reopened.load(&admin(), &key).unwrap().is_none());
+    assert!(reopened.list(&admin()).unwrap().is_empty());
+}
+
+#[test]
+fn query_retrieval_ranks_relevant_knowledge_and_filters_metadata() {
+    let store = Arc::new(KnowledgeArchive::default());
+    let k = Knowledge::new("project", store, budget(), |_, _, _| true);
+    let front = KnowledgeMetadata::new("前端渲染")
+        .with_tag("ui")
+        .with_tag("graphite")
+        .with_attribute("module", "canvas");
+    let backend = KnowledgeMetadata::new("数据库迁移").with_tag("sqlite");
+    k.propose_memory_with_metadata(&admin(), "front", 0, "使用 GPUI 绘制节点", front)
+        .unwrap();
+    k.propose_memory_with_metadata(&admin(), "backend", 0, "执行 SQLite 迁移", backend)
+        .unwrap();
+
+    let hits = k
+        .search(&admin(), &KnowledgeQuery::text("如何做前端渲染"))
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].item.key.id, "front");
+    assert!(hits[0].score > 0);
+    assert!(
+        k.search(&admin(), &KnowledgeQuery::text("完全不相关"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        k.search(
+            &admin(),
+            &KnowledgeQuery::text("完全不相关").include_unmatched()
+        )
+        .unwrap()
+        .len(),
+        2
+    );
+    let tagged = k
+        .search(&admin(), &KnowledgeQuery::default().with_tag("ui"))
+        .unwrap();
+    assert_eq!(tagged.len(), 1);
+    assert_eq!(tagged[0].item.key.id, "front");
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ranked = Knowledge::new(
+        "project",
+        Arc::new(KnowledgeArchive::default()),
+        KnowledgeBudget {
+            max_items: 1,
+            max_bytes: 4096,
+        },
+        |_, _, _| true,
+    );
+    ranked
+        .propose_memory_with_metadata(
+            &admin(),
+            "front",
+            0,
+            "使用 GPUI 绘制节点",
+            KnowledgeMetadata::new("前端渲染"),
+        )
+        .unwrap();
+    ranked
+        .propose_memory_with_metadata(
+            &admin(),
+            "backend",
+            0,
+            "执行 SQLite 迁移",
+            KnowledgeMetadata::new("数据库迁移"),
+        )
+        .unwrap();
+    AgentLoop::without_tools(Box::new(Observe(seen.clone())), 1)
+        .with_knowledge(ranked)
+        .run_turn(&mut Session::new(admin()), "请回忆前端渲染规范")
+        .unwrap();
+    let text = references(&seen.lock().unwrap()[0]);
+    assert!(text.contains("GPUI"));
+    assert!(!text.contains("SQLite"));
+}
+
+#[test]
+fn observer_audits_allowed_and_denied_knowledge_actions() {
+    let audits = Arc::new(Mutex::new(Vec::new()));
+    let log = audits.clone();
+    let k = knowledge(Arc::new(KnowledgeArchive::default())).with_observer(move |audit| {
+        log.lock().unwrap().push(audit.clone());
+    });
+    let key = k.propose_memory(&admin(), "ok", 0, "kept").unwrap();
+    assert!(
+        k.propose_memory(&SessionId::new("intruder"), "bad", 0, "x")
+            .is_err()
+    );
+    assert!(k.load(&SessionId::new("intruder"), &key).unwrap().is_none());
+    let audits = audits.lock().unwrap();
+    assert!(audits.iter().any(|audit| {
+        audit.action == KnowledgeAction::Propose
+            && audit.outcome == KnowledgeOutcome::Allowed
+            && audit.key.as_ref().is_some_and(|key| key.id == "ok")
+    }));
+    assert!(audits.iter().any(|audit| {
+        audit.action == KnowledgeAction::Propose
+            && audit.outcome == KnowledgeOutcome::Denied
+            && audit.key.as_ref().is_some_and(|key| key.id == "bad")
+    }));
+    assert!(audits.iter().any(|audit| {
+        audit.action == KnowledgeAction::Read && audit.outcome == KnowledgeOutcome::Denied
+    }));
+}
+
+#[test]
+fn metadata_validation_rejects_oversized_or_empty_fields() {
+    let k = knowledge(Arc::new(KnowledgeArchive::default()));
+    let bad = KnowledgeMetadata::new("ok").with_tag("  ");
+    assert!(
+        k.propose_memory_with_metadata(&admin(), "bad", 0, "x", bad)
+            .is_err()
+    );
+    let too_many = (0..33).fold(KnowledgeMetadata::new("ok"), |meta, index| {
+        meta.with_tag(format!("tag-{index}"))
+    });
+    assert!(
+        k.propose_memory_with_metadata(&admin(), "many", 0, "x", too_many)
+            .is_err()
+    );
+}

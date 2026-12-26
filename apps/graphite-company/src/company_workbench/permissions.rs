@@ -34,6 +34,9 @@ pub mod capabilities {
     pub const DOCUMENT_DELETE: &str = "company.document.delete";
     pub const AVATAR_EDIT_SELF: &str = "company.avatar.edit_self";
     pub const AVATAR_EDIT_OTHER: &str = "company.avatar.edit_other";
+    pub const MEMORY_READ: &str = "company.memory.read";
+    pub const MEMORY_PROPOSE: &str = "company.memory.propose";
+    pub const MEMORY_VERIFY: &str = "company.memory.verify";
     pub const MEMBER_READ: &str = "company.member.read";
     pub const MEMBER_READ_DEPARTMENT: &str = "company.member.read_department";
     pub const MEMBER_MANAGE: &str = "company.member.manage";
@@ -142,6 +145,8 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
     use capabilities::*;
     let l1: BTreeSet<String> = [
         MEMBER_READ,
+        MEMORY_READ,
+        MEMORY_PROPOSE,
         MESSAGE_READ,
         MESSAGE_SEND,
         TASK_READ,
@@ -168,6 +173,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             MESSAGE_BROADCAST_DEPARTMENT,
             PERMISSION_GRANT_DEPARTMENT,
             PERMISSION_REVOKE_DEPARTMENT,
+            MEMORY_VERIFY,
         ]
         .into_iter()
         .map(str::to_owned),
@@ -268,8 +274,10 @@ impl CompanyPermissions {
         for (level, name, caps) in default_level_specs() {
             let json = encode_capabilities(&caps)?;
             tx.execute(
-                "INSERT OR IGNORE INTO company_permission_levels(level, name, capabilities_json)
-                 VALUES (?1, ?2, ?3)",
+                "INSERT INTO company_permission_levels(level, name, capabilities_json)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(level) DO UPDATE SET
+                     capabilities_json = excluded.capabilities_json",
                 params![level, name, json],
             )
             .map_err(|error| sqlite("seeding permission level", error))?;

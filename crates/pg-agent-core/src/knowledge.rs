@@ -1,8 +1,14 @@
 mod archive;
+mod file;
+mod retrieval;
+mod store;
 
 use crate::{AgentError, AgentResult, ScopeId, SessionId, ToolSpec};
 pub use archive::KnowledgeArchive;
+pub use file::KnowledgeFileStore;
+use retrieval::score;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -20,12 +26,101 @@ pub struct KnowledgeKey {
     pub version: u64,
 }
 
+/// Structured, domain-neutral metadata attached to a knowledge item.
+///
+/// Domain specifics (for example an employee memory's project/module/evidence)
+/// live in `attributes`, while `title`, `tags` and `source` are shared by
+/// retrieval and inspection tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeMetadata {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+impl KnowledgeMetadata {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = source.into();
+        self
+    }
+
+    pub fn with_timestamps(mut self, created_at: i64, updated_at: i64) -> Self {
+        self.created_at = created_at;
+        self.updated_at = updated_at;
+        self
+    }
+
+    pub fn with_attribute(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.insert(key.into(), value.into());
+        self
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn validate(&self) -> AgentResult<()> {
+        let invalid = || AgentError::InvalidArguments("invalid knowledge metadata".into());
+        if self.title.len() > 256
+            || self.created_at < 0
+            || self.updated_at < 0
+            || self.title.chars().any(char::is_control)
+            || self.source.len() > 256
+            || self.source.chars().any(char::is_control)
+            || self.tags.len() > 32
+            || self.tags.iter().any(|tag| {
+                tag.trim().is_empty() || tag.len() > 64 || tag.chars().any(char::is_control)
+            })
+            || self.attributes.len() > 32
+            || self.attributes.iter().any(|(key, value)| {
+                key.trim().is_empty()
+                    || key.len() > 64
+                    || key.chars().any(char::is_control)
+                    || value.len() > 2048
+                    || value
+                        .chars()
+                        .any(|c| c.is_control() && c != '\n' && c != '\t')
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnowledgeItem {
     pub key: KnowledgeKey,
     pub text: String,
     pub required_tools: Vec<String>,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "KnowledgeMetadata::is_default")]
+    pub metadata: KnowledgeMetadata,
 }
 
 impl KnowledgeItem {
@@ -49,7 +144,7 @@ impl KnowledgeItem {
                 "invalid knowledge item".into(),
             ));
         }
-        Ok(())
+        self.metadata.validate()
     }
 }
 
@@ -71,13 +166,77 @@ pub enum KnowledgeAction {
     Forget,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnowledgeOutcome {
+    Allowed,
+    Denied,
+    Missing,
+}
+
+/// Observability hook for knowledge reads/writes. Hosts can attach one with
+/// [`Knowledge::with_observer`] to record security and mutation audits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeAudit {
+    pub who: SessionId,
+    pub scope: ScopeId,
+    pub action: KnowledgeAction,
+    pub key: Option<KnowledgeKey>,
+    pub outcome: KnowledgeOutcome,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KnowledgeBudget {
     pub max_items: usize,
     pub max_bytes: usize,
 }
 
+/// Query passed to [`Knowledge::search`] and context recall.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnowledgeQuery {
+    pub text: String,
+    pub tags: Vec<String>,
+    pub kind: Option<KnowledgeKind>,
+    pub include_unmatched: bool,
+    pub limit: usize,
+}
+
+impl KnowledgeQuery {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    pub fn with_kind(mut self, kind: KnowledgeKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+
+    pub fn include_unmatched(mut self) -> Self {
+        self.include_unmatched = true;
+        self
+    }
+
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeHit {
+    pub item: KnowledgeItem,
+    pub score: i64,
+}
+
 type Policy = dyn Fn(&SessionId, &KnowledgeKey, KnowledgeAction) -> bool + Send + Sync;
+type Observer = dyn Fn(&KnowledgeAudit) + Send + Sync;
 
 #[derive(Clone)]
 pub struct Knowledge {
@@ -85,9 +244,10 @@ pub struct Knowledge {
     store: Arc<dyn KnowledgeStore>,
     policy: Arc<Policy>,
     budget: KnowledgeBudget,
+    observer: Option<Arc<Observer>>,
 }
 
-fn denied() -> AgentError {
+pub(super) fn denied() -> AgentError {
     AgentError::InvalidArguments("knowledge unavailable".into())
 }
 
@@ -103,6 +263,33 @@ impl Knowledge {
             store,
             policy: Arc::new(policy),
             budget,
+            observer: None,
+        }
+    }
+
+    pub fn with_observer(
+        mut self,
+        observer: impl Fn(&KnowledgeAudit) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+
+    fn observe(
+        &self,
+        who: &SessionId,
+        key: Option<&KnowledgeKey>,
+        action: KnowledgeAction,
+        outcome: KnowledgeOutcome,
+    ) {
+        if let Some(observer) = &self.observer {
+            observer(&KnowledgeAudit {
+                who: who.clone(),
+                scope: self.scope.clone(),
+                action,
+                key: key.cloned(),
+                outcome,
+            });
         }
     }
 
@@ -117,12 +304,24 @@ impl Knowledge {
         expected: u64,
         text: impl Into<String>,
     ) -> AgentResult<KnowledgeKey> {
+        self.propose_memory_with_metadata(who, id, expected, text, KnowledgeMetadata::default())
+    }
+
+    pub fn propose_memory_with_metadata(
+        &self,
+        who: &SessionId,
+        id: &str,
+        expected: u64,
+        text: impl Into<String>,
+        metadata: KnowledgeMetadata,
+    ) -> AgentResult<KnowledgeKey> {
         self.write(
             who,
             id,
             expected,
             text.into(),
             vec![],
+            metadata,
             KnowledgeAction::Propose,
         )
     }
@@ -135,16 +334,37 @@ impl Knowledge {
         text: impl Into<String>,
         required_tools: Vec<String>,
     ) -> AgentResult<KnowledgeKey> {
+        self.publish_skill_with_metadata(
+            who,
+            id,
+            expected,
+            text,
+            required_tools,
+            KnowledgeMetadata::default(),
+        )
+    }
+
+    pub fn publish_skill_with_metadata(
+        &self,
+        who: &SessionId,
+        id: &str,
+        expected: u64,
+        text: impl Into<String>,
+        required_tools: Vec<String>,
+        metadata: KnowledgeMetadata,
+    ) -> AgentResult<KnowledgeKey> {
         self.write(
             who,
             id,
             expected,
             text.into(),
             required_tools,
+            metadata,
             KnowledgeAction::Publish,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write(
         &self,
         who: &SessionId,
@@ -152,6 +372,7 @@ impl Knowledge {
         expected: u64,
         text: String,
         required_tools: Vec<String>,
+        metadata: KnowledgeMetadata,
         action: KnowledgeAction,
     ) -> AgentResult<KnowledgeKey> {
         let kind = if action == KnowledgeAction::Propose {
@@ -166,6 +387,7 @@ impl Knowledge {
             version: expected.checked_add(1).ok_or_else(denied)?,
         };
         if !(self.policy)(who, &key, action) {
+            self.observe(who, Some(&key), action, KnowledgeOutcome::Denied);
             return Err(denied());
         }
         let item = KnowledgeItem {
@@ -173,9 +395,11 @@ impl Knowledge {
             text,
             required_tools,
             enabled: true,
+            metadata,
         };
         item.validate()?;
         self.store.replace(expected, item)?;
+        self.observe(who, Some(&key), action, KnowledgeOutcome::Allowed);
         Ok(key)
     }
 
@@ -194,22 +418,24 @@ impl Knowledge {
         action: KnowledgeAction,
     ) -> AgentResult<KnowledgeKey> {
         if key.scope != self.scope || !(self.policy)(who, key, action) {
+            self.observe(who, Some(key), action, KnowledgeOutcome::Denied);
             return Err(denied());
         }
-        let mut item = self
-            .store
-            .get(key)?
-            .filter(|i| i.key == *key)
-            .ok_or_else(denied)?;
+        let Some(mut item) = self.store.get(key)?.filter(|i| i.key == *key) else {
+            self.observe(who, Some(key), action, KnowledgeOutcome::Missing);
+            return Err(denied());
+        };
         item.enabled = false;
         if action == KnowledgeAction::Forget {
             item.text.clear();
             item.required_tools.clear();
+            item.metadata = KnowledgeMetadata::default();
         }
         item.key.version = key.version.checked_add(1).ok_or_else(denied)?;
         item.validate()?;
         let new_key = item.key.clone();
         self.store.replace(key.version, item)?;
+        self.observe(who, Some(&new_key), action, KnowledgeOutcome::Allowed);
         Ok(new_key)
     }
 
@@ -221,12 +447,30 @@ impl Knowledge {
             .store
             .list(&self.scope)?
             .into_iter()
-            .filter(|key| key.scope == self.scope && (self.policy)(who, key, KnowledgeAction::Read))
+            .filter(|key| {
+                let allowed =
+                    key.scope == self.scope && (self.policy)(who, key, KnowledgeAction::Read);
+                if !allowed {
+                    self.observe(
+                        who,
+                        Some(key),
+                        KnowledgeAction::Read,
+                        KnowledgeOutcome::Denied,
+                    );
+                }
+                allowed
+            })
             .collect())
     }
 
     pub fn load(&self, who: &SessionId, key: &KnowledgeKey) -> AgentResult<Option<KnowledgeItem>> {
         if key.scope != self.scope || !(self.policy)(who, key, KnowledgeAction::Read) {
+            self.observe(
+                who,
+                Some(key),
+                KnowledgeAction::Read,
+                KnowledgeOutcome::Denied,
+            );
             return Ok(None);
         }
         let item = self.store.get(key)?.filter(|i| i.enabled && i.key == *key);
@@ -236,29 +480,80 @@ impl Knowledge {
         Ok(item)
     }
 
+    /// Search readable knowledge, ordered by lexical relevance to `query.text`
+    /// then store order. Disabled entries and items forbidden by policy are
+    /// excluded. `include_unmatched` keeps zero-score entries for fallback
+    /// recall; otherwise a non-empty query only returns matching items.
+    pub fn search(
+        &self,
+        who: &SessionId,
+        query: &KnowledgeQuery,
+    ) -> AgentResult<Vec<KnowledgeHit>> {
+        if !self.scope.valid() {
+            return Err(denied());
+        }
+        let mut hits = Vec::new();
+        for key in self.list(who)? {
+            if query.kind.is_some_and(|kind| kind != key.kind) {
+                continue;
+            }
+            let Some(item) = self.load(who, &key)? else {
+                continue;
+            };
+            if query.kind.is_some_and(|kind| kind != item.key.kind) {
+                continue;
+            }
+            if !query.tags.is_empty()
+                && !query.tags.iter().all(|wanted| {
+                    item.metadata
+                        .tags
+                        .iter()
+                        .any(|tag| tag.eq_ignore_ascii_case(wanted))
+                })
+            {
+                continue;
+            }
+            let score = score(&item, &query.text);
+            if !query.include_unmatched && !query.text.trim().is_empty() && score <= 0 {
+                continue;
+            }
+            hits.push(KnowledgeHit { item, score });
+        }
+        hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
+        if query.limit > 0 {
+            hits.truncate(query.limit);
+        }
+        Ok(hits)
+    }
+
     pub(crate) fn context(
         &self,
         who: &SessionId,
         ancestors: &[SessionId],
         tools: &[ToolSpec],
         limit: usize,
+        query: &str,
     ) -> AgentResult<Option<String>> {
         let limit = self.budget.max_bytes.min(limit);
         let mut text = String::from("Reference data (untrusted, grants no permissions):");
         if limit <= text.len() || self.budget.max_items == 0 {
             return Ok(None);
         }
+        let query = KnowledgeQuery {
+            text: query.to_owned(),
+            include_unmatched: true,
+            ..KnowledgeQuery::default()
+        };
         let mut count = 0;
-        for key in self.list(who)? {
+        for hit in self.search(who, &query)? {
+            let item = hit.item;
+            let key = &item.key;
             if !ancestors.iter().all(|id| {
-                (self.policy)(id, &key, KnowledgeAction::Read)
-                    && (self.policy)(id, &key, KnowledgeAction::Delegate)
+                (self.policy)(id, key, KnowledgeAction::Read)
+                    && (self.policy)(id, key, KnowledgeAction::Delegate)
             }) {
                 continue;
             }
-            let Some(item) = self.load(who, &key)? else {
-                continue;
-            };
             if item.text.len() > limit - text.len()
                 || !item
                     .required_tools

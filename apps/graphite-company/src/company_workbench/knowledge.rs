@@ -9,19 +9,20 @@ use std::sync::{Arc, RwLock};
 use graphite_company_model::{EmployeeId, MemoryStatus};
 use pg_agent_core::{
     AgentError, AgentResult, Knowledge, KnowledgeAction, KnowledgeBudget, KnowledgeItem,
-    KnowledgeKey, KnowledgeKind, KnowledgeStore, ScopeId,
+    KnowledgeKey, KnowledgeKind, KnowledgeMetadata, KnowledgeStore, ScopeId,
 };
 use pg_employee::directory::compat::DirectoryCompany;
 
-const MAX_ITEMS: usize = 8;
-const MAX_BYTES: usize = 4_000;
+const MAX_ITEMS: usize = 10;
+const MAX_BYTES: usize = 6_000;
 
-/// Scope shared by one employee's long-term memories.
+/// Scope shared by one employee's long-term memories and skill documents.
 pub fn employee_scope(employee_id: &str) -> ScopeId {
     ScopeId::new(format!("employee:{employee_id}"))
 }
 
-/// Read-only `KnowledgeStore` over one employee's verified, active memories.
+/// Read-only `KnowledgeStore` over one employee's verified, active memories
+/// and skill documents.
 pub struct EmployeeKnowledgeStore {
     config_root: PathBuf,
     employee_id: String,
@@ -83,10 +84,18 @@ impl EmployeeKnowledgeStore {
                 id: format!("memory-{}", memory.id),
                 version,
             };
-            let text = format!(
-                "[项目 {} / 模块 {} / 记忆 #{}]\n{}\n凭证：{}",
-                memory.project, memory.module, memory.id, memory.summary, memory.evidence
-            );
+            let metadata =
+                KnowledgeMetadata::new(format!("{} / {}", memory.project, memory.module))
+                    .with_tag("memory")
+                    .with_tag(memory.project.clone())
+                    .with_tag(memory.module.clone())
+                    .with_source(format!("employee-memory:{}", memory.id))
+                    .with_timestamps(memory.created_at, memory.created_at)
+                    .with_attribute("memory_id", memory.id.to_string())
+                    .with_attribute("project", memory.project.clone())
+                    .with_attribute("module", memory.module.clone())
+                    .with_attribute("status", "verified");
+            let text = format!("{}\n凭证：{}", memory.summary, memory.evidence);
             items.insert(
                 key.clone(),
                 KnowledgeItem {
@@ -94,6 +103,49 @@ impl EmployeeKnowledgeStore {
                     text,
                     required_tools: Vec::new(),
                     enabled: true,
+                    metadata,
+                },
+            );
+        }
+        let workspace = super::workspace_store::CompanyWorkspace::new(&self.config_root);
+        let mut documents = None;
+        for skill in &node.profile.skills {
+            let Ok(Some(document_id)) = super::skill_store::document_id(&self.config_root, skill)
+            else {
+                continue;
+            };
+            if documents.is_none() {
+                documents = workspace.open_documents().ok();
+            }
+            let Some(documents) = documents.as_ref() else {
+                continue;
+            };
+            let Ok(document) = documents.read(document_id) else {
+                continue;
+            };
+            if document.markdown.trim().is_empty() {
+                continue;
+            }
+            let key = KnowledgeKey {
+                scope: scope.clone(),
+                kind: KnowledgeKind::Skill,
+                id: format!("skill-{skill}"),
+                version: document.version.max(1),
+            };
+            let metadata = KnowledgeMetadata::new(document.title.clone())
+                .with_tag("skill")
+                .with_tag(skill.clone())
+                .with_source(format!("skill-document:{skill}"))
+                .with_attribute("skill_id", skill.clone())
+                .with_attribute("document_id", document.document_id.to_string());
+            items.insert(
+                key.clone(),
+                KnowledgeItem {
+                    key,
+                    text: document.markdown,
+                    required_tools: Vec::new(),
+                    enabled: true,
+                    metadata,
                 },
             );
         }
@@ -109,17 +161,41 @@ impl EmployeeKnowledgeStore {
     }
 }
 
+fn kind_rank(kind: KnowledgeKind) -> u8 {
+    match kind {
+        KnowledgeKind::Memory => 0,
+        KnowledgeKind::Skill => 1,
+    }
+}
+
+fn memory_id_from_key(id: &str) -> i64 {
+    id.strip_prefix("memory-")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
 impl KnowledgeStore for EmployeeKnowledgeStore {
     fn list(&self, scope: &ScopeId) -> AgentResult<Vec<KnowledgeKey>> {
         if scope != &self.scope() {
             return Ok(Vec::new());
         }
         let items = self.refresh()?;
-        Ok(items.into_keys().collect())
+        let mut keys: Vec<_> = items.into_keys().collect();
+        keys.sort_by(|left, right| {
+            kind_rank(left.kind)
+                .cmp(&kind_rank(right.kind))
+                .then_with(|| match left.kind {
+                    KnowledgeKind::Memory => {
+                        memory_id_from_key(&right.id).cmp(&memory_id_from_key(&left.id))
+                    }
+                    KnowledgeKind::Skill => left.id.cmp(&right.id),
+                })
+        });
+        Ok(keys)
     }
 
     fn get(&self, key: &KnowledgeKey) -> AgentResult<Option<KnowledgeItem>> {
-        if key.scope != self.scope() || key.kind != KnowledgeKind::Memory {
+        if key.scope != self.scope() {
             return Ok(None);
         }
         if let Ok(cache) = self.cache.read()
@@ -283,5 +359,119 @@ mod tests {
         assert!(knowledge.list(&session).unwrap().is_empty());
         assert!(store.list(&employee_scope("GH-0002")).unwrap().is_empty());
         assert!(store.list(&employee_scope("GH-0001")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn skills_and_structured_metadata_are_exposed_to_knowledge() {
+        let dir = setup();
+        let company = DirectoryCompany::open_at(dir.path()).unwrap();
+        company
+            .add_trial(&StaffEdit {
+                name: "前端员工".into(),
+                direction: "前端".into(),
+                acting: None,
+                manager_id: Some("GH-0001".into()),
+                role_ids: Vec::new(),
+                skills: vec!["rust-best-practices".into()],
+            })
+            .unwrap();
+        let document = super::super::skill_store::ensure_document(
+            dir.path(),
+            "rust-best-practices",
+            Some("Rust 工程实践"),
+        )
+        .unwrap();
+        let workspace = super::super::workspace_store::CompanyWorkspace::new(dir.path());
+        let mut documents = workspace.open_documents().unwrap();
+        documents
+            .update(
+                document.document_id,
+                "# Rust 工程实践\n\n优先编写可测试的纯函数。",
+                Some(document.version),
+            )
+            .unwrap();
+        let store = Arc::new(EmployeeKnowledgeStore::new(dir.path(), "GH-0003"));
+        let keys = store.list(&employee_scope("GH-0003")).unwrap();
+        let skill = keys
+            .iter()
+            .find(|key| key.kind == KnowledgeKind::Skill && key.id == "skill-rust-best-practices")
+            .expect("skill knowledge entry");
+        let item = store.get(skill).unwrap().unwrap();
+        assert_eq!(item.metadata.title, "Rust 工程实践");
+        assert!(
+            item.metadata
+                .tags
+                .iter()
+                .any(|tag| tag == "rust-best-practices")
+        );
+        assert_eq!(
+            item.metadata.attributes.get("skill_id").map(String::as_str),
+            Some("rust-best-practices")
+        );
+        assert!(item.text.contains("纯函数"));
+    }
+
+    #[test]
+    fn query_ranks_relevant_verified_memory_first() {
+        let dir = setup();
+        let company = DirectoryCompany::open_at(dir.path()).unwrap();
+        let front = company
+            .remember(
+                "GH-0001",
+                "graphite",
+                "前端",
+                "使用 GPUI 渲染节点",
+                "证据一",
+            )
+            .unwrap();
+        company.verify_memory("GH-0001", front).unwrap();
+        let backend = company
+            .remember(
+                "GH-0001",
+                "graphite",
+                "数据库",
+                "使用 SQLite 持久化任务",
+                "证据二",
+            )
+            .unwrap();
+        company.verify_memory("GH-0001", backend).unwrap();
+        let knowledge = Knowledge::new(
+            employee_scope("GH-0001"),
+            Arc::new(EmployeeKnowledgeStore::new(dir.path(), "GH-0001")),
+            KnowledgeBudget {
+                max_items: 1,
+                max_bytes: MAX_BYTES,
+            },
+            |_, _, action| matches!(action, KnowledgeAction::Read),
+        );
+        let hits = knowledge
+            .search(
+                &SessionId::new("query"),
+                &pg_agent_core::KnowledgeQuery::text("前端渲染"),
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item.key.id, format!("memory-{front}"));
+        assert!(hits[0].item.metadata.title.contains("前端"));
+        let mut session = Session::new(SessionId::new("chat-rank"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let agent =
+            AgentLoop::without_tools(Box::new(Capture(seen.clone())), 1).with_knowledge(knowledge);
+        agent
+            .run_turn(&mut session, "请回忆前端渲染的做法")
+            .unwrap();
+        let injected = seen.lock().unwrap()[0]
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                pg_agent_core::Message::User { text } if text.starts_with("Reference data") => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(injected.contains("GPUI"));
+        assert!(!injected.contains("SQLite"));
     }
 }

@@ -163,7 +163,13 @@ pub trait ModelAdapter: Send + Sync {
 
 配置预设覆盖 DeepSeek、OpenAI、Anthropic、Google Gemini、Kimi / Moonshot、GLM / Zhipu、通义千问、OpenRouter、通用 OpenAI 兼容和 Ollama。`magpie` 集成插件位于 `integrations/magpie-agent-graphite`，安装后 Magpie 会把本地网关地址、协议和所选模型写入 `~/.config/graphite/config.json`，Graphite 通过 `openai-compatible` 路由使用 Magpie 聚合的厂商与模型。
 
-Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `ScopeId` 隔离的 Memory/Skill 条目、版本化 CAS、Read/Delegate/Propose/Publish/Disable/Forget 策略与 `KnowledgeBudget` 预算，`AgentLoop::with_knowledge` 在构建请求时把符合条件的条目作为“Reference data（untrusted，不授予权限）”注入；当前应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆（只读适配器）。需注意仓库目前只提供内存版 `KnowledgeArchive`，应用侧需自行持久化实现。
+Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `ScopeId` 隔离的 Memory/Skill 条目、版本化 CAS、Read/Delegate/Propose/Publish/Disable/Forget 策略与 `KnowledgeBudget` 预算，`AgentLoop::with_knowledge` 在构建请求时把符合条件的条目作为“Reference data（untrusted，不授予权限）”注入。当前实现包含：
+
+- **结构化元数据**：`KnowledgeMetadata { title, tags, source, created_at, updated_at, attributes }`，条目校验标题/标签/来源/属性长度与数量；`propose_memory_with_metadata` / `publish_skill_with_metadata` 写入，旧有简化写方法保持默认空元数据。
+- **自动持久化**：`KnowledgeFileStore::open(path)` 启动时加载 JSON，每次 `replace` 在同目录临时文件原子写入并 `sync_all` 后持久化再更新内存，重开路径即恢复最新版本；`KnowledgeArchive` 仍作为内存/手动快照存储。
+- **查询检索**：`KnowledgeQuery { text, tags, kind, include_unmatched, limit }` 与 `KnowledgeHit { item, score }`；`Knowledge::search` 按标题/标签/结构化属性/正文/来源做中英文词项与 CJK bigram 匹配并稳定排序。`AgentLoop` 构建请求时把最近一条用户消息文本传入 `Knowledge::context` 作为检索 query，预算内优先注入最相关的条目；无匹配时按存储顺序兜底。
+- **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘与越权读取；策略校验仍以 `SessionId` 为主。
+- 应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆与技能文档。
 
 `Message::UserWithImages { text, images }` 携带本轮临时图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
 
