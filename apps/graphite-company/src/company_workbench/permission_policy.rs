@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use pg_employee::directory::DirectorySnapshot;
 use pg_error::{AppError, AppResult, ErrorCode};
+use pg_tool_api::ToolCapability;
 
 use super::permissions::{
     CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE,
@@ -26,6 +27,42 @@ pub struct OrgMember {
 pub struct OrgDepartment {
     pub id: i64,
     pub parent_id: Option<i64>,
+}
+
+/// Access identity passed to the unified tool runtime. The runtime capability
+/// gate checks every visible/executable tool against `allows`.
+#[derive(Debug, Clone)]
+pub struct PermissionAccess {
+    pub principal: String,
+    pub is_operator: bool,
+    pub capabilities: std::collections::BTreeSet<ToolCapability>,
+}
+
+impl PermissionAccess {
+    pub fn operator() -> Self {
+        Self {
+            principal: "operator".into(),
+            is_operator: true,
+            capabilities: std::collections::BTreeSet::new(),
+        }
+    }
+
+    pub fn for_employee(store: &CompanyPermissions, employee_id: &str) -> AppResult<Self> {
+        let capabilities = store
+            .effective_capabilities(employee_id)?
+            .into_iter()
+            .filter_map(|value| ToolCapability::parse(&value).ok())
+            .collect();
+        Ok(Self {
+            principal: employee_id.to_owned(),
+            is_operator: false,
+            capabilities,
+        })
+    }
+
+    pub fn allows(&self, capability: &ToolCapability) -> bool {
+        self.is_operator || self.capabilities.contains(capability)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -536,6 +573,18 @@ mod tests {
                 .unwrap()
                 .contains(capabilities::TASK_ASSIGN)
         );
+    }
+
+    #[test]
+    fn permission_access_mirrors_effective_capabilities() {
+        let (store, _org) = setup();
+        let boss = PermissionAccess::for_employee(&store, "GH-0001").unwrap();
+        assert!(boss.allows(&ToolCapability::parse("developer.pi").unwrap()));
+        let employee = PermissionAccess::for_employee(&store, "GH-0003").unwrap();
+        assert!(employee.allows(&ToolCapability::parse("company.task.read").unwrap()));
+        assert!(!employee.allows(&ToolCapability::parse("developer.pi").unwrap()));
+        let operator = PermissionAccess::operator();
+        assert!(operator.allows(&ToolCapability::parse("anything.at-all").unwrap()));
     }
 
     #[test]

@@ -140,6 +140,7 @@
 
 - [x] 新建 crate 并加入 workspace/Cargo.lock；`pg-tool-api` 保持无 UI/无 agent-loop 依赖
 - [x] 实现基础 `Tool<C>` trait 与 `ToolCall`（spec/capability/output/execute，携带 session/call/取消）
+- [x] 增加 `with_capability_gate`：按工具声明/名称推导 capability 统一过滤发现与执行
 - [x] 实现 `ToolRegistry<C, A>` 基础核心：注册/唯一名/authorizer 可见性与参数级检查/discover/allows/execute/取消检查/能力与输出查询
 - [x] 补全注册 disposer、restriction(allow/deny)、条件激活/when、step resolve
 - [x] 补全按 scope 分层的工具覆盖存储（global + 命名 scope，scope 覆盖 global；暂为单层 scope，不含 scope 继承链）
@@ -184,7 +185,8 @@
 - [x] 权限数据服务基础：读取等级/有效能力、等级设置、能力 grant/revoke/clear、部门总管设置、审计查询（`permissions.rs`，单测 4 项）
 - [x] 权限策略：上级/部门总管层级校验、能力子集校验、委派 grant 级联失效（`permission_policy.rs`，4 项单测）
 - [x] 从员工总览快照构建 `OrganizationPolicy`（`from_snapshot`，含汇报树/部门树单测）
-- [ ] 等级/撤销的完整级联与运行时工具接通
+- [x] 增加 `PermissionAccess`（operator / employee 有效能力 → `ToolCapability` 集合并实现 `allows`），可与运行时 capability gate 直接组合
+- [ ] 等级/撤销的完整级联与公司工具注册/运行时正式接通
 - [ ] 公司工作台接入权限服务（UI 最小入口待确认）
 - [ ] 实现 `company.permission` 等管理工具（`list/set_level/grant/revoke/set_supervisor`，按能力与层级校验）
 - [ ] 工具运行时按 profile + 有效能力 + 风险审批过滤/拒绝；工具声明 required capability
@@ -227,6 +229,7 @@
 - 2026-12-26：提前落地公司权限数据层基础到 `company_workbench/permissions.rs`：5 张 SQLite 表、L1/L2/L3 能力套餐、有效能力计算、能力覆盖、部门总管、审计及 4 项单测。
 - 2026-12-26：增加 `company_workbench/permission_policy.rs`：汇报树/部门树管理层级校验、目标等级低于操作者、能力子集校验、部门总管范围（本部门及子部门）、委派覆盖级联清除；与数据层合计 8 项权限单测通过。
 - 2026-12-26：增加 `OrganizationPolicy::from_snapshot`，从 `pg_employee::directory::DirectorySnapshot` 构建汇报关系与部门树，并补充临时目录集成单测；权限单测 9 项通过。
+- 2026-12-26：运行时增加 capability gate；公司侧增加 `PermissionAccess::operator / for_employee`，将有效能力转换为 `ToolCapability` 集合；单测补充。
 
 ## 4. 待确认问题（开始编码前）
 

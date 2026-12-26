@@ -371,3 +371,62 @@ fn scoped_restrictions_and_render_projection() {
         vec![pg_tool_api::ToolContent::text("rendered:ok")]
     );
 }
+
+struct Derived;
+
+impl Tool<State> for Derived {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "derived.tool".into(),
+            description: "derived capability".into(),
+            parameters: json!({"type": "object"}),
+            risk: ToolRisk::ReadOnly,
+        }
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut State,
+        _call: &ToolCall<'_>,
+        _arguments: &Value,
+    ) -> AgentResult<String> {
+        ctx.calls += 1;
+        Ok("derived".into())
+    }
+}
+
+#[test]
+fn capability_gate_filters_tools_using_declared_or_derived_capability() {
+    use std::collections::BTreeSet;
+    let mut registry = ToolRegistry::<State, BTreeSet<ToolCapability>>::new()
+        .with_authorizer(|_, _, _| true)
+        .with_capability_gate(|access, capability| access.contains(capability));
+    registry.register(echo());
+    registry.register(Derived);
+    let mut allowed = BTreeSet::new();
+    allowed.insert(ToolCapability::parse("company.message.send").unwrap());
+    assert_eq!(registry.discover(&allowed).len(), 1);
+    assert_eq!(registry.discover(&allowed)[0].name, "echo.echo");
+    let mut both = allowed.clone();
+    both.insert(ToolCapability::parse("derived.tool").unwrap());
+    assert_eq!(registry.discover(&both).len(), 2);
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    assert!(
+        registry
+            .execute(
+                &allowed,
+                "echo.echo",
+                &mut state,
+                &call,
+                &json!({"text": "ok"})
+            )
+            .is_ok()
+    );
+    assert!(
+        registry
+            .execute(&allowed, "derived.tool", &mut state, &call, &json!({}))
+            .is_err()
+    );
+}

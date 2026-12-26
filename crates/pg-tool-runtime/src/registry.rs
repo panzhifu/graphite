@@ -10,6 +10,7 @@ use crate::policy::{ResolvedToolSet, ToolRestriction};
 use crate::tool::{RegisterError, Registration, Tool, ToolCall};
 
 type Authorizer<A> = dyn Fn(&A, &ToolSpec, Option<&Value>) -> bool + Send + Sync;
+type CapabilityGate<A> = dyn Fn(&A, &ToolCapability) -> bool + Send + Sync;
 type Activation<A> = dyn Fn(&A) -> bool + Send + Sync;
 type PreExecute<A> = dyn Fn(&A, &ToolSpec, &Value) -> ToolDecision + Send + Sync;
 type Guard<A> = dyn Fn(&A, &ToolSpec, &Value) -> Option<ToolGuardDenial> + Send + Sync;
@@ -60,6 +61,7 @@ pub struct ToolRegistry<C, A> {
     scoped: BTreeMap<String, BTreeMap<String, Registered<C, A>>>,
     next_generation: u64,
     authorize: Arc<Authorizer<A>>,
+    capability_gate: Option<Arc<CapabilityGate<A>>>,
     pre_execute: Vec<Arc<PreExecute<A>>>,
     guards: Vec<Arc<Guard<A>>>,
     post_execute: Vec<Arc<PostExecute<A>>>,
@@ -74,6 +76,7 @@ impl<C, A> Default for ToolRegistry<C, A> {
             scoped: BTreeMap::new(),
             next_generation: 0,
             authorize: Arc::new(|_, _, _| false),
+            capability_gate: None,
             pre_execute: Vec::new(),
             guards: Vec::new(),
             post_execute: Vec::new(),
@@ -93,6 +96,16 @@ impl<C, A> ToolRegistry<C, A> {
         check: impl Fn(&A, &ToolSpec, Option<&Value>) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.authorize = Arc::new(check);
+        self
+    }
+
+    /// Optional capability-level gate applied to every discovered or invoked
+    /// tool, using the tool's declared capability (or its name as fallback).
+    pub fn with_capability_gate(
+        mut self,
+        check: impl Fn(&A, &ToolCapability) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.capability_gate = Some(Arc::new(check));
         self
     }
 
@@ -324,19 +337,11 @@ impl<C, A> ToolRegistry<C, A> {
     }
 
     pub fn capability(&self, name: &str) -> Option<ToolCapability> {
-        self.tools.get(name).and_then(|tool| {
-            tool.capability
-                .clone()
-                .or_else(|| ToolCapability::parse(&tool.spec.name).ok())
-        })
+        self.tools.get(name).and_then(tool_capability)
     }
 
     pub fn capability_in(&self, scope: Option<&str>, name: &str) -> Option<ToolCapability> {
-        self.get_tool(scope, name).and_then(|tool| {
-            tool.capability
-                .clone()
-                .or_else(|| ToolCapability::parse(&tool.spec.name).ok())
-        })
+        self.get_tool(scope, name).and_then(tool_capability)
     }
 
     pub fn output(&self, name: &str) -> Option<&ToolOutputSpec> {
@@ -362,8 +367,16 @@ impl<C, A> ToolRegistry<C, A> {
     }
 
     fn active(&self, access: &A, tool: &Registered<C, A>) -> bool {
-        tool.when.as_ref().is_none_or(|when| when(access))
-            && (self.authorize)(access, &tool.spec, None)
+        if !tool.when.as_ref().is_none_or(|when| when(access))
+            || !(self.authorize)(access, &tool.spec, None)
+        {
+            return false;
+        }
+        match (&self.capability_gate, tool_capability(tool)) {
+            (Some(gate), Some(capability)) => gate(access, &capability),
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
     }
 
     pub fn discover(&self, access: &A) -> Vec<ToolSpec> {
@@ -633,6 +646,12 @@ struct Invocation<'a> {
     arguments: &'a Value,
     expected_generation: Option<u64>,
     restriction: &'a ToolRestriction,
+}
+
+fn tool_capability<C, A>(tool: &Registered<C, A>) -> Option<ToolCapability> {
+    tool.capability
+        .clone()
+        .or_else(|| ToolCapability::parse(&tool.spec.name).ok())
 }
 
 fn unavailable(name: &str) -> AgentError {
