@@ -1,7 +1,7 @@
 //! Tool definitions and call metadata.
 
 use pg_agent_core::{AgentResult, CancellationToken, ToolSpec};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
+use pg_tool_api::{ToolCapability, ToolContent, ToolOutputSpec};
 use serde_json::Value;
 
 /// Per-call identity and cancellation passed to every tool body.
@@ -37,6 +37,11 @@ pub trait Tool<C>: Send + Sync {
     }
 
     fn execute(&self, ctx: &mut C, call: &ToolCall<'_>, arguments: &Value) -> AgentResult<String>;
+
+    /// Project a successful canonical output into model-facing content blocks.
+    fn render(&self, _arguments: &Value, output: &str) -> Vec<ToolContent> {
+        vec![ToolContent::text(output)]
+    }
 }
 
 /// Opaque handle returned when a tool is registered. Disposing it only removes
@@ -46,11 +51,16 @@ pub trait Tool<C>: Send + Sync {
 pub struct Registration {
     pub(crate) name: String,
     pub(crate) generation: u64,
+    pub(crate) scope: Option<String>,
 }
 
 impl Registration {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn scope(&self) -> Option<&str> {
+        self.scope.as_deref()
     }
 }
 

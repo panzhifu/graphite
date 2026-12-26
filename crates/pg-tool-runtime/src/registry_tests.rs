@@ -1,0 +1,373 @@
+use super::*;
+use pg_tool_api::ToolRisk;
+use serde_json::json;
+
+#[derive(Default)]
+struct State {
+    calls: usize,
+}
+
+struct Echo {
+    capability: Option<ToolCapability>,
+}
+
+impl Tool<State> for Echo {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "echo.echo".into(),
+            description: "echo".into(),
+            parameters: json!({"type": "object"}),
+            risk: ToolRisk::ReadOnly,
+        }
+    }
+
+    fn capability(&self) -> Option<ToolCapability> {
+        self.capability.clone()
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut State,
+        call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
+        if call.cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        ctx.calls += 1;
+        Ok(arguments["text"].as_str().unwrap_or("").to_owned())
+    }
+}
+
+fn echo() -> Echo {
+    Echo {
+        capability: Some(ToolCapability::parse("company.message.send").unwrap()),
+    }
+}
+
+#[test]
+fn registers_and_executes_with_context() {
+    let mut registry =
+        ToolRegistry::<State, &str>::new().with_authorizer(|access, _, _| *access == "agent");
+    assert!(registry.register(echo()));
+    assert!(!registry.register(echo()));
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    let out = registry
+        .execute(
+            &"agent",
+            "echo.echo",
+            &mut state,
+            &call,
+            &json!({"text": "hi"}),
+        )
+        .unwrap();
+    assert_eq!(out, "hi");
+    assert_eq!(state.calls, 1);
+    assert!(
+        registry
+            .execute(&"child", "echo.echo", &mut state, &call, &json!({}))
+            .is_err()
+    );
+    assert_eq!(state.calls, 1);
+}
+
+#[test]
+fn discovery_and_capability_are_exposed() {
+    let mut registry =
+        ToolRegistry::<State, &str>::new().with_authorizer(|access, _, _| *access == "agent");
+    registry.register(echo());
+    assert_eq!(registry.discover(&"agent").len(), 1);
+    assert!(registry.discover(&"child").is_empty());
+    assert_eq!(
+        registry.capability("echo.echo").unwrap().as_str(),
+        "company.message.send"
+    );
+    assert_eq!(registry.risk("echo.echo"), Some(ToolRisk::ReadOnly));
+    assert!(registry.output("echo.echo").is_some());
+}
+
+#[test]
+fn argument_level_deny_blocks_execution() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|access, _, args| {
+        *access == "agent" && args.is_none_or(|args| args.get("allowed") == Some(&json!(true)))
+    });
+    registry.register(echo());
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    assert!(
+        registry
+            .execute(
+                &"agent",
+                "echo.echo",
+                &mut state,
+                &call,
+                &json!({"allowed": false})
+            )
+            .is_err()
+    );
+    assert_eq!(state.calls, 0);
+    assert!(
+        registry
+            .execute(
+                &"agent",
+                "echo.echo",
+                &mut state,
+                &call,
+                &json!({"allowed": true})
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn cancellation_and_unknown_tool_are_structured_errors() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    registry.register(echo());
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    assert!(matches!(
+        registry.execute(&"agent", "missing", &mut state, &call, &json!({})),
+        Err(AgentError::UnknownTool(_))
+    ));
+    let token = pg_agent_core::CancellationToken::default();
+    token.cancel();
+    let call = ToolCall::new("s", "c", &token);
+    assert!(matches!(
+        registry.execute(&"agent", "echo.echo", &mut state, &call, &json!({})),
+        Err(AgentError::Cancelled)
+    ));
+}
+
+#[test]
+fn restriction_and_conditional_activation_filter_tools() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    registry
+        .register_conditional(echo(), |access| *access != "child")
+        .unwrap();
+    let restriction = ToolRestriction::deny(["echo.echo"]);
+    assert!(
+        registry
+            .discover_restricted(&"agent", &restriction)
+            .is_empty()
+    );
+    assert!(registry.discover(&"child").is_empty());
+    assert_eq!(registry.discover(&"agent").len(), 1);
+}
+
+#[test]
+fn disposer_removes_only_the_registered_generation() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    let first = registry.register_with_disposer(echo()).unwrap();
+    assert!(registry.unregister(&first));
+    let second = registry.register_with_disposer(echo()).unwrap();
+    assert!(!registry.unregister(&first));
+    assert!(registry.contains("echo.echo"));
+    assert!(registry.unregister(&second));
+    assert!(!registry.contains("echo.echo"));
+}
+
+#[test]
+fn pipeline_runs_pre_guard_post_and_result_hooks() {
+    let events = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let pre = events.clone();
+    let guard = events.clone();
+    let post = events.clone();
+    let observed = events.clone();
+    let mut registry = ToolRegistry::<State, &str>::new()
+        .with_authorizer(|_, _, _| true)
+        .with_pre_execute(move |_, _, _| {
+            pre.lock().unwrap().push("pre");
+            ToolDecision::Ask
+        })
+        .with_approval(AllowAllApproval)
+        .with_guard(move |_, _, _| {
+            guard.lock().unwrap().push("guard");
+            None
+        })
+        .with_post_execute(move |_, _, _, result| {
+            post.lock().unwrap().push("post");
+            result.map(|text| format!("[{text}]"))
+        })
+        .with_result_observer(move |_, _, _, _| {
+            observed.lock().unwrap().push("result");
+        });
+    registry.register(echo());
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    let out = registry
+        .execute(
+            &"agent",
+            "echo.echo",
+            &mut state,
+            &call,
+            &json!({"text": "hi"}),
+        )
+        .unwrap();
+    assert_eq!(out, "[hi]");
+    assert_eq!(
+        &*events.lock().unwrap(),
+        &["pre", "guard", "post", "result"]
+    );
+}
+
+#[test]
+fn pre_deny_and_guard_deny_stop_before_body() {
+    let mut registry = ToolRegistry::<State, &str>::new()
+        .with_authorizer(|_, _, _| true)
+        .with_pre_execute(|_, _, _| ToolDecision::Deny);
+    registry.register(echo());
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    assert!(
+        registry
+            .execute(&"agent", "echo.echo", &mut state, &call, &json!({}))
+            .is_err()
+    );
+    assert_eq!(state.calls, 0);
+
+    let mut registry = ToolRegistry::<State, &str>::new()
+        .with_authorizer(|_, _, _| true)
+        .with_guard(move |_, _, _| Some(ToolGuardDenial::new("blocked")));
+    registry.register(echo());
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    assert!(
+        registry
+            .execute(&"agent", "echo.echo", &mut state, &call, &json!({}))
+            .is_err()
+    );
+}
+
+#[test]
+fn resolved_set_invalidates_after_replacement() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    let first = registry.register_conditional(echo(), |_| true).unwrap();
+    let resolved = registry.resolve(&"agent", &ToolRestriction::default());
+    assert!(resolved.contains("echo.echo"));
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    registry
+        .execute_resolved(
+            &"agent",
+            &resolved,
+            "echo.echo",
+            &mut state,
+            &call,
+            &json!({}),
+        )
+        .unwrap();
+    registry.unregister(&first);
+    registry.register_with_disposer(echo()).unwrap();
+    assert!(
+        registry
+            .execute_resolved(
+                &"agent",
+                &resolved,
+                "echo.echo",
+                &mut state,
+                &call,
+                &json!({})
+            )
+            .is_err()
+    );
+}
+
+struct Labeled(&'static str);
+
+impl Tool<State> for Labeled {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "echo.echo".into(),
+            description: self.0.into(),
+            parameters: json!({"type": "object"}),
+            risk: ToolRisk::ReadOnly,
+        }
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut State,
+        _call: &ToolCall<'_>,
+        _arguments: &Value,
+    ) -> AgentResult<String> {
+        ctx.calls += 1;
+        Ok(self.0.to_owned())
+    }
+
+    fn render(&self, _arguments: &Value, output: &str) -> Vec<pg_tool_api::ToolContent> {
+        vec![pg_tool_api::ToolContent::text(format!("rendered:{output}"))]
+    }
+}
+
+#[test]
+fn scoped_registration_shadows_global_and_can_be_disposed() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    registry.register(echo());
+    let scoped = registry
+        .register_scoped_with_disposer("boss", Labeled("scoped"))
+        .unwrap();
+    assert_eq!(scoped.scope(), Some("boss"));
+    assert_eq!(registry.specs_in(Some("boss")).len(), 1);
+    assert_eq!(registry.specs_in(Some("boss"))[0].description, "scoped");
+    assert_eq!(registry.specs_in(None)[0].description, "echo");
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    assert_eq!(
+        registry
+            .execute_scoped(&"agent", "boss", "echo.echo", &mut state, &call, &json!({}))
+            .unwrap(),
+        "scoped"
+    );
+    assert_eq!(
+        registry
+            .execute(
+                &"agent",
+                "echo.echo",
+                &mut state,
+                &call,
+                &json!({"text": "global"})
+            )
+            .unwrap(),
+        "global"
+    );
+    assert!(registry.unregister(&scoped));
+    assert_eq!(
+        registry
+            .execute_scoped(
+                &"agent",
+                "boss",
+                "echo.echo",
+                &mut state,
+                &call,
+                &json!({"text": "fallback"})
+            )
+            .unwrap(),
+        "fallback"
+    );
+}
+
+#[test]
+fn scoped_restrictions_and_render_projection() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    registry.register_scoped("child", Labeled("child"));
+    let restriction = ToolRestriction::deny(["echo.echo"]);
+    assert!(
+        registry
+            .discover_in(&"agent", Some("child"), &restriction)
+            .is_empty()
+    );
+    assert_eq!(
+        registry
+            .render_output(Some("child"), "echo.echo", &json!({}), "ok")
+            .unwrap(),
+        vec![pg_tool_api::ToolContent::text("rendered:ok")]
+    );
+}

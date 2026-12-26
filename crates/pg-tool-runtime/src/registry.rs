@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
-use pg_tool_api::{ToolCapability, ToolDecision, ToolGuardDenial, ToolOutputSpec};
+use pg_tool_api::{ToolCapability, ToolContent, ToolDecision, ToolGuardDenial, ToolOutputSpec};
 use serde_json::Value;
 
 use crate::policy::{ResolvedToolSet, ToolRestriction};
@@ -57,6 +57,7 @@ struct Registered<C, A> {
 /// the registered authorizer; execution always re-checks live access.
 pub struct ToolRegistry<C, A> {
     tools: BTreeMap<String, Registered<C, A>>,
+    scoped: BTreeMap<String, BTreeMap<String, Registered<C, A>>>,
     next_generation: u64,
     authorize: Arc<Authorizer<A>>,
     pre_execute: Vec<Arc<PreExecute<A>>>,
@@ -70,6 +71,7 @@ impl<C, A> Default for ToolRegistry<C, A> {
     fn default() -> Self {
         Self {
             tools: BTreeMap::new(),
+            scoped: BTreeMap::new(),
             next_generation: 0,
             authorize: Arc::new(|_, _, _| false),
             pre_execute: Vec::new(),
@@ -148,7 +150,7 @@ impl<C, A> ToolRegistry<C, A> {
         &mut self,
         tool: T,
     ) -> Result<Registration, RegisterError> {
-        self.register_inner(tool, None)
+        self.register_inner(None, tool, None)
     }
 
     pub fn register_conditional<T: Tool<C> + 'static>(
@@ -156,11 +158,45 @@ impl<C, A> ToolRegistry<C, A> {
         tool: T,
         when: impl Fn(&A) -> bool + Send + Sync + 'static,
     ) -> Result<Registration, RegisterError> {
-        self.register_inner(tool, Some(Arc::new(when)))
+        self.register_inner(None, tool, Some(Arc::new(when)))
+    }
+
+    pub fn register_scoped<T: Tool<C> + 'static>(
+        &mut self,
+        scope: impl Into<String>,
+        tool: T,
+    ) -> bool {
+        self.register_scoped_with_disposer(scope, tool).is_ok()
+    }
+
+    pub fn register_scoped_with_disposer<T: Tool<C> + 'static>(
+        &mut self,
+        scope: impl Into<String>,
+        tool: T,
+    ) -> Result<Registration, RegisterError> {
+        let scope = scope.into();
+        if scope.trim().is_empty() {
+            return Err(RegisterError::EmptyName);
+        }
+        self.register_inner(Some(scope), tool, None)
+    }
+
+    pub fn register_conditional_scoped<T: Tool<C> + 'static>(
+        &mut self,
+        scope: impl Into<String>,
+        tool: T,
+        when: impl Fn(&A) -> bool + Send + Sync + 'static,
+    ) -> Result<Registration, RegisterError> {
+        let scope = scope.into();
+        if scope.trim().is_empty() {
+            return Err(RegisterError::EmptyName);
+        }
+        self.register_inner(Some(scope), tool, Some(Arc::new(when)))
     }
 
     fn register_inner<T: Tool<C> + 'static>(
         &mut self,
+        scope: Option<String>,
         tool: T,
         when: Option<Arc<Activation<A>>>,
     ) -> Result<Registration, RegisterError> {
@@ -168,7 +204,14 @@ impl<C, A> ToolRegistry<C, A> {
         if spec.name.trim().is_empty() {
             return Err(RegisterError::EmptyName);
         }
-        if self.tools.contains_key(&spec.name) {
+        let duplicate = match &scope {
+            Some(scope) => self
+                .scoped
+                .get(scope)
+                .is_some_and(|layer| layer.contains_key(&spec.name)),
+            None => self.tools.contains_key(&spec.name),
+        };
+        if duplicate {
             return Err(RegisterError::DuplicateName);
         }
         self.next_generation = self.next_generation.wrapping_add(1);
@@ -176,42 +219,108 @@ impl<C, A> ToolRegistry<C, A> {
         let name = spec.name.clone();
         let capability = tool.capability();
         let output = tool.output();
-        self.tools.insert(
-            name.clone(),
-            Registered {
-                generation,
-                tool: Box::new(tool),
-                spec,
-                capability,
-                output,
-                when,
-            },
-        );
-        Ok(Registration { name, generation })
+        let registered = Registered {
+            generation,
+            tool: Box::new(tool),
+            spec,
+            capability,
+            output,
+            when,
+        };
+        if let Some(scope) = &scope {
+            self.scoped
+                .entry(scope.clone())
+                .or_default()
+                .insert(name.clone(), registered);
+        } else {
+            self.tools.insert(name.clone(), registered);
+        }
+        Ok(Registration {
+            name,
+            generation,
+            scope,
+        })
     }
 
     /// Remove the exact registration generation behind `registration`.
     pub fn unregister(&mut self, registration: &Registration) -> bool {
-        let matches = self
-            .tools
-            .get(&registration.name)
-            .is_some_and(|tool| tool.generation == registration.generation);
+        let matches = match &registration.scope {
+            Some(scope) => self.scoped.get(scope).and_then(|layer| {
+                layer
+                    .get(&registration.name)
+                    .filter(|tool| tool.generation == registration.generation)
+                    .map(|_| ())
+            }),
+            None => self
+                .tools
+                .get(&registration.name)
+                .filter(|tool| tool.generation == registration.generation)
+                .map(|_| ()),
+        }
+        .is_some();
         if matches {
-            self.tools.remove(&registration.name);
+            match &registration.scope {
+                Some(scope) => {
+                    if let Some(layer) = self.scoped.get_mut(scope) {
+                        layer.remove(&registration.name);
+                    }
+                }
+                None => {
+                    self.tools.remove(&registration.name);
+                }
+            }
         }
         matches
+    }
+
+    fn get_tool(&self, scope: Option<&str>, name: &str) -> Option<&Registered<C, A>> {
+        scope
+            .and_then(|scope| self.scoped.get(scope))
+            .and_then(|layer| layer.get(name))
+            .or_else(|| self.tools.get(name))
+    }
+
+    fn visible_tools(&self, scope: Option<&str>) -> BTreeMap<&str, &Registered<C, A>> {
+        let mut tools: BTreeMap<_, _> = self
+            .tools
+            .iter()
+            .map(|(name, tool)| (name.as_str(), tool))
+            .collect();
+        if let Some(scope) = scope
+            && let Some(layer) = self.scoped.get(scope)
+        {
+            for (name, tool) in layer {
+                tools.insert(name.as_str(), tool);
+            }
+        }
+        tools
     }
 
     pub fn contains(&self, name: &str) -> bool {
         self.tools.contains_key(name)
     }
 
+    pub fn contains_in(&self, scope: Option<&str>, name: &str) -> bool {
+        self.get_tool(scope, name).is_some()
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools.values().map(|tool| tool.spec.clone()).collect()
     }
 
+    pub fn specs_in(&self, scope: Option<&str>) -> Vec<ToolSpec> {
+        self.visible_tools(scope)
+            .values()
+            .map(|tool| tool.spec.clone())
+            .collect()
+    }
+
     pub fn risk(&self, name: &str) -> Option<ToolRisk> {
         self.tools.get(name).map(|tool| tool.spec.risk)
+    }
+
+    pub fn risk_in(&self, scope: Option<&str>, name: &str) -> Option<ToolRisk> {
+        self.get_tool(scope, name).map(|tool| tool.spec.risk)
     }
 
     pub fn capability(&self, name: &str) -> Option<ToolCapability> {
@@ -222,8 +331,34 @@ impl<C, A> ToolRegistry<C, A> {
         })
     }
 
+    pub fn capability_in(&self, scope: Option<&str>, name: &str) -> Option<ToolCapability> {
+        self.get_tool(scope, name).and_then(|tool| {
+            tool.capability
+                .clone()
+                .or_else(|| ToolCapability::parse(&tool.spec.name).ok())
+        })
+    }
+
     pub fn output(&self, name: &str) -> Option<&ToolOutputSpec> {
         self.tools.get(name).map(|tool| &tool.output)
+    }
+
+    pub fn output_in(&self, scope: Option<&str>, name: &str) -> Option<&ToolOutputSpec> {
+        self.get_tool(scope, name).map(|tool| &tool.output)
+    }
+
+    /// Render a successful tool output through the tool's declared projection.
+    pub fn render_output(
+        &self,
+        scope: Option<&str>,
+        name: &str,
+        arguments: &Value,
+        output: &str,
+    ) -> AgentResult<Vec<ToolContent>> {
+        let tool = self
+            .get_tool(scope, name)
+            .ok_or_else(|| AgentError::UnknownTool(name.into()))?;
+        Ok(tool.tool.render(arguments, output))
     }
 
     fn active(&self, access: &A, tool: &Registered<C, A>) -> bool {
@@ -235,16 +370,39 @@ impl<C, A> ToolRegistry<C, A> {
         self.discover_restricted(access, &ToolRestriction::default())
     }
 
-    pub fn discover_restricted(&self, access: &A, restriction: &ToolRestriction) -> Vec<ToolSpec> {
-        self.tools
-            .iter()
+    pub fn discover_in(
+        &self,
+        access: &A,
+        scope: Option<&str>,
+        restriction: &ToolRestriction,
+    ) -> Vec<ToolSpec> {
+        self.visible_tools(scope)
+            .into_iter()
             .filter(|(name, tool)| restriction.permits(name) && self.active(access, tool))
             .map(|(_, tool)| tool.spec.clone())
             .collect()
     }
 
+    pub fn discover_restricted(&self, access: &A, restriction: &ToolRestriction) -> Vec<ToolSpec> {
+        self.discover_in(access, None, restriction)
+    }
+
     pub fn allows(&self, access: &A, name: &str, arguments: &Value) -> bool {
-        self.allows_restricted(access, &ToolRestriction::default(), name, arguments)
+        self.allows_in(access, None, &ToolRestriction::default(), name, arguments)
+    }
+
+    pub fn allows_in(
+        &self,
+        access: &A,
+        scope: Option<&str>,
+        restriction: &ToolRestriction,
+        name: &str,
+        arguments: &Value,
+    ) -> bool {
+        restriction.permits(name)
+            && self.get_tool(scope, name).is_some_and(|tool| {
+                self.active(access, tool) && (self.authorize)(access, &tool.spec, Some(arguments))
+            })
     }
 
     pub fn allows_restricted(
@@ -254,21 +412,27 @@ impl<C, A> ToolRegistry<C, A> {
         name: &str,
         arguments: &Value,
     ) -> bool {
-        restriction.permits(name)
-            && self.tools.get(name).is_some_and(|tool| {
-                self.active(access, tool) && (self.authorize)(access, &tool.spec, Some(arguments))
-            })
+        self.allows_in(access, None, restriction, name, arguments)
     }
 
     /// Resolve the step-owned tool set once, filtering restrictions and
     /// conditional activations.
     pub fn resolve(&self, access: &A, restriction: &ToolRestriction) -> ResolvedToolSet {
+        self.resolve_in(access, None, restriction)
+    }
+
+    pub fn resolve_in(
+        &self,
+        access: &A,
+        scope: Option<&str>,
+        restriction: &ToolRestriction,
+    ) -> ResolvedToolSet {
         let mut specs = Vec::new();
         let mut generations = BTreeMap::new();
-        for (name, tool) in &self.tools {
+        for (name, tool) in self.visible_tools(scope) {
             if restriction.permits(name) && self.active(access, tool) {
                 specs.push(tool.spec.clone());
-                generations.insert(name.clone(), tool.generation);
+                generations.insert(name.to_owned(), tool.generation);
             }
         }
         ResolvedToolSet::new(specs, generations)
@@ -283,16 +447,41 @@ impl<C, A> ToolRegistry<C, A> {
         arguments: &Value,
     ) -> AgentResult<String> {
         let restriction = ToolRestriction::default();
-        self.execute_inner(
+        self.execute_with_policy(
             access,
+            CallPolicy {
+                scope: None,
+                restriction: &restriction,
+                resolved: None,
+            },
+            name,
             ctx,
             call,
-            Invocation {
-                name,
-                arguments,
-                expected_generation: None,
+            arguments,
+        )
+    }
+
+    pub fn execute_scoped(
+        &self,
+        access: &A,
+        scope: &str,
+        name: &str,
+        ctx: &mut C,
+        call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
+        let restriction = ToolRestriction::default();
+        self.execute_with_policy(
+            access,
+            CallPolicy {
+                scope: Some(scope),
                 restriction: &restriction,
+                resolved: None,
             },
+            name,
+            ctx,
+            call,
+            arguments,
         )
     }
 
@@ -305,16 +494,17 @@ impl<C, A> ToolRegistry<C, A> {
         call: &ToolCall<'_>,
         arguments: &Value,
     ) -> AgentResult<String> {
-        self.execute_inner(
+        self.execute_with_policy(
             access,
+            CallPolicy {
+                scope: None,
+                restriction,
+                resolved: None,
+            },
+            name,
             ctx,
             call,
-            Invocation {
-                name,
-                arguments,
-                expected_generation: None,
-                restriction,
-            },
+            arguments,
         )
     }
 
@@ -327,17 +517,41 @@ impl<C, A> ToolRegistry<C, A> {
         call: &ToolCall<'_>,
         arguments: &Value,
     ) -> AgentResult<String> {
-        let expected_generation = resolved.generation(name);
         let restriction = ToolRestriction::default();
+        self.execute_with_policy(
+            access,
+            CallPolicy {
+                scope: None,
+                restriction: &restriction,
+                resolved: Some(resolved),
+            },
+            name,
+            ctx,
+            call,
+            arguments,
+        )
+    }
+
+    pub fn execute_with_policy(
+        &self,
+        access: &A,
+        policy: CallPolicy<'_>,
+        name: &str,
+        ctx: &mut C,
+        call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
+        let expected_generation = policy.resolved.and_then(|set| set.generation(name));
         self.execute_inner(
             access,
             ctx,
             call,
             Invocation {
+                scope: policy.scope,
                 name,
                 arguments,
                 expected_generation,
-                restriction: &restriction,
+                restriction: policy.restriction,
             },
         )
     }
@@ -350,6 +564,7 @@ impl<C, A> ToolRegistry<C, A> {
         invocation: Invocation<'_>,
     ) -> AgentResult<String> {
         let Invocation {
+            scope,
             name,
             arguments,
             expected_generation,
@@ -359,13 +574,12 @@ impl<C, A> ToolRegistry<C, A> {
             return Err(AgentError::Cancelled);
         }
         let tool = self
-            .tools
-            .get(name)
+            .get_tool(scope, name)
             .ok_or_else(|| AgentError::UnknownTool(name.into()))?;
         if expected_generation.is_some_and(|generation| tool.generation != generation) {
             return Err(unavailable(name));
         }
-        if !self.allows_restricted(access, restriction, name, arguments) {
+        if !self.allows_in(access, scope, restriction, name, arguments) {
             return Err(unavailable(name));
         }
         for hook in &self.pre_execute {
@@ -405,7 +619,16 @@ impl<C, A> ToolRegistry<C, A> {
     }
 }
 
+/// Execution scope and restriction for one call.
+#[derive(Clone, Copy)]
+pub struct CallPolicy<'a> {
+    pub scope: Option<&'a str>,
+    pub restriction: &'a ToolRestriction,
+    pub resolved: Option<&'a ResolvedToolSet>,
+}
+
 struct Invocation<'a> {
+    scope: Option<&'a str>,
     name: &'a str,
     arguments: &'a Value,
     expected_generation: Option<u64>,
@@ -427,285 +650,5 @@ fn denied(name: &str, reason: impl Into<String>) -> AgentError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pg_tool_api::ToolRisk;
-    use serde_json::json;
-
-    #[derive(Default)]
-    struct State {
-        calls: usize,
-    }
-
-    struct Echo {
-        capability: Option<ToolCapability>,
-    }
-
-    impl Tool<State> for Echo {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: "echo.echo".into(),
-                description: "echo".into(),
-                parameters: json!({"type": "object"}),
-                risk: ToolRisk::ReadOnly,
-            }
-        }
-
-        fn capability(&self) -> Option<ToolCapability> {
-            self.capability.clone()
-        }
-
-        fn execute(
-            &self,
-            ctx: &mut State,
-            call: &ToolCall<'_>,
-            arguments: &Value,
-        ) -> AgentResult<String> {
-            if call.cancellation.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            ctx.calls += 1;
-            Ok(arguments["text"].as_str().unwrap_or("").to_owned())
-        }
-    }
-
-    fn echo() -> Echo {
-        Echo {
-            capability: Some(ToolCapability::parse("company.message.send").unwrap()),
-        }
-    }
-
-    #[test]
-    fn registers_and_executes_with_context() {
-        let mut registry =
-            ToolRegistry::<State, &str>::new().with_authorizer(|access, _, _| *access == "agent");
-        assert!(registry.register(echo()));
-        assert!(!registry.register(echo()));
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        let mut state = State::default();
-        let out = registry
-            .execute(
-                &"agent",
-                "echo.echo",
-                &mut state,
-                &call,
-                &json!({"text": "hi"}),
-            )
-            .unwrap();
-        assert_eq!(out, "hi");
-        assert_eq!(state.calls, 1);
-        assert!(
-            registry
-                .execute(&"child", "echo.echo", &mut state, &call, &json!({}))
-                .is_err()
-        );
-        assert_eq!(state.calls, 1);
-    }
-
-    #[test]
-    fn discovery_and_capability_are_exposed() {
-        let mut registry =
-            ToolRegistry::<State, &str>::new().with_authorizer(|access, _, _| *access == "agent");
-        registry.register(echo());
-        assert_eq!(registry.discover(&"agent").len(), 1);
-        assert!(registry.discover(&"child").is_empty());
-        assert_eq!(
-            registry.capability("echo.echo").unwrap().as_str(),
-            "company.message.send"
-        );
-        assert_eq!(registry.risk("echo.echo"), Some(ToolRisk::ReadOnly));
-        assert!(registry.output("echo.echo").is_some());
-    }
-
-    #[test]
-    fn argument_level_deny_blocks_execution() {
-        let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|access, _, args| {
-            *access == "agent" && args.is_none_or(|args| args.get("allowed") == Some(&json!(true)))
-        });
-        registry.register(echo());
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        let mut state = State::default();
-        assert!(
-            registry
-                .execute(
-                    &"agent",
-                    "echo.echo",
-                    &mut state,
-                    &call,
-                    &json!({"allowed": false})
-                )
-                .is_err()
-        );
-        assert_eq!(state.calls, 0);
-        assert!(
-            registry
-                .execute(
-                    &"agent",
-                    "echo.echo",
-                    &mut state,
-                    &call,
-                    &json!({"allowed": true})
-                )
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn cancellation_and_unknown_tool_are_structured_errors() {
-        let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
-        registry.register(echo());
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        let mut state = State::default();
-        assert!(matches!(
-            registry.execute(&"agent", "missing", &mut state, &call, &json!({})),
-            Err(AgentError::UnknownTool(_))
-        ));
-        let token = pg_agent_core::CancellationToken::default();
-        token.cancel();
-        let call = ToolCall::new("s", "c", &token);
-        assert!(matches!(
-            registry.execute(&"agent", "echo.echo", &mut state, &call, &json!({})),
-            Err(AgentError::Cancelled)
-        ));
-    }
-
-    #[test]
-    fn restriction_and_conditional_activation_filter_tools() {
-        let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
-        registry
-            .register_conditional(echo(), |access| *access != "child")
-            .unwrap();
-        let restriction = ToolRestriction::deny(["echo.echo"]);
-        assert!(
-            registry
-                .discover_restricted(&"agent", &restriction)
-                .is_empty()
-        );
-        assert!(registry.discover(&"child").is_empty());
-        assert_eq!(registry.discover(&"agent").len(), 1);
-    }
-
-    #[test]
-    fn disposer_removes_only_the_registered_generation() {
-        let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
-        let first = registry.register_with_disposer(echo()).unwrap();
-        assert!(registry.unregister(&first));
-        let second = registry.register_with_disposer(echo()).unwrap();
-        assert!(!registry.unregister(&first));
-        assert!(registry.contains("echo.echo"));
-        assert!(registry.unregister(&second));
-        assert!(!registry.contains("echo.echo"));
-    }
-
-    #[test]
-    fn pipeline_runs_pre_guard_post_and_result_hooks() {
-        let events = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
-        let pre = events.clone();
-        let guard = events.clone();
-        let post = events.clone();
-        let observed = events.clone();
-        let mut registry = ToolRegistry::<State, &str>::new()
-            .with_authorizer(|_, _, _| true)
-            .with_pre_execute(move |_, _, _| {
-                pre.lock().unwrap().push("pre");
-                ToolDecision::Ask
-            })
-            .with_approval(AllowAllApproval)
-            .with_guard(move |_, _, _| {
-                guard.lock().unwrap().push("guard");
-                None
-            })
-            .with_post_execute(move |_, _, _, result| {
-                post.lock().unwrap().push("post");
-                result.map(|text| format!("[{text}]"))
-            })
-            .with_result_observer(move |_, _, _, _| {
-                observed.lock().unwrap().push("result");
-            });
-        registry.register(echo());
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        let mut state = State::default();
-        let out = registry
-            .execute(
-                &"agent",
-                "echo.echo",
-                &mut state,
-                &call,
-                &json!({"text": "hi"}),
-            )
-            .unwrap();
-        assert_eq!(out, "[hi]");
-        assert_eq!(
-            &*events.lock().unwrap(),
-            &["pre", "guard", "post", "result"]
-        );
-    }
-
-    #[test]
-    fn pre_deny_and_guard_deny_stop_before_body() {
-        let mut registry = ToolRegistry::<State, &str>::new()
-            .with_authorizer(|_, _, _| true)
-            .with_pre_execute(|_, _, _| ToolDecision::Deny);
-        registry.register(echo());
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        let mut state = State::default();
-        assert!(
-            registry
-                .execute(&"agent", "echo.echo", &mut state, &call, &json!({}))
-                .is_err()
-        );
-        assert_eq!(state.calls, 0);
-
-        let mut registry = ToolRegistry::<State, &str>::new()
-            .with_authorizer(|_, _, _| true)
-            .with_guard(move |_, _, _| Some(ToolGuardDenial::new("blocked")));
-        registry.register(echo());
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        assert!(
-            registry
-                .execute(&"agent", "echo.echo", &mut state, &call, &json!({}))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn resolved_set_invalidates_after_replacement() {
-        let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
-        let first = registry.register_conditional(echo(), |_| true).unwrap();
-        let resolved = registry.resolve(&"agent", &ToolRestriction::default());
-        assert!(resolved.contains("echo.echo"));
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        let mut state = State::default();
-        registry
-            .execute_resolved(
-                &"agent",
-                &resolved,
-                "echo.echo",
-                &mut state,
-                &call,
-                &json!({}),
-            )
-            .unwrap();
-        registry.unregister(&first);
-        registry.register_with_disposer(echo()).unwrap();
-        assert!(
-            registry
-                .execute_resolved(
-                    &"agent",
-                    &resolved,
-                    "echo.echo",
-                    &mut state,
-                    &call,
-                    &json!({})
-                )
-                .is_err()
-        );
-    }
-}
+#[path = "registry_tests.rs"]
+mod tests;

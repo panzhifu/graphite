@@ -11,5 +11,5 @@ mod tool;
 
 pub use dispatcher::StepDispatcher;
 pub use policy::{ResolvedToolSet, ToolRestriction};
-pub use registry::{AllowAllApproval, ToolApproval, ToolRegistry};
+pub use registry::{AllowAllApproval, CallPolicy, ToolApproval, ToolRegistry};
 pub use tool::{RegisterError, Registration, Tool, ToolCall};

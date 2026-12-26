@@ -142,10 +142,11 @@
 - [x] 实现基础 `Tool<C>` trait 与 `ToolCall`（spec/capability/output/execute，携带 session/call/取消）
 - [x] 实现 `ToolRegistry<C, A>` 基础核心：注册/唯一名/authorizer 可见性与参数级检查/discover/allows/execute/取消检查/能力与输出查询
 - [x] 补全注册 disposer、restriction(allow/deny)、条件激活/when、step resolve
-- [ ] 补全按 agent/scope 分层的工具覆盖存储（当前为单层 + restriction 参数）
+- [x] 补全按 scope 分层的工具覆盖存储（global + 命名 scope，scope 覆盖 global；暂为单层 scope，不含 scope 继承链）
 - [x] 实现基础执行管线（pre/ask+approval/guard/post/result；around timeout/metrics 待补）
 - [x] 取消检查、未知工具/拒绝/guard 拒绝错误路径（结构化结果和超时待补）
-- [ ] 补 around wrapper、timeout、结构化输出 schema 校验与 `render` 投影；模型 schema 只暴露 name/description/parameters
+- [x] 补 `render` 输出投影（`Tool::render` + `render_output`，按 scope 解析）
+- [ ] 补 around wrapper、timeout、结构化输出 schema 校验；模型 schema 投影已有 `specs`/`discover`
 - [x] 提供 `AgentLoop` 的 step 工具集适配器（`StepDispatcher` 实现 `ToolDispatcher`）
 - [x] 单测覆盖：重名、restriction、条件、disposer、step resolve 失效、pre/guard/post/result 管线、取消、未知工具
 
@@ -218,6 +219,7 @@
 - 2026-12-26：开始阶段 2（8176df7）：新增 `crates/pg-tool-runtime`，实现泛型 context 的基础 `Tool<C>` / `ToolRegistry<C, A>` 注册、唯一名、authorizer、discover/allows/execute、取消检查与能力/输出查询，并补充单测。
 - 2026-12-26：继续阶段 2：拆分 `tool/policy/registry` 模块；增加 registration disposer、`ToolRestriction`、条件激活、`resolve/execute_resolved` 失效检查、pre/approve/guard/post/result 管线钩子与 `AllowAllApproval`；单测 9 项通过。
 - 2026-12-26：增加 `StepDispatcher`（`ToolDispatcher` 适配器）及测试；单测 10 项通过。
+- 2026-12-26：增加命名 scope 覆盖（global + scope shadowing）、scoped restrict/resolve/execute、Registration scope 与注销隔离、`Tool::render` 输出投影和 `render_output`；单测 12 项通过。
 
 ## 4. 待确认问题（开始编码前）
 
