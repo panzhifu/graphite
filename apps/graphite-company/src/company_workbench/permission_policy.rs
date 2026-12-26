@@ -1,0 +1,532 @@
+//! Hierarchy-aware permission policy on top of the company permission store.
+//!
+//! Organization data (reporting lines and department tree) is supplied as a
+//! snapshot; grants are validated against the actor's effective capabilities
+//! and lower-level/department authority, then delegated overrides are cascaded
+//! when an actor loses a capability it had granted.
+
+use std::collections::BTreeMap;
+
+use pg_error::{AppError, AppResult, ErrorCode};
+
+use super::permissions::{
+    CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE,
+    OverrideEffect, capabilities,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgMember {
+    pub id: String,
+    pub manager_id: Option<String>,
+    pub department_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgDepartment {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OrganizationPolicy {
+    members: BTreeMap<String, OrgMember>,
+    departments: BTreeMap<i64, OrgDepartment>,
+}
+
+impl OrganizationPolicy {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_members(mut self, members: impl IntoIterator<Item = OrgMember>) -> Self {
+        self.members = members
+            .into_iter()
+            .map(|member| (member.id.clone(), member))
+            .collect();
+        self
+    }
+
+    pub fn with_departments(
+        mut self,
+        departments: impl IntoIterator<Item = OrgDepartment>,
+    ) -> Self {
+        self.departments = departments
+            .into_iter()
+            .map(|department| (department.id, department))
+            .collect();
+        self
+    }
+
+    pub fn member(&self, id: &str) -> Option<&OrgMember> {
+        self.members.get(id)
+    }
+
+    pub fn department(&self, id: i64) -> Option<&OrgDepartment> {
+        self.departments.get(&id)
+    }
+
+    /// Reporting-chain ancestry (direct or indirect manager), excluding self.
+    pub fn is_reporting_ancestor(&self, ancestor: &str, target: &str) -> bool {
+        if ancestor == target {
+            return false;
+        }
+        let mut current = self
+            .member(target)
+            .and_then(|member| member.manager_id.as_deref());
+        let mut steps = 0;
+        while let Some(id) = current {
+            if id == ancestor {
+                return true;
+            }
+            steps += 1;
+            if steps > self.members.len() {
+                break;
+            }
+            current = self
+                .member(id)
+                .and_then(|member| member.manager_id.as_deref());
+        }
+        false
+    }
+
+    /// Department itself and all parent departments, nearest first.
+    pub fn department_chain(&self, department_id: i64) -> Vec<i64> {
+        let mut chain = Vec::new();
+        let mut current = Some(department_id);
+        while let Some(id) = current {
+            if chain.contains(&id) {
+                break;
+            }
+            chain.push(id);
+            current = self
+                .department(id)
+                .and_then(|department| department.parent_id);
+        }
+        chain
+    }
+
+    /// True when `actor` supervises the target's department or an ancestor
+    /// department (a department head manages the department and its children).
+    pub fn is_department_supervisor_of(
+        &self,
+        store: &CompanyPermissions,
+        actor: &str,
+        target: &str,
+    ) -> AppResult<bool> {
+        let Some(department_id) = self.member(target).and_then(|member| member.department_id)
+        else {
+            return Ok(false);
+        };
+        for id in self.department_chain(department_id) {
+            if store
+                .department_settings(id)?
+                .and_then(|settings| settings.supervisor_employee_id)
+                .as_deref()
+                == Some(actor)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn invalid(message: impl Into<String>) -> AppError {
+    AppError::new(ErrorCode::InvalidArgument, message.into())
+}
+
+fn denied(message: impl Into<String>) -> AppError {
+    AppError::new(ErrorCode::PermissionDenied, message.into())
+}
+
+fn actor_level(store: &CompanyPermissions, actor: &str) -> AppResult<u32> {
+    Ok(store.employee_level(actor)?.unwrap_or(DEFAULT_LEVEL))
+}
+
+/// Validate that `actor` may manage `target` (and optionally assign a new
+/// level). Returns `true` when the actor is the human operator super-root.
+fn authorize_manage(
+    store: &CompanyPermissions,
+    org: &OrganizationPolicy,
+    actor: &str,
+    target: &str,
+    new_level: Option<u32>,
+) -> AppResult<bool> {
+    if org.member(target).is_none() {
+        return Err(invalid(format!("找不到员工 {target}")));
+    }
+    if actor == "operator" {
+        return Ok(true);
+    }
+    if actor == target {
+        return Err(denied("不能修改自己的权限"));
+    }
+    if org.member(actor).is_none() {
+        return Err(denied("操作者不是公司员工"));
+    }
+    let actor_level_value = actor_level(store, actor)?;
+    let target_level_value = actor_level(store, target)?;
+    if actor_level_value <= target_level_value {
+        return Err(denied("只能管理比自己等级低的员工"));
+    }
+    if let Some(new_level) = new_level
+        && new_level >= actor_level_value
+    {
+        return Err(denied("不能授予不低于自己的权限等级"));
+    }
+    let effective = store.effective_capabilities(actor)?;
+    let global = effective.contains(capabilities::PERMISSION_GRANT);
+    let department_grant = effective.contains(capabilities::PERMISSION_GRANT_DEPARTMENT)
+        && org.is_department_supervisor_of(store, actor, target)?;
+    if !global && !department_grant {
+        return Err(denied("缺少管理该员工权限的授权"));
+    }
+    Ok(false)
+}
+
+fn cascade_delegated_grants(
+    store: &mut CompanyPermissions,
+    actor: &str,
+    changed: &str,
+) -> AppResult<()> {
+    let effective = store.effective_capabilities(changed)?;
+    let can_delegate = effective.contains(capabilities::PERMISSION_GRANT)
+        || effective.contains(capabilities::PERMISSION_GRANT_DEPARTMENT);
+    let issued = store.grants_issued_by(changed)?;
+    for (grantee, capability) in issued {
+        if !can_delegate || !effective.contains(&capability) {
+            store.clear_override(actor, &grantee, &capability)?;
+        }
+    }
+    Ok(())
+}
+
+/// Set a target employee's permission level with hierarchy and subset checks.
+pub fn set_employee_level(
+    store: &mut CompanyPermissions,
+    org: &OrganizationPolicy,
+    actor: &str,
+    target: &str,
+    level: u32,
+) -> AppResult<()> {
+    let operator = authorize_manage(store, org, actor, target, Some(level))?;
+    let level_spec = store
+        .level(level)?
+        .ok_or_else(|| invalid(format!("权限等级 {level} 不存在")))?;
+    if !operator {
+        let actor_caps = store.effective_capabilities(actor)?;
+        if !level_spec.capabilities.is_subset(&actor_caps) {
+            return Err(denied("目标等级包含操作者不具备的能力"));
+        }
+    }
+    store.set_employee_level(actor, target, level)?;
+    cascade_delegated_grants(store, actor, target)
+}
+
+/// Grant or revoke one capability override for a target employee.
+pub fn set_override(
+    store: &mut CompanyPermissions,
+    org: &OrganizationPolicy,
+    actor: &str,
+    target: &str,
+    capability: &str,
+    effect: OverrideEffect,
+) -> AppResult<()> {
+    let operator = authorize_manage(store, org, actor, target, None)?;
+    if !operator {
+        let actor_caps = store.effective_capabilities(actor)?;
+        if !actor_caps.contains(capability) {
+            return Err(denied("不能授予或回收自己不具备的能力"));
+        }
+    }
+    store.set_override(actor, target, capability, effect)?;
+    cascade_delegated_grants(store, actor, target)
+}
+
+/// Clear a capability override, restoring the level default.
+pub fn clear_override(
+    store: &mut CompanyPermissions,
+    org: &OrganizationPolicy,
+    actor: &str,
+    target: &str,
+    capability: &str,
+) -> AppResult<()> {
+    let operator = authorize_manage(store, org, actor, target, None)?;
+    if !operator {
+        let actor_caps = store.effective_capabilities(actor)?;
+        if !actor_caps.contains(capability) {
+            return Err(denied("不能操作自己不具备的能力"));
+        }
+    }
+    store.clear_override(actor, target, capability)?;
+    cascade_delegated_grants(store, actor, target)
+}
+
+/// Set or clear a department supervisor. Only the operator or a global
+/// permission manager (Boss) may change supervisors.
+pub fn set_department_supervisor(
+    store: &mut CompanyPermissions,
+    org: &OrganizationPolicy,
+    actor: &str,
+    department_id: i64,
+    supervisor: Option<&str>,
+) -> AppResult<()> {
+    if department_id <= 0 || org.department(department_id).is_none() {
+        return Err(invalid(format!("找不到部门 {department_id}")));
+    }
+    if let Some(supervisor) = supervisor
+        && org.member(supervisor).is_none()
+    {
+        return Err(invalid(format!("找不到员工 {supervisor}")));
+    }
+    if actor != "operator" {
+        if org.member(actor).is_none() {
+            return Err(denied("操作者不是公司员工"));
+        }
+        let caps = store.effective_capabilities(actor)?;
+        if !caps.contains(capabilities::PERMISSION_GRANT) {
+            return Err(denied("只有总智能体或操作者可以设置部门总管"));
+        }
+        if actor_level(store, actor)? <= LEVEL_DEPARTMENT_HEAD {
+            return Err(denied("只有更高级别可以设置部门总管"));
+        }
+    }
+    store.set_department_supervisor(actor, department_id, supervisor)
+}
+
+/// Default capability check for an employee name used by future tool runtime
+/// integration tests.
+pub fn capability_for_level(level: u32) -> AppResult<Vec<&'static str>> {
+    match level {
+        LEVEL_EMPLOYEE => Ok(vec![
+            capabilities::TASK_READ,
+            capabilities::DOCUMENT_READ,
+            capabilities::AVATAR_EDIT_SELF,
+        ]),
+        LEVEL_DEPARTMENT_HEAD => Ok(vec![
+            capabilities::TASK_ASSIGN,
+            capabilities::TASK_REVIEW,
+            capabilities::PERMISSION_GRANT_DEPARTMENT,
+        ]),
+        LEVEL_BOSS => Ok(vec![
+            capabilities::PERMISSION_GRANT,
+            capabilities::DEVELOPER_PI,
+            capabilities::DEVELOPER_WORKTREE,
+        ]),
+        _ => Err(invalid(format!("权限等级 {level} 不存在"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn org() -> OrganizationPolicy {
+        OrganizationPolicy::new()
+            .with_departments([
+                OrgDepartment {
+                    id: 1,
+                    parent_id: None,
+                },
+                OrgDepartment {
+                    id: 2,
+                    parent_id: Some(1),
+                },
+                OrgDepartment {
+                    id: 3,
+                    parent_id: None,
+                },
+            ])
+            .with_members([
+                OrgMember {
+                    id: "GH-0001".into(),
+                    manager_id: None,
+                    department_id: None,
+                },
+                OrgMember {
+                    id: "GH-0002".into(),
+                    manager_id: Some("GH-0001".into()),
+                    department_id: Some(1),
+                },
+                OrgMember {
+                    id: "GH-0003".into(),
+                    manager_id: Some("GH-0002".into()),
+                    department_id: Some(1),
+                },
+                OrgMember {
+                    id: "GH-0004".into(),
+                    manager_id: Some("GH-0001".into()),
+                    department_id: Some(3),
+                },
+            ])
+    }
+
+    fn setup() -> (CompanyPermissions, OrganizationPolicy) {
+        let mut store = CompanyPermissions::in_memory().unwrap();
+        let org = org();
+        set_employee_level(&mut store, &org, "operator", "GH-0001", LEVEL_BOSS).unwrap();
+        set_employee_level(
+            &mut store,
+            &org,
+            "operator",
+            "GH-0002",
+            LEVEL_DEPARTMENT_HEAD,
+        )
+        .unwrap();
+        set_employee_level(&mut store, &org, "operator", "GH-0003", LEVEL_EMPLOYEE).unwrap();
+        set_employee_level(&mut store, &org, "operator", "GH-0004", LEVEL_EMPLOYEE).unwrap();
+        set_department_supervisor(&mut store, &org, "operator", 1, Some("GH-0002")).unwrap();
+        (store, org)
+    }
+
+    #[test]
+    fn boss_and_department_head_manage_only_lower_levels() {
+        let (mut store, org) = setup();
+        set_employee_level(
+            &mut store,
+            &org,
+            "GH-0001",
+            "GH-0002",
+            LEVEL_DEPARTMENT_HEAD,
+        )
+        .unwrap();
+        assert!(
+            set_employee_level(&mut store, &org, "GH-0002", "GH-0001", LEVEL_EMPLOYEE).is_err()
+        );
+        assert!(
+            set_employee_level(&mut store, &org, "GH-0003", "GH-0004", LEVEL_EMPLOYEE).is_err()
+        );
+        // Employee cannot manage a peer.
+        assert!(
+            set_override(
+                &mut store,
+                &org,
+                "GH-0003",
+                "GH-0004",
+                capabilities::TASK_ASSIGN,
+                OverrideEffect::Grant
+            )
+            .is_err()
+        );
+        // Department head can manage an employee in a child department.
+        let child = OrgMember {
+            id: "GH-0005".into(),
+            manager_id: None,
+            department_id: Some(2),
+        };
+        let members = org
+            .members
+            .values()
+            .cloned()
+            .chain([child])
+            .collect::<Vec<_>>();
+        let org = org.clone().with_members(members);
+        set_employee_level(&mut store, &org, "operator", "GH-0005", LEVEL_EMPLOYEE).unwrap();
+        set_override(
+            &mut store,
+            &org,
+            "GH-0002",
+            "GH-0005",
+            capabilities::TASK_ASSIGN,
+            OverrideEffect::Grant,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn department_head_cannot_grant_missing_capability_or_outside_department() {
+        let (mut store, org) = setup();
+        assert!(
+            set_override(
+                &mut store,
+                &org,
+                "GH-0002",
+                "GH-0003",
+                capabilities::DEVELOPER_PI,
+                OverrideEffect::Grant
+            )
+            .is_err()
+        );
+        assert!(
+            set_override(
+                &mut store,
+                &org,
+                "GH-0002",
+                "GH-0004",
+                capabilities::TASK_ASSIGN,
+                OverrideEffect::Grant
+            )
+            .is_err()
+        );
+        set_override(
+            &mut store,
+            &org,
+            "GH-0002",
+            "GH-0003",
+            capabilities::TASK_ASSIGN,
+            OverrideEffect::Grant,
+        )
+        .unwrap();
+        assert!(
+            store
+                .effective_capabilities("GH-0003")
+                .unwrap()
+                .contains(capabilities::TASK_ASSIGN)
+        );
+    }
+
+    #[test]
+    fn revoking_superior_capability_cascades_delegated_grants() {
+        let (mut store, org) = setup();
+        set_override(
+            &mut store,
+            &org,
+            "GH-0002",
+            "GH-0003",
+            capabilities::TASK_ASSIGN,
+            OverrideEffect::Grant,
+        )
+        .unwrap();
+        assert!(
+            store
+                .effective_capabilities("GH-0003")
+                .unwrap()
+                .contains(capabilities::TASK_ASSIGN)
+        );
+        // Boss revokes TASK_ASSIGN from the department head, which cascades.
+        set_override(
+            &mut store,
+            &org,
+            "GH-0001",
+            "GH-0002",
+            capabilities::TASK_ASSIGN,
+            OverrideEffect::Revoke,
+        )
+        .unwrap();
+        assert!(
+            !store
+                .effective_capabilities("GH-0003")
+                .unwrap()
+                .contains(capabilities::TASK_ASSIGN)
+        );
+    }
+
+    #[test]
+    fn only_operator_or_boss_sets_department_supervisor() {
+        let (mut store, org) = setup();
+        assert!(
+            set_department_supervisor(&mut store, &org, "GH-0002", 2, Some("GH-0003")).is_err()
+        );
+        set_department_supervisor(&mut store, &org, "GH-0001", 2, Some("GH-0003")).unwrap();
+        assert_eq!(
+            store
+                .department_settings(2)
+                .unwrap()
+                .unwrap()
+                .supervisor_employee_id
+                .as_deref(),
+            Some("GH-0003")
+        );
+        assert!(set_department_supervisor(&mut store, &org, "operator", 99, None).is_err());
+    }
+}

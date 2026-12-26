@@ -556,6 +556,29 @@ impl CompanyPermissions {
         Ok(())
     }
 
+    /// Explicit grant overrides issued by `actor` (delegation edges).
+    pub fn grants_issued_by(&self, actor: &str) -> AppResult<Vec<(String, String)>> {
+        let actor = parse_employee_id(actor)?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT employee_id, capability FROM company_permission_grants
+                 WHERE granted_by = ?1 AND effect = 'grant'
+                 ORDER BY employee_id, capability",
+            )
+            .map_err(|error| sqlite("listing delegated grants", error))?;
+        let rows = statement
+            .query_map(params![actor], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| sqlite("reading delegated grants", error))?;
+        let mut grants = Vec::new();
+        for row in rows {
+            grants.push(row.map_err(|error| sqlite("reading delegated grant", error))?);
+        }
+        Ok(grants)
+    }
+
     pub fn audit(&self, limit: usize) -> AppResult<Vec<AuditEntry>> {
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
         let mut statement = self
