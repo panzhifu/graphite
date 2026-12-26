@@ -194,7 +194,7 @@ impl Drawer {
             )
     }
 
-    fn body(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = v_flex()
             .flex_shrink_0()
             .w_full()

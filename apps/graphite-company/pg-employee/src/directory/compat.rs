@@ -253,6 +253,7 @@ impl DirectoryCompany {
                     .cloned()
                     .unwrap_or_else(|| snapshot.meta.root.clone()),
                 start_date: node.profile.start_date.clone().unwrap_or_default(),
+                skill_ids: node.profile.skills.clone(),
                 skills: node
                     .profile
                     .skills

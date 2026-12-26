@@ -15,6 +15,7 @@ use crate::{
     session::{Session, SessionEvent, ToolCallId},
     streaming::{AgentStreamEvent, ModelStreamEvent},
     tool::{NoTools, ToolDispatcher, ToolInvocation, ToolSpec},
+    vision::ModelImage,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +26,10 @@ pub enum Message {
     },
     User {
         text: String,
+    },
+    UserWithImages {
+        text: String,
+        images: Vec<ModelImage>,
     },
     Assistant {
         text: String,
@@ -135,6 +140,7 @@ pub struct AgentLoop {
     approval_timeout: Duration,
     context_budget: ContextBudget,
     knowledge: Option<crate::Knowledge>,
+    turn_images: Vec<ModelImage>,
 }
 
 impl AgentLoop {
@@ -163,6 +169,7 @@ impl AgentLoop {
             approval: None,
             context_budget: ContextBudget::default(),
             knowledge: None,
+            turn_images: Vec::new(),
         }
     }
 
@@ -197,6 +204,13 @@ impl AgentLoop {
 
     pub fn with_knowledge(mut self, knowledge: crate::Knowledge) -> Self {
         self.knowledge = Some(knowledge);
+        self
+    }
+
+    /// Attach images to the latest user message for this turn. Images stay
+    /// ephemeral request context and are not written into the session log.
+    pub fn with_turn_images(mut self, images: Vec<ModelImage>) -> Self {
+        self.turn_images = images;
         self
     }
 
@@ -541,6 +555,18 @@ impl AgentLoop {
             {
                 messages.insert(1, Message::User { text });
             }
+        }
+        if !self.turn_images.is_empty()
+            && let Some(index) = messages
+                .iter()
+                .rposition(|message| matches!(message, Message::User { .. }))
+            && let Message::User { text } = &messages[index]
+        {
+            let text = text.clone();
+            messages[index] = Message::UserWithImages {
+                text,
+                images: self.turn_images.clone(),
+            };
         }
         Ok(ModelRequest { messages, tools })
     }

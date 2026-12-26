@@ -84,6 +84,16 @@ pub(crate) fn request_body(
         messages.push(match message {
             Message::System { text } => json!({"role":"system","content":text}),
             Message::User { text } => json!({"role":"user","content":text}),
+            Message::UserWithImages { text, images } => {
+                let mut content = vec![json!({"type":"text","text":text})];
+                for image in images {
+                    content.push(json!({
+                        "type":"image_url",
+                        "image_url":{"url":format!("data:{};base64,{}", image.mime, image.data)}
+                    }));
+                }
+                json!({"role":"user","content":content})
+            }
             Message::Assistant { text } => json!({"role":"assistant","content":text}),
             Message::ToolCall {
                 id,

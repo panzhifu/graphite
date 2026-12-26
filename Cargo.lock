@@ -3535,6 +3535,7 @@ name = "graphite-company"
 version = "0.1.1"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "bincode",
  "embed-resource",
  "gpui-fast-platform",

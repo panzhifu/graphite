@@ -64,6 +64,16 @@ impl OpenAiResponsesAdapter {
                 Message::User { text } => {
                     input.push(json!({"role":"user","content":text}));
                 }
+                Message::UserWithImages { text, images } => {
+                    let mut content = vec![json!({"type":"input_text","text":text})];
+                    for image in images {
+                        content.push(json!({
+                            "type":"input_image",
+                            "image_url":format!("data:{};base64,{}", image.mime, image.data)
+                        }));
+                    }
+                    input.push(json!({"role":"user","content":content}));
+                }
                 Message::Assistant { text } => {
                     input.push(json!({"role":"assistant","content":text}));
                 }
@@ -261,5 +271,22 @@ mod tests {
         .unwrap();
         assert_eq!(response.actions[0], ModelAction::Text("hello".into()));
         assert_eq!(response.usage.unwrap().output_tokens, 6);
+    }
+    #[test]
+    fn serializes_user_images_as_input_image_parts() {
+        let request = ModelRequest {
+            messages: vec![Message::UserWithImages {
+                text: "see me".into(),
+                images: vec![crate::ModelImage::new("image/png", "AAAA")],
+            }],
+            tools: Vec::new(),
+        };
+        let body = OpenAiResponsesAdapter::build_request_body(&request, "gpt").unwrap();
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
+        assert_eq!(
+            body["input"][0]["content"][1]["image_url"],
+            "data:image/png;base64,AAAA"
+        );
     }
 }

@@ -538,4 +538,22 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, AgentError::Cancelled));
     }
+    #[test]
+    fn serializes_user_images_as_image_url_content_parts() {
+        let request = ModelRequest {
+            messages: vec![Message::UserWithImages {
+                text: "see me".into(),
+                images: vec![crate::ModelImage::new("image/png", "AAAA")],
+            }],
+            tools: Vec::new(),
+        };
+        let body = OpenAiCompatibleAdapter::build_request_body(&request, "vision", false);
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"][0]["type"], "text");
+        assert_eq!(body["messages"][0]["content"][1]["type"], "image_url");
+        assert_eq!(
+            body["messages"][0]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,AAAA"
+        );
+    }
 }

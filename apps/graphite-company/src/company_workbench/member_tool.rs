@@ -243,6 +243,7 @@ fn recruit(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> A
     }
     audit(ctx, &employee_id, "member.recruit", Some(&detail))?;
     refresh_org(ctx, &company);
+    ensure_skill_documents(ctx, &company, &edit.skills);
     let profile = company.profile(&employee_id, false).map_err(tool_error)?;
     Ok(json!({"employee_id": employee_id, "profile": profile}))
 }
@@ -337,6 +338,7 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
         Some(&format!("fields={}", changed.join(","))),
     )?;
     refresh_org(ctx, &company);
+    ensure_skill_documents(ctx, &company, &edit.skills);
     let profile = company.profile(&employee_id, false).map_err(tool_error)?;
     let org = company.organization().map_err(tool_error)?;
     let staff = org
@@ -356,6 +358,29 @@ fn open_company(ctx: &CompanyPermissionContext) -> AgentResult<DirectoryCompany>
 fn refresh_org(ctx: &mut CompanyPermissionContext, company: &DirectoryCompany) {
     if let Ok(snapshot) = company.directory().snapshot() {
         ctx.org = OrganizationPolicy::from_snapshot(&snapshot);
+    }
+}
+
+fn ensure_skill_documents(
+    ctx: &CompanyPermissionContext,
+    company: &DirectoryCompany,
+    skills: &[String],
+) {
+    if skills.is_empty() {
+        return;
+    }
+    let labels = company
+        .directory()
+        .snapshot()
+        .map(|snapshot| snapshot.meta.skill_labels)
+        .unwrap_or_default();
+    for skill in skills {
+        let label = labels.get(skill).and_then(|value| value.as_deref());
+        if let Err(error) =
+            super::skill_store::ensure_document(&ctx.workspace.config_root, skill, label)
+        {
+            log::warn!(target: "company.member", "ensure skill document failed for {skill}: {error}");
+        }
     }
 }
 

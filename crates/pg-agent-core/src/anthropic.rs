@@ -72,6 +72,22 @@ impl AnthropicMessagesAdapter {
                     }
                 }
                 Message::User { text } => push("user", json!({"type":"text","text":text})),
+                Message::UserWithImages { text, images } => {
+                    push("user", json!({"type":"text","text":text}));
+                    for image in images {
+                        push(
+                            "user",
+                            json!({
+                                "type":"image",
+                                "source":{
+                                    "type":"base64",
+                                    "media_type":image.mime,
+                                    "data":image.data,
+                                }
+                            }),
+                        );
+                    }
+                }
                 Message::Assistant { text } => {
                     push("assistant", json!({"type":"text","text":text}))
                 }
@@ -272,5 +288,23 @@ mod tests {
             }
         );
         assert_eq!(response.usage.unwrap().output_tokens, 4);
+    }
+    #[test]
+    fn serializes_user_images_as_anthropic_image_blocks() {
+        let request = ModelRequest {
+            messages: vec![Message::UserWithImages {
+                text: "see me".into(),
+                images: vec![crate::ModelImage::new("image/png", "AAAA")],
+            }],
+            tools: Vec::new(),
+        };
+        let body = AnthropicMessagesAdapter::build_request_body(&request, "claude").unwrap();
+        assert_eq!(body["messages"][0]["content"][0]["type"], "text");
+        assert_eq!(body["messages"][0]["content"][1]["type"], "image");
+        assert_eq!(
+            body["messages"][0]["content"][1]["source"]["media_type"],
+            "image/png"
+        );
+        assert_eq!(body["messages"][0]["content"][1]["source"]["data"], "AAAA");
     }
 }

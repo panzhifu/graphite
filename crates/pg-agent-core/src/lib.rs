@@ -19,6 +19,7 @@ mod store;
 mod streaming;
 mod subagent;
 mod tool;
+mod vision;
 
 pub use anthropic::{AnthropicConfig, AnthropicMessagesAdapter};
 pub use cancel::CancellationToken;
@@ -56,3 +57,4 @@ pub use subagent::{
     LocalSubAgentSpawner, SubAgentKind, SubAgentRequest, SubAgentResult, SubAgentSpawner,
 };
 pub use tool::{NoTools, ToolDispatcher, ToolInvocation};
+pub use vision::ModelImage;

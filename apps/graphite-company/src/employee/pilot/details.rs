@@ -21,7 +21,7 @@ fn fact(label: &'static str, value: impl Into<String>, cx: &App) -> impl IntoEle
 }
 
 impl Drawer {
-    pub(super) fn details(&self, data: &Snapshot, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn details(&self, data: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
         let profile = &data.profile;
         let department = profile.department.as_deref().unwrap_or("未分配");
         let mut section = v_flex()
@@ -111,17 +111,55 @@ impl Drawer {
                     ),
             );
         }
-        let skills = if self.person.skills.is_empty() {
-            "暂无记录".into()
-        } else {
-            self.person.skills.join("、")
-        };
         let reviews = match self.person.reviews {
             0 => "暂无评审记录".into(),
             count => format!("{count} 条评审记录"),
         };
+        let mut chips = h_flex().flex_1().min_w_0().flex_wrap().gap(px(4.));
+        if self.person.skill_ids.is_empty() {
+            chips = chips.child(detail("暂无记录", cx));
+        }
+        let theme = cx.theme();
+        for (index, skill_id) in self.person.skill_ids.iter().enumerate() {
+            let label = self
+                .person
+                .skills
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| skill_id.clone());
+            let skill_id = skill_id.clone();
+            let label_for_open = label.clone();
+            let owner = self.owner.clone();
+            chips = chips.child(
+                div()
+                    .id(gpui_kit::ElementId::named_usize("drawer-skill", index))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .px(px(6.))
+                    .py(px(1.))
+                    .text_size(px(12.))
+                    .bg(theme.primary.alpha(0.08))
+                    .text_color(theme.primary)
+                    .hover(|style| style.bg(theme.primary.alpha(0.16)))
+                    .child(label)
+                    .on_click(cx.listener(move |drawer, _, window, cx| {
+                        drawer.focus.focus(window, cx);
+                        let _ = owner.update(cx, |view, cx| {
+                            view.open_skill_document(&skill_id, Some(&label_for_open), window, cx);
+                        });
+                    })),
+            );
+        }
         section
-            .child(fact("技能", skills, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(div().w(px(54.)).flex_shrink_0().child(detail("技能", cx)))
+                    .child(chips),
+            )
             .child(fact("实绩", reviews, cx))
     }
 

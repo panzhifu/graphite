@@ -1,6 +1,6 @@
 use super::{EmployeeView, Spot, notice_dimensions};
 use gpui_kit::{
-    App, FontWeight,
+    Context, FontWeight,
     component::{ActiveTheme, h_flex, v_flex},
     div,
     prelude::*,
@@ -109,7 +109,12 @@ impl EmployeeView {
         }
     }
 
-    pub(super) fn profile(&self, spot: Spot, spots: &[Spot], cx: &App) -> impl IntoElement {
+    pub(super) fn profile(
+        &self,
+        spot: Spot,
+        spots: &[Spot],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let others: Vec<_> = spots
             .iter()
             .filter(|s| s.index != spot.index)
@@ -118,7 +123,7 @@ impl EmployeeView {
         let pos = placement(self.viewport, self.footprint(spot), &others);
         let compact = pos.w < 280.;
         let short = pos.h == 208.;
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let p = &self.employees[spot.index];
         let row = |label: &'static str, value: String| {
             h_flex()
@@ -155,16 +160,11 @@ impl EmployeeView {
             .bg(theme.primary.alpha(0.09))
             .text_color(theme.primary)
             .child(p.status.clone());
-        let skills = if p.skills.is_empty() {
-            "暂无记录".to_string()
-        } else {
-            p.skills.join("、")
-        };
         let achievements = match p.reviews {
             0 => "暂无评审记录".to_string(),
             n => format!("{n} 条评审记录"),
         };
-        v_flex()
+        let mut card = v_flex()
             .id("employee-profile")
             .absolute()
             .left(px(pos.x))
@@ -213,40 +213,90 @@ impl EmployeeView {
                     .line_clamp(2)
                     .font_weight(FontWeight::MEDIUM)
                     .child(format!("{} · {}", p.department, p.title)),
-            )
-            .when(short, |card| {
-                card.child(div().text_color(theme.muted_foreground).child(format!(
+            );
+        if short {
+            card = card
+                .child(div().text_color(theme.muted_foreground).child(format!(
                     "{} 入职  ·  向 {} 汇报  ·  {}",
                     p.start_date, p.reports_to, achievements
                 )))
-                .child(row("技能", skills.clone()))
-            })
-            .when(!short, |card| {
-                card.child(div().h(px(1.)).bg(theme.border).w_full()).child(
-                    v_flex()
-                        .gap(px(5.))
-                        .w_full()
-                        .child(row("入职", p.start_date.clone()))
-                        .child(row("汇报", p.reports_to.clone()))
-                        .child(row("技能", skills))
-                        .child(row("实绩", achievements)),
-                )
-            })
-            .child(
+                .child(self.skills_row(p, cx));
+        } else {
+            card = card.child(div().h(px(1.)).bg(theme.border).w_full()).child(
                 v_flex()
+                    .gap(px(5.))
                     .w_full()
-                    .rounded(px(10.))
-                    .bg(theme.muted.alpha(0.54))
-                    .p(px(if short || compact { 6. } else { 10. }))
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_clamp(1)
-                            .child(title),
-                    )
-                    .child(div().line_clamp(if compact { 4 } else { 3 }).child(intent)),
+                    .child(row("入职", p.start_date.clone()))
+                    .child(row("汇报", p.reports_to.clone()))
+                    .child(self.skills_row(p, cx))
+                    .child(row("实绩", achievements)),
+            );
+        }
+        card.child(
+            v_flex()
+                .w_full()
+                .rounded(px(10.))
+                .bg(theme.muted.alpha(0.54))
+                .p(px(if short || compact { 6. } else { 10. }))
+                .gap(px(4.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(1)
+                        .child(title),
+                )
+                .child(div().line_clamp(if compact { 4 } else { 3 }).child(intent)),
+        )
+    }
+
+    fn skills_row(
+        &self,
+        person: &pg_employee::directory::Employee,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut chips = h_flex().flex_1().min_w_0().flex_wrap().gap(px(4.));
+        if person.skill_ids.is_empty() {
+            chips = chips.child(div().text_color(theme.muted_foreground).child("暂无记录"));
+        }
+        for (index, skill_id) in person.skill_ids.iter().enumerate() {
+            let label = person
+                .skills
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| skill_id.clone());
+            let skill_id = skill_id.clone();
+            let label_for_open = label.clone();
+            chips = chips.child(
+                div()
+                    .id(gpui_kit::ElementId::named_usize("profile-skill", index))
+                    .occlude()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .px(px(5.))
+                    .py(px(1.))
+                    .text_size(px(12.))
+                    .bg(theme.primary.alpha(0.08))
+                    .text_color(theme.primary)
+                    .hover(|style| style.bg(theme.primary.alpha(0.16)))
+                    .child(label)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_skill_document(&skill_id, Some(&label_for_open), window, cx);
+                    })),
+            );
+        }
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(9.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground)
+                    .child("技能"),
             )
+            .child(chips)
     }
 }
 

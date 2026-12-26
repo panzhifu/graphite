@@ -56,10 +56,38 @@ impl EmployeeView {
     }
 
     pub(super) fn open_documents_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_documents_panel_at(None, window, cx);
+    }
+
+    pub(super) fn open_skill_document(
+        &mut self,
+        skill_id: &str,
+        label: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = pg_config::FileConfigStore::default_directory();
+        match crate::company_workbench::skill_store::ensure_document(&root, skill_id, label) {
+            Ok(document) => {
+                self.open_documents_panel_at(Some(document.document_id), window, cx);
+            }
+            Err(error) => {
+                self.error = Some(format!("打开技能文档失败 · {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_documents_panel_at(
+        &mut self,
+        selected: Option<pg_model::NodeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.reset(cx);
         self.scene.leave();
         self.focus.focus(window, cx);
-        let panel = cx.new(|cx| DocumentPanel::new(window, cx));
+        let panel = cx.new(|cx| DocumentPanel::new_with_selection(window, selected, cx));
         cx.subscribe_in(
             &panel,
             window,

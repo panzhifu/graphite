@@ -115,6 +115,8 @@ pub struct Employee {
     pub reports_to: String,
     pub start_date: String,
     pub skills: Vec<String>,
+    /// Stable skill ids aligned with [`Self::skills`] display labels.
+    pub skill_ids: Vec<String>,
     pub reviews: usize,
     /// Persisted gallery center in overview-canvas coordinates, when placed.
     pub position: Option<(f64, f64)>,

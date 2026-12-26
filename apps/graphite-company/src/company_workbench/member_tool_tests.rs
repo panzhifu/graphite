@@ -1,5 +1,6 @@
 use super::*;
 use crate::company_workbench::company_tools::{CompanyProfile, CompanyRuntime};
+use crate::company_workbench::skill_store;
 use pg_employee::directory::EmployeeDirectory;
 use pg_tool_runtime::ToolRegistry;
 use std::sync::Arc;
@@ -86,6 +87,20 @@ fn recruit_then_query_and_update_employee() {
     assert_eq!(recruited["profile"]["name"], "新员工");
     assert_eq!(recruited["profile"]["department"], "研发");
     assert_eq!(recruited["profile"]["skills"], json!(["rust"]));
+    assert!(
+        skill_store::document_id(dir.path(), "rust")
+            .unwrap()
+            .is_some(),
+        "recruiting with skills must ensure skill documents"
+    );
+    let listed = DirectoryCompany::open_at(dir.path()).unwrap();
+    let employee = listed
+        .employees()
+        .unwrap()
+        .into_iter()
+        .find(|employee| employee.id == "GH-0002")
+        .unwrap();
+    assert_eq!(employee.skill_ids, vec!["rust".to_string()]);
     let audit = ctx.permissions.audit(10).unwrap();
     assert!(
         audit

@@ -29,12 +29,16 @@ pub(super) struct DocumentPanel {
 impl EventEmitter<DocumentPanelEvent> for DocumentPanel {}
 
 impl DocumentPanel {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new_with_selection(
+        window: &mut Window,
+        selected: Option<NodeId>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut panel = Self {
             documents: None,
-            selected: None,
+            selected,
             loading: false,
             focus,
             list_scroll: ScrollHandle::new(),

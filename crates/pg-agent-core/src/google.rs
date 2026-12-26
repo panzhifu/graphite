@@ -66,6 +66,15 @@ impl GoogleGenerativeAiAdapter {
                     }
                 }
                 Message::User { text } => push("user", json!({"text":text})),
+                Message::UserWithImages { text, images } => {
+                    push("user", json!({"text":text}));
+                    for image in images {
+                        push(
+                            "user",
+                            json!({"inlineData":{"mimeType":image.mime,"data":image.data}}),
+                        );
+                    }
+                }
                 Message::Assistant { text } => push("model", json!({"text":text})),
                 Message::ToolCall {
                     name, arguments, ..
@@ -243,5 +252,25 @@ mod tests {
         .unwrap();
         assert_eq!(response.actions.len(), 2);
         assert_eq!(response.usage.unwrap().input_tokens, 2);
+    }
+    #[test]
+    fn serializes_user_images_as_inline_data_parts() {
+        let request = ModelRequest {
+            messages: vec![Message::UserWithImages {
+                text: "see me".into(),
+                images: vec![crate::ModelImage::new("image/png", "AAAA")],
+            }],
+            tools: Vec::new(),
+        };
+        let body = GoogleGenerativeAiAdapter::build_request_body(&request).unwrap();
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "see me");
+        assert_eq!(
+            body["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+            "image/png"
+        );
+        assert_eq!(
+            body["contents"][0]["parts"][1]["inlineData"]["data"],
+            "AAAA"
+        );
     }
 }
