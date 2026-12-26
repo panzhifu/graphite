@@ -6,7 +6,9 @@ use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 use pg_tool_api::{ToolCapability, ToolContent, ToolDecision, ToolGuardDenial, ToolOutputSpec};
 use serde_json::Value;
 
+use crate::around::ToolAround;
 use crate::policy::{ResolvedToolSet, ToolRestriction};
+use crate::schema::validate_output;
 use crate::tool::{RegisterError, Registration, Tool, ToolCall};
 
 type Authorizer<A> = dyn Fn(&A, &ToolSpec, Option<&Value>) -> bool + Send + Sync;
@@ -67,6 +69,7 @@ pub struct ToolRegistry<C, A> {
     post_execute: Vec<Arc<PostExecute<A>>>,
     result_observers: Vec<Arc<ResultObserver<A>>>,
     approval: Option<Arc<dyn ToolApproval<A>>>,
+    around: Vec<Arc<dyn ToolAround<A>>>,
 }
 
 impl<C, A> Default for ToolRegistry<C, A> {
@@ -82,6 +85,7 @@ impl<C, A> Default for ToolRegistry<C, A> {
             post_execute: Vec::new(),
             result_observers: Vec::new(),
             approval: None,
+            around: Vec::new(),
         }
     }
 }
@@ -146,6 +150,13 @@ impl<C, A> ToolRegistry<C, A> {
 
     pub fn with_approval(mut self, approval: impl ToolApproval<A> + 'static) -> Self {
         self.approval = Some(Arc::new(approval));
+        self
+    }
+
+    /// Add an around wrapper. Wrappers run outermost-first around the tool
+    /// body and receive the live call metadata.
+    pub fn with_around(mut self, around: impl ToolAround<A> + 'static) -> Self {
+        self.around.push(Arc::new(around));
         self
     }
 
@@ -569,6 +580,28 @@ impl<C, A> ToolRegistry<C, A> {
         )
     }
 
+    fn run_around(
+        &self,
+        hooks: &[Arc<dyn ToolAround<A>>],
+        access: &A,
+        spec: &ToolSpec,
+        arguments: &Value,
+        call: &ToolCall<'_>,
+        next: &mut dyn FnMut() -> AgentResult<String>,
+    ) -> AgentResult<String> {
+        let Some((hook, rest)) = hooks.split_first() else {
+            return next();
+        };
+        let mut inner = || {
+            if rest.is_empty() {
+                next()
+            } else {
+                self.run_around(rest, access, spec, arguments, call, next)
+            }
+        };
+        hook.around(access, spec, arguments, call, &mut inner)
+    }
+
     fn execute_inner(
         &self,
         access: &A,
@@ -618,9 +651,38 @@ impl<C, A> ToolRegistry<C, A> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let mut result = tool.tool.execute(ctx, call, arguments);
+        let mut invoke = || tool.tool.execute(ctx, call, arguments);
+        let started = std::time::Instant::now();
+        let mut result = if self.around.is_empty() {
+            invoke()
+        } else {
+            self.run_around(
+                &self.around,
+                access,
+                &tool.spec,
+                arguments,
+                call,
+                &mut invoke,
+            )
+        };
+        if let Some(limit) = tool.tool.timeout()
+            && started.elapsed() > limit
+        {
+            result = Err(AgentError::ToolFailed {
+                name: tool.spec.name.clone(),
+                message: format!("tool timed out after {} ms", limit.as_millis()),
+            });
+        }
         if call.cancellation.is_cancelled() {
             result = Err(AgentError::Cancelled);
+        }
+        if let Ok(output) = &result
+            && let Err(reason) = validate_output(output, &tool.output.schema)
+        {
+            result = Err(AgentError::ToolFailed {
+                name: tool.spec.name.clone(),
+                message: format!("invalid tool output: {reason}"),
+            });
         }
         for hook in &self.post_execute {
             result = hook(access, &tool.spec, arguments, result);

@@ -13,14 +13,14 @@ impl Current {
 }
 
 pub(crate) struct AgentTools {
-    registry: Arc<ToolRegistry>,
+    registry: Arc<CanvasToolkit>,
     active: Arc<AtomicBool>,
     current: Current,
 }
 
 impl AgentTools {
     #[cfg(all(test, feature = "workflow"))]
-    pub(in crate::workspace::agent) fn fixture(tools: Option<ToolRegistry>) -> Self {
+    pub(in crate::workspace::agent) fn fixture(tools: Option<CanvasToolkit>) -> Self {
         let mut window = Self::new(vec![], Arc::new(AtomicBool::new(true)));
         if let Some(registry) = tools {
             window.registry = Arc::new(registry);
@@ -95,7 +95,7 @@ impl AgentTools {
             current,
         }
     }
-    pub(crate) fn registry(&self) -> Arc<ToolRegistry> {
+    pub(crate) fn registry(&self) -> Arc<CanvasToolkit> {
         self.registry.clone()
     }
     pub(in crate::workspace::agent) fn bind(&self, run: &Arc<Run>) -> AgentResult<()> {

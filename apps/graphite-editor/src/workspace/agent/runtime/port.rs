@@ -106,7 +106,7 @@ impl Dispatcher {
             document_id: self.0.document,
         }
     }
-    fn host(&self) -> AgentResult<HostTools<Port>> {
+    fn host(&self) -> AgentResult<HostTools> {
         Ok(HostTools::new(
             self.0.tools.registry(),
             Port::new(self.0.clone(), CallSource::Agent)?,

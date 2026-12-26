@@ -6,7 +6,7 @@
 
 use super::runtime::{self, Event, Port};
 use async_channel::Sender;
-use pg_agent_canvas_host::{ToolContext, ToolRegistry};
+use pg_agent_canvas_host::{CanvasContext, CanvasToolkit};
 use pg_agent_core::{AgentStreamEvent, CancellationToken, Message, ModelAdapter, ModelRequest};
 use pg_model::{AttrValue, Attributes, Document, NodeId};
 use pg_workflow::{
@@ -23,7 +23,7 @@ pub(super) struct WorkflowServices {
     document: Option<Document>,
     events: Option<Sender<Event>>,
     model: Option<Arc<dyn ModelAdapter>>,
-    tools: Option<Arc<ToolRegistry>>,
+    tools: Option<Arc<CanvasToolkit>>,
     cancel: Option<CancellationToken>,
     approval_required: bool,
 }
@@ -47,7 +47,7 @@ impl WorkflowServices {
         document: Document,
         events: Sender<Event>,
         model: Option<Arc<dyn ModelAdapter>>,
-        tools: Arc<ToolRegistry>,
+        tools: Arc<CanvasToolkit>,
         cancel: CancellationToken,
     ) {
         self.document = Some(document);
@@ -64,7 +64,7 @@ pub(super) fn configure_services(
     document: Document,
     events: Sender<Event>,
     model: Option<Arc<dyn ModelAdapter>>,
-    tools: Arc<ToolRegistry>,
+    tools: Arc<CanvasToolkit>,
     cancel: CancellationToken,
 ) {
     if let Ok(mut guard) = services.lock() {
@@ -225,8 +225,12 @@ impl NodeExecutor for ToolExecutor {
             }
         }
 
-        let mut port = Port::new(document, events, cancel);
-        let mut tool_ctx = ToolContext::new(&mut port, runtime::agent_id());
+        let port = Port::new(document, events, cancel);
+        let mut tool_ctx = CanvasContext::new(
+            port,
+            runtime::agent_id(),
+            pg_agent_canvas_host::CallSource::Workflow,
+        );
         let output = match tools.execute(&tool_name, &mut tool_ctx, &arguments) {
             Ok(output) => Value::String(output),
             Err(error) => {
@@ -431,12 +435,13 @@ fn lock_error() -> WorkflowError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_agent_canvas_host::Tool;
+    use pg_agent_canvas_host::CanvasContext;
     use pg_agent_core::{MockModelAdapter, ModelResponse, ToolSpec};
     use pg_model::{
         Action, ActorId, AttrValue, Command, Decision, DocumentId, EdgeId, EventId, KindId, NodeId,
         Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, Transform2D,
     };
+    use pg_tool_runtime::{Tool, ToolCall};
     use pg_workflow::{
         WORKFLOW_END_KIND, WORKFLOW_ENTRY_KEY, WORKFLOW_INFO_KIND, WORKFLOW_MAX_DEPTH_KEY,
         WORKFLOW_OUTPUT_KEY, WORKFLOW_PROMPT_KEY, WORKFLOW_START_KIND, WORKFLOW_SUBGRAPH_KIND,
@@ -485,7 +490,7 @@ mod tests {
 
     struct EchoTool;
 
-    impl Tool for EchoTool {
+    impl Tool<CanvasContext> for EchoTool {
         fn spec(&self) -> ToolSpec {
             ToolSpec {
                 name: "echo".into(),
@@ -497,7 +502,8 @@ mod tests {
 
         fn execute(
             &self,
-            _ctx: &mut ToolContext<'_>,
+            _ctx: &mut CanvasContext,
+            _call: &ToolCall<'_>,
             arguments: &Value,
         ) -> pg_agent_core::AgentResult<String> {
             Ok(arguments.to_string())
@@ -506,7 +512,7 @@ mod tests {
 
     #[test]
     fn tool_executor_runs_registered_tool_without_approval() {
-        let mut tools = ToolRegistry::new().with_authorizer(|caller, spec, _| {
+        let mut tools = CanvasToolkit::new().with_authorizer(|caller, spec, _| {
             caller.source == pg_agent_canvas_host::CallSource::Workflow && spec.name == "echo"
         });
         tools.register(EchoTool);

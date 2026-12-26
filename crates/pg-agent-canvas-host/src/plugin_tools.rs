@@ -1,12 +1,14 @@
 //! Agent tools derived from `pg_model::AgentToolDescriptor` declarations.
 
+use crate::toolkit::{CanvasToolkit, plugin_spec};
+use crate::{CallSource, Caller, CanvasContext};
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
-
-use crate::{Tool, ToolContext, ToolRegistry};
 use pg_model::{AgentToolDescriptor, KindId, NodeId, ResolvedCommand};
+use pg_tool_api::{ToolCapability, ToolOutputSpec};
+use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Value, json};
 
-fn risk_from_str(value: &str) -> ToolRisk {
+pub(crate) fn risk_from_str(value: &str) -> ToolRisk {
     match value {
         "read" => ToolRisk::ReadOnly,
         "write" => ToolRisk::Write,
@@ -24,22 +26,38 @@ impl PluginTool {
     pub fn new(descriptor: AgentToolDescriptor) -> Self {
         Self { descriptor }
     }
+
+    pub fn descriptor(&self) -> &AgentToolDescriptor {
+        &self.descriptor
+    }
 }
 
-impl Tool for PluginTool {
-    fn plugin_descriptor(&self) -> Option<&AgentToolDescriptor> {
-        Some(&self.descriptor)
-    }
+impl Tool<CanvasContext> for PluginTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.descriptor.id.clone(),
-            description: self.descriptor.description.clone(),
-            parameters: self.descriptor.parameters.clone(),
-            risk: risk_from_str(&self.descriptor.risk),
+        plugin_spec(&self.descriptor)
+    }
+
+    fn capability(&self) -> Option<ToolCapability> {
+        let capability = if risk_from_str(&self.descriptor.risk) == ToolRisk::ReadOnly {
+            "canvas.read"
+        } else {
+            "canvas.write"
+        };
+        ToolCapability::parse(capability).ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let target =
             match arguments.get("id") {
                 None => None,
@@ -105,12 +123,24 @@ impl Tool for PluginTool {
     }
 }
 
-pub fn register_plugin_tools(registry: &mut ToolRegistry, descriptors: Vec<AgentToolDescriptor>) {
+pub(super) fn register_plugin_tools(
+    toolkit: &mut CanvasToolkit,
+    descriptors: Vec<AgentToolDescriptor>,
+) {
     for descriptor in descriptors {
         let tool = PluginTool::new(descriptor);
-
-        if !registry.register_unique(tool) {
+        let services = toolkit.services.clone();
+        let descriptor = tool.descriptor().clone();
+        let gate_descriptor = descriptor.clone();
+        if toolkit
+            .register_conditional(tool, move |caller: &Caller| {
+                caller.source != CallSource::Child && services.plugin_allowed(&gate_descriptor)
+            })
+            .is_err()
+        {
             log::warn!(target: "pg_agent_canvas_host::plugin_tools", "ignoring duplicate tool registration");
+        } else {
+            toolkit.services.push_plugin(&descriptor);
         }
     }
 }
@@ -120,8 +150,9 @@ mod tests {
     use super::super::canvas_tools::canvas_tool_registry;
     use super::super::port::register_agent_principal;
     use super::*;
-    use crate::ToolRegistry;
+    use crate::CanvasContext;
     use pg_model::{ActorId, CommandEngine, Document, DocumentId, Event, ResolvedCommand};
+    use pg_tool_runtime::ToolCall;
     use serde_json::json;
 
     fn descriptor(kind: Option<KindId>, risk: &str) -> AgentToolDescriptor {
@@ -144,13 +175,12 @@ mod tests {
         (CommandEngine::new(document), actor)
     }
 
-    fn create_node(engine: &mut CommandEngine, actor: ActorId) -> (String, KindId) {
+    fn create_node(ctx: &mut CanvasContext) -> (String, KindId) {
         let registry = canvas_tool_registry();
-        let mut ctx = ToolContext::new(engine, actor);
         let output = registry
             .execute(
                 "canvas.create_node",
-                &mut ctx,
+                ctx,
                 &json!({"x": 1.0, "y": 2.0, "text": "n"}),
             )
             .unwrap();
@@ -160,15 +190,23 @@ mod tests {
         (id, kind)
     }
 
-    fn custom_events(engine: &CommandEngine) -> Vec<Event> {
-        engine
-            .document()
+    fn custom_events(ctx: &CanvasContext) -> Vec<Event> {
+        ctx.document()
             .event_log()
             .entries()
             .iter()
             .filter(|event| matches!(event.payload, ResolvedCommand::Custom { .. }))
             .cloned()
             .collect()
+    }
+
+    fn call() -> (pg_agent_core::CancellationToken, ToolCall<'static>) {
+        // Call metadata tied to a leaked default token for direct tool tests.
+        let token = Box::leak(Box::new(pg_agent_core::CancellationToken::default()));
+        (
+            pg_agent_core::CancellationToken::default(),
+            ToolCall::new("s", "c", token),
+        )
     }
 
     #[test]
@@ -191,20 +229,23 @@ mod tests {
 
     #[test]
     fn executes_custom_command_with_target_and_descriptor_kind() {
-        let (mut engine, actor) = engine();
-        let (id, kind) = create_node(&mut engine, actor);
+        let (engine, actor) = engine();
+        let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+        let (id, kind) = create_node(&mut ctx);
         let tool = PluginTool::new(descriptor(Some(kind), "write"));
-        let mut ctx = ToolContext::new(&mut engine, actor);
-
+        let (_, call) = call();
         let output = tool
-            .execute(&mut ctx, &json!({"id": id, "payload": {"name": "new"}}))
+            .execute(
+                &mut ctx,
+                &call,
+                &json!({"id": id, "payload": {"name": "new"}}),
+            )
             .unwrap();
-
         assert_eq!(
             serde_json::from_str::<Value>(&output).unwrap(),
             json!({"ok": true, "plugin": "outline", "operation": "rename"})
         );
-        let events = custom_events(&engine);
+        let events = custom_events(&ctx);
         assert_eq!(events.len(), 1);
         match &events[0].payload {
             ResolvedCommand::Custom {
@@ -224,18 +265,18 @@ mod tests {
 
     #[test]
     fn executes_custom_command_without_target_using_argument_kind() {
-        let (mut engine, actor) = engine();
+        let (engine, actor) = engine();
+        let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
         let kind = KindId::from_u128(7);
         let tool = PluginTool::new(descriptor(None, "network"));
-        let mut ctx = ToolContext::new(&mut engine, actor);
-
+        let (_, call) = call();
         tool.execute(
             &mut ctx,
+            &call,
             &json!({"kind": kind.to_string(), "payload": {"q": 1}}),
         )
         .unwrap();
-
-        let events = custom_events(&engine);
+        let events = custom_events(&ctx);
         assert_eq!(events.len(), 1);
         match &events[0].payload {
             ResolvedCommand::Custom {
@@ -254,15 +295,14 @@ mod tests {
 
     #[test]
     fn missing_payload_defaults_to_null() {
-        let (mut engine, actor) = engine();
+        let (engine, actor) = engine();
+        let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
         let kind = KindId::from_u128(7);
         let tool = PluginTool::new(descriptor(None, "read"));
-        let mut ctx = ToolContext::new(&mut engine, actor);
-
-        tool.execute(&mut ctx, &json!({"kind": kind.to_string()}))
+        let (_, call) = call();
+        tool.execute(&mut ctx, &call, &json!({"kind": kind.to_string()}))
             .unwrap();
-
-        let events = custom_events(&engine);
+        let events = custom_events(&ctx);
         match &events[0].payload {
             ResolvedCommand::Custom { payload, .. } => assert_eq!(*payload, Value::Null),
             _ => unreachable!(),
@@ -271,28 +311,28 @@ mod tests {
 
     #[test]
     fn validates_arguments_at_boundary() {
-        let (mut engine, actor) = engine();
+        let (engine, actor) = engine();
+        let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
         let tool = PluginTool::new(descriptor(None, "write"));
-        let mut ctx = ToolContext::new(&mut engine, actor);
-
+        let (_, call) = call();
         assert!(matches!(
-            tool.execute(&mut ctx, &json!({"id": "not-a-uuid"})),
+            tool.execute(&mut ctx, &call, &json!({"id": "not-a-uuid"})),
             Err(AgentError::InvalidArguments(_))
         ));
         assert!(matches!(
-            tool.execute(&mut ctx, &json!({})),
+            tool.execute(&mut ctx, &call, &json!({})),
             Err(AgentError::InvalidArguments(_))
         ));
         assert!(matches!(
-            tool.execute(&mut ctx, &json!({"kind": 5})),
+            tool.execute(&mut ctx, &call, &json!({"kind": 5})),
             Err(AgentError::InvalidArguments(_))
         ));
     }
 
     #[test]
     fn register_plugin_tools_uses_descriptor_ids() {
-        let mut registry = ToolRegistry::new();
-        register_plugin_tools(&mut registry, vec![descriptor(None, "read")]);
+        let mut registry = CanvasToolkit::new();
+        registry.register_plugins(vec![descriptor(None, "read")]);
         assert!(registry.contains("plugin.outline.rename"));
         assert_eq!(
             registry.risk("plugin.outline.rename"),

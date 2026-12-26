@@ -94,8 +94,18 @@ pub trait CanvasPort: Send {
     }
     fn document(&self) -> &Document;
 
+    /// Optional downcast for test/host inspection only.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+
+    /// Optional downcast for test/host extraction.
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
     /// Allocate the next revision for `actor` from the document's lamport clock.
-    /// ToolContext uses this to seed unique CRDT character ids.
+    /// CanvasContext uses this to seed unique CRDT character ids.
     fn next_revision(&mut self, actor: ActorId) -> Revision;
 
     /// Replay the most recent transaction's inverse through the host's history
@@ -111,6 +121,14 @@ impl CanvasPort for CommandEngine {
 
     fn document(&self) -> &Document {
         self.document()
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
     }
 
     fn next_revision(&mut self, actor: ActorId) -> Revision {

@@ -23,6 +23,11 @@ pub enum AgentStreamEvent {
         name: String,
         arguments: serde_json::Value,
     },
+    ToolResult {
+        name: String,
+        ok: bool,
+        output: String,
+    },
     TurnEnd(TurnEndReason),
     WorkflowEvent {
         run_id: String,

@@ -6,15 +6,3 @@ edition.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-
-[features]
-default = ["runtime"]
-runtime = []
-
-[[example]]
-name = "tool_host"
-required-features = ["runtime"]
-
-[[example]]
-name = "shared_operation"
-required-features = ["runtime"]

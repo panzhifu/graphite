@@ -2,7 +2,14 @@
 //! focused employee. Uses the configured AI provider; voice input reuses the
 //! shared component.
 
+mod approval;
+
 use super::EmployeeView;
+use crate::company_workbench::company_tools::CompanyRuntime;
+use approval::{
+    ChatApproval, ChatEvent, ChatTarget, ChatTool, PendingApproval, error_message, system_prompt,
+    truncate_chars,
+};
 use gpui_kit::{
     AnyElement, Context, Entity, Focusable as _, FontWeight, IntoElement, ParentElement,
     ScrollHandle, Styled, Task, Window,
@@ -18,8 +25,8 @@ use gpui_kit::{
     px,
 };
 use pg_agent_core::{
-    AgentError, AgentLoop, AgentResult, AgentStreamEvent, CancellationToken, ContextBudget,
-    ModelProviderConfig, NoTools, Session, SessionId,
+    AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
+    PermissionMode, Session, SessionId,
 };
 use pg_canvas_ui::scroll::floating_scrollbar;
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
@@ -31,15 +38,6 @@ fn ai_credential_key(provider: &str) -> String {
         pg_config::AI_PROVIDER_DEEPSEEK => "graphite://agent/deepseek".into(),
         other => format!("graphite://agent/{other}"),
     }
-}
-
-#[derive(Clone)]
-struct ChatTarget {
-    id: String,
-    name: String,
-    title: String,
-    department: String,
-    skills: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +64,8 @@ pub(super) struct ChatState {
     session: Session,
     generation: u64,
     scroll: ScrollHandle,
+    tools: Vec<ChatTool>,
+    approval: Option<PendingApproval>,
 }
 
 impl Default for ChatState {
@@ -82,6 +82,8 @@ impl Default for ChatState {
             session: Session::new(SessionId::generate()),
             generation: 0,
             scroll: ScrollHandle::new(),
+            tools: Vec::new(),
+            approval: None,
         }
     }
 }
@@ -90,29 +92,6 @@ impl ChatState {
     pub(super) fn active(&self) -> bool {
         self.target.is_some()
     }
-}
-
-enum ChatEvent {
-    Delta(String),
-    Reasoning(String),
-    Finished(Box<Session>, AgentResult<()>),
-    Failed(String),
-}
-
-fn system_prompt(target: &ChatTarget) -> String {
-    let skills = if target.skills.is_empty() {
-        "暂无".to_owned()
-    } else {
-        target.skills.join("、")
-    };
-    format!(
-        "你是「{}」，公司中的{}，归属部门：{}。\n职责与描述：{}\n技能：{}\n请用中文简洁回答，专注当前任务。",
-        target.name, target.title, target.department, target.title, skills
-    )
-}
-
-fn error_message(error: &AgentError) -> String {
-    format!("对话失败 · {error}")
 }
 
 impl EmployeeView {
@@ -220,6 +199,7 @@ impl EmployeeView {
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
         let ai = self.config.ai.clone();
+        let max_steps = ai.max_steps.max(2);
         let provider = ai.provider.clone();
         let needs_key = pg_config::ai_requires_api_key(&provider, &ai.base_url);
         let credential_key = ai_credential_key(&provider);
@@ -290,40 +270,72 @@ impl EmployeeView {
                     return;
                 }
             };
-            let agent = AgentLoop::new(adapter, NoTools, 1)
-                .with_system_prompt(system_prompt(&target))
-                .with_context_budget(budget);
+            let prompt = system_prompt(&target);
             let (tx, rx) = async_channel::unbounded::<ChatEvent>();
             let thread = std::thread::Builder::new()
                 .name("employee-chat".into())
                 .spawn(move || {
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let mut local = session;
-                        let result = agent.run_turn_stream_with_cancel(
-                            &mut local,
-                            text,
-                            &mut |event| {
-                                match event {
-                                    AgentStreamEvent::TextDelta(delta) => {
-                                        let _ = tx.send_blocking(ChatEvent::Delta(delta));
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || -> Result<(Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>), String> {
+                            let root = pg_config::FileConfigStore::default_directory();
+                            let runtime = CompanyRuntime::open_at(&root, &target.id)
+                                .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
+                            let dispatcher = runtime.into_dispatcher();
+                            let approval = ChatApproval {
+                                events: tx.clone(),
+                                cancel: cancel.clone(),
+                            };
+                            let agent = AgentLoop::new(adapter, dispatcher, max_steps)
+                                .with_system_prompt(prompt)
+                                .with_context_budget(budget)
+                                .with_permission(PermissionMode::Trust)
+                                .with_approval(Box::new(approval));
+                            let mut local = session;
+                            let result = agent.run_turn_stream_with_cancel(
+                                &mut local,
+                                text,
+                                &mut |event| {
+                                    match event {
+                                        AgentStreamEvent::TextDelta(delta) => {
+                                            let _ = tx.send_blocking(ChatEvent::Delta(delta));
+                                        }
+                                        AgentStreamEvent::ReasoningDelta(delta) => {
+                                            let _ = tx.send_blocking(ChatEvent::Reasoning(delta));
+                                        }
+                                        AgentStreamEvent::ToolCall { name, arguments } => {
+                                            let arguments =
+                                                serde_json::to_string_pretty(&arguments)
+                                                    .unwrap_or_else(|_| "{}".into());
+                                            let _ = tx.send_blocking(ChatEvent::ToolCall {
+                                                name,
+                                                arguments,
+                                            });
+                                        }
+                                        AgentStreamEvent::ToolResult { name, ok, output } => {
+                                            let _ = tx.send_blocking(ChatEvent::ToolResult {
+                                                name,
+                                                ok,
+                                                output,
+                                            });
+                                        }
+                                        _ => {}
                                     }
-                                    AgentStreamEvent::ReasoningDelta(delta) => {
-                                        let _ = tx.send_blocking(ChatEvent::Reasoning(delta));
-                                    }
-                                    _ => {}
-                                }
-                                Ok(())
-                            },
-                            &cancel,
-                        );
-                        (local, result)
-                    }));
+                                    Ok(())
+                                },
+                                &cancel,
+                            );
+                            Ok((local, result))
+                        },
+                    ));
                     match outcome {
-                        Ok((local, result)) => {
+                        Ok(Ok((local, result))) => {
                             let _ = tx.send_blocking(ChatEvent::Finished(
                                 Box::new(local),
                                 result.map(|_| ()),
                             ));
+                        }
+                        Ok(Err(message)) => {
+                            let _ = tx.send_blocking(ChatEvent::Failed(message));
                         }
                         Err(_) => {
                             let _ = tx.send_blocking(ChatEvent::Failed(
@@ -395,9 +407,65 @@ impl EmployeeView {
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
             }
+            ChatEvent::ToolCall { name, arguments } => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                self.chat.tools.push(ChatTool {
+                    name,
+                    arguments,
+                    ok: None,
+                    output: String::new(),
+                });
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::ToolResult { name, ok, output } => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                if let Some(tool) = self
+                    .chat
+                    .tools
+                    .iter_mut()
+                    .rev()
+                    .find(|tool| tool.name == name && tool.ok.is_none())
+                {
+                    tool.ok = Some(ok);
+                    tool.output = output;
+                } else {
+                    self.chat.tools.push(ChatTool {
+                        name,
+                        arguments: String::new(),
+                        ok: Some(ok),
+                        output,
+                    });
+                }
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::Approval {
+                id,
+                tool,
+                arguments,
+                reply,
+            } => {
+                if self.chat.cancel.is_cancelled() {
+                    let _ = reply.send(false);
+                    return;
+                }
+                self.chat.approval = Some(PendingApproval {
+                    id,
+                    tool,
+                    arguments,
+                    reply,
+                });
+                cx.notify();
+            }
             ChatEvent::Finished(session, result) => {
                 self.chat.session = *session;
                 self.chat.streaming = false;
+                self.chat.approval = None;
                 if self.chat.cancel.is_cancelled() {
                     cx.notify();
                     return;
@@ -415,6 +483,7 @@ impl EmployeeView {
                 cx.notify();
             }
             ChatEvent::Failed(message) => {
+                self.chat.approval = None;
                 if !self.chat.cancel.is_cancelled() {
                     self.chat_failed(message, cx);
                 }
@@ -437,8 +506,18 @@ impl EmployeeView {
     }
 
     fn cancel_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.chat.approval.take() {
+            let _ = pending.reply.send(false);
+        }
         self.chat.cancel.cancel();
         self.chat_failed("已取消本次回复".into(), cx);
+    }
+
+    fn resolve_chat_approval(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if let Some(pending) = self.chat.approval.take() {
+            let _ = pending.reply.send(allow);
+        }
+        cx.notify();
     }
 
     pub(super) fn chat_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -509,6 +588,47 @@ impl EmployeeView {
                             .child(bubble),
                     ),
             );
+        }
+        if !self.chat.tools.is_empty() {
+            let mut tools = v_flex().w_full().gap_1().mb_2();
+            for tool in &self.chat.tools {
+                let (status, color) = match tool.ok {
+                    None => ("调用中", theme.muted_foreground),
+                    Some(true) => ("成功", theme.success),
+                    Some(false) => ("失败", theme.danger),
+                };
+                let summary = truncate_chars(tool.output.trim(), 240);
+                let args = truncate_chars(&tool.arguments, 160);
+                let mut block = v_flex().gap_1().child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(format!("工具 · {} · {status}", tool.name)),
+                );
+                if !args.is_empty() {
+                    block = block.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .child(args),
+                    );
+                }
+                if !summary.is_empty() {
+                    block = block.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(if tool.ok == Some(false) {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(summary),
+                    );
+                }
+                tools = tools.child(block);
+            }
+            scroll = scroll.child(tools);
         }
         let scroll_area = div()
             .relative()
@@ -583,6 +703,45 @@ impl EmployeeView {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(error.clone()),
+            );
+        }
+        if let Some(approval) = &self.chat.approval {
+            panel = panel.child(
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .bg(theme.warning.alpha(0.08))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.warning)
+                            .child(format!("需要确认 · {}", approval.tool)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(truncate_chars(&approval.arguments, 200)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("chat-approve")
+                                    .primary()
+                                    .small()
+                                    .label("允许")
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.resolve_chat_approval(true, cx)
+                                    })),
+                            )
+                            .child(Button::new("chat-deny").small().label("拒绝").on_click(
+                                cx.listener(|view, _, _, cx| view.resolve_chat_approval(false, cx)),
+                            )),
+                    ),
             );
         }
         Some(panel.into_any_element())

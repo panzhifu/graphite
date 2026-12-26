@@ -72,7 +72,8 @@ impl<C: Send, A: Send + Sync> ToolDispatcher for StepDispatcher<'_, C, A> {
             call.session_id.as_str(),
             call.call_id.as_str(),
             call.cancellation,
-        );
+        )
+        .with_invocation(call);
         let mut ctx = self.ctx.lock().map_err(|_| unavailable(call.name))?;
         self.registry.execute_resolved(
             self.access,

@@ -1,6 +1,5 @@
-use crate::ToolContext;
-use pg_agent_core::{AgentError, AgentResult};
-use pg_model::{Action, Document, KindId, NodeId, ResolvedCommand, Revision};
+use pg_agent_core::AgentResult;
+use pg_model::{Document, KindId, NodeId, ResolvedCommand, Revision};
 
 /// The application selects the projection and encoding by kind and content version.
 pub trait CanvasText: Send + Sync {
@@ -14,30 +13,6 @@ pub trait CanvasText: Send + Sync {
         text: &str,
         base: Revision,
     ) -> AgentResult<Option<ResolvedCommand>>;
-}
-
-impl ToolContext<'_> {
-    pub(crate) fn plan_text(
-        &mut self,
-        id: NodeId,
-        kind: KindId,
-        text: &str,
-    ) -> AgentResult<Option<ResolvedCommand>> {
-        let denied = || AgentError::InvalidArguments("text unavailable".into());
-        let doc = self.document();
-        let principal = doc
-            .principals()
-            .get(&self.actor().get().as_u128())
-            .ok_or_else(denied)?;
-        if doc.nodes().contains(id)
-            && !(doc.can(principal, Action::Read, id) && doc.can(principal, Action::Write, id))
-        {
-            return Err(denied());
-        }
-        let adapter = self.text.clone().ok_or_else(denied)?;
-        let base = self.reserve(text.chars().count() as u64);
-        adapter.plan(self.document(), id, kind, text, base)
-    }
 }
 
 #[cfg(test)]

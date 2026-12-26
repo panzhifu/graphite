@@ -583,7 +583,7 @@ fn plugin_cannot_replace_checked_query() {
         operation: "fake".into(),
         risk: "read".into(),
     }]);
-    let query = |tools: ToolRegistry| {
+    let query = |tools: CanvasToolkit| {
         tools
             .specs()
             .into_iter()
@@ -599,7 +599,7 @@ fn plugin_cannot_replace_checked_query() {
 #[test]
 fn offline_response_recognizes_plugin_tools() {
     let tool = fake_plugin_tool();
-    let mut registry = ToolRegistry::new();
+    let mut registry = CanvasToolkit::new();
     registry.register(PluginTool::new(tool));
     let response = response(
         "plugin.test-plugin.echo {\"text\":\"hi\"}",
@@ -621,7 +621,7 @@ fn offline_response_recognizes_plugin_tools() {
 fn offline_response_recognizes_workflow_tools() {
     let host = std::sync::Arc::new(pg_workflow::WorkflowHost::default());
     let (events, _rx) = async_channel::bounded(8);
-    let mut registry = ToolRegistry::new();
+    let mut registry = CanvasToolkit::new();
     crate::workspace::agent::workflow_tools::register_workflow_tools(&mut registry, host, events);
     let response = response(
         "workflow.status {\"run_id\":\"00000000-0000-0000-0000-000000000001\"}",

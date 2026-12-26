@@ -452,6 +452,11 @@ impl AgentLoop {
                         name: name.clone(),
                         arguments,
                     });
+                    on_event(AgentStreamEvent::ToolResult {
+                        name: name.clone(),
+                        ok,
+                        output: output.clone(),
+                    })?;
                     session.append(SessionEvent::ToolResult {
                         call_id,
                         name,

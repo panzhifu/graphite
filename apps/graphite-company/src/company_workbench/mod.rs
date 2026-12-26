@@ -10,6 +10,7 @@
 //! but never writes documents itself.
 
 pub(crate) mod assignment_ui;
+pub mod company_tools;
 pub mod document_adapter;
 pub mod host;
 pub mod ledger;

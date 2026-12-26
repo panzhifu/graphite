@@ -1,4 +1,4 @@
-//! Shared tool contracts and optional host-side dispatch.
+//! Shared tool contracts.
 
 mod contracts;
 mod operation;
@@ -10,11 +10,6 @@ pub use operation::{
     Decision, OperationError, OperationKind, OperationOutcome, OperationPhase, OperationRequest,
     OperationStatus, Receipt, ToolMetadata,
 };
-
-#[cfg(feature = "runtime")]
-mod runtime;
-#[cfg(feature = "runtime")]
-pub use runtime::{AccessDenied, Principal, ToolRuntime};
 
 use std::collections::BTreeMap;
 

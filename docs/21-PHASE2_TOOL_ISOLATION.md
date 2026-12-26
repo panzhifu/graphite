@@ -1,6 +1,7 @@
 # [DOC-073] 第二阶段 TODO：工具目录与宿主适配器拆分
 
 > 状态：[第一阶段]（工具目录、分发接口与画布/插件工具已迁入宿主；Agent 核心已无 pg-model 依赖；独立构建验收待补）
+> **后续更新（2026-12-26）**：本页记录的第二阶段拆分已被 [DOC-080](adr/0011-unified-tool-runtime.md) 的统一工具运行时取代。`pg-agent-core` 只保留 `ToolDispatcher`；`pg-tool-api` 为纯契约；`pg-tool-runtime` 为唯一注册表与管线；`pg-agent-canvas-host` 仅作为画布工具包（`CanvasToolkit` + `CanvasPort`）；三端 `runtime.rs`、工作流工具、开发者工具与协作工具均已迁移。
 > 目标：按 [DOC-070](18-TARGET_ARCHITECTURE.md) §10 阶段 2，把工具目录与分发从 Agent 循环中拆开，把画布端口、工作流桥接移到宿主适配器；保留模型、会话和取消机制。
 
 ## 1. 边界

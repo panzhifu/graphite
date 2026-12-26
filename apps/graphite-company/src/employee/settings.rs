@@ -86,6 +86,7 @@ impl EmployeeView {
         });
         self.settings_error = None;
         self.settings_info = None;
+        self.reload_permission_summary();
         self.settings_open = true;
         cx.notify();
     }
@@ -346,18 +347,81 @@ impl EmployeeView {
         ])
     }
 
+    fn reload_permission_summary(&mut self) {
+        let database =
+            pg_config::FileConfigStore::default_directory().join("agent-company/agent_company.db");
+        let Ok(store) = crate::company_workbench::permissions::CompanyPermissions::open(&database)
+        else {
+            self.permission_levels.clear();
+            self.permission_audit.clear();
+            return;
+        };
+        self.permission_levels = store
+            .levels()
+            .map(|levels| {
+                levels
+                    .into_iter()
+                    .map(|level| {
+                        (
+                            level.level,
+                            level.name,
+                            level.capabilities.into_iter().collect(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.permission_audit = store
+            .audit(5)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| {
+                        format!(
+                            "{} · {} · {} · {}",
+                            entry.actor,
+                            entry.target,
+                            entry.action,
+                            entry.capability.as_deref().unwrap_or("-")
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
     fn company_settings_page(&self) -> SettingPage {
         let root = pg_config::FileConfigStore::default_directory();
         let overview = root.join("agent-company/overview");
         let database = root.join("agent-company/agent_company.db");
         let config = root.join("config.json");
+        let levels = if self.permission_levels.is_empty() {
+            "暂无权限等级数据".to_owned()
+        } else {
+            self.permission_levels
+                .iter()
+                .map(|(level, name, caps)| format!("L{level} {name} · {} 项能力", caps.len()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let audit = if self.permission_audit.is_empty() {
+            "暂无审计记录".to_owned()
+        } else {
+            self.permission_audit.join("\n")
+        };
         SettingPage::new("公司工作台")
-            .description("公司工作台专属设置。后续新增的设置项会继续放在这里。")
+            .description("公司工作台专属设置。权限变更由操作者或总智能体通过 company.permission 工具写入审计。")
             .group(SettingGroup::new().title("数据位置").items([
                 read_only_item("配置目录", root.display().to_string()),
                 read_only_item("配置文件", config.display().to_string()),
                 read_only_item("总览目录", overview.display().to_string()),
                 read_only_item("指针数据库", database.display().to_string()),
+            ]))
+            .group(SettingGroup::new().title("权限等级").items([
+                read_only_item("等级与默认能力", levels),
+            ]))
+            .group(SettingGroup::new().title("最近权限审计").items([
+                read_only_item("审计记录", audit),
             ]))
     }
 

@@ -1,6 +1,6 @@
 use pg_agent_canvas_host::{
-    CallSource, CanvasPort, HostTools, MoveFailure, MoveGuard, OperationError, OperationStatus,
-    PortError, Receipt, ToolContext, ToolRegistry, canvas_tool_registry,
+    CallSource, CanvasContext, CanvasPort, CanvasToolkit, HostTools, MoveFailure, MoveGuard,
+    OperationError, OperationStatus, PortError, Receipt, canvas_tool_registry,
 };
 use pg_agent_core::{
     AgentLoop, AgentResult, CancellationToken, MockModelAdapter, ModelResponse, Session,
@@ -40,7 +40,7 @@ fn engine() -> CommandEngine {
         Decision::Allow,
         vec![Action::Create, Action::Write, Action::Read],
     );
-    let mut ctx = ToolContext::new(&mut engine, ACTOR);
+    let mut ctx = CanvasContext::new(engine, ACTOR, CallSource::Workflow);
     ctx.submit_payload(
         ResolvedCommand::AddNode {
             id: NODE,
@@ -62,6 +62,7 @@ fn engine() -> CommandEngine {
         )
         .unwrap();
     }
+    let engine = ctx.into_port::<CommandEngine>().unwrap();
     assert_eq!(engine.version_of(NODE), 7);
     engine
 }
@@ -77,13 +78,13 @@ fn request(e: &CommandEngine) -> MoveNodeRequest {
 fn args(r: &MoveNodeRequest) -> Value {
     json!({"document_id":r.document_id,"id":r.node_id,"expected_version":r.expected_version,"x":30,"y":20})
 }
-fn tools() -> ToolRegistry {
+fn tools() -> CanvasToolkit {
     canvas_tool_registry(KindId::from_u128(3), vec![])
         .with_authorizer(|who, spec, _| who.actor == ACTOR && spec.name == MOVE_NODE)
         .with_move_approval(|_| Some(Instant::now() + Duration::from_secs(30)))
 }
 fn run(
-    tools: &ToolRegistry,
+    tools: &CanvasToolkit,
     port: &mut dyn CanvasPort,
     source: CallSource,
     request: &MoveNodeRequest,
@@ -289,13 +290,24 @@ impl CanvasPort for Transfer {
                 });
             }
             Fault::LostReply => {}
-            Fault::Changed => ToolContext::new(&mut self.engine, ACTOR).submit_payload(
-                ResolvedCommand::SetTransform {
-                    id: NODE,
-                    transform: Transform2D::at(99., 20., 180., 110.),
-                },
-                vec![],
-            )?,
+            Fault::Changed => {
+                let tx = pg_model::TransactionId::new();
+                let revision = self.engine.revision_for(ACTOR);
+                let command = pg_model::Command::new(
+                    pg_model::EventId::new(),
+                    tx,
+                    ACTOR,
+                    revision,
+                    vec![],
+                    ResolvedCommand::SetTransform {
+                        id: NODE,
+                        transform: Transform2D::at(99., 20., 180., 110.),
+                    },
+                );
+                self.engine
+                    .submit(pg_model::Transaction::new(tx, ACTOR, vec![command]))
+                    .map_err(PortError::Rejected)?;
+            }
             Fault::Revoked => grant(&mut self.engine, Decision::Deny, vec![Action::Write]),
             Fault::Switched => self.engine = engine(),
             Fault::Cancel(token) => token.cancel(),
@@ -351,7 +363,7 @@ fn queued_host_rechecks_at_destination_and_lost_reply_is_not_a_retry() {
 }
 
 struct RetryingHost {
-    host: HostTools<CommandEngine>,
+    host: HostTools,
     retries: Arc<AtomicUsize>,
 }
 impl ToolDispatcher for RetryingHost {

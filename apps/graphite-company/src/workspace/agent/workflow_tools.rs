@@ -2,15 +2,17 @@
 
 use super::runtime::Event;
 use async_channel::Sender;
-use pg_agent_canvas_host::{Tool, ToolContext, ToolRegistry};
+use pg_agent_canvas_host::{CanvasContext, CanvasToolkit};
 use pg_agent_core::{AgentError, AgentResult, AgentStreamEvent, ToolRisk, ToolSpec};
 use pg_model::NodeId;
+use pg_tool_api::{ToolCapability, ToolOutputSpec};
+use pg_tool_runtime::{Tool, ToolCall};
 use pg_workflow::{ExecutionBudget, ExecutionRequest, WorkflowHost};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(super) fn register_workflow_tools(
-    tools: &mut ToolRegistry,
+    tools: &mut CanvasToolkit,
     host: Arc<WorkflowHost>,
     events: Sender<Event>,
 ) {
@@ -97,7 +99,16 @@ struct WorkflowStartTool {
     events: Sender<Event>,
 }
 
-impl Tool for WorkflowStartTool {
+impl Tool<CanvasContext> for WorkflowStartTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("workflow.run").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
     fn spec(&self) -> ToolSpec {
         spec(
             "workflow.start",
@@ -113,7 +124,12 @@ impl Tool for WorkflowStartTool {
         )
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let entry = arguments
             .get("entry")
             .and_then(Value::as_str)
@@ -165,7 +181,16 @@ struct WorkflowStatusTool {
     host: Arc<WorkflowHost>,
 }
 
-impl Tool for WorkflowStatusTool {
+impl Tool<CanvasContext> for WorkflowStatusTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("workflow.run").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
     fn spec(&self) -> ToolSpec {
         spec(
             "workflow.status",
@@ -176,7 +201,12 @@ impl Tool for WorkflowStatusTool {
         )
     }
 
-    fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let run_id = run_id_arg(arguments)?;
         let status = self
             .host
@@ -197,7 +227,16 @@ struct WorkflowEventsTool {
     events: Sender<Event>,
 }
 
-impl Tool for WorkflowEventsTool {
+impl Tool<CanvasContext> for WorkflowEventsTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("workflow.run").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
     fn spec(&self) -> ToolSpec {
         spec(
             "workflow.events",
@@ -211,7 +250,12 @@ impl Tool for WorkflowEventsTool {
         )
     }
 
-    fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let run_id = run_id_arg(arguments)?;
         let since = arguments.get("since").and_then(Value::as_u64).unwrap_or(0) as usize;
         let count = emit_events(&self.events, &run_id, since, &self.host)?;
@@ -224,7 +268,16 @@ struct WorkflowStepTool {
     events: Sender<Event>,
 }
 
-impl Tool for WorkflowStepTool {
+impl Tool<CanvasContext> for WorkflowStepTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("workflow.run").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
     fn spec(&self) -> ToolSpec {
         spec(
             "workflow.step",
@@ -235,7 +288,12 @@ impl Tool for WorkflowStepTool {
         )
     }
 
-    fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let run_id = run_id_arg(arguments)?;
         let before = self
             .host
@@ -263,7 +321,16 @@ struct WorkflowRunTool {
     events: Sender<Event>,
 }
 
-impl Tool for WorkflowRunTool {
+impl Tool<CanvasContext> for WorkflowRunTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("workflow.run").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
     fn spec(&self) -> ToolSpec {
         spec(
             "workflow.run",
@@ -274,7 +341,12 @@ impl Tool for WorkflowRunTool {
         )
     }
 
-    fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let run_id = run_id_arg(arguments)?;
         let before = self
             .host
@@ -302,7 +374,16 @@ struct WorkflowCancelTool {
     events: Sender<Event>,
 }
 
-impl Tool for WorkflowCancelTool {
+impl Tool<CanvasContext> for WorkflowCancelTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("workflow.run").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
     fn spec(&self) -> ToolSpec {
         spec(
             "workflow.cancel",
@@ -313,7 +394,12 @@ impl Tool for WorkflowCancelTool {
         )
     }
 
-    fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let run_id = run_id_arg(arguments)?;
         let before = self
             .host

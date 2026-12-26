@@ -3613,6 +3613,8 @@ dependencies = [
  "pg-plugin-host",
  "pg-shortcuts",
  "pg-storage",
+ "pg-tool-api",
+ "pg-tool-runtime",
  "pg-updater",
  "pg-wasm",
  "pg-workflow",
@@ -5834,6 +5836,7 @@ dependencies = [
  "pg-error",
  "pg-model",
  "pg-tool-api",
+ "pg-tool-runtime",
  "serde_json",
 ]
 
@@ -5875,6 +5878,8 @@ dependencies = [
  "pg-plugin-host",
  "pg-shortcuts",
  "pg-storage",
+ "pg-tool-api",
+ "pg-tool-runtime",
  "pg-updater",
  "pg-wasm",
  "pg-workflow",

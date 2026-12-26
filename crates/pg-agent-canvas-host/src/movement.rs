@@ -1,22 +1,21 @@
-use crate::{
-    CallSource, Caller, CanvasPort, PortError, ToolRegistry,
-    registry::{Access, Binding, Identity},
-};
-use pg_agent_core::{CancellationToken, ToolInvocation};
+use crate::context::{CallSource, Caller, CanvasContext};
+use crate::toolkit::{CanvasServices, Identity};
+use crate::{CanvasPort, PortError, failed, unavailable};
+use pg_agent_core::{AgentError, AgentResult, CancellationToken, ToolRisk, ToolSpec};
 use pg_model::{
-    Action, ActorId, Command, Conflict, Document, DocumentId, EngineError, EventId, Fixed,
-    MOVE_NODE, MoveNodeOutcome, MoveNodeRequest, NodeId, OperationId, Point2D, Transaction,
-    TransactionId, plan_move_node,
+    Action, Command, Conflict, Document, DocumentId, EngineError, EventId, Fixed, MOVE_NODE,
+    MoveNodeOutcome, MoveNodeRequest, NodeId, OperationId, Point2D, Transaction, TransactionId,
+    plan_move_node,
 };
 use pg_tool_api::{
-    Decision, OperationError, OperationKind, OperationOutcome, OperationPhase, OperationRequest,
-    OperationStatus, Receipt, ToolMetadata, ToolRisk, ToolSpec,
+    OperationError, OperationOutcome, OperationRequest, OperationStatus, Receipt, ToolCapability,
+    ToolOutputSpec,
 };
+use pg_tool_runtime::{Reservation, Tool, ToolCall};
 use serde_json::{Value, json};
 use std::{
-    cell::{Cell, RefCell, RefMut},
+    cell::Cell,
     hash::{DefaultHasher, Hash, Hasher},
-    ops::DerefMut,
     sync::Arc,
     time::Instant,
 };
@@ -56,7 +55,7 @@ pub struct MoveGuard {
     arguments: Value,
     cancellation: CancellationToken,
     expires: Option<Instant>,
-    authorize: Arc<Access>,
+    services: Arc<CanvasServices>,
 }
 impl MoveGuard {
     pub fn request(&self) -> &MoveNodeRequest {
@@ -67,8 +66,10 @@ impl MoveGuard {
     }
     pub fn check(&self, doc: &Document) -> Result<(), OperationError> {
         let spec = move_spec();
-        if !(self.authorize)(&self.caller, &spec, None)
-            || !(self.authorize)(&self.caller, &spec, Some(&self.arguments))
+        if !self.services.raw_authorize(&self.caller, &spec, None)
+            || !self
+                .services
+                .raw_authorize(&self.caller, &spec, Some(&self.arguments))
         {
             return Err(OperationError::Denied);
         }
@@ -186,62 +187,106 @@ fn correlation_id(key: &str) -> OperationId {
     OperationId::from_u128((u128::from(hi) << 64) | u128::from(hash.finish()))
 }
 
-pub(crate) fn agent_move(
-    call: &ToolInvocation<'_>,
+fn agent_operation(
+    session_id: &str,
+    call_id: &str,
+    arguments: &Value,
 ) -> Result<(String, MoveNodeRequest), OperationError> {
-    let session = call.session_id.as_str();
-    let call_id = call.call_id.as_str();
-    if session.trim().is_empty() || call_id.trim().is_empty() {
+    if session_id.trim().is_empty() || call_id.trim().is_empty() {
         return Err(OperationError::InvalidRequest);
     }
-    let key = format!("agent:{}:{session}:{call_id}", session.len());
-    let request = move_request(correlation_id(&key), call.arguments)?;
+    let key = format!("agent:{}:{session_id}:{call_id}", session_id.len());
+    let request = move_request(correlation_id(&key), arguments)?;
     Ok((key, request))
 }
 
-impl ToolRegistry {
-    pub fn register_move(&mut self) -> bool {
-        self.runtime.register_operation(
-            move_spec(),
-            ToolMetadata {
-                version: 1,
-                kind: OperationKind::Reversible,
-            },
-            Binding::Move,
-        )
+pub(crate) struct MoveNodeTool {
+    services: Arc<CanvasServices>,
+}
+
+impl MoveNodeTool {
+    pub(crate) fn new(services: Arc<CanvasServices>) -> Self {
+        Self { services }
     }
-    /// Supply an authenticated source and the original request on every retry.
-    /// A committed replay is a receipt, never a second command to submit.
-    pub fn move_node(
-        &self,
-        port: &mut dyn CanvasPort,
-        actor: ActorId,
-        source: CallSource,
-        request: MoveNodeRequest,
-        cancellation: &CancellationToken,
-    ) -> Result<OperationStatus, OperationError> {
-        let caller = Caller {
-            actor,
-            source,
-            document_id: port.document().id,
-        };
-        let id = request.operation_id.to_string();
-        let arguments = json!({"document_id":request.document_id,"id":request.node_id,"expected_version":request.expected_version,"x":request.target.x.to_f64(),"y":request.target.y.to_f64()});
-        let port = RefCell::new(port);
-        self.invoke_move(
-            || Ok(RefMut::map(port.borrow_mut(), |p| &mut **p)),
-            MoveApproval {
-                caller,
-                id: &id,
-                request: &request,
-                cancellation,
-            },
-            &arguments,
-        )
+}
+
+impl Tool<CanvasContext> for MoveNodeTool {
+    fn spec(&self) -> ToolSpec {
+        move_spec()
     }
-    pub(crate) fn invoke_move<P: CanvasPort + ?Sized, G: DerefMut<Target = P>>(
+
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
+    fn execute(
         &self,
-        port: impl Fn() -> Result<G, OperationError>,
+        ctx: &mut CanvasContext,
+        call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
+        let caller = ctx.caller();
+        let (key, request) =
+            agent_operation(call.session_id, call.call_id, arguments).map_err(|_| failed())?;
+        let status = self
+            .services
+            .invoke_move_ctx(ctx, caller, &request, arguments, call.cancellation, &key)
+            .map_err(move_error)?;
+        move_output(status, &request)
+    }
+}
+
+fn move_output(status: OperationStatus, request: &MoveNodeRequest) -> AgentResult<String> {
+    let value = match status {
+        OperationStatus::Committed(Some(receipt)) => json!({
+            "moved": request.node_id,
+            "x": request.target.x.to_f64(),
+            "y": request.target.y.to_f64(),
+            "version": receipt.version,
+            "change_id": receipt.change_id
+        }),
+        OperationStatus::Committed(None) => json!({"unchanged": request.node_id}),
+        OperationStatus::InProgress => json!({"status": "in_progress"}),
+        OperationStatus::Unknown { .. } => {
+            return Err(AgentError::ToolFailed {
+                name: MOVE_NODE.into(),
+                message: "commit unknown; verify before retry".into(),
+            });
+        }
+        OperationStatus::NotCommitted => return Err(failed()),
+    };
+    Ok(value.to_string())
+}
+
+fn move_error(error: OperationError) -> AgentError {
+    match error {
+        OperationError::Cancelled => AgentError::Cancelled,
+        OperationError::Denied => unavailable(),
+        OperationError::VersionConflict | OperationError::IdConflict => AgentError::ToolFailed {
+            name: MOVE_NODE.into(),
+            message: error.to_string(),
+        },
+        OperationError::ConfirmationRequired => AgentError::ToolFailed {
+            name: MOVE_NODE.into(),
+            message: "approval required".into(),
+        },
+        other => AgentError::ToolFailed {
+            name: MOVE_NODE.into(),
+            message: other.to_string(),
+        },
+    }
+}
+
+impl CanvasServices {
+    pub(crate) fn invoke_move(
+        self: &Arc<Self>,
+        port: &mut (impl CanvasPort + ?Sized),
         approval: MoveApproval<'_>,
         arguments: &Value,
     ) -> Result<OperationStatus, OperationError> {
@@ -251,6 +296,14 @@ impl ToolRegistry {
             request,
             cancellation,
         } = approval;
+        if !self.authorize_runtime(&caller, &move_spec(), None)
+            || !self.authorize_runtime(&caller, &move_spec(), Some(arguments))
+        {
+            return Err(OperationError::Denied);
+        }
+        if id.trim().is_empty() || id.len() > 256 {
+            return Err(OperationError::InvalidRequest);
+        }
         let target = format!(
             "{}/{}@{},{}",
             request.document_id,
@@ -258,6 +311,10 @@ impl ToolRegistry {
             request.target.x.raw(),
             request.target.y.raw()
         );
+        if target.trim().is_empty() {
+            return Err(OperationError::InvalidRequest);
+        }
+        access(port.document(), caller, request, cancellation)?;
         let operation = OperationRequest {
             id,
             name: MOVE_NODE,
@@ -267,61 +324,60 @@ impl ToolRegistry {
             arguments,
             reversible_batch: false,
         };
+        let identity = Identity(caller);
+        let pending = match self.journal.reserve(&identity, &operation)? {
+            Reservation::Replay(status) => return Ok(status),
+            Reservation::New(pending) => pending,
+        };
         let expires = Cell::new(None);
-        let mut failure = None;
-        let mut stage = OperationPhase::Access;
-        let status = self.runtime.invoke_operation(
-            &Identity(caller),
-            &operation,
-            |phase, _, _, _| {
-                stage = phase;
-                match phase {
-                    OperationPhase::Access => {
-                        access(port()?.document(), caller, request, cancellation)?
-                    }
-                    OperationPhase::Confirm => {
-                        if !matches!(caller.source, CallSource::Drag | CallSource::Shortcut) {
-                            let deadline = (self.approval)(&approval)
-                                .ok_or(OperationError::ConfirmationRequired)?;
-                            expires.set(Some(deadline));
-                        }
-                        return Ok(Decision::Confirmed);
-                    }
-                    OperationPhase::Commit => {
-                        if cancellation.is_cancelled() {
-                            return Err(OperationError::Cancelled);
-                        }
-                        if expires.get().is_some_and(|t| Instant::now() >= t) {
-                            return Err(OperationError::ConfirmationRequired);
-                        }
-                    }
-                }
-                Ok(Decision::Allow)
-            },
-            |_, _| {
-                let guard = MoveGuard {
+        if !matches!(caller.source, CallSource::Drag | CallSource::Shortcut) {
+            let deadline = self
+                .approval(&MoveApproval {
                     caller,
-                    request: request.clone(),
-                    arguments: arguments.clone(),
-                    cancellation: cancellation.clone(),
-                    expires: expires.get(),
-                    authorize: self.authorize.clone(),
-                };
-                match port()
-                    .map_err(MoveFailure::from)
-                    .and_then(|mut p| guard.submit(&mut *p))
-                {
-                    Ok(receipt) => OperationOutcome::Committed(receipt),
-                    Err(MoveFailure::Unknown) => OperationOutcome::Unknown,
-                    Err(MoveFailure::Rejected(error)) => {
-                        failure = Some(error);
-                        OperationOutcome::NotCommitted
-                    }
+                    id,
+                    request,
+                    cancellation,
+                })
+                .ok_or(OperationError::ConfirmationRequired)?;
+            expires.set(Some(deadline));
+        }
+        // Re-check live access, cancellation and confirmation before the write.
+        access(port.document(), caller, request, cancellation)?;
+        if expires.get().is_some_and(|t| Instant::now() >= t) {
+            return Err(OperationError::ConfirmationRequired);
+        }
+        if !self.authorize_runtime(&caller, &move_spec(), Some(arguments)) {
+            return Err(OperationError::Denied);
+        }
+        let mut failure = None;
+        let status = {
+            let guard = MoveGuard {
+                caller,
+                request: request.clone(),
+                arguments: arguments.clone(),
+                cancellation: cancellation.clone(),
+                expires: expires.get(),
+                services: self.clone(),
+            };
+            let outcome = match guard.submit(port) {
+                Ok(receipt) => OperationOutcome::Committed(receipt),
+                Err(MoveFailure::Unknown) => OperationOutcome::Unknown,
+                Err(MoveFailure::Rejected(error)) => {
+                    failure = Some(error);
+                    OperationOutcome::NotCommitted
                 }
-            },
+            };
+            pending.execute(|| outcome)?
+        };
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        log::debug!(
+            target: "pg_agent_canvas_host::movement",
+            "operation={} source={:?} result={status:?}",
+            request.operation_id,
+            caller.source
         );
-        let result = failure.map_or(status, Err);
-        log::debug!(target:"pg_agent_canvas_host::movement", "operation={} source={:?} phase={stage:?} result={result:?}",request.operation_id,caller.source);
-        result
+        Ok(status)
     }
 }

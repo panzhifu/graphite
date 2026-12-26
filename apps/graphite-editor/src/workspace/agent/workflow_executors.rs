@@ -5,7 +5,7 @@
 //! `pg_workflow::NodeExecutorRegistry` only when the `workflow` feature is on.
 
 use super::runtime::{self, Event, Port};
-use pg_agent_canvas_host::{CallSource, Caller, OperationStatus, ToolContext, move_request};
+use pg_agent_canvas_host::{CallSource, Caller, CanvasContext, OperationStatus, move_request};
 use pg_agent_core::{AgentStreamEvent, Message, ModelAdapter, ModelRequest};
 use pg_model::{AttrValue, Attributes, MOVE_NODE, NodeId, OperationId};
 use pg_workflow::{
@@ -222,7 +222,7 @@ impl NodeExecutor for ToolExecutor {
             {
                 return Ok(denied());
             }
-            let mut tool_ctx = ToolContext::new(&mut port, actor);
+            let mut tool_ctx = CanvasContext::new(port, actor, CallSource::Workflow);
             let Ok(result) = tools.execute(&tool_name, &mut tool_ctx, &arguments) else {
                 return Ok(denied());
             };
@@ -410,12 +410,13 @@ fn lock_error() -> WorkflowError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_agent_canvas_host::{Tool, ToolRegistry};
+    use pg_agent_canvas_host::{CanvasContext, CanvasToolkit};
     use pg_model::Document;
+    use pg_tool_runtime::{Tool, ToolCall};
 
     fn fixture(
         document: Document,
-        tools: Option<ToolRegistry>,
+        tools: Option<CanvasToolkit>,
     ) -> (
         Arc<runtime::Run>,
         async_channel::Receiver<Event>,
@@ -490,7 +491,7 @@ mod tests {
 
     struct EchoTool;
 
-    impl Tool for EchoTool {
+    impl Tool<CanvasContext> for EchoTool {
         fn spec(&self) -> ToolSpec {
             ToolSpec {
                 name: "echo".into(),
@@ -502,7 +503,8 @@ mod tests {
 
         fn execute(
             &self,
-            _ctx: &mut ToolContext<'_>,
+            _ctx: &mut CanvasContext,
+            _call: &ToolCall<'_>,
             arguments: &Value,
         ) -> pg_agent_core::AgentResult<String> {
             Ok(arguments.to_string())
@@ -511,7 +513,7 @@ mod tests {
 
     #[test]
     fn tool_executor_runs_registered_tool_without_approval() {
-        let mut tools = ToolRegistry::new().with_authorizer(|caller, spec, _| {
+        let mut tools = CanvasToolkit::new().with_authorizer(|caller, spec, _| {
             caller.source == pg_agent_canvas_host::CallSource::Workflow && spec.name == "echo"
         });
         tools.register(EchoTool);

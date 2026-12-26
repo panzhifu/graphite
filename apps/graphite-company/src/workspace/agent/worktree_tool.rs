@@ -1,8 +1,9 @@
 //! `developer.worktree` tool: isolated Git worktree lifecycle and
 //! review/merge/discard flow for developer tasks.
 
-use pg_agent_canvas_host::{Tool, ToolContext};
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_tool_api::{ToolCapability, ToolOutputSpec};
+use pg_tool_runtime::{Tool, ToolCall};
 use pg_worktree::{MergeOptions, MergeOutcome, ReviewReport, Worktree, WorktreeRepo, task_branch};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -198,7 +199,17 @@ fn map_error(error: pg_worktree::WorktreeError) -> AgentError {
     }
 }
 
-impl Tool for WorktreeTool {
+impl<C> Tool<C> for WorktreeTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("developer.worktree").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NAME.into(),
@@ -222,7 +233,12 @@ impl Tool for WorktreeTool {
         }
     }
 
-    fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        _ctx: &mut C,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         self.run(arguments)
     }
 }

@@ -124,6 +124,26 @@ Agent 可重复使用的做事方法，例如整理一份周报的步骤。以 `
 
 统一管理工具注册、发现、权限检查和调用分发的系统。
 
+**工具运行时（`pg-tool-runtime`）**
+
+唯一的通用工具注册与执行管线：负责能力门槛、scope/restriction、条件激活、审批、around/timeout、输出校验和结果事件；不依赖画布或具体业务。
+
+**画布工具包（`pg-agent-canvas-host`）**
+
+保留 `CanvasPort`/`CanvasContext` 与画布工具实现的宿主包；通过 `CanvasToolkit` 把画布工具、插件工具和 `move_node` 注册进统一工具运行时，不再是第二套注册表。
+
+**公司工具注册表（`CompanyToolRegistry`）**
+
+公司应用基于统一运行时构建的工具注册表，按 `boss`/`department_head`/`employee`/`workspace_agent` profile 与实时能力集合提供工具视图；不包含子代理工具。
+
+**权限访问（`PermissionAccess`）**
+
+工具运行时使用的调用身份与有效能力集合；由 `CompanyPermissions` 计算并可实时作为 capability gate。
+
+**能力 ID（`ToolCapability`）**
+
+模块.动作形式的最小权限单位，例如 `company.permission.grant_department`、`developer.pi`；工具通过声明 capability 由运行时统一过滤。
+
 **工具**
 
 可由不同调用者按各自权限复用的操作，例如查询员工档案。

@@ -430,3 +430,128 @@ fn capability_gate_filters_tools_using_declared_or_derived_capability() {
             .is_err()
     );
 }
+
+struct StructuredOutput {
+    valid: bool,
+}
+
+impl Tool<State> for StructuredOutput {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "structured.output".into(),
+            description: "structured output".into(),
+            parameters: json!({"type": "object"}),
+            risk: ToolRisk::ReadOnly,
+        }
+    }
+
+    fn output(&self) -> pg_tool_api::ToolOutputSpec {
+        pg_tool_api::ToolOutputSpec {
+            schema: json!({
+                "type": "object",
+                "required": ["ok"],
+                "properties": {"ok": {"type": "boolean"}},
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn execute(
+        &self,
+        _ctx: &mut State,
+        _call: &ToolCall<'_>,
+        _arguments: &Value,
+    ) -> AgentResult<String> {
+        if self.valid {
+            Ok(r#"{"ok":true}"#.into())
+        } else {
+            Ok(r#"{"ok":"yes","extra":1}"#.into())
+        }
+    }
+}
+
+#[test]
+fn output_schema_validation_rejects_nonconforming_output() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    registry.register(StructuredOutput { valid: true });
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    assert!(
+        registry
+            .execute(&"agent", "structured.output", &mut state, &call, &json!({}))
+            .is_ok()
+    );
+
+    let mut invalid = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    invalid.register(StructuredOutput { valid: false });
+    let error = invalid
+        .execute(&"agent", "structured.output", &mut state, &call, &json!({}))
+        .unwrap_err();
+    assert!(matches!(error, AgentError::ToolFailed { .. }));
+    assert!(error.to_string().contains("invalid tool output"));
+}
+
+struct TimedTool;
+impl Tool<State> for TimedTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "timed.tool".into(),
+            description: "timed".into(),
+            parameters: json!({"type": "object"}),
+            risk: ToolRisk::ReadOnly,
+        }
+    }
+    fn timeout(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_millis(1))
+    }
+    fn execute(
+        &self,
+        _ctx: &mut State,
+        _call: &ToolCall<'_>,
+        _arguments: &Value,
+    ) -> AgentResult<String> {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        Ok("late".into())
+    }
+}
+
+#[test]
+fn timeout_and_around_hooks_are_applied_around_the_tool_body() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    registry.register(TimedTool);
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let mut state = State::default();
+    let error = registry
+        .execute(&"agent", "timed.tool", &mut state, &call, &json!({}))
+        .unwrap_err();
+    assert!(matches!(error, AgentError::ToolFailed { .. }));
+    assert!(error.to_string().contains("timed out"));
+
+    let wrapped = ToolRegistry::<State, &str>::new()
+        .with_authorizer(|_, _, _| true)
+        .with_around(
+            |_: &&str,
+             _: &ToolSpec,
+             _: &Value,
+             _: &ToolCall<'_>,
+             next: &mut dyn FnMut() -> AgentResult<String>| {
+                let value = next()?;
+                Ok(format!("wrapped:{value}"))
+            },
+        );
+    let mut wrapped = wrapped;
+    wrapped.register(echo());
+    let output = wrapped
+        .execute(
+            &"agent",
+            "echo.echo",
+            &mut state,
+            &call,
+            &json!({"text":"hi"}),
+        )
+        .unwrap();
+    assert_eq!(output, "wrapped:hi");
+    assert_eq!(state.calls, 1);
+}

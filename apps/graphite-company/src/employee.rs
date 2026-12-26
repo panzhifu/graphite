@@ -61,6 +61,8 @@ pub(crate) struct EmployeeView {
     settings_open: bool,
     settings_error: Option<crate::ui_error::UiError>,
     settings_info: Option<String>,
+    permission_levels: Vec<(u32, String, Vec<String>)>,
+    permission_audit: Vec<String>,
     #[cfg(feature = "agent")]
     chat: chat::ChatState,
 }
@@ -106,6 +108,8 @@ impl EmployeeView {
             settings_open: false,
             settings_error: None,
             settings_info: None,
+            permission_levels: Vec::new(),
+            permission_audit: Vec::new(),
             #[cfg(feature = "agent")]
             chat: chat::ChatState::default(),
         };

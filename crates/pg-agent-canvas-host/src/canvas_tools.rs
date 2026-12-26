@@ -1,16 +1,19 @@
 //! Built-in canvas tools: agent-facing intents mapped to `ResolvedCommand`.
 //!
-//! Every write goes through [`ToolContext`], which submits one transaction per
+//! Every write goes through [`CanvasContext`], which submits one transaction per
 //! call through the host's [`CanvasPort`]. That means agent edits share the
 //! plugin validation, ABAC, event log and history path with user edits.
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 
-use crate::{Tool, ToolContext, ToolRegistry};
+use crate::toolkit::CanvasToolkit;
+use crate::{CallSource, Caller, CanvasContext};
 use pg_model::{
     AttrValue, AttributeTarget, DEFAULT_EDGE_KIND, EdgeId, KindId, NodeId, ReadSet,
     ResolvedCommand, Transform2D,
 };
+use pg_tool_api::{ToolCapability, ToolOutputSpec};
+use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Value, json};
 
 const DEFAULT_WIDTH: f64 = 180.0;
@@ -60,7 +63,7 @@ fn parse_node_id(args: &Value, key: &str) -> AgentResult<NodeId> {
         .map_err(|error| AgentError::InvalidArguments(format!("invalid `{key}`: {error}")))
 }
 
-fn require_node<'a>(ctx: &'a ToolContext<'_>, id: NodeId) -> AgentResult<&'a pg_model::Node> {
+fn require_node(ctx: &CanvasContext, id: NodeId) -> AgentResult<&pg_model::Node> {
     ctx.document()
         .nodes()
         .get(id)
@@ -110,7 +113,7 @@ fn parse_attribute_target(args: &Value) -> AgentResult<AttributeTarget> {
 }
 
 /// ReadSet for an attribute target, used for optimistic-lock validation.
-fn attribute_read(ctx: &ToolContext<'_>, target: &AttributeTarget) -> ReadSet {
+fn attribute_read(ctx: &CanvasContext, target: &AttributeTarget) -> ReadSet {
     match target {
         AttributeTarget::Node(id) => ctx.node_read(*id),
         AttributeTarget::Edge(id) => ReadSet::Edge(*id),
@@ -122,7 +125,17 @@ struct CreateNodeTool {
     default_kind: KindId,
 }
 
-impl Tool for CreateNodeTool {
+impl Tool<CanvasContext> for CreateNodeTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.create_node".into(),
@@ -143,7 +156,12 @@ impl Tool for CreateNodeTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let x = require_f64(arguments, "x")?;
         let y = require_f64(arguments, "y")?;
         let width = opt_f64(arguments, "width").unwrap_or(DEFAULT_WIDTH);
@@ -180,7 +198,17 @@ impl Tool for CreateNodeTool {
 /// `canvas.delete_node` — remove a node (edges cascade in the kernel).
 pub struct DeleteNodeTool;
 
-impl Tool for DeleteNodeTool {
+impl Tool<CanvasContext> for DeleteNodeTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.delete_node".into(),
@@ -196,7 +224,12 @@ impl Tool for DeleteNodeTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let id = parse_node_id(arguments, "id")?;
         require_node(ctx, id)?;
         let reads = vec![ctx.node_read(id)];
@@ -208,7 +241,17 @@ impl Tool for DeleteNodeTool {
 /// `canvas.edit_text` — replace a node's whole text buffer.
 pub struct EditTextTool;
 
-impl Tool for EditTextTool {
+impl Tool<CanvasContext> for EditTextTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.edit_text".into(),
@@ -225,7 +268,12 @@ impl Tool for EditTextTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let id = parse_node_id(arguments, "id")?;
         let node = require_node(ctx, id)?;
         let text = require_str(arguments, "text")?;
@@ -288,7 +336,17 @@ pub fn preview_connect_nodes_arguments(arguments: &Value) -> AgentResult<Value> 
 /// `out`/`in` defaults applied to the missing side).
 pub struct ConnectNodesTool;
 
-impl Tool for ConnectNodesTool {
+impl Tool<CanvasContext> for ConnectNodesTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.connect_nodes".into(),
@@ -308,7 +366,12 @@ impl Tool for ConnectNodesTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let normalized = preview_connect_nodes_arguments(arguments)?;
         let source = parse_node_id(&normalized, "source")?;
         let target = parse_node_id(&normalized, "target")?;
@@ -354,7 +417,17 @@ impl Tool for ConnectNodesTool {
 /// `canvas.query_graph` — read-only dump of nodes and edges.
 pub struct QueryGraphTool;
 
-impl Tool for QueryGraphTool {
+impl Tool<CanvasContext> for QueryGraphTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.read").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.query_graph".into(),
@@ -366,7 +439,12 @@ impl Tool for QueryGraphTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, _arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        _arguments: &Value,
+    ) -> AgentResult<String> {
         let document = ctx.document();
         let readable = document
             .principals()
@@ -394,7 +472,7 @@ impl Tool for QueryGraphTool {
                     "width": node.transform.size.width.to_f64(),
                     "height": node.transform.size.height.to_f64(),
                     "version": document.version_of(NodeId::from_u128(*key)),
-                    "text": ctx.text.as_ref().and_then(|adapter| adapter.read(document, NodeId::from_u128(*key), node.kind)),
+                    "text": ctx.read_text(NodeId::from_u128(*key), node.kind),
                     "ports": node.ports(),
                 })
             })
@@ -421,7 +499,17 @@ impl Tool for QueryGraphTool {
 /// the inverse convention for their operation.
 pub struct InvokeNodeOperationTool;
 
-impl Tool for InvokeNodeOperationTool {
+impl Tool<CanvasContext> for InvokeNodeOperationTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.invoke_node_operation".into(),
@@ -439,7 +527,12 @@ impl Tool for InvokeNodeOperationTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let id = parse_node_id(arguments, "id")?;
         let operation = arguments
             .get("operation")
@@ -473,7 +566,17 @@ impl Tool for InvokeNodeOperationTool {
 /// `canvas.set_attribute` — set a node or edge attribute.
 pub struct SetAttributeTool;
 
-impl Tool for SetAttributeTool {
+impl Tool<CanvasContext> for SetAttributeTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.set_attribute".into(),
@@ -492,7 +595,12 @@ impl Tool for SetAttributeTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
         let target = parse_attribute_target(arguments)?;
         let key = require_str(arguments, "key")?.to_string();
         let value = parse_attr_value(arguments, "value")?;
@@ -517,7 +625,17 @@ impl Tool for SetAttributeTool {
 /// host history stack.
 pub struct UndoTool;
 
-impl Tool for UndoTool {
+impl Tool<CanvasContext> for UndoTool {
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "canvas.undo".into(),
@@ -527,26 +645,35 @@ impl Tool for UndoTool {
         }
     }
 
-    fn execute(&self, ctx: &mut ToolContext<'_>, _arguments: &Value) -> AgentResult<String> {
+    fn execute(
+        &self,
+        ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
+        _arguments: &Value,
+    ) -> AgentResult<String> {
         ctx.undo_last()?;
         to_json(&json!({"undone": true}))
     }
 }
 
-pub(super) fn register_canvas_tools(registry: &mut ToolRegistry, default_kind: KindId) {
+pub(super) fn register_canvas_tools(registry: &mut CanvasToolkit, default_kind: KindId) {
     registry.register(CreateNodeTool { default_kind });
     registry.register(DeleteNodeTool);
     registry.register_move();
-    registry.register(EditTextTool);
+    let services = registry.services.clone();
+    let _ = registry.register_conditional(EditTextTool, move |_| services.has_text());
     registry.register(ConnectNodesTool);
     registry.register(QueryGraphTool);
-    registry.register(InvokeNodeOperationTool);
+    let services = registry.services.clone();
+    let _ = registry.register_conditional(InvokeNodeOperationTool, move |caller: &Caller| {
+        caller.source != CallSource::Child && services.any_plugin_enabled()
+    });
     registry.register(SetAttributeTool);
     registry.register(UndoTool);
 }
 
 #[cfg(test)]
-pub fn canvas_tool_registry() -> ToolRegistry {
+pub fn canvas_tool_registry() -> CanvasToolkit {
     crate::canvas_tool_registry(KindId::from_u128(1), vec![])
         .with_authorizer(|_, _, _| true)
         .with_text_access(crate::text::TestText)

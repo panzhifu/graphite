@@ -38,6 +38,8 @@
 | DOC-075 | `docs/adr/0008-node-tags.md` | 节点通用标签 | 已实现 |
 | DOC-076 | `docs/adr/0009-company-overview-source.md` | 公司数据只来自员工总览 | 已实现 |
 | DOC-077 | [`docs/adr/0010-developer-backend.md`](adr/0010-developer-backend.md) | 开发者后端适配层（Pi 优先） | 已实现 |
+| DOC-080 | [`docs/adr/0011-unified-tool-runtime.md`](adr/0011-unified-tool-runtime.md) | 统一工具运行时 | 已实现 |
+| DOC-081 | [`docs/adr/0012-company-permission-hierarchy.md`](adr/0012-company-permission-hierarchy.md) | 公司三层组织分级权限 | 已实现 |
 
 ## API
 

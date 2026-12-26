@@ -1,7 +1,7 @@
 mod approval;
 mod collaboration;
 mod controls;
-mod developer_tool;
+pub(crate) mod developer_tool;
 mod runtime;
 mod tool_form;
 mod tool_form_args;
@@ -11,7 +11,7 @@ mod workflow_executors;
 mod workflow_panel;
 #[cfg(feature = "workflow")]
 mod workflow_tools;
-mod worktree_tool;
+pub(crate) mod worktree_tool;
 
 use super::{AppState, Workspace};
 use approval::Activity;
@@ -384,6 +384,20 @@ impl Workspace {
                         .lines
                         .push("将撤销当前画布最近一步，可能包含你的编辑。".into());
                 }
+            }
+            Event::Stream(AgentStreamEvent::ToolResult { name, ok, output }) => {
+                panel.streaming = false;
+                let status = if ok { "成功" } else { "失败" };
+                let summary = output
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
+                panel
+                    .lines
+                    .push(format!("工具结果 · {name} · {status} · {summary}"));
             }
             Event::Stream(AgentStreamEvent::TextDelta(text)) => {
                 if panel.streaming

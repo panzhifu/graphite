@@ -1,6 +1,6 @@
 //! Tool definitions and call metadata.
 
-use pg_agent_core::{AgentResult, CancellationToken, ToolSpec};
+use pg_agent_core::{AgentResult, CancellationToken, ToolInvocation, ToolSpec};
 use pg_tool_api::{ToolCapability, ToolContent, ToolOutputSpec};
 use serde_json::Value;
 
@@ -9,6 +9,7 @@ pub struct ToolCall<'a> {
     pub session_id: &'a str,
     pub call_id: &'a str,
     pub cancellation: &'a CancellationToken,
+    pub invocation: Option<&'a ToolInvocation<'a>>,
 }
 
 impl<'a> ToolCall<'a> {
@@ -17,7 +18,13 @@ impl<'a> ToolCall<'a> {
             session_id,
             call_id,
             cancellation,
+            invocation: None,
         }
+    }
+
+    pub fn with_invocation(mut self, invocation: &'a ToolInvocation<'a>) -> Self {
+        self.invocation = Some(invocation);
+        self
     }
 }
 
@@ -34,6 +41,17 @@ pub trait Tool<C>: Send + Sync {
     /// Declared canonical output contract. Defaults to a JSON string.
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec::default()
+    }
+
+    /// Optional cooperative execution budget checked by the runtime.
+    fn timeout(&self) -> Option<std::time::Duration> {
+        None
+    }
+
+    /// Optional concurrency metadata reserved for hosts that schedule tools
+    /// concurrently; the current pipeline is synchronous.
+    fn concurrency_key(&self) -> Option<&str> {
+        None
     }
 
     fn execute(&self, ctx: &mut C, call: &ToolCall<'_>, arguments: &Value) -> AgentResult<String>;

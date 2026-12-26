@@ -4,7 +4,7 @@
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 use pg_error::AppError;
-use pg_tool_api::ToolCapability;
+use pg_tool_api::{ToolCapability, ToolOutputSpec};
 use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Value, json};
 
@@ -55,6 +55,12 @@ impl Tool<CompanyPermissionContext> for CompanyPermissionTool {
 
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse(CAPABILITY).ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
+        }
     }
 
     fn execute(

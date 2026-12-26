@@ -1,5 +1,5 @@
 #[cfg(feature = "agent")]
-mod agent;
+pub(crate) mod agent;
 pub(crate) mod browser;
 #[cfg(all(test, target_os = "windows"))]
 mod canvas_ui;

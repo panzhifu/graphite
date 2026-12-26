@@ -1,11 +1,13 @@
 use super::super::port::{CanvasPort, PortError, register_agent_principal};
-use super::super::tool::Tool;
 use super::*;
+use crate::{CanvasContext, CanvasToolkit};
 use pg_agent_core::AgentError;
 use pg_model::{
     ActorId, AttrValue, CommandEngine, Document, DocumentId, Port, PortDirection, ResolvedCommand,
     Transaction,
 };
+use pg_tool_runtime::Tool;
+use pg_tool_runtime::ToolCall;
 
 fn engine() -> (CommandEngine, ActorId) {
     let mut document = Document::new(DocumentId::new());
@@ -14,12 +16,11 @@ fn engine() -> (CommandEngine, ActorId) {
     (CommandEngine::new(document), actor)
 }
 
-fn create_node(registry: &ToolRegistry, engine: &mut CommandEngine, actor: ActorId) -> NodeId {
-    let mut ctx = ToolContext::new(engine, actor);
+fn create_node(registry: &CanvasToolkit, ctx: &mut CanvasContext) -> NodeId {
     let out = registry
         .execute(
             "canvas.create_node",
-            &mut ctx,
+            ctx,
             &json!({"x": 10.0, "y": 20.0, "text": "hello"}),
         )
         .unwrap();
@@ -31,12 +32,12 @@ fn create_node(registry: &ToolRegistry, engine: &mut CommandEngine, actor: Actor
 /// A `CanvasPort` that forwards to an engine while recording the payloads
 /// of every submitted command, for asserting the exact `ResolvedCommand`
 /// a tool emits.
-struct RecordingPort<'a> {
-    engine: &'a mut CommandEngine,
+struct RecordingPort {
+    engine: CommandEngine,
     submitted: Vec<ResolvedCommand>,
 }
 
-impl CanvasPort for RecordingPort<'_> {
+impl CanvasPort for RecordingPort {
     fn submit(&mut self, transaction: Transaction) -> Result<(), PortError> {
         self.submitted
             .extend(transaction.commands.iter().map(|c| c.payload.clone()));
@@ -45,6 +46,14 @@ impl CanvasPort for RecordingPort<'_> {
 
     fn document(&self) -> &Document {
         self.engine.document()
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        Some(self)
     }
 
     fn next_revision(&mut self, actor: ActorId) -> pg_model::Revision {
@@ -89,11 +98,11 @@ fn add_ports(engine: &mut CommandEngine, actor: ActorId, node: NodeId, ports: Ve
 #[test]
 fn create_then_query_round_trip() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
 
-    let id = create_node(&registry, &mut engine, actor);
+    let id = create_node(&registry, &mut ctx);
 
-    let mut ctx = ToolContext::new(&mut engine, actor);
     let out = registry
         .execute("canvas.query_graph", &mut ctx, &json!({}))
         .unwrap();
@@ -107,19 +116,18 @@ fn create_then_query_round_trip() {
 #[test]
 fn move_updates_position_and_text_can_be_replaced() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let id = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let id = create_node(&registry, &mut ctx);
 
     move_to(
         &registry,
-        &mut engine,
-        actor,
+        &mut ctx,
         id,
         pg_model::Point2D::from_f64(50., 60.),
     );
     assert_eq!(
-        engine
-            .document()
+        ctx.document()
             .nodes()
             .get(id)
             .unwrap()
@@ -131,7 +139,6 @@ fn move_updates_position_and_text_can_be_replaced() {
     );
 
     {
-        let mut ctx = ToolContext::new(&mut engine, actor);
         registry
             .execute(
                 "canvas.edit_text",
@@ -140,11 +147,10 @@ fn move_updates_position_and_text_can_be_replaced() {
             )
             .unwrap();
     }
-    assert_eq!(engine.document().text_of(id), "replaced");
+    assert_eq!(ctx.document().text_of(id), "replaced");
 
     // clearing text works too
     {
-        let mut ctx = ToolContext::new(&mut engine, actor);
         registry
             .execute(
                 "canvas.edit_text",
@@ -153,31 +159,31 @@ fn move_updates_position_and_text_can_be_replaced() {
             )
             .unwrap();
     }
-    assert_eq!(engine.document().text_of(id), "");
+    assert_eq!(ctx.document().text_of(id), "");
 }
 
 #[test]
 fn move_preserves_size_and_zero_displacement_is_a_no_op() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let id = create_node(&registry, &mut engine, actor);
-    let before = engine.document().nodes().get(id).unwrap().transform;
-    let edits = engine.change_count();
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let id = create_node(&registry, &mut ctx);
+    let before = ctx.document().nodes().get(id).unwrap().transform;
+    let edits = ctx.document().change_count();
 
     assert_eq!(
-        move_to(&registry, &mut engine, actor, id, before.position),
+        move_to(&registry, &mut ctx, id, before.position),
         crate::OperationStatus::Committed(None)
     );
-    assert_eq!(engine.change_count(), edits);
+    assert_eq!(ctx.document().change_count(), edits);
 
     move_to(
         &registry,
-        &mut engine,
-        actor,
+        &mut ctx,
         id,
         pg_model::Point2D::from_f64(50., 60.),
     );
-    let after = engine.document().nodes().get(id).unwrap().transform;
+    let after = ctx.document().nodes().get(id).unwrap().transform;
     assert_eq!(after.size, before.size);
     assert_eq!(after.position, pg_model::Point2D::from_f64(50.0, 60.0));
 }
@@ -256,36 +262,43 @@ fn preview_connect_nodes_rejects_invalid_arguments() {
 #[test]
 fn execute_uses_the_same_normalized_arguments_as_preview() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
     add_ports(
-        &mut engine,
+        ctx.port_as::<CommandEngine>().unwrap(),
         actor,
         a,
         vec![Port::new("out", PortDirection::Output, "*")],
     );
     add_ports(
-        &mut engine,
+        ctx.port_as::<CommandEngine>().unwrap(),
         actor,
         b,
         vec![Port::new("in", PortDirection::Input, "*")],
     );
-
     let arguments = json!({
         "source": a.to_string(),
         "target": b.to_string(),
         "source_port": "out",
     });
     let normalized = preview_connect_nodes_arguments(&arguments).unwrap();
-    let mut recorder = RecordingPort {
-        engine: &mut engine,
-        submitted: Vec::new(),
-    };
-    {
-        let mut ctx = ToolContext::new(&mut recorder, actor);
-        ConnectNodesTool.execute(&mut ctx, &normalized).unwrap();
-    }
+    let engine = ctx.into_port::<CommandEngine>().unwrap();
+    let mut host = CanvasContext::new(
+        RecordingPort {
+            engine,
+            submitted: Vec::new(),
+        },
+        actor,
+        CallSource::Workflow,
+    );
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    ConnectNodesTool
+        .execute(&mut host, &call, &normalized)
+        .unwrap();
+    let recorder = host.port_as::<RecordingPort>().unwrap();
     match &recorder.submitted[0] {
         ResolvedCommand::ConnectPorts { connection, .. } => {
             assert_eq!(connection.source.node, a);
@@ -300,12 +313,12 @@ fn execute_uses_the_same_normalized_arguments_as_preview() {
 #[test]
 fn connect_and_delete_cascade() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
 
     {
-        let mut ctx = ToolContext::new(&mut engine, actor);
         registry
             .execute(
                 "canvas.connect_nodes",
@@ -314,10 +327,9 @@ fn connect_and_delete_cascade() {
             )
             .unwrap();
     }
-    assert_eq!(engine.document().edges().len(), 1);
+    assert_eq!(ctx.document().edges().len(), 1);
 
     {
-        let mut ctx = ToolContext::new(&mut engine, actor);
         registry
             .execute(
                 "canvas.delete_node",
@@ -326,32 +338,34 @@ fn connect_and_delete_cascade() {
             )
             .unwrap();
     }
-    assert_eq!(engine.document().nodes().len(), 1);
-    assert_eq!(engine.document().edges().len(), 0);
+    assert_eq!(ctx.document().nodes().len(), 1);
+    assert_eq!(ctx.document().edges().len(), 0);
 }
 
 #[test]
 fn default_connect_emits_portless_add_edge() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
-
-    let mut recorder = RecordingPort {
-        engine: &mut engine,
-        submitted: Vec::new(),
-    };
-    {
-        let mut ctx = ToolContext::new(&mut recorder, actor);
-        registry
-            .execute(
-                "canvas.connect_nodes",
-                &mut ctx,
-                &json!({"source": a.to_string(), "target": b.to_string(), "kind": KindId::from_u128(42).to_string()}),
-            )
-            .unwrap();
-    }
-
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
+    let engine = ctx.into_port::<CommandEngine>().unwrap();
+    let mut host = CanvasContext::new(
+        RecordingPort {
+            engine,
+            submitted: Vec::new(),
+        },
+        actor,
+        CallSource::Workflow,
+    );
+    registry
+        .execute(
+            "canvas.connect_nodes",
+            &mut host,
+            &json!({"source": a.to_string(), "target": b.to_string(), "kind": KindId::from_u128(42).to_string()}),
+        )
+        .unwrap();
+    let recorder = host.port_as::<RecordingPort>().unwrap();
     assert_eq!(recorder.submitted.len(), 1);
     let expected_kind = KindId::from_u128(42);
     match &recorder.submitted[0] {
@@ -368,7 +382,6 @@ fn default_connect_emits_portless_add_edge() {
         }
         other => panic!("expected AddEdge, got {other:?}"),
     }
-    // The resulting edge must have no endpoints (port pair).
     let edge = recorder.engine.document().edges().iter().next().unwrap().1;
     assert!(edge.port_pair().is_none());
 }
@@ -376,25 +389,27 @@ fn default_connect_emits_portless_add_edge() {
 #[test]
 fn default_connect_without_kind_keeps_default_edge_kind() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
-
-    let mut recorder = RecordingPort {
-        engine: &mut engine,
-        submitted: Vec::new(),
-    };
-    {
-        let mut ctx = ToolContext::new(&mut recorder, actor);
-        registry
-            .execute(
-                "canvas.connect_nodes",
-                &mut ctx,
-                &json!({"source": a.to_string(), "target": b.to_string()}),
-            )
-            .unwrap();
-    }
-
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
+    let engine = ctx.into_port::<CommandEngine>().unwrap();
+    let mut host = CanvasContext::new(
+        RecordingPort {
+            engine,
+            submitted: Vec::new(),
+        },
+        actor,
+        CallSource::Workflow,
+    );
+    registry
+        .execute(
+            "canvas.connect_nodes",
+            &mut host,
+            &json!({"source": a.to_string(), "target": b.to_string()}),
+        )
+        .unwrap();
+    let recorder = host.port_as::<RecordingPort>().unwrap();
     assert_eq!(recorder.submitted.len(), 1);
     match &recorder.submitted[0] {
         ResolvedCommand::AddEdge { kind, .. } => assert_eq!(*kind, DEFAULT_EDGE_KIND),
@@ -416,38 +431,39 @@ fn portless_connect_schema_declares_optional_edge_kind() {
 #[test]
 fn explicit_port_arguments_emit_connect_ports() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
     add_ports(
-        &mut engine,
+        ctx.port_as::<CommandEngine>().unwrap(),
         actor,
         a,
         vec![Port::new("out", PortDirection::Output, "*")],
     );
     add_ports(
-        &mut engine,
+        ctx.port_as::<CommandEngine>().unwrap(),
         actor,
         b,
         vec![Port::new("in", PortDirection::Input, "*")],
     );
-
-    // Only source_port is supplied; target_port should default to "in".
-    let mut recorder = RecordingPort {
-        engine: &mut engine,
-        submitted: Vec::new(),
-    };
-    {
-        let mut ctx = ToolContext::new(&mut recorder, actor);
-        registry
-            .execute(
-                "canvas.connect_nodes",
-                &mut ctx,
-                &json!({"source": a.to_string(), "target": b.to_string(), "source_port": "out"}),
-            )
-            .unwrap();
-    }
-
+    let engine = ctx.into_port::<CommandEngine>().unwrap();
+    let mut host = CanvasContext::new(
+        RecordingPort {
+            engine,
+            submitted: Vec::new(),
+        },
+        actor,
+        CallSource::Workflow,
+    );
+    registry
+        .execute(
+            "canvas.connect_nodes",
+            &mut host,
+            &json!({"source": a.to_string(), "target": b.to_string(), "source_port": "out"}),
+        )
+        .unwrap();
+    let recorder = host.port_as::<RecordingPort>().unwrap();
     assert_eq!(recorder.submitted.len(), 1);
     match &recorder.submitted[0] {
         ResolvedCommand::ConnectPorts {
@@ -472,19 +488,20 @@ fn explicit_port_arguments_emit_connect_ports() {
 #[test]
 fn connect_rejects_non_string_port_arguments() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
 
     for arguments in [
         json!({"source": a.to_string(), "target": b.to_string(), "source_port": 1}),
         json!({"source": a.to_string(), "target": b.to_string(), "target_port": true}),
     ] {
-        let mut ctx = ToolContext::new(&mut engine, actor);
-        let result = ConnectNodesTool.execute(&mut ctx, &arguments);
+        let token = pg_agent_core::CancellationToken::default();
+        let call = ToolCall::new("s", "c", &token);
+        let result = ConnectNodesTool.execute(&mut ctx, &call, &arguments);
         assert!(matches!(result, Err(AgentError::InvalidArguments(_))));
 
-        let mut ctx = ToolContext::new(&mut engine, actor);
         let result = registry.execute("canvas.connect_nodes", &mut ctx, &arguments);
         assert!(matches!(result, Err(AgentError::ToolFailed { .. })));
     }
@@ -493,37 +510,39 @@ fn connect_rejects_non_string_port_arguments() {
 #[test]
 fn target_port_only_uses_default_source_port() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
     add_ports(
-        &mut engine,
+        ctx.port_as::<CommandEngine>().unwrap(),
         actor,
         a,
         vec![Port::new("out", PortDirection::Output, "*")],
     );
     add_ports(
-        &mut engine,
+        ctx.port_as::<CommandEngine>().unwrap(),
         actor,
         b,
         vec![Port::new("in", PortDirection::Input, "*")],
     );
-
-    let mut recorder = RecordingPort {
-        engine: &mut engine,
-        submitted: Vec::new(),
-    };
-    {
-        let mut ctx = ToolContext::new(&mut recorder, actor);
-        registry
-            .execute(
-                "canvas.connect_nodes",
-                &mut ctx,
-                &json!({"source": a.to_string(), "target": b.to_string(), "target_port": "in"}),
-            )
-            .unwrap();
-    }
-
+    let engine = ctx.into_port::<CommandEngine>().unwrap();
+    let mut host = CanvasContext::new(
+        RecordingPort {
+            engine,
+            submitted: Vec::new(),
+        },
+        actor,
+        CallSource::Workflow,
+    );
+    registry
+        .execute(
+            "canvas.connect_nodes",
+            &mut host,
+            &json!({"source": a.to_string(), "target": b.to_string(), "target_port": "in"}),
+        )
+        .unwrap();
+    let recorder = host.port_as::<RecordingPort>().unwrap();
     assert_eq!(recorder.submitted.len(), 1);
     match &recorder.submitted[0] {
         ResolvedCommand::ConnectPorts { connection, .. } => {
@@ -539,29 +558,29 @@ fn target_port_only_uses_default_source_port() {
 #[test]
 fn empty_port_string_is_rejected_by_kernel_port_validation() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
 
-    let mut ctx = ToolContext::new(&mut engine, actor);
     let result = registry.execute(
         "canvas.connect_nodes",
         &mut ctx,
         &json!({"source": a.to_string(), "target": b.to_string(), "source_port": ""}),
     );
     assert!(matches!(result, Err(AgentError::ToolFailed { .. })));
-    assert!(engine.document().edges().is_empty());
+    assert!(ctx.document().edges().is_empty());
 }
 
 #[test]
 fn delete_source_cascades_portless_edge() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let a = create_node(&registry, &mut engine, actor);
-    let b = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let a = create_node(&registry, &mut ctx);
+    let b = create_node(&registry, &mut ctx);
 
     {
-        let mut ctx = ToolContext::new(&mut engine, actor);
         registry
             .execute(
                 "canvas.connect_nodes",
@@ -570,12 +589,11 @@ fn delete_source_cascades_portless_edge() {
             )
             .unwrap();
     }
-    assert_eq!(engine.document().edges().len(), 1);
-    let edge = engine.document().edges().iter().next().unwrap().1;
+    assert_eq!(ctx.document().edges().len(), 1);
+    let edge = ctx.document().edges().iter().next().unwrap().1;
     assert!(edge.port_pair().is_none());
 
     {
-        let mut ctx = ToolContext::new(&mut engine, actor);
         registry
             .execute(
                 "canvas.delete_node",
@@ -584,15 +602,15 @@ fn delete_source_cascades_portless_edge() {
             )
             .unwrap();
     }
-    assert_eq!(engine.document().nodes().len(), 1);
-    assert_eq!(engine.document().edges().len(), 0);
+    assert_eq!(ctx.document().nodes().len(), 1);
+    assert_eq!(ctx.document().edges().len(), 0);
 }
 
 #[test]
 fn query_reports_missing_node_error() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let mut ctx = ToolContext::new(&mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
 
     let result = registry.execute(
         "canvas.delete_node",
@@ -606,13 +624,12 @@ fn query_reports_missing_node_error() {
 fn agent_without_principal_is_rejected_by_abac() {
     let registry = canvas_tool_registry();
     let document = Document::new(DocumentId::new());
-    let mut engine = CommandEngine::new(document);
+    let engine = CommandEngine::new(document);
     let stranger = ActorId::from_u128(77);
-    let mut ctx = ToolContext::new(&mut engine, stranger);
-
+    let mut ctx = CanvasContext::new(engine, stranger, CallSource::Workflow);
     let result = registry.execute("canvas.create_node", &mut ctx, &json!({"x": 0.0, "y": 0.0}));
     assert!(result.is_err());
-    assert!(engine.document().nodes().is_empty());
+    assert!(ctx.document().nodes().is_empty());
 }
 
 #[test]
@@ -626,15 +643,15 @@ fn port_error_surfaces_as_rejected() {
 #[test]
 fn set_attribute_writes_all_value_kinds() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let id = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let id = create_node(&registry, &mut ctx);
 
     for (key, value) in [
         ("flag", json!(true)),
         ("count", json!(7)),
         ("label", json!("hello")),
     ] {
-        let mut ctx = ToolContext::new(&mut engine, actor);
         registry
             .execute(
                 "canvas.set_attribute",
@@ -644,7 +661,7 @@ fn set_attribute_writes_all_value_kinds() {
             .unwrap();
     }
 
-    let node = engine.document().nodes().get(id).unwrap();
+    let node = ctx.document().nodes().get(id).unwrap();
     assert_eq!(node.attributes.get("flag"), Some(&AttrValue::Bool(true)));
     assert_eq!(node.attributes.get("count"), Some(&AttrValue::Int(7)));
     assert_eq!(
@@ -656,10 +673,10 @@ fn set_attribute_writes_all_value_kinds() {
 #[test]
 fn set_attribute_rejects_bad_value_and_missing_target() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let id = create_node(&registry, &mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let id = create_node(&registry, &mut ctx);
 
-    let mut ctx = ToolContext::new(&mut engine, actor);
     let float = registry.execute(
         "canvas.set_attribute",
         &mut ctx,
@@ -667,7 +684,6 @@ fn set_attribute_rejects_bad_value_and_missing_target() {
     );
     assert!(float.is_err());
 
-    let mut ctx = ToolContext::new(&mut engine, actor);
     let missing = registry.execute(
         "canvas.set_attribute",
         &mut ctx,
@@ -679,24 +695,24 @@ fn set_attribute_rejects_bad_value_and_missing_target() {
 #[test]
 fn undo_replays_last_transaction() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let id = create_node(&registry, &mut engine, actor);
-    assert_eq!(engine.document().nodes().len(), 1);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
+    let id = create_node(&registry, &mut ctx);
+    assert_eq!(ctx.document().nodes().len(), 1);
 
-    let mut ctx = ToolContext::new(&mut engine, actor);
     let out = registry
         .execute("canvas.undo", &mut ctx, &json!({}))
         .unwrap();
     let value: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(value["undone"], true);
-    assert!(engine.document().nodes().get(id).is_none());
+    assert!(ctx.document().nodes().get(id).is_none());
 }
 
 #[test]
 fn undo_with_empty_history_fails() {
     let registry = canvas_tool_registry();
-    let (mut engine, actor) = engine();
-    let mut ctx = ToolContext::new(&mut engine, actor);
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
     assert!(
         registry
             .execute("canvas.undo", &mut ctx, &json!({}))
@@ -706,16 +722,25 @@ fn undo_with_empty_history_fails() {
 
 #[test]
 fn query_checks_the_calling_actor_even_when_another_principal_can_read() {
-    let (mut engine, actor) = engine();
+    let (engine, actor) = engine();
+    let mut ctx = CanvasContext::new(engine, actor, CallSource::Workflow);
     let registry = crate::canvas_tool_registry(KindId::from_u128(42), vec![])
         .with_authorizer(|_, _, _| true)
         .with_text_access(crate::text::TestText);
-    let node = create_node(&registry, &mut engine, actor);
+    let node = create_node(&registry, &mut ctx);
     assert_eq!(
-        engine.nodes().get(node).unwrap().kind,
+        ctx.document().nodes().get(node).unwrap().kind,
         KindId::from_u128(42)
     );
-    let mut ctx = ToolContext::new(&mut engine, ActorId::new());
+    let stranger = ActorId::new();
+    ctx.reset_for_call(
+        Caller {
+            actor: stranger,
+            document_id: ctx.document().id,
+            source: CallSource::Workflow,
+        },
+        None,
+    );
     let error = registry
         .execute("canvas.query_graph", &mut ctx, &json!({}))
         .unwrap_err();
@@ -723,19 +748,23 @@ fn query_checks_the_calling_actor_even_when_another_principal_can_read() {
     assert!(!error.to_string().contains("hello"));
 }
 fn move_to(
-    tools: &ToolRegistry,
-    engine: &mut CommandEngine,
-    actor: ActorId,
+    tools: &CanvasToolkit,
+    ctx: &mut CanvasContext,
     node_id: NodeId,
     target: pg_model::Point2D,
 ) -> crate::OperationStatus {
+    let engine = ctx.port_as::<CommandEngine>().unwrap();
+    let actor = engine.document().id; // placeholder overwritten below
+    let _ = actor;
+    let actor = ctx.actor();
     let request = pg_model::MoveNodeRequest {
         operation_id: pg_model::OperationId::new(),
-        document_id: engine.id,
+        document_id: ctx.document().id,
         node_id,
-        expected_version: engine.version_of(node_id),
+        expected_version: ctx.document().version_of(node_id),
         target,
     };
+    let engine = ctx.port_as::<CommandEngine>().unwrap();
     tools
         .move_node(
             engine,

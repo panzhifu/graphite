@@ -13,6 +13,8 @@ workflow = ["dep:pg-workflow"]
 graphite-notes = { path = "../graphite-notes" }
 pg-agent-core = { workspace = true, optional = true }
 pg-agent-canvas-host = { workspace = true, optional = true }
+pg-tool-api.workspace = true
+pg-tool-runtime.workspace = true
 async-channel = { version = "2", optional = true }
 # GPUI 1.1.0 (gpui-fast) owns the Windows activation manifest. Mark it as
 # host-provided so only pg-app's resource script embeds RT_MANIFEST.

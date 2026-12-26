@@ -8,7 +8,7 @@ use super::workflow_tools::register_workflow_tools;
 use crate::app_state::AppState;
 use async_channel::Sender;
 use pg_agent_canvas_host::{
-    CallSource, Caller, CanvasPort, HostTools, PortError, ToolRegistry, canvas_tool_registry,
+    CallSource, Caller, CanvasPort, CanvasToolkit, HostTools, PortError, canvas_tool_registry,
 };
 use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, AgentStreamEvent, CancellationToken, Collaboration,
@@ -89,7 +89,7 @@ impl Edit {
             .revision
             .lamport();
         pg_model::group::append_fit_commands(&state.engine, &mut tx.commands);
-        // ToolContext may already have reserved revisions for text or command IDs.
+        // CanvasContext may already have reserved revisions for text or command IDs.
         for cmd in &mut tx.commands[original..] {
             last = last
                 .checked_add(1)
@@ -202,7 +202,7 @@ impl CanvasPort for Port {
     }
 }
 
-fn base_tools(plugin_tools: Vec<AgentToolDescriptor>) -> ToolRegistry {
+fn base_tools(plugin_tools: Vec<AgentToolDescriptor>) -> CanvasToolkit {
     let enabled = plugin_tools.clone();
     let names: Vec<_> = plugin_tools.iter().map(|p| p.id.clone()).collect();
     let mut tools = canvas_tool_registry(graphite_notes::SIMPLE_NOTE_KIND, plugin_tools);
@@ -267,7 +267,7 @@ fn member_access(spec: &ToolSpec) -> bool {
 }
 
 fn member_tools(
-    tools: Arc<ToolRegistry>,
+    tools: Arc<CanvasToolkit>,
     mut snapshot: Document,
 ) -> impl pg_agent_core::ToolDispatcher {
     let actor = ActorId::new();
@@ -280,7 +280,7 @@ fn member_tools(
 }
 
 #[cfg(test)]
-fn response(input: &str, center: Point2D, tools: &ToolRegistry) -> AgentResult<ModelResponse> {
+fn response(input: &str, center: Point2D, tools: &CanvasToolkit) -> AgentResult<ModelResponse> {
     let (name, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
     let args = args.trim();
     let response = match name {

@@ -8,5 +8,6 @@ pg-agent-core.workspace = true
 pg-model.workspace = true
 pg-error.workspace = true
 pg-tool-api.workspace = true
+pg-tool-runtime.workspace = true
 serde_json.workspace = true
 log.workspace = true

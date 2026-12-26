@@ -40,7 +40,9 @@ where
             .and_then(|(_, rest)| rest.split_once('.'))
             .map_or("single", |(path, _)| path);
         emit(ModelStreamEvent::TextDelta(format!("输出-{path}")))?;
-        Ok((self.0)(path, request, token))
+        let r = (self.0)(path, request, token);
+
+        Ok(r)
     }
 }
 

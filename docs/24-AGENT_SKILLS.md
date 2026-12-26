@@ -163,6 +163,7 @@ Claude Code 常见 Skill 位置（供参考，不是 Graphite 运行时路径）
 
 - 仓库开发规范使用 `.agents/skills/<skill-name>/SKILL.md` 作为内容来源，并在 `.claude/skills/` 保存真实目录副本，供 Claude Code 读取（见 [DOC-051](11-AI_WORKFLOW.md)）。
 - 这些是开发期 Agent 的操作规范，不是 Graphite 应用的运行时 Skill 系统。
+- 工具层已完成 [DOC-080](adr/0011-unified-tool-runtime.md) 统一运行时与 [DOC-081](adr/0012-company-permission-hierarchy.md) 公司分层权限；Skill 运行时后续接入时必须复用该运行时与 `CompanyToolRegistry`，不得另建权限/执行通道。员工对话目前只在系统提示词中列出员工档案的 skills 文本，尚未加载 `SKILL.md` 正文。
 
 ### 目标运行时 [设计中]
 

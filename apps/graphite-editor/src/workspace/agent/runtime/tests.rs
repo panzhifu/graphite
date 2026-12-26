@@ -628,7 +628,7 @@ fn plugin_cannot_replace_checked_query() {
 #[test]
 fn offline_response_recognizes_plugin_tools() {
     let tool = fake_plugin_tool();
-    let mut registry = ToolRegistry::new();
+    let mut registry = CanvasToolkit::new();
     registry.register(PluginTool::new(tool));
     let response = response(
         "plugin.test-plugin.echo {\"text\":\"hi\"}",

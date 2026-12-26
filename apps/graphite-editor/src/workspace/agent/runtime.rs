@@ -12,7 +12,7 @@ pub(super) use access::Current;
 pub(super) use access::Run;
 use async_channel::Sender;
 use pg_agent_canvas_host::{
-    CallSource, Caller, CanvasPort, HostTools, PortError, ToolRegistry, canvas_tool_registry,
+    CallSource, Caller, CanvasPort, CanvasToolkit, HostTools, PortError, canvas_tool_registry,
 };
 use pg_agent_canvas_host::{MoveFailure, MoveGuard, Receipt};
 use pg_agent_core::{
@@ -138,7 +138,7 @@ impl Edit {
             .revision
             .lamport();
         pg_model::group::append_fit_commands(&state.engine, &mut tx.commands);
-        // ToolContext may already have reserved revisions for text or command IDs.
+        // CanvasContext may already have reserved revisions for text or command IDs.
         for cmd in &mut tx.commands[original..] {
             last = last
                 .checked_add(1)
@@ -217,7 +217,7 @@ pub(super) fn tool_specs(
 }
 
 #[cfg(test)]
-fn response(input: &str, center: Point2D, tools: &ToolRegistry) -> AgentResult<ModelResponse> {
+fn response(input: &str, center: Point2D, tools: &CanvasToolkit) -> AgentResult<ModelResponse> {
     let (name, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
     let args = args.trim();
     let response = match name {

@@ -1,6 +1,6 @@
 # [DOC-041] Agent Core 设计
 
-> [已实现] 核心 API、九个画布工具、原生插件工具自动注册、多 Provider / 多协议（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini）、Magpie 集成插件、取消与任务状态、上下文压缩、可选工作流联动、pg-app 联网面板。[设计中] Agent 模块可选，Graphite 统一管理工具注册与调用。
+> [已实现] 核心 API、统一工具运行时（`pg-tool-runtime`）、画布工具包、原生插件工具自动注册、多 Provider / 多协议（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini）、Magpie 集成插件、取消与任务状态、上下文压缩、可选工作流联动、pg-app 联网面板、公司分层权限工具接入。[设计中] Agent 模块可选，运行时 Skill / MCP 接入。
 > 参考：官方 `deepseek-harness` 的核心分层  
 > 相关文档：[02-ARCHITECTURE.md](02-ARCHITECTURE.md)、[08-EXTENSIBILITY.md](08-EXTENSIBILITY.md)、[01-PLATFORM_DESIGN.md](01-PLATFORM_DESIGN.md)
 
@@ -115,16 +115,28 @@ pub enum SessionEvent {
 
 约束：事件只追加；每条事件带单调递增 `SessionSeq`；支持 JSONL 序列化与多会话索引。
 
-### Tool [已实现]
+### Tool 与统一工具运行时 [已实现]
+
+`pg-tool-api` 只保留纯契约（`ToolSpec`、`ToolRisk`、`ToolCapability`、`ToolContent`、`ToolOutputSpec`、`ToolFailure`、`ToolDecision`、`ToolGuardDenial` 与操作幂等类型）。
+
+唯一通用注册中心位于 `crates/pg-tool-runtime`：
 
 ```rust
-pub trait Tool: Send + Sync {
+pub trait Tool<C>: Send + Sync {
     fn spec(&self) -> ToolSpec;
-    fn execute(&self, ctx: &mut ToolContext<'_>, arguments: &serde_json::Value) -> AgentResult<String>;
+    fn capability(&self) -> Option<ToolCapability> { None }
+    fn output(&self) -> ToolOutputSpec { ToolOutputSpec::default() }
+    fn timeout(&self) -> Option<std::time::Duration> { None }
+    fn execute(&self, ctx: &mut C, call: &ToolCall<'_>, arguments: &Value) -> AgentResult<String>;
+    fn render(&self, arguments: &Value, output: &str) -> Vec<ToolContent>;
 }
 ```
 
-`Tool` 与 `ToolContext` 位于 `pg-app` 宿主适配器：`ToolContext` 通过 `CanvasPort` 提供对画布的受控访问（提交事务、只读查询），不暴露 `Document` 可变引用。`pg-agent-core` 只保留 `ToolDispatcher` 分发契约；宿主 [`HostTools`](../apps/graphite-editor/src/workspace/agent/runtime.rs#L233) 实现 `ToolDispatcher` 并委托 `ToolRegistry` 执行工具，工具目录元数据由 `pg-tool-api::ToolCatalog` 管理。
+`ToolRegistry<C, A>` 提供注册/disposer、global + 命名 scope 覆盖、条件激活 `when`、restriction、step-level `resolve`、作者可见性与参数级 authorizer、capability gate、approval、pre/guard/around/post/result 管线、timeout 检查、JSON Schema 输出校验和 `render_output`。`StepDispatcher` 实现 `ToolDispatcher`；`OperationJournal` 提供移动操作的幂等/replay/IdConflict/Unknown 语义。
+
+画布工具包 `pg-agent-canvas-host` 保留 `CanvasPort`、`CanvasContext`、`CanvasText` 和工具实现；`CanvasToolkit` 持有唯一运行时 `ToolRegistry<CanvasContext, Caller>`，`HostTools` 只是把 `CanvasContext` 适配成 `ToolDispatcher` 的薄层。画布工具、插件工具、`canvas.move_node`、工作流与开发者工具都通过同一管线执行；三端不再各自维护 authorizer match 或第二套注册表。公司应用另有基于同一运行时的 `CompanyToolRegistry`，按 profile 和 `PermissionAccess` 过滤（见 DOC-081）。
+
+`AgentStreamEvent::ToolResult { name, ok, output }` 把工具成功/失败/拒绝作为结构化生命周期事件送到面板与对话 UI；失败不会中断回合，模型可基于结果继续。
 
 ### ModelAdapter [已实现]
 

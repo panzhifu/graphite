@@ -11,7 +11,6 @@ use std::{
 };
 
 use pg_agent_core::*;
-use pg_tool_api::{Principal, ToolRuntime};
 use serde_json::{Value, json};
 
 type ScriptFn = dyn Fn(&str, usize, &ModelRequest, &CancellationToken) -> AgentResult<ModelResponse>
@@ -77,42 +76,43 @@ fn script(
 }
 
 struct Host {
-    tools: ToolRuntime<CollaborationTool>,
-    who: Principal,
+    path: String,
 }
 
 impl Host {
     fn new(path: &str) -> Self {
-        let who = Principal::Agent(path.into());
-        let grant = who.clone();
-        let mut tools = ToolRuntime::new().with_authorizer(move |caller, _, _| caller == &grant);
-        for tool in CollaborationTool::ALL {
-            assert!(tools.register(tool.spec(), tool));
-        }
-        Self { tools, who }
+        Self { path: path.into() }
     }
 }
 
 impl ToolDispatcher for Host {
     fn specs(&self) -> Vec<ToolSpec> {
-        self.tools.discover(&self.who)
+        CollaborationTool::ALL
+            .into_iter()
+            .map(CollaborationTool::spec)
+            .collect()
     }
     fn risk(&self, name: &str) -> Option<ToolRisk> {
-        self.tools.catalog().risk(name)
+        CollaborationTool::ALL
+            .into_iter()
+            .find(|tool| tool.spec().name == name)
+            .map(|tool| tool.spec().risk)
     }
     fn execute(&self, name: &str, _: &Value) -> AgentResult<String> {
         Err(AgentError::UnknownTool(name.into()))
     }
-    fn allows(&self, name: &str, args: &Value) -> bool {
-        self.tools.allows(&self.who, name, args)
+    fn allows(&self, name: &str, _: &Value) -> bool {
+        CollaborationTool::ALL
+            .into_iter()
+            .any(|tool| tool.spec().name == name)
     }
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
-        assert_eq!(self.who, Principal::Agent(call.agent.unwrap().into()));
-        self.tools
-            .invoke(&self.who, call.name, call.arguments, |op, _| {
-                op.execute(call)
-            })
-            .map_err(|_| AgentError::UnknownTool(call.name.into()))?
+        assert_eq!(self.path, call.agent.unwrap());
+        CollaborationTool::ALL
+            .into_iter()
+            .find(|tool| tool.spec().name == call.name)
+            .ok_or_else(|| AgentError::UnknownTool(call.name.into()))?
+            .execute(call)
     }
 }
 

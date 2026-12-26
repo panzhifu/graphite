@@ -328,6 +328,20 @@ impl Workspace {
                         .push("将撤销当前画布最近一步，可能包含你的编辑。".into());
                 }
             }
+            Event::Stream(AgentStreamEvent::ToolResult { name, ok, output }) => {
+                panel.streaming = false;
+                let status = if ok { "成功" } else { "失败" };
+                let summary = output
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
+                panel
+                    .lines
+                    .push(format!("工具结果 · {name} · {status} · {summary}"));
+            }
             Event::Stream(AgentStreamEvent::TextDelta(text)) => {
                 if panel.streaming
                     && let Some(last) = panel.lines.last_mut()

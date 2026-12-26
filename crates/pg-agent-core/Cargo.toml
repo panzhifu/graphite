@@ -12,6 +12,3 @@ thiserror.workspace = true
 ureq.workspace = true
 log.workspace = true
 tempfile = "3"
-
-[dev-dependencies]
-pg-tool-api = { path = "../pg-tool-api", features = ["runtime"] }
