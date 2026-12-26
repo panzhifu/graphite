@@ -235,6 +235,7 @@
 - 2026-12-26：完成阶段 5：新增 `company_tools.rs`（`CompanyToolRegistry`、`CompanyDispatcher`、`CompanyRuntime`、4 个 profile、profile 不授予能力），`GH-0001` 自动初始化 L3；`CompanyToolRegistry` / permission tool / 开发者工具注册；公司设置页增加权限等级与审计只读摘要。
 - 2026-12-26：完成阶段 6：`employee/chat.rs` 接入 `CompanyRuntime` 按员工等级选择 profile、`max_steps=max(2)`、Trust 权限模式 + `ChatApproval` 审批交互（Shell/Network、worktree merge/discard 需确认，其余 worktree 操作自动）；工具生命周期事件与 UI 工具日志；`chat/approval.rs` 拆分保持文件行数。
 - 2026-12-26：完成阶段 7 文档：ADR 0011/0012、DOC-041/073/078/079、索引与术语表更新；最终验证：`cargo fmt --all -- --check`、`check_file_lines.py`、workspace clippy、定向测试（pg-tool-api/pg-tool-runtime/pg-agent-core/pg-agent-canvas-host/pg-app/graphite-mindmap/graphite-company/pg-employee）及 workflow feature 测试全通过。
+- 2026-12-26：优化 Skill 点击交互：从员工档案/抽屉点击技能只切换右侧卡片为 Skill 文档面板，保留员工画布、选中状态、对话和抽屉实例；关闭文档面板恢复原右侧卡片。
 - 2026-12-26：实现软辞退：`EmployeeDirectory::dismiss_employee` / `DirectoryCompany::dismiss_employee`（保留节点/工号/形象/记忆/标签，状态改为 `Departed`，工号不复用）；新增 `company.member.dismiss` 工具（禁止辞退自己/`GH-0001`/L3，写审计，刷新组织快照）；`CompanyRuntime::open_at` 拒绝已离职员工；`company.member.query` 增加 `departed` 列表；组织管理面板增加“辞退”按钮和二次确认。
 - 2026-12-26：员工档案技能接入 Skill 文档：新增 `skill_store.rs` 与 `company_skill_documents` 映射表，技能文档存入 `company_documents.graphite`；员工数据新增 `skill_ids`；悬停档案卡与右侧档案抽屉技能变为可点击并打开对应文档；招聘/更新员工自动建立缺省 Skill 文档。
 - 2026-12-26：实现 Agent 视觉输入基础层：`pg-agent-core` 增加 `ModelImage` / `Message::UserWithImages` 与 `AgentLoop::with_turn_images`，四种协议适配器支持图片内容；公司对话将员工固定形象渲染为 512px PNG 作为临时视觉上下文发送（不写会话日志）。

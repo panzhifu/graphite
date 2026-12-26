@@ -69,7 +69,9 @@ impl EmployeeView {
         let root = pg_config::FileConfigStore::default_directory();
         match crate::company_workbench::skill_store::ensure_document(&root, skill_id, label) {
             Ok(document) => {
-                self.open_documents_panel_at(Some(document.document_id), window, cx);
+                // Switch only the right-side card: keep the employee canvas,
+                // selection, drawer state and chat untouched.
+                self.show_document_panel_at(Some(document.document_id), window, cx);
             }
             Err(error) => {
                 self.error = Some(format!("打开技能文档失败 · {error}"));
@@ -78,14 +80,14 @@ impl EmployeeView {
         }
     }
 
-    fn open_documents_panel_at(
+    fn show_document_panel_at(
         &mut self,
         selected: Option<pg_model::NodeId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reset(cx);
-        self.scene.leave();
+        self.panel = None;
+        self.task_panel = None;
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| DocumentPanel::new_with_selection(window, selected, cx));
         cx.subscribe_in(
@@ -103,6 +105,18 @@ impl EmployeeView {
         .detach();
         self.document_panel = Some(panel);
         cx.notify();
+    }
+
+    fn open_documents_panel_at(
+        &mut self,
+        selected: Option<pg_model::NodeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        self.show_document_panel_at(selected, window, cx);
     }
 
     pub(super) fn close_side_panels(

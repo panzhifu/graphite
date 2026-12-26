@@ -496,9 +496,13 @@ impl Render for EmployeeView {
         let size = window.viewport_size();
         let window_w = size.width.as_f32();
         let narrow = window_w < 1100.;
-        let drawer = self.pilot.as_ref().and_then(pilot::Pilot::drawer);
         let side_panel_open =
             self.panel.is_some() || self.task_panel.is_some() || self.document_panel.is_some();
+        let drawer = if side_panel_open {
+            None
+        } else {
+            self.pilot.as_ref().and_then(pilot::Pilot::drawer)
+        };
         let width = if side_panel_open {
             (window_w * 0.38).clamp(
                 if narrow { 300. } else { 420. },
