@@ -174,14 +174,16 @@
 
 - [ ] 新建公司工具注册模块（建议 `apps/graphite-company/src/tools/` 或 `company_tools.rs`，按职责拆分，单文件不超过 800 行）
 - [ ] 定义 profile：`boss`、`department_head`、`employee`、`workspace_agent`
-- [ ] 在 `agent_company.db` 建表/初始化：
+- [x] 在 `agent_company.db` 建表/初始化：
   - `company_permission_levels`
   - `company_employee_levels`
   - `company_permission_grants`
   - `company_department_settings`
   - `company_permission_audit`
-- [ ] 种子 L1/L2/L3 默认能力套餐；能力常量集中在纯逻辑模块（防止字符串散落）
-- [ ] 实现权限服务：读取等级/有效能力、授予/撤销、级联失效、部门总管判定、审计；支持测试用临时目录
+- [x] 种子 L1/L2/L3 默认能力套餐；能力常量集中在 `company_workbench::permissions::capabilities`
+- [x] 权限数据服务基础：读取等级/有效能力、等级设置、能力 grant/revoke/clear、部门总管设置、审计查询（`permissions.rs`，单测 4 项）
+- [ ] 权限服务剩余：主管/上级层级校验、子能力子集校验、级联失效、与员工总览部门/汇报树集成
+- [ ] 公司工作台接入权限服务（UI 最小入口待确认）
 - [ ] 实现 `company.permission` 等管理工具（`list/set_level/grant/revoke/set_supervisor`，按能力与层级校验）
 - [ ] 工具运行时按 profile + 有效能力 + 风险审批过滤/拒绝；工具声明 required capability
 - [ ] 人类操作者最高权限入口与总智能体默认全能力（后续可收窄）接入
@@ -220,6 +222,7 @@
 - 2026-12-26：继续阶段 2：拆分 `tool/policy/registry` 模块；增加 registration disposer、`ToolRestriction`、条件激活、`resolve/execute_resolved` 失效检查、pre/approve/guard/post/result 管线钩子与 `AllowAllApproval`；单测 9 项通过。
 - 2026-12-26：增加 `StepDispatcher`（`ToolDispatcher` 适配器）及测试；单测 10 项通过。
 - 2026-12-26：增加命名 scope 覆盖（global + scope shadowing）、scoped restrict/resolve/execute、Registration scope 与注销隔离、`Tool::render` 输出投影和 `render_output`；单测 12 项通过。
+- 2026-12-26：提前落地公司权限数据层基础到 `company_workbench/permissions.rs`：5 张 SQLite 表、L1/L2/L3 能力套餐、有效能力计算、能力覆盖、部门总管、审计及 4 项单测。
 
 ## 4. 待确认问题（开始编码前）
 

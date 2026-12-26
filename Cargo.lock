@@ -3558,6 +3558,7 @@ dependencies = [
  "pg-plugin-host",
  "pg-shortcuts",
  "pg-storage",
+ "pg-tool-api",
  "pg-updater",
  "pg-wasm",
  "pg-workflow",

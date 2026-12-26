@@ -25,6 +25,7 @@ ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
 ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
 pg-model.workspace = true
+pg-tool-api.workspace = true
 pg-canvas-ui.workspace = true
 pg-developer.workspace = true
 pg-worktree.workspace = true
