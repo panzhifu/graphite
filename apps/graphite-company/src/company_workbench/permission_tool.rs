@@ -12,6 +12,7 @@ use super::permission_policy::{
     OrganizationPolicy, clear_override, set_department_supervisor, set_employee_level, set_override,
 };
 use super::permissions::{CompanyPermissions, OverrideEffect};
+use super::workspace_store::CompanyWorkspace;
 
 pub const NAME: &str = "company.permission";
 const CAPABILITY: &str = "company.permission.grant_department";
@@ -22,6 +23,7 @@ pub struct CompanyPermissionContext {
     pub actor: String,
     pub permissions: CompanyPermissions,
     pub org: OrganizationPolicy,
+    pub workspace: CompanyWorkspace,
 }
 
 pub struct CompanyPermissionTool;
@@ -332,6 +334,7 @@ mod tests {
             actor: "GH-0002".into(),
             permissions,
             org,
+            workspace: CompanyWorkspace::default(),
         };
         let output = call(
             &registry,
@@ -373,6 +376,7 @@ mod tests {
             actor: "GH-0001".into(),
             permissions,
             org,
+            workspace: CompanyWorkspace::default(),
         };
         let output = call(&registry, &boss, &mut ctx, json!({"action": "list_levels"})).unwrap();
         let value: Value = serde_json::from_str(&output).unwrap();

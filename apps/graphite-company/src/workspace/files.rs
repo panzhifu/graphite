@@ -123,7 +123,46 @@ impl Workspace {
         .detach();
     }
 
-    fn finish_file(&mut self, result: AppResult<()>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_company_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = crate::company_workbench::workspace_store::CompanyWorkspace::new(
+            pg_config::FileConfigStore::default_directory(),
+        );
+        let prepared = workspace.documents_path().and_then(|path| {
+            workspace.open_documents()?;
+            Ok(path)
+        });
+        let opened = prepared.and_then(|path| pg_storage::CanvasFile::open(&path));
+        let doc_id = opened.as_ref().ok().map(|(doc, _)| doc.id);
+        if let Some(index) = doc_id.and_then(|id| {
+            self.state
+                .read(cx)
+                .tabs
+                .iter()
+                .position(|tab| tab.document.id == id)
+        }) {
+            self.sync_all_panes(cx);
+            self.state.update(cx, |state, cx| {
+                state.switch_tab(index);
+                cx.notify();
+            });
+            self.present_tabs(window, cx);
+            return;
+        }
+        self.sync_all_panes(cx);
+        let result = self.state.update(cx, |state, cx| {
+            let result = opened.and_then(|pair| state.open_file(pair));
+            cx.notify();
+            result
+        });
+        self.finish_file(result, window, cx);
+    }
+
+    pub(super) fn finish_file(
+        &mut self,
+        result: AppResult<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.error = result.err().map(|e| UiError::local(e.code));
         if self.error.is_none() {
             self.present_tabs(window, cx);

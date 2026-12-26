@@ -17,9 +17,11 @@ use serde_json::Value;
 use crate::workspace::agent::developer_tool::DeveloperPiTool;
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
+use super::document_tool::DocumentTool;
 use super::permission_policy::{OrganizationPolicy, PermissionAccess};
 use super::permission_tool::{CompanyPermissionContext, CompanyPermissionTool};
 use super::permissions::{CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD};
+use super::task_tool::TaskTool;
 use pg_employee::directory::EmployeeDirectory;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +126,12 @@ impl CompanyToolRegistry {
             .with_authorizer(|_, _, _| true)
             .with_capability_gate(|access, capability| access.allows(capability));
         let _ = runtime.register(CompanyPermissionTool);
+        for tool in DocumentTool::all() {
+            let _ = runtime.register(tool);
+        }
+        for tool in TaskTool::all() {
+            let _ = runtime.register(tool);
+        }
         let _ = runtime.register(DeveloperPiTool::new());
         let _ = runtime.register(WorktreeTool::new());
         Self { runtime }
@@ -261,6 +269,7 @@ impl CompanyRuntime {
             actor: employee_id.to_owned(),
             permissions,
             org,
+            workspace: super::workspace_store::CompanyWorkspace::new(config_root),
         };
         let registry = Arc::new(CompanyToolRegistry::new());
         Ok(Self {
@@ -306,20 +315,15 @@ impl CompanyDispatcher {
             name: name.into(),
             message: "company tool context unavailable".into(),
         })?;
-        self.registry
-            .runtime
-            .execute_resolved(
-                &self.access,
-                &self.resolved,
-                name,
-                &mut ctx,
-                call,
-                arguments,
-            )
-            .map_err(|error| match error {
-                AgentError::Cancelled => AgentError::Cancelled,
-                other => other,
-            })
+        let live = refreshed_access(&self.access, &ctx.permissions);
+        self.registry.runtime.execute_resolved(
+            &live,
+            &self.resolved,
+            name,
+            &mut ctx,
+            call,
+            arguments,
+        )
     }
 }
 
@@ -451,11 +455,48 @@ mod tests {
             .into_iter()
             .map(|s| s.name)
             .collect();
-        assert_eq!(head_names, vec!["company.permission".to_string()]);
+        assert!(head_names.iter().any(|name| name == "company.permission"));
+        assert!(head_names.iter().any(|name| name == "company.task.create"));
         assert!(
-            registry
-                .discover(CompanyProfile::Employee, &employee)
-                .is_empty()
+            head_names
+                .iter()
+                .any(|name| name == "company.document.delete")
+        );
+        assert!(!head_names.iter().any(|name| name == "developer.pi"));
+        let employee_names: Vec<_> = registry
+            .discover(CompanyProfile::Employee, &employee)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(
+            employee_names
+                .iter()
+                .any(|name| name == "company.task.query")
+        );
+        assert!(
+            employee_names
+                .iter()
+                .any(|name| name == "company.document.query")
+        );
+        assert!(
+            employee_names
+                .iter()
+                .any(|name| name == "company.document.update")
+        );
+        assert!(
+            !employee_names
+                .iter()
+                .any(|name| name == "company.task.create")
+        );
+        assert!(
+            !employee_names
+                .iter()
+                .any(|name| name == "company.document.delete")
+        );
+        assert!(
+            !employee_names
+                .iter()
+                .any(|name| name == "company.permission")
         );
         // Profile ceiling prevents an employee override from exposing permission tools.
         let mut elevated = employee.clone();
@@ -463,9 +504,10 @@ mod tests {
             .capabilities
             .insert(ToolCapability::parse("company.permission.grant_department").unwrap());
         assert!(
-            registry
+            !registry
                 .discover(CompanyProfile::Employee, &elevated)
-                .is_empty()
+                .iter()
+                .any(|s| s.name == "company.permission")
         );
         let operator = PermissionAccess::operator();
         let workspace = registry.discover(CompanyProfile::WorkspaceAgent, &operator);
@@ -486,6 +528,7 @@ mod tests {
             actor: "GH-0001".into(),
             permissions,
             org,
+            workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
         };
         let token = CancellationToken::default();
         let call = ToolCall::new("s", "c", &token);
@@ -542,13 +585,26 @@ mod tests {
 
         let employee = CompanyRuntime::open_at(dir.path(), "GH-0099").unwrap();
         assert_eq!(employee.profile, CompanyProfile::Employee);
-        assert!(employee.access.capabilities.is_empty() || employee.level == LEVEL_EMPLOYEE);
+        assert_eq!(employee.level, LEVEL_EMPLOYEE);
+        let employee_specs = employee
+            .registry
+            .discover(employee.profile, &employee.access);
         assert!(
-            employee
-                .registry
-                .discover(employee.profile, &employee.access)
-                .is_empty()
+            employee_specs
+                .iter()
+                .any(|s| s.name == "company.task.query")
         );
+        assert!(
+            employee_specs
+                .iter()
+                .any(|s| s.name == "company.document.query")
+        );
+        assert!(
+            !employee_specs
+                .iter()
+                .any(|s| s.name == "company.permission")
+        );
+        assert!(!employee_specs.iter().any(|s| s.name == "developer.pi"));
     }
 
     #[test]
@@ -611,6 +667,7 @@ mod tests {
             actor: "GH-0001".into(),
             permissions,
             org,
+            workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
         };
         ctx.permissions
             .set_override(
@@ -634,6 +691,79 @@ mod tests {
             result.is_err(),
             "stale access snapshot must not authorize execution"
         );
+    }
+
+    #[test]
+    fn employee_capabilities_enable_reads_and_own_updates_but_not_task_create_or_doc_delete() {
+        let (registry, permissions, _org) = setup();
+        let employee = access(&permissions, "GH-0003");
+        assert!(registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.task.query",
+            &json!({})
+        ));
+        assert!(registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.task.update",
+            &json!({})
+        ));
+        assert!(registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.document.query",
+            &json!({})
+        ));
+        assert!(registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.document.update",
+            &json!({})
+        ));
+        assert!(!registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.task.create",
+            &json!({})
+        ));
+        assert!(!registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.task.assign",
+            &json!({})
+        ));
+        assert!(!registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.task.review",
+            &json!({})
+        ));
+        assert!(!registry.allows(
+            CompanyProfile::Employee,
+            &employee,
+            "company.document.delete",
+            &json!({})
+        ));
+        let head = access(&permissions, "GH-0002");
+        assert!(registry.allows(
+            CompanyProfile::DepartmentHead,
+            &head,
+            "company.task.create",
+            &json!({})
+        ));
+        assert!(registry.allows(
+            CompanyProfile::DepartmentHead,
+            &head,
+            "company.task.review",
+            &json!({})
+        ));
+        assert!(registry.allows(
+            CompanyProfile::DepartmentHead,
+            &head,
+            "company.document.delete",
+            &json!({})
+        ));
     }
 
     #[test]

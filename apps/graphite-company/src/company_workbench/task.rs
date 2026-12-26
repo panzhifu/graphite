@@ -346,6 +346,7 @@ impl Task {
                 }
                 Ok(())
             }
+            ReviewerKind::Boss => Ok(()),
             ReviewerKind::DepartmentSupervisor => {
                 match (authorization.department_id(), self.department_id.as_ref()) {
                     (Some(given), Some(expected)) if given == expected => Ok(()),

@@ -394,6 +394,7 @@ impl EmployeeView {
         let root = pg_config::FileConfigStore::default_directory();
         let overview = root.join("agent-company/overview");
         let database = root.join("agent-company/agent_company.db");
+        let documents = root.join("agent-company/company_documents.graphite");
         let config = root.join("config.json");
         let levels = if self.permission_levels.is_empty() {
             "暂无权限等级数据".to_owned()
@@ -416,6 +417,7 @@ impl EmployeeView {
                 read_only_item("配置文件", config.display().to_string()),
                 read_only_item("总览目录", overview.display().to_string()),
                 read_only_item("指针数据库", database.display().to_string()),
+                read_only_item("公司文档画布", documents.display().to_string()),
             ]))
             .group(SettingGroup::new().title("权限等级").items([
                 read_only_item("等级与默认能力", levels),

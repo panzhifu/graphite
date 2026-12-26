@@ -23,7 +23,7 @@ pub(super) fn system_prompt(target: &ChatTarget) -> String {
         target.skills.join("、")
     };
     format!(
-        "你是「{}」，公司中的{}，归属部门：{}。\n职责与描述：{}\n技能：{}\n可以使用已授权工具；工具失败或被拒绝时，根据返回结果继续处理。请用中文简洁回答，专注当前任务。",
+        "你是「{}」，公司中的{}，归属部门：{}。\n职责与描述：{}\n技能：{}\n可以使用已授权的公司任务、文档、权限与其他工具；工具失败或被拒绝时，根据返回结果继续处理。请用中文简洁回答，专注当前任务。",
         target.name, target.title, target.department, target.title, skills
     )
 }

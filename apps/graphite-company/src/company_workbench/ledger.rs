@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use graphite_company_model::CanvasResolver;
 use pg_error::{AppError, AppResult, ErrorCode};
 
-use super::model::{AiSuggestion, ReviewAuthorization, ReviewOutcome, TaskId};
+use super::model::{AiSuggestion, EmployeeId, ReviewAuthorization, ReviewOutcome, TaskId};
 use super::task::Task;
 
 #[path = "assignment.rs"]
@@ -122,6 +122,20 @@ impl<R: TaskRepository> TaskLedger<R> {
 
     pub fn mark_ready(&mut self, id: TaskId) -> AppResult<Task> {
         self.apply(id, |task| task.mark_ready())
+    }
+
+    /// Compare-and-swap reassignment used by the company task tool.
+    pub fn reassign(
+        &mut self,
+        id: TaskId,
+        expected_revision: u64,
+        next: Option<EmployeeId>,
+    ) -> AppResult<Task> {
+        let before = self.repository.get(id)?;
+        if before.revision() != expected_revision {
+            return Err(conflict_error(id, expected_revision, before.revision()));
+        }
+        self.apply(id, |task| task.reassign(next))
     }
 
     pub fn start<C: CanvasResolver>(&mut self, id: TaskId, resolver: &C) -> AppResult<Task> {

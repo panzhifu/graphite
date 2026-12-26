@@ -8,7 +8,8 @@
 
 ```text
 <配置目录>/agent-company/
-├── agent_company.db                  # 总览工程指针库
+├── agent_company.db                  # 总览指针库 + 任务/权限/审计数据
+├── company_documents.graphite        # 公司文档画布（任务文档、Markdown）
 └── overview/
     ├── project.json
     ├── .graphite/project.db
@@ -56,8 +57,19 @@ cargo run --locked --package pg-employee -- company org
 
 ## 智能体对话面板
 
-点击员工形象放大后，左侧显示与该员工的对话结果区域，员工形象下方显示消息输入框和语音输入按钮，右侧仍为该员工的档案抽屉。对话使用 `config.json` 中当前的 AI 服务商配置和系统凭据管理器中的 API Key；本地地址与 Ollama 不读取 API Key。不修改画布或员工数据。对话历史目前仅在本次运行内保留，切换员工后重新开始。模型输出的思考流（`reasoning_content` / `reasoning`）显示为“思考中…”，正式回复到达后替换为正文；后台线程异常退出、通道中断或请求失败都会结束“回复中”状态并显示错误，取消后可直接重新发送。
+点击员工形象放大后，左侧显示与该员工的对话结果区域，员工形象下方显示消息输入框和语音输入按钮，右侧仍为该员工的档案抽屉。对话使用 `config.json` 中当前的 AI 服务商配置和系统凭据管理器中的 API Key；本地地址与 Ollama 不读取 API Key。对话历史目前仅在本次运行内保留，切换员工后重新开始。模型输出的思考流（`reasoning_content` / `reasoning`）显示为“思考中…”，正式回复到达后替换为正文；后台线程异常退出、通道中断或请求失败都会结束“回复中”状态并显示错误，取消后可直接重新发送。
 
-## 审阅与分配权限
+对话通过 `CompanyRuntime` 按员工有效权限等级选择 `boss` / `department_head` / `employee` profile，使用统一工具运行时执行 `company.*` 工具；总智能体（`GH-0001`）首次运行自动初始化为 L3。工具调用、结果、失败与拒绝显示在对话工具日志中；Shell/Network 与 worktree merge/discard 需要点击“允许/拒绝”确认，公司内部写操作自动执行。工具失败或拒绝作为结构化结果返回模型继续对话；`developer.pi` 支持取消信号。
 
-公司工作台任务模块保留通用 `ReviewerAuthority` / `RosterLookup` 接口，但当前生产环境使用默认拒绝的 `NoReviewerAuthority`，不授予审阅或负责人分配权限。专门的审阅分配权限功能另行设计。
+## 公司任务与文档工具
+
+任务与文档已接入 `CompanyToolRegistry` 与统一工具运行时：
+
+- **公司文档**（`company.document.query/create/update/delete`，能力 `company.document.*`）：读写 `agent-company/company_documents.graphite` 中的 Markdown 文档节点，复用 `DocumentWorkbenchService` 与 `CanvasRef`/内容 pin；更新支持 `expected_version` 乐观锁；删除仍被未结束任务引用的文档会被拒绝。工作区“公司工作台”面板的“公司文档”按钮可直接打开该画布。
+- **公司任务**（`company.task.query/create/assign/update/review/cancel`，能力 `company.task.*`）：读写 `agent_company.db` 的任务账本，复用 `Task` 状态机、`TaskLedger`、`SqliteTaskRepository` 与文档 pin/diff/review 流程；创建任务可关联公司文档并直接 Ready；`start` 固定文档基线，`propose_completion` 要求文档内容确有变化，`review` 产生可审计决定。
+- **审阅权限**：在工具路径由 `CompanyRuntime` 校验；总智能体/操作者以 `ReviewerKind::Boss` 审阅，部门总管只能审阅本部门（及下级部门）任务，其余人员被拒绝。工作区画布内任务面板仍保留原有 `NoReviewerAuthority` 接口，通过画布手动审阅尚未接入权限服务。
+- **权限过滤**：L1 员工可查询任务/文档并更新自己负责的任务、编辑文档；L2 部门总管额外可创建/分派/审阅/取消任务、删除文档；L3 总智能体继承全部能力；所有公司 profile 不暴露子代理工具。
+
+## 审阅与分配权限（画布面板）
+
+工作区画布内的任务面板保留通用 `ReviewerAuthority` / `RosterLookup` 接口，画布手动操作路径当前仍使用默认拒绝的 `NoReviewerAuthority`；总智能体工具路径使用上述分级权限与审计。

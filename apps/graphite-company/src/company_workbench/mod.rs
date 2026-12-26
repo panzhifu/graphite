@@ -12,6 +12,7 @@
 pub(crate) mod assignment_ui;
 pub mod company_tools;
 pub mod document_adapter;
+pub mod document_tool;
 pub mod host;
 pub mod ledger;
 pub mod model;
@@ -21,7 +22,9 @@ pub mod permissions;
 pub(crate) mod sqlite;
 pub mod sqlite_task_repository;
 pub mod task;
+pub mod task_tool;
 pub mod workspace_canvas_engines;
+pub mod workspace_store;
 
 #[cfg(test)]
 mod adapter_tests;

@@ -416,6 +416,14 @@ impl Workspace {
                                 .child(format!("公司工作台 · {} 项任务", desk.tasks.len())),
                         )
                         .child(button("company-refresh", "刷新", Operation::Refresh))
+                        .child(
+                            Button::new("company-documents")
+                                .ghost()
+                                .label("公司文档")
+                                .on_click(cx.listener(|w, _, window, cx| {
+                                    w.open_company_documents(window, cx)
+                                })),
+                        )
                         .child(Button::new("company-close").ghost().label("关闭").on_click(
                             cx.listener(|w, _, window, cx| w.toggle_company(window, cx)),
                         )),

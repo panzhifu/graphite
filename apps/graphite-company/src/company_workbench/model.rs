@@ -150,6 +150,7 @@ impl DocumentDiff {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReviewerKind {
     God,
+    Boss,
     DepartmentSupervisor,
 }
 
