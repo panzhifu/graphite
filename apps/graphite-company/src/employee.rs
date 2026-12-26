@@ -1,5 +1,6 @@
 #[cfg(feature = "agent")]
 mod chat;
+mod document_panel;
 mod frames;
 mod organization;
 mod panels;
@@ -7,11 +8,13 @@ mod pilot;
 mod profile;
 mod settings;
 pub(crate) mod store;
+mod task_panel;
 
 use crate::{
     canvas_view,
     employee_scene::{Scene, Spot},
 };
+use document_panel::DocumentPanel;
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, MouseButton,
     ObjectFit, Pixels, Point, RenderImage, StyledImage, Task, Window,
@@ -25,6 +28,7 @@ use gpui_kit::{
 use pg_employee::directory::Employee;
 use std::{sync::Arc, time::Instant};
 use store::EmployeeStore as _;
+use task_panel::TaskPanel;
 
 const BAR: f32 = 40.;
 const RAIL: f32 = 76.;
@@ -42,6 +46,8 @@ fn open_gallery(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
 
 pub(crate) struct EmployeeView {
     panel: Option<Entity<organization::Management>>,
+    task_panel: Option<Entity<TaskPanel>>,
+    document_panel: Option<Entity<DocumentPanel>>,
     refresh_id: u64,
     pilot: Option<pilot::Pilot>,
     focus: FocusHandle,
@@ -86,6 +92,8 @@ impl EmployeeView {
         let ai_api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
         let mut view = Self {
             panel: None,
+            task_panel: None,
+            document_panel: None,
             refresh_id: 0,
             pilot: Some(pilot::Pilot::default()),
             focus: cx.focus_handle(),
@@ -182,6 +190,8 @@ impl EmployeeView {
 
     fn overview(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
+        self.task_panel = None;
+        self.document_panel = None;
         #[cfg(feature = "agent")]
         self.close_chat(cx);
         self.refresh_id += 1;
@@ -234,6 +244,8 @@ impl EmployeeView {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
+        self.task_panel = None;
+        self.document_panel = None;
         #[cfg(feature = "agent")]
         self.close_chat(cx);
         self.refresh_id += 1;
@@ -544,7 +556,9 @@ impl Render for EmployeeView {
         let window_w = size.width.as_f32();
         let narrow = window_w < 1100.;
         let drawer = self.pilot.as_ref().and_then(pilot::Pilot::drawer);
-        let width = if self.panel.is_some() {
+        let side_panel_open =
+            self.panel.is_some() || self.task_panel.is_some() || self.document_panel.is_some();
+        let width = if side_panel_open {
             (window_w * 0.38).clamp(
                 if narrow { 300. } else { 420. },
                 if narrow { 420. } else { 520. },
@@ -634,7 +648,7 @@ impl Render for EmployeeView {
         } else {
             content = content.child(self.zoom_controls(cx));
         }
-        if self.panel.is_none() && self.pilot.as_ref().and_then(|p| p.store.as_ref()).is_some() {
+        if !side_panel_open && self.pilot.as_ref().and_then(|p| p.store.as_ref()).is_some() {
             content = content.child(self.panel_buttons(cx));
         }
         #[cfg(feature = "agent")]
@@ -699,8 +713,11 @@ impl Render for EmployeeView {
                         if view.pilot.is_some() {
                             view.focus.focus(window, cx);
                         }
-                        if view.panel.is_some() {
-                            view.close_panel(None, window, cx);
+                        if view.panel.is_some()
+                            || view.task_panel.is_some()
+                            || view.document_panel.is_some()
+                        {
+                            view.close_side_panels(None, window, cx);
                             cx.stop_propagation();
                             return;
                         }
@@ -729,6 +746,28 @@ impl Render for EmployeeView {
                     })
                     .child(content)
                     .when_some(self.panel.as_ref(), |row, panel| {
+                        row.child(
+                            div()
+                                .h_full()
+                                .w(px(width))
+                                .flex_shrink_0()
+                                .py(px(10.))
+                                .pr(px(10.))
+                                .child(panel.clone()),
+                        )
+                    })
+                    .when_some(self.task_panel.as_ref(), |row, panel| {
+                        row.child(
+                            div()
+                                .h_full()
+                                .w(px(width))
+                                .flex_shrink_0()
+                                .py(px(10.))
+                                .pr(px(10.))
+                                .child(panel.clone()),
+                        )
+                    })
+                    .when_some(self.document_panel.as_ref(), |row, panel| {
                         row.child(
                             div()
                                 .h_full()

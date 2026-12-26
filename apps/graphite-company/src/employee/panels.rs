@@ -1,7 +1,9 @@
 use super::{
     BAR, EmployeeView,
+    document_panel::{DocumentPanel, DocumentPanelEvent},
     organization::{Management, ManagementEvent},
     store::EmployeeStore as _,
+    task_panel::{TaskPanel, TaskPanelEvent},
 };
 use gpui_kit::{
     App, Context, FontWeight, IntoElement, TestSupportExt, Window,
@@ -15,31 +17,94 @@ use std::time::Instant;
 
 impl EmployeeView {
     pub(super) fn panel_buttons(&self, cx: &Context<Self>) -> impl IntoElement {
-        let t = cx.theme();
-        let bg = t.muted;
-        div()
-            .id("open-organization")
+        h_flex()
+            .id("employee-panel-buttons")
             .absolute()
             .top(px(16.))
             .left(px(18.))
             .occlude()
-            .rounded(px(10.))
-            .bg(t.background)
-            .border_1()
-            .border_color(t.border)
-            .shadow_sm()
-            .h(px(36.))
-            .px(px(13.))
-            .flex()
             .gap_2()
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(13.))
-            .child(Icon::new(IconName::Network).size(px(16.)))
-            .child("组织管理")
-            .hover(move |s| s.bg(bg))
-            .on_click(cx.listener(|view, _, window, cx| view.open_panel(window, cx)))
-            .test_support()
+            .child(panel_button(
+                "open-organization",
+                IconName::Network,
+                "组织管理",
+                cx,
+                |view, window, cx| view.open_panel(window, cx),
+            ))
+            .child(panel_button(
+                "open-tasks",
+                IconName::ListTree,
+                "任务",
+                cx,
+                |view, window, cx| view.open_tasks_panel(window, cx),
+            ))
+            .child(panel_button(
+                "open-documents",
+                IconName::FileText,
+                "文档",
+                cx,
+                |view, window, cx| view.open_documents_panel(window, cx),
+            ))
+    }
+
+    fn open_tasks_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        let panel = cx.new(|cx| TaskPanel::new(window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |view, source, event: &TaskPanelEvent, window, cx| {
+                if view.task_panel.as_ref() != Some(source) {
+                    return;
+                }
+                if matches!(event, TaskPanelEvent::Close) {
+                    view.close_side_panels(None, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.task_panel = Some(panel);
+        cx.notify();
+    }
+
+    fn open_documents_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        let panel = cx.new(|cx| DocumentPanel::new(window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |view, source, event: &DocumentPanelEvent, window, cx| {
+                if view.document_panel.as_ref() != Some(source) {
+                    return;
+                }
+                if matches!(event, DocumentPanelEvent::Close) {
+                    view.close_side_panels(None, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.document_panel = Some(panel);
+        cx.notify();
+    }
+
+    pub(super) fn close_side_panels(
+        &mut self,
+        employee: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel = None;
+        self.task_panel = None;
+        self.document_panel = None;
+        self.focus.focus(window, cx);
+        if employee.is_some() {
+            self.refresh_people(employee, window, cx);
+        }
+        cx.notify();
     }
 
     fn open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -240,4 +305,35 @@ impl EmployeeView {
                     .child(icon("overview", IconName::Scan, 1.))
             })
     }
+}
+
+fn panel_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    cx: &Context<EmployeeView>,
+    click: impl Fn(&mut EmployeeView, &mut Window, &mut Context<EmployeeView>) + 'static,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let hover = theme.muted;
+    div()
+        .id(id)
+        .occlude()
+        .rounded(px(10.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_sm()
+        .h(px(36.))
+        .px(px(13.))
+        .flex()
+        .gap_2()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(13.))
+        .child(Icon::new(icon).size(px(16.)))
+        .child(label)
+        .hover(move |style| style.bg(hover))
+        .on_click(cx.listener(move |view, _, window, cx| click(view, window, cx)))
+        .test_support()
 }

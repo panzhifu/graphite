@@ -65,10 +65,11 @@ cargo run --locked --package pg-employee -- company org
 
 任务与文档已接入 `CompanyToolRegistry` 与统一工具运行时：
 
-- **公司文档**（`company.document.query/create/update/delete`，能力 `company.document.*`）：读写 `agent-company/company_documents.graphite` 中的 Markdown 文档节点，复用 `DocumentWorkbenchService` 与 `CanvasRef`/内容 pin；更新支持 `expected_version` 乐观锁；删除仍被未结束任务引用的文档会被拒绝。工作区“公司工作台”面板的“公司文档”按钮可直接打开该画布。
+- **公司文档**（`company.document.query/create/update/delete`，能力 `company.document.*`）：读写 `agent-company/company_documents.graphite` 中的 Markdown 文档节点，复用 `DocumentWorkbenchService` 与 `CanvasRef`/内容 pin；更新支持 `expected_version` 乐观锁；删除仍被未结束任务引用的文档会被拒绝。公司工作台主窗口左上角有“文档”入口（文档列表 + Markdown 预览）；工作区“公司工作台”面板的“公司文档”按钮可直接打开该画布。
 - **公司任务**（`company.task.query/create/assign/update/review/cancel`，能力 `company.task.*`）：读写 `agent_company.db` 的任务账本，复用 `Task` 状态机、`TaskLedger`、`SqliteTaskRepository` 与文档 pin/diff/review 流程；创建任务可关联公司文档并直接 Ready；`start` 固定文档基线，`propose_completion` 要求文档内容确有变化，`review` 产生可审计决定。
 - **审阅权限**：在工具路径由 `CompanyRuntime` 校验；总智能体/操作者以 `ReviewerKind::Boss` 审阅，部门总管只能审阅本部门（及下级部门）任务，其余人员被拒绝。工作区画布内任务面板仍保留原有 `NoReviewerAuthority` 接口，通过画布手动审阅尚未接入权限服务。
 - **权限过滤**：L1 员工可查询任务/文档并更新自己负责的任务、编辑文档；L2 部门总管额外可创建/分派/审阅/取消任务、删除文档；L3 总智能体继承全部能力；所有公司 profile 不暴露子代理工具。
+- **主窗口入口**：公司工作台主窗口左上角提供“组织管理 / 任务 / 文档”三个入口；任务面板读取同一任务账本并支持刷新，文档面板读取同一公司文档画布并预览 Markdown。
 
 ## 审阅与分配权限（画布面板）
 
