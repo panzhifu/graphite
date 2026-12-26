@@ -1,0 +1,107 @@
+//! Left navigation rail for the company workbench.
+
+use super::EmployeeView;
+use gpui_kit::{
+    Context,
+    assets::IconName,
+    component::{ActiveTheme, Icon, v_flex},
+    div,
+    prelude::*,
+    px,
+};
+
+impl EmployeeView {
+    pub(super) fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let employee_active =
+            self.panel.is_none() && self.task_panel.is_none() && self.document_panel.is_none();
+        let task_active = self.task_panel.is_some();
+        v_flex()
+            .id("sidebar-navigation")
+            .w(px(super::RAIL))
+            .flex_shrink_0()
+            .h_full()
+            .items_center()
+            .pt(px(16.))
+            .bg(theme.muted.alpha(0.32))
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .id("employees")
+                    .size(px(56.))
+                    .rounded(px(12.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .when(employee_active, |item| {
+                        item.bg(theme.primary.alpha(0.11)).text_color(theme.primary)
+                    })
+                    .when(!employee_active, |item| {
+                        item.cursor_pointer().hover(|style| style.bg(theme.muted))
+                    })
+                    .child(Icon::new(IconName::UsersRound).size(px(20.)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("员工"),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.focus.focus(window, cx);
+                        view.overview(cx);
+                    })),
+            )
+            .child(
+                v_flex()
+                    .id("tasks")
+                    .mt(px(8.))
+                    .size(px(56.))
+                    .rounded(px(12.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .when(task_active, |item| {
+                        item.bg(theme.primary.alpha(0.11)).text_color(theme.primary)
+                    })
+                    .when(!task_active, |item| {
+                        item.cursor_pointer().hover(|style| style.bg(theme.muted))
+                    })
+                    .child(Icon::new(IconName::ListTree).size(px(20.)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("任务"),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.focus.focus(window, cx);
+                        view.open_tasks_panel(window, cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                v_flex()
+                    .id("settings")
+                    .size(px(56.))
+                    .rounded(px(12.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.muted))
+                    .child(Icon::new(IconName::Settings).size(px(20.)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("设置"),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.focus.focus(window, cx);
+                        view.open_settings(window, cx);
+                    })),
+            )
+            .pb(px(14.))
+    }
+}

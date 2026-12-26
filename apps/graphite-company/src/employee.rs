@@ -2,6 +2,7 @@
 mod chat;
 mod document_panel;
 mod frames;
+mod navigation;
 mod organization;
 mod panels;
 mod pilot;
@@ -370,66 +371,6 @@ impl EmployeeView {
                 .inset_0()
                 .size_full(),
             )
-    }
-
-    fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        v_flex()
-            .w(px(RAIL))
-            .flex_shrink_0()
-            .h_full()
-            .items_center()
-            .pt(px(16.))
-            .bg(theme.muted.alpha(0.32))
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .id("employees")
-                    .size(px(56.))
-                    .rounded(px(12.))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.))
-                    .bg(theme.primary.alpha(0.11))
-                    .text_color(theme.primary)
-                    .child(Icon::new(IconName::UsersRound).size(px(20.)))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("员工"),
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.focus.focus(window, cx);
-                        view.overview(cx);
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                v_flex()
-                    .id("settings")
-                    .size(px(56.))
-                    .rounded(px(12.))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.muted))
-                    .child(Icon::new(IconName::Settings).size(px(20.)))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("设置"),
-                    )
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.focus.focus(window, cx);
-                        view.open_settings(window, cx);
-                    })),
-            )
-            .pb(px(14.))
     }
 
     fn draw_employee(&self, spot: Spot, cx: &App) -> impl IntoElement {
