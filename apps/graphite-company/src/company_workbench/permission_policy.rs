@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use pg_employee::directory::DirectorySnapshot;
 use pg_error::{AppError, AppResult, ErrorCode};
 
 use super::permissions::{
@@ -55,6 +56,30 @@ impl OrganizationPolicy {
             .map(|department| (department.id, department))
             .collect();
         self
+    }
+
+    /// Build the policy view from the company overview snapshot.
+    pub fn from_snapshot(snapshot: &DirectorySnapshot) -> Self {
+        let members = snapshot.employees.iter().map(|node| OrgMember {
+            id: node.employee_id.to_string(),
+            manager_id: node.profile.manager_id.as_ref().map(ToString::to_string),
+            department_id: node
+                .profile
+                .department
+                .as_ref()
+                .map(|department| department.id),
+        });
+        let departments = snapshot
+            .meta
+            .departments
+            .iter()
+            .map(|department| OrgDepartment {
+                id: department.id,
+                parent_id: department.parent_id,
+            });
+        Self::new()
+            .with_members(members)
+            .with_departments(departments)
     }
 
     pub fn member(&self, id: &str) -> Option<&OrgMember> {
@@ -320,6 +345,8 @@ pub fn capability_for_level(level: u32) -> AppResult<Vec<&'static str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pg_employee::directory::EmployeeDirectory;
+    use pg_employee::directory::compat::{DirectoryCompany, StaffEdit};
 
     fn org() -> OrganizationPolicy {
         OrganizationPolicy::new()
@@ -508,6 +535,62 @@ mod tests {
                 .effective_capabilities("GH-0003")
                 .unwrap()
                 .contains(capabilities::TASK_ASSIGN)
+        );
+    }
+
+    #[test]
+    fn builds_policy_from_employee_overview_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = EmployeeDirectory::open_at(dir.path()).unwrap();
+        let company = DirectoryCompany::open_at(dir.path()).unwrap();
+        let boss = company
+            .add_trial(&StaffEdit {
+                name: "总智能体".into(),
+                direction: "管理".into(),
+                acting: None,
+                manager_id: None,
+                role_ids: Vec::new(),
+                skills: Vec::new(),
+            })
+            .unwrap();
+        company.add_department("研发", None).unwrap();
+        let head = company
+            .add_trial(&StaffEdit {
+                name: "研发总管".into(),
+                direction: "管理".into(),
+                acting: None,
+                manager_id: Some(boss.clone()),
+                role_ids: Vec::new(),
+                skills: Vec::new(),
+            })
+            .unwrap();
+        company.set_department(&head, Some("研发")).unwrap();
+        let worker = company
+            .add_trial(&StaffEdit {
+                name: "研发员工".into(),
+                direction: "开发".into(),
+                acting: None,
+                manager_id: Some(head.clone()),
+                role_ids: Vec::new(),
+                skills: Vec::new(),
+            })
+            .unwrap();
+        company.set_department(&worker, Some("研发")).unwrap();
+        let snapshot = directory.snapshot().unwrap();
+        let policy = OrganizationPolicy::from_snapshot(&snapshot);
+        assert!(policy.is_reporting_ancestor(&boss, &head));
+        assert!(policy.is_reporting_ancestor(&boss, &worker));
+        assert!(policy.is_reporting_ancestor(&head, &worker));
+        assert!(!policy.is_reporting_ancestor(&worker, &head));
+        assert_eq!(
+            policy.member(&worker).unwrap().department_id,
+            Some(snapshot.meta.departments[0].id)
+        );
+        assert_eq!(
+            policy
+                .department_chain(snapshot.meta.departments[0].id)
+                .len(),
+            1
         );
     }
 
