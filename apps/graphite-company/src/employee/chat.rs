@@ -3,10 +3,11 @@
 //! shared component.
 
 mod approval;
+mod history;
 mod session;
 mod vision;
 
-use super::EmployeeView;
+use super::{EmployeeView, HistoryNext, HistoryPrevious};
 use crate::company_workbench::company_tools::CompanyRuntime;
 use approval::{
     ChatApproval, ChatEvent, ChatMessage, ChatTarget, PendingApproval, Role, VOICE_CREDENTIAL_KEY,
@@ -28,6 +29,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use history::InputHistory;
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
     PermissionMode, Session, SessionEvent, SessionId,
@@ -48,6 +50,7 @@ pub(super) struct ChatState {
     generation: u64,
     scroll: ScrollHandle,
     approval: Option<PendingApproval>,
+    history: InputHistory,
 }
 
 impl Default for ChatState {
@@ -65,6 +68,7 @@ impl Default for ChatState {
             generation: 0,
             scroll: ScrollHandle::new(),
             approval: None,
+            history: InputHistory::default(),
         }
     }
 }
@@ -80,6 +84,7 @@ impl EmployeeView {
         match session::load_latest(employee_id) {
             Ok(Some(loaded)) => {
                 self.chat.messages = session::messages(&loaded);
+                self.chat.history = InputHistory::from_session(&loaded);
                 self.chat.session = loaded;
             }
             Ok(None) => {
@@ -94,26 +99,6 @@ impl EmployeeView {
                 self.chat.session = Session::new(SessionId::generate());
             }
         }
-    }
-
-    fn new_chat_session(&mut self, cx: &mut Context<Self>) {
-        if self.chat.streaming {
-            return;
-        }
-        let Some(target) = self.chat.target.clone() else {
-            return;
-        };
-        let fresh = Session::new(SessionId::generate());
-        if let Err(error) = session::save(&target.id, &fresh) {
-            self.chat.error = Some(format!("创建新会话失败 · {error}"));
-            return;
-        }
-        self.chat.session = fresh;
-        self.chat.messages.clear();
-        self.chat.error = None;
-        self.chat.approval = None;
-        self.chat.generation = self.chat.generation.wrapping_add(1);
-        cx.notify();
     }
 }
 
@@ -144,11 +129,15 @@ impl EmployeeView {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("给「{}」发消息…", person.name))
         });
-        cx.subscribe_in(&input, window, |view, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                view.send_chat(window, cx);
-            }
-        })
+        cx.subscribe_in(
+            &input,
+            window,
+            |view, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.send_chat(window, cx),
+                InputEvent::Change => view.chat.history.reset_browse(),
+                _ => {}
+            },
+        )
         .detach();
         let voice_config = self.config.voice.clone();
         let voice = cx.new(|cx| VoiceInput::new(voice_config.clone(), None, cx));
@@ -223,6 +212,7 @@ impl EmployeeView {
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.chat.history.record(&text);
         let ai = self.config.ai.clone();
         let max_steps = ai.max_steps.max(2);
         let provider = ai.provider.clone();
@@ -450,7 +440,8 @@ impl EmployeeView {
                 cx.notify();
             }
             ChatEvent::Finished(session, result, save_error) => {
-                let members_changed = session.events().any(|event| {
+                let previous_len = self.chat.session.len();
+                let members_changed = session.events().skip(previous_len).any(|event| {
                     matches!(
                         event,
                         SessionEvent::ToolResult { name, ok: true, .. }
@@ -463,7 +454,7 @@ impl EmployeeView {
                 self.chat.streaming = false;
                 self.chat.approval = None;
                 if members_changed && !self.chat.cancel.is_cancelled() {
-                    self.load(cx);
+                    self.refresh_employees_in_place(cx);
                 }
                 if self.chat.cancel.is_cancelled() {
                     if let Some(error) = save_error {
@@ -746,6 +737,13 @@ impl EmployeeView {
         let theme = cx.theme();
         let mut row = h_flex()
             .id("employee-chat-composer")
+            .key_context("EmployeeChat")
+            .on_action(cx.listener(|view, _: &HistoryPrevious, window, cx| {
+                view.chat_history_previous(window, cx)
+            }))
+            .on_action(
+                cx.listener(|view, _: &HistoryNext, window, cx| view.chat_history_next(window, cx)),
+            )
             .occlude()
             .w_full()
             .gap_2()

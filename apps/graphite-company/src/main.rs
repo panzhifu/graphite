@@ -172,6 +172,15 @@ fn launch(
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            #[cfg(feature = "agent")]
+            cx.bind_keys([
+                KeyBinding::new(
+                    "up",
+                    employee::HistoryPrevious,
+                    Some("EmployeeChat > Input"),
+                ),
+                KeyBinding::new("down", employee::HistoryNext, Some("EmployeeChat > Input")),
+            ]);
 
             // Register bundled palettes, then apply the configured one + mode.
             theme::register_presets(cx);
