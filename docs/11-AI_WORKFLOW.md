@@ -52,6 +52,7 @@ Agent：docs/09-AGENT_CORE.md（Agent 核心与宿主工具分发）
 错误处理：docs/06-ERROR_HANDLING.md
 扩展 / 插件：docs/08-EXTENSIBILITY.md
 文档状态：docs/10-STATUS_CONVENTIONS.md
+Agent Skill / 工具规范：docs/24-AGENT_SKILLS.md
 ```
 
 ## 3. 已安装 Skills
