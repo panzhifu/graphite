@@ -86,6 +86,7 @@ cargo run --locked --package pg-employee -- company org
   - `company.memory.archive`（`company.memory.archive`，仅 L3/操作者，`destructive`）：`action=archive|restore|purge` 归档/恢复/永久清理项目记忆，需用户确认并写审计。
   - 权限：L1 员工拥有 memory read/propose；L2 部门总管额外拥有 verify/supersede/disable/forget；L3 总智能体继承全部并额外拥有 archive；`propose`/`review`/`supersede`/`disable`/`forget` 均不能通过工具操作自己的记忆（操作者除外），只能管理下属或本部门员工。pending、disabled、superseded、归档项目记忆不会进入对话上下文。
   - 统一审计与人工路径：员工抽屉/`pg-employee company` CLI 的 `remember/verify/supersede/disable-memory/enable-memory/forget-memory/archive-project/restore-project/purge-archived-project` 与 Agent 工具共用 `company_permission_audit` 表（人类操作 actor 为 `operator`），覆盖记忆创建、核实、停用/启用、取代、删除、归档/恢复/清理；抽屉与 CLI 均支持记忆“停用/启用”。
+- **对话气泡布局**：员工对话消息改为左右气泡布局：用户消息（“你”）右对齐显示在右侧气泡中，助手回复（员工名）左对齐显示在左侧气泡中；助手 Markdown 正文继续使用可选中的 `TextView::markdown` 渲染，消息区域保持滚动与悬浮滚动条。
 - **回复刷新与输入历史**：工具变更员工后，对话完成只刷新员工列表/场景并保留当前选中员工、对话和右侧卡片，不再重置到总览；员工对话输入框记录已发送内容（去重、最多 100 条、自动从会话 User 消息恢复），聚焦时按 ↑/↓ 切换上一条/下一条历史输入，首次切换保留当前草稿；兼容 Pi 的 historyIndex/historyDraft 语义。
 - **自身形象视觉输入**：与员工/总智能体对话时，若该员工有固定 GLB 形象，应用会将其正面渲染为 512×512 PNG，通过 `AgentLoop::with_turn_images` 附加到本轮用户消息发给支持图像输入的多模态模型（`Message::UserWithImages`；OpenAI-compatible/DeepSeek、OpenAI Responses、Anthropic、Google 适配器已支持）。图片是临时请求上下文，不写入会话 JSONL。
 

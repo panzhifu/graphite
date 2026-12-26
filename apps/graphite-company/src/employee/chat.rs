@@ -4,6 +4,7 @@
 
 mod approval;
 mod history;
+mod messages;
 mod session;
 mod vision;
 
@@ -22,7 +23,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        text::TextView,
         v_flex,
     },
     div,
@@ -518,94 +518,8 @@ impl EmployeeView {
 
     pub(super) fn chat_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.chat.target.as_ref()?;
+        let scroll = self.chat_messages(target, cx);
         let theme = cx.theme();
-        let mut scroll = v_flex().w_full().p_3();
-        if self.chat.messages.is_empty() {
-            scroll = scroll.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("向「{}」发送消息开始对话。", target.name)),
-            );
-        }
-        for (index, message) in self.chat.messages.iter().enumerate() {
-            let (label, color) = match message.role {
-                Role::User => ("你", theme.primary),
-                Role::Assistant => (target.name.as_str(), theme.success),
-            };
-            let thinking = message.role == Role::Assistant
-                && self.chat.streaming
-                && message.text.trim().is_empty()
-                && !message.reasoning.trim().is_empty();
-            let bubble = if thinking {
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child("思考中…"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(message.reasoning.clone()),
-                    )
-            } else {
-                let text = if message.text.is_empty() && self.chat.streaming {
-                    "正在回复…".to_owned()
-                } else {
-                    message.text.clone()
-                };
-                if message.role == Role::Assistant && !message.text.is_empty() {
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .text_color(theme.foreground)
-                        .child(
-                            TextView::markdown(
-                                gpui_kit::ElementId::named_usize("employee-chat-md", index),
-                                text,
-                            )
-                            .selectable(true)
-                            .scrollable(false)
-                            .w_full()
-                            .text_size(px(13.))
-                            .text_color(theme.foreground),
-                        )
-                } else {
-                    v_flex()
-                        .text_size(px(13.))
-                        .text_color(theme.foreground)
-                        .child(text)
-                }
-            };
-            scroll = scroll.child(
-                v_flex()
-                    .w_full()
-                    .gap_1()
-                    .mb_3()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .child(label.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .rounded(px(8.))
-                            .bg(theme.muted.alpha(0.42))
-                            .p_2()
-                            .child(bubble),
-                    ),
-            );
-        }
         let scroll_area = div()
             .relative()
             .flex_1()

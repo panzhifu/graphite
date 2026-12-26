@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：员工对话界面气泡优化：用户消息右对齐气泡（主题色浅底+边框），助手消息左对齐气泡；消息渲染抽到 `employee/chat/messages.rs` 以控制文件行数；助手 Markdown/思考中/流式占位保持原行为。
 - 2026-12-27：项目节点独立画布与 Git Diff 查看：新增 `pg-worktree::WorktreeRepo::working_diff()`（解析 porcelain status，生成逐文件 patch/二进制标记/增删统计，包含 staged/unstaged/untracked，512KB 截断保护）与单测；公司工作台「项目」改为独立 `ProjectCanvas` 项目节点画布（员工画布切换保留员工状态，左侧导航员工/项目/任务/文档/设置），点击项目节点右侧打开 `ProjectDiffPanel`（左侧文件列表 + 右侧代码 diff 着色查看，支持刷新/关闭/Esc）；移除旧右侧项目列表面板与内嵌 diff 结构；文档更新。
 - 2026-12-27：新增公司项目节点管理：`graphite-company-model` 增加 `ProjectNode/ProjectId/ProjectKind/ProjectStatus` 与 `CompanyContent::Project`；`pg-employee` 总览解析/快照/编辑接口支持在 overview 画布持久化项目节点（校验目录、Git 分支、Graphite 项目结构，自动分配 `PRJ-xxxx`）；公司工作台左侧导航新增「项目」节点面板（新建/浏览目录/编辑/归档/恢复/删除二次确认，操作写审计）；新增 `company.project.query/register/update/archive/delete` 工具与 `company.project.read/manage` 能力；员工对话提示接入项目查询；更新文档与术语表。
 - 2026-12-26：完成阶段 1 基础契约（`208070d`）：`ToolCapability`、`ToolContent`、`ToolOutputSpec`、`ToolErrorInfo`、`ToolFailure`、`ToolDecision`、`ToolGuardDenial`；清理未引用的 `permission_types.rs`。
