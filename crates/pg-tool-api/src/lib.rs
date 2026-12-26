@@ -1,6 +1,11 @@
 //! Shared tool contracts and optional host-side dispatch.
 
+mod contracts;
 mod operation;
+pub use contracts::{
+    InvalidToolCapability, ToolCapability, ToolContent, ToolDecision, ToolErrorInfo, ToolFailure,
+    ToolGuardDenial, ToolOutputSpec,
+};
 pub use operation::{
     Decision, OperationError, OperationKind, OperationOutcome, OperationPhase, OperationRequest,
     OperationStatus, Receipt, ToolMetadata,

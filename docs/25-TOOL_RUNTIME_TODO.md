@@ -1,6 +1,6 @@
 # [DOC-079] 工具注册统一与公司权限 TODO
 
-> 状态：进行中（尚未开始代码修改，等待最后范围确认）  
+> 状态：进行中（阶段 1 契约基础已开始）  
 > 更新日期：2026-12-26  
 > 仓库：`/home/noke/Code/graphite`，分支 `main`，本 TODO 写入前 HEAD 为 `d511a94`  
 > 相关文档：[DOC-041 Agent 核心](09-AGENT_CORE.md)、[DOC-042 应用工具](adr/0006-application-tools.md)、[DOC-073 工具隔离](21-PHASE2_TOOL_ISOLATION.md)、[DOC-078 Agent Skills](24-AGENT_SKILLS.md)、[DOC-063 公司工作台设计](12-AGENT_COMPANY_WORKBENCH.md)
@@ -128,9 +128,10 @@
 
 ### 阶段 1：`pg-tool-api` 纯契约整理
 
-- [ ] 保留/完善 `ToolSpec`、`ToolRisk`、新增 `ToolCapability`（模块.动作能力 ID）
-- [ ] 增加结构化输出契约（JSON schema、render、presentation 元数据）
-- [ ] 增加结构化 `ToolError` / `ToolExecutionResult` / 策略决策（Allow/Deny/Ask）/ guard 类型
+- [x] 保留/完善 `ToolSpec`、`ToolRisk`、新增 `ToolCapability`（模块.动作能力 ID）
+- [x] 增加基础结构化输出/错误/策略类型：`ToolContent`、`ToolOutputSpec`、`ToolErrorInfo`、`ToolFailure`、`ToolDecision`、`ToolGuardDenial`
+- [ ] render/presentation 回调契约在 `pg-tool-runtime` 中实现
+- [x] 清理 `pg-agent-core/src/permission_types.rs` 重复/未引用的 ToolRisk 定义
 - [ ] 保留操作幂等类型（OperationKind/Receipt 等）
 - [ ] 移除旧 `runtime` 实现（`ToolRuntime`、journal、dispatch），迁移到阶段 2
 - [ ] 检查 `pg-tool-api` tests/examples 并迁移或删除旧用例
