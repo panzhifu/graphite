@@ -76,6 +76,13 @@ fn preview_create_and_readback_share_pixels_without_replacing_assets() {
     }
     assert_eq!(before, fs::read(&png).unwrap());
     assert_eq!(original, directory.avatar_bytes(&id).unwrap());
+    run("replace", &source, &config, &[]).unwrap();
+    let replaced = directory.avatar_bytes(&id).unwrap();
+    assert_ne!(original, replaced);
+    assert_eq!(
+        Model::from_glb(&replaced, "GH-9999").unwrap().title(),
+        "新名称"
+    );
 }
 
 #[test]

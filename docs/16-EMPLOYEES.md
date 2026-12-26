@@ -45,6 +45,7 @@
 ```text
 cargo run --locked --package pg-employee -- preview <配方.json> <临时.png> [角度]
 cargo run --locked --package pg-employee -- create <配方.json> <配置目录>
+cargo run --locked --package pg-employee -- replace <配方.json> <配置目录>
 cargo run --locked --package pg-employee -- render <工号.glb> <临时.png> [角度]
 ```
 
@@ -56,7 +57,7 @@ cargo run --locked --package graphite-company -- --employee-avatar preview targe
 
 PNG 路径由调用者指定，父目录须已存在。预览与回读均输出 768 × 768 透明 PNG，角度为绕 Y 轴旋转的度数，默认 0。全部命令拒绝覆盖已有文件。每次试调请换一个临时 PNG 文件名。
 
-preview 和 create 都先将配方编译成 GLB 并在内存中回读校验。create 打开指定配置目录下的员工总览，按配方中的工号找到员工节点，并把 GLB 写入该员工在总览画布中的固定形象素材（`AssetRef`）；已有形象时拒绝覆盖。员工页只读取总览画布里的素材资产，不读取配方或用姓名、岗位生成模型。
+preview、create 和 replace 都先将配方编译成 GLB 并在内存中回读校验。create / replace 打开指定配置目录下的员工总览，按配方中的工号找到员工节点，并把 GLB 写入该员工在总览画布中的固定形象素材（`AssetRef`）；create 已有形象时拒绝覆盖，replace 显式替换已有形象。员工页只读取总览画布里的素材资产，不读取配方或用姓名、岗位生成模型。
 
 ## 依赖和接口 [已实现]
 

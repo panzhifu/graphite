@@ -14,7 +14,7 @@ use graphite_company_model::EmployeeId;
 #[cfg(test)]
 mod tests;
 
-const USAGE: &str = "用法：preview <配方.json> <临时.png> [角度] | create <配方.json> <配置目录> | render <工号.glb> <临时.png> [角度]";
+const USAGE: &str = "用法：preview <配方.json> <临时.png> [角度] | create <配方.json> <配置目录> | replace <配方.json> <配置目录> | render <工号.glb> <临时.png> [角度]";
 const SIDE: u32 = 768;
 
 /// Receives the subcommand and arguments after --employee-avatar.
@@ -27,14 +27,14 @@ pub fn avatar_cli(args: impl IntoIterator<Item = OsString>) -> Result<(), String
     let dest = Path::new(dest);
     let command = command.to_str().ok_or(USAGE)?;
     if rest.len() > 1
-        || !matches!(command, "preview" | "create" | "render")
-        || (command == "create" && !rest.is_empty())
+        || !matches!(command, "preview" | "create" | "replace" | "render")
+        || (matches!(command, "create" | "replace") && !rest.is_empty())
     {
         return Err(USAGE.into());
     }
     local_path(source)?;
     local_path(dest)?;
-    if command == "create" {
+    if matches!(command, "create" | "replace") {
         let (model, bytes) = compile_recipe(source)?;
         let id = &model.metadata.employee_id;
         let employee_id = EmployeeId::parse(id).map_err(|error| error.to_string())?;
@@ -42,19 +42,23 @@ pub fn avatar_cli(args: impl IntoIterator<Item = OsString>) -> Result<(), String
         let binding = directory
             .employee_binding(&employee_id)
             .map_err(|error| error.to_string())?;
-        if directory
+        let existing = directory
             .snapshot()
             .map_err(|error| error.to_string())?
             .employee(&employee_id)
             .and_then(|employee| employee.avatar.as_ref())
-            .is_some()
-        {
+            .is_some();
+        if command == "create" && existing {
             return Err("目标已存在，不能覆盖已有形象或预览".into());
         }
         directory
             .set_employee_avatar(&employee_id, binding.version, &bytes)
             .map_err(|error| error.to_string())?;
-        println!("已固定 {id} 的形象《{}》", model.title());
+        if command == "replace" && existing {
+            println!("已更新 {id} 的形象《{}》", model.title());
+        } else {
+            println!("已固定 {id} 的形象《{}》", model.title());
+        }
         return Ok(());
     }
     if !extension(dest, "png") {
