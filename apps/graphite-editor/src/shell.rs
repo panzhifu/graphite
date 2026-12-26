@@ -152,10 +152,11 @@ fn panel_toggle_right(workspace: &Entity<Workspace>) -> impl IntoElement {
 }
 
 pub(crate) fn window_controls(cx: &mut Context<Workspace>) -> impl IntoElement {
-    // Self-drawn appearance with native window-control hit regions: Windows
-    // handles the click (and the maximize snap-layout flyout) directly.
+    // Linux platforms do not implement native window-control hit testing, so
+    // every control also carries an explicit click handler.
     let hover_bg = cx.theme().accent.alpha(0.15);
     let close_hover = cx.theme().danger.alpha(0.85);
+    let weak = cx.weak_entity();
     let control = |id: &'static str, area: gpui_kit::WindowControlArea, icon: IconName| {
         div()
             .id(id)
@@ -166,6 +167,7 @@ pub(crate) fn window_controls(cx: &mut Context<Workspace>) -> impl IntoElement {
             .items_center()
             .justify_center()
             .rounded(px(4.0))
+            .cursor_pointer()
             .hover(move |style| {
                 style.bg(if matches!(area, gpui_kit::WindowControlArea::Close) {
                     close_hover
@@ -177,21 +179,34 @@ pub(crate) fn window_controls(cx: &mut Context<Workspace>) -> impl IntoElement {
     };
     h_flex()
         .gap_0()
-        .child(control(
-            "minimize-window",
-            gpui_kit::WindowControlArea::Min,
-            IconName::WindowMinimize,
-        ))
-        .child(control(
-            "zoom-window",
-            gpui_kit::WindowControlArea::Max,
-            IconName::WindowMaximize,
-        ))
-        .child(control(
-            "close-window",
-            gpui_kit::WindowControlArea::Close,
-            IconName::WindowClose,
-        ))
+        .child(
+            control(
+                "minimize-window",
+                gpui_kit::WindowControlArea::Min,
+                IconName::WindowMinimize,
+            )
+            .on_click(|_, window, _| window.minimize_window()),
+        )
+        .child(
+            control(
+                "zoom-window",
+                gpui_kit::WindowControlArea::Max,
+                IconName::WindowMaximize,
+            )
+            .on_click(|_, window, _| window.zoom_window()),
+        )
+        .child(
+            control(
+                "close-window",
+                gpui_kit::WindowControlArea::Close,
+                IconName::WindowClose,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = weak.update(cx, |workspace, cx| {
+                    workspace.request(crate::workspace::operations::Action::Exit, window, cx);
+                });
+            }),
+        )
 }
 
 /// Floating bottom status bar with a console toggle. No top border: it melts

@@ -398,7 +398,7 @@ impl EmployeeView {
                         )
                     }),
             )
-            .child(shell::window_controls(cx))
+            .child(shell::window_controls_app(cx))
     }
 
     fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
