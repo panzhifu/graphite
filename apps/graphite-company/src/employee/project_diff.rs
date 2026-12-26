@@ -78,6 +78,10 @@ impl ProjectDiffPanel {
         panel
     }
 
+    pub(super) fn matches_project(&self, project_id: &str) -> bool {
+        self.project.project_id == project_id
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         if self.loading && self.diff.is_some() {
             return;

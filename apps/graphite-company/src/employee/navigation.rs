@@ -79,6 +79,9 @@ impl EmployeeView {
                             .child("项目"),
                     )
                     .on_click(cx.listener(|view, _, window, cx| {
+                        if view.project_canvas.is_some() {
+                            return;
+                        }
                         view.focus.focus(window, cx);
                         view.open_projects_canvas(window, cx);
                     })),
@@ -106,6 +109,9 @@ impl EmployeeView {
                             .child("任务"),
                     )
                     .on_click(cx.listener(|view, _, window, cx| {
+                        if view.task_panel.is_some() {
+                            return;
+                        }
                         view.focus.focus(window, cx);
                         view.open_tasks_panel(window, cx);
                     })),

@@ -36,6 +36,9 @@ impl EmployeeView {
     }
 
     pub(super) fn open_tasks_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_panel.is_some() {
+            return;
+        }
         self.reset(cx);
         self.scene.leave();
         self.focus.focus(window, cx);
@@ -86,6 +89,13 @@ impl EmployeeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .project_diff
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).matches_project(&project.project_id))
+        {
+            return;
+        }
         let panel = cx.new(|cx| ProjectDiffPanel::new(project, window, cx));
         cx.subscribe_in(
             &panel,
@@ -191,6 +201,9 @@ impl EmployeeView {
     }
 
     fn open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_some() {
+            return;
+        }
         let Some(company) = self.pilot.as_ref().and_then(|p| p.store.clone()) else {
             return;
         };
