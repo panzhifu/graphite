@@ -31,13 +31,6 @@ impl EmployeeView {
                 cx,
                 |view, window, cx| view.open_panel(window, cx),
             ))
-            .child(panel_button(
-                "open-documents",
-                IconName::FileText,
-                "文档",
-                cx,
-                |view, window, cx| view.open_documents_panel(window, cx),
-            ))
     }
 
     pub(super) fn open_tasks_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,7 +55,7 @@ impl EmployeeView {
         cx.notify();
     }
 
-    fn open_documents_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_documents_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reset(cx);
         self.scene.leave();
         self.focus.focus(window, cx);

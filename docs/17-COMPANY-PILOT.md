@@ -69,7 +69,7 @@ cargo run --locked --package pg-employee -- company org
 - **公司任务**（`company.task.query/create/assign/update/review/cancel`，能力 `company.task.*`）：读写 `agent_company.db` 的任务账本，复用 `Task` 状态机、`TaskLedger`、`SqliteTaskRepository` 与文档 pin/diff/review 流程；创建任务可关联公司文档并直接 Ready；`start` 固定文档基线，`propose_completion` 要求文档内容确有变化，`review` 产生可审计决定。
 - **审阅权限**：在工具路径由 `CompanyRuntime` 校验；总智能体/操作者以 `ReviewerKind::Boss` 审阅，部门总管只能审阅本部门（及下级部门）任务，其余人员被拒绝。工作区画布内任务面板仍保留原有 `NoReviewerAuthority` 接口，通过画布手动审阅尚未接入权限服务。
 - **权限过滤**：L1 员工可查询任务/文档并更新自己负责的任务、编辑文档；L2 部门总管额外可创建/分派/审阅/取消任务、删除文档；L3 总智能体继承全部能力；所有公司 profile 不暴露子代理工具。
-- **主窗口入口**：公司工作台左侧导航栏提供“员工 / 任务 / 设置”，其中“任务”打开右侧任务面板（读取 `agent_company.db` 任务账本，支持刷新）；左上角提供“组织管理 / 文档”入口，文档面板读取同一公司文档画布并预览 Markdown。任务不在画布上：任务数据在 SQLite 任务账本，画布只承载员工总览和公司文档节点。
+- **主窗口入口**：公司工作台左侧导航栏提供“员工 / 任务 / 文档 / 设置”，其中“任务”打开右侧任务面板（读取 `agent_company.db` 任务账本，支持刷新），“文档”打开公司文档列表面板并预览 Markdown；左上角提供“组织管理”入口。任务不在画布上：任务数据在 SQLite 任务账本，画布只承载员工总览和公司文档节点。
 
 ## 审阅与分配权限（画布面板）
 
