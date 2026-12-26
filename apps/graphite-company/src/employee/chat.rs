@@ -13,6 +13,7 @@ use approval::{
 use gpui_kit::{
     AnyElement, Context, Entity, Focusable as _, FontWeight, IntoElement, ParentElement,
     ScrollHandle, Styled, Task, Window,
+    assets::IconName,
     component::{
         ActiveTheme, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -678,7 +679,8 @@ impl EmployeeView {
             row = row.child(
                 Button::new("chat-cancel")
                     .small()
-                    .label("取消")
+                    .icon(IconName::Square)
+                    .tooltip("取消")
                     .on_click(cx.listener(|view, _, _, cx| view.cancel_chat(cx))),
             );
         } else {
@@ -686,7 +688,8 @@ impl EmployeeView {
                 Button::new("chat-send")
                     .primary()
                     .small()
-                    .label("发送")
+                    .icon(IconName::ArrowUp)
+                    .tooltip("发送")
                     .on_click(cx.listener(|view, _, window, cx| view.send_chat(window, cx))),
             );
         }
