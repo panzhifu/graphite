@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
-    PermissionMode, Session, SessionId,
+    PermissionMode, Session, SessionEvent, SessionId,
 };
 use pg_canvas_ui::scroll::floating_scrollbar;
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
@@ -389,9 +389,19 @@ impl EmployeeView {
                 cx.notify();
             }
             ChatEvent::Finished(session, result) => {
+                let members_changed = session.events().any(|event| {
+                    matches!(
+                        event,
+                        SessionEvent::ToolResult { name, ok: true, .. }
+                            if name == "company.member.recruit" || name == "company.member.update"
+                    )
+                });
                 self.chat.session = *session;
                 self.chat.streaming = false;
                 self.chat.approval = None;
+                if members_changed && !self.chat.cancel.is_cancelled() {
+                    self.load(cx);
+                }
                 if self.chat.cancel.is_cancelled() {
                     cx.notify();
                     return;

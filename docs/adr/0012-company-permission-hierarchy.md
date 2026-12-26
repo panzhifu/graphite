@@ -31,7 +31,7 @@
 6. **审批分层**：工具层负责能力可见性与参数级授权；`AgentLoop` 保留 `PermissionPolicy` + `ApprovalResolver`。员工对话使用 `PermissionMode::Trust`（ReadOnly/Write 自动，Shell/Network 需询问）；`developer.worktree` 的 create/list/review/prepare 自动，merge/discard 询问；公司写操作默认自动。失败/拒绝作为结构化结果回给模型继续。
 7. **最小 UI 入口**：公司工作台设置页展示权限等级与最近审计摘要；完整权限编辑 UI、消息总线与 Skill 运行时不在本轮范围。
 
-8. **任务与文档工具接入**：`company.task.*` 与 `company.document.*` 通过同一 `CompanyToolRegistry` 注册，分别复用 `TaskLedger`/`SqliteTaskRepository` 与 `company_documents.graphite` 文档画布/`DocumentWorkbenchService`；任务文档引用仍使用 `CanvasRef` 与内容 pin。总智能体与部门总管审阅分别 mint `ReviewerKind::Boss` 与 `ReviewerKind::DepartmentSupervisor`，L1 仅可查询、更新自己任务与编辑文档。完整权限编辑 UI、消息总线与 Skill 运行时仍未在本轮范围。
+8. **成员招聘与任务文档工具接入**：`company.member.query/recruit/update` 复用员工目录 `DirectoryCompany`，招聘自动分配工号、设置可选的上级/部门/岗位/技能，并写入审计；`company.task.*` 与 `company.document.*` 通过同一 `CompanyToolRegistry` 注册，分别复用 `TaskLedger`/`SqliteTaskRepository` 与 `company_documents.graphite` 文档画布/`DocumentWorkbenchService`；任务文档引用仍使用 `CanvasRef` 与内容 pin。总智能体与部门总管审阅分别 mint `ReviewerKind::Boss` 与 `ReviewerKind::DepartmentSupervisor`，L1 仅可查询、更新自己任务与编辑文档。完整权限编辑 UI、消息总线与 Skill 运行时仍未在本轮范围。
 
 ## 影响
 

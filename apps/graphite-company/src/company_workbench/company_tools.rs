@@ -18,6 +18,7 @@ use crate::workspace::agent::developer_tool::DeveloperPiTool;
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
 use super::document_tool::DocumentTool;
+use super::member_tool::MemberTool;
 use super::permission_policy::{OrganizationPolicy, PermissionAccess};
 use super::permission_tool::{CompanyPermissionContext, CompanyPermissionTool};
 use super::permissions::{CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD};
@@ -127,6 +128,9 @@ impl CompanyToolRegistry {
             .with_capability_gate(|access, capability| access.allows(capability));
         let _ = runtime.register(CompanyPermissionTool);
         for tool in DocumentTool::all() {
+            let _ = runtime.register(tool);
+        }
+        for tool in MemberTool::all() {
             let _ = runtime.register(tool);
         }
         for tool in TaskTool::all() {

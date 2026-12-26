@@ -15,6 +15,7 @@ pub mod document_adapter;
 pub mod document_tool;
 pub mod host;
 pub mod ledger;
+pub mod member_tool;
 pub mod model;
 pub mod permission_policy;
 pub mod permission_tool;

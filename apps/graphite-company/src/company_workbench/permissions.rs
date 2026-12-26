@@ -579,6 +579,25 @@ impl CompanyPermissions {
         Ok(grants)
     }
 
+    /// Record an audit entry for company-level mutations outside the permission tables.
+    pub fn record_audit(
+        &mut self,
+        actor: &str,
+        target: &str,
+        action: &str,
+        capability: Option<&str>,
+        detail: Option<&str>,
+    ) -> AppResult<()> {
+        let actor = employee_id_or_operator(actor)?;
+        let tx = self
+            .connection
+            .transaction()
+            .map_err(|error| sqlite("starting audit record", error))?;
+        audit(&tx, &actor, target, action, capability, detail)?;
+        tx.commit()
+            .map_err(|error| sqlite("committing audit record", error))
+    }
+
     pub fn audit(&self, limit: usize) -> AppResult<Vec<AuditEntry>> {
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
         let mut statement = self

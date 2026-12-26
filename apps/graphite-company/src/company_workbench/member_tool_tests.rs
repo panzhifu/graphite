@@ -1,0 +1,193 @@
+use super::*;
+use crate::company_workbench::company_tools::{CompanyProfile, CompanyRuntime};
+use pg_employee::directory::EmployeeDirectory;
+use pg_tool_runtime::ToolRegistry;
+use std::sync::Arc;
+
+fn setup() -> (
+    tempfile::TempDir,
+    Arc<crate::company_workbench::company_tools::CompanyToolRegistry>,
+    crate::company_workbench::permission_policy::PermissionAccess,
+    CompanyPermissionContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let _directory = EmployeeDirectory::open_at(dir.path()).unwrap();
+    let company = DirectoryCompany::open_at(dir.path()).unwrap();
+    let boss = company
+        .add_trial(&StaffEdit {
+            name: "总智能体".into(),
+            direction: "管理".into(),
+            acting: None,
+            manager_id: None,
+            role_ids: Vec::new(),
+            skills: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(boss, "GH-0001");
+    company.add_department("研发", None).unwrap();
+    let department = company.organization().unwrap().departments[0].id;
+    company.add_role("engineer", "工程师", department).unwrap();
+    drop(company);
+    let runtime = CompanyRuntime::open_at(dir.path(), "GH-0001").unwrap();
+    let CompanyRuntime {
+        profile: _,
+        access,
+        context,
+        registry,
+        level: _,
+    } = runtime;
+    (dir, registry, access, context)
+}
+
+fn call(
+    registry: &ToolRegistry<
+        CompanyPermissionContext,
+        crate::company_workbench::permission_policy::PermissionAccess,
+    >,
+    access: &crate::company_workbench::permission_policy::PermissionAccess,
+    ctx: &mut CompanyPermissionContext,
+    name: &str,
+    arguments: Value,
+) -> AgentResult<Value> {
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    let output = registry.execute(access, name, ctx, &call, &arguments)?;
+    Ok(serde_json::from_str(&output).unwrap())
+}
+
+#[test]
+fn recruit_then_query_and_update_employee() {
+    let (dir, registry, access, mut ctx) = setup();
+    let org = call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.query",
+        json!({"action":"organization"}),
+    )
+    .unwrap();
+    assert_eq!(org["organization"]["departments"][0]["name"], "研发");
+    let recruited = call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.recruit",
+        json!({
+            "name": "新员工",
+            "direction": "前端工程师",
+            "manager_id": "GH-0001",
+            "department": "研发",
+            "role_ids": ["engineer"],
+            "skills": ["rust"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(recruited["employee_id"], "GH-0002");
+    assert_eq!(recruited["profile"]["name"], "新员工");
+    assert_eq!(recruited["profile"]["department"], "研发");
+    assert_eq!(recruited["profile"]["skills"], json!(["rust"]));
+    let audit = ctx.permissions.audit(10).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| { entry.action == "member.recruit" && entry.target == "GH-0002" })
+    );
+    let profile = call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.query",
+        json!({"action":"profile","employee_id":"GH-0002"}),
+    )
+    .unwrap();
+    assert_eq!(profile["profile"]["direction"], "前端工程师");
+    assert_eq!(profile["staff"]["manager_id"], "GH-0001");
+    let updated = call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.update",
+        json!({
+            "employee_id": "GH-0002",
+            "direction": "后端工程师",
+            "department": null,
+            "skills": ["rust", "go"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(updated["profile"]["direction"], "后端工程师");
+    assert!(updated["profile"]["department"].is_null());
+    assert_eq!(updated["profile"]["skills"], json!(["rust", "go"]));
+    assert!(
+        ctx.permissions
+            .audit(10)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.action == "member.update" && entry.target == "GH-0002")
+    );
+    // Directory changes persisted to disk.
+    let reopened = DirectoryCompany::open_at(dir.path()).unwrap();
+    let employees = reopened.employees().unwrap();
+    assert!(
+        employees
+            .iter()
+            .any(|employee| employee.id == "GH-0002" && employee.name == "新员工")
+    );
+}
+
+#[test]
+fn recruit_rejects_unknown_department_without_creating_employee() {
+    let (dir, registry, access, mut ctx) = setup();
+    let error = call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.recruit",
+        json!({"name":"误入员工","department":"不存在"}),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unknown department"));
+    let reopened = DirectoryCompany::open_at(dir.path()).unwrap();
+    assert_eq!(reopened.employees().unwrap().len(), 1);
+}
+
+#[test]
+fn employee_cannot_discover_or_execute_member_manage_tools() {
+    let (_dir, registry, _access, mut ctx) = setup();
+    call(
+        registry.runtime(),
+        &_access,
+        &mut ctx,
+        "company.member.recruit",
+        json!({"name":"普通员工","skills":["bash"]}),
+    )
+    .unwrap();
+    let employee_access =
+        crate::company_workbench::permission_policy::PermissionAccess::for_employee(
+            &ctx.permissions,
+            "GH-0002",
+        )
+        .unwrap();
+    let names: Vec<_> = registry
+        .discover(CompanyProfile::Employee, &employee_access)
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(names.iter().any(|name| name == "company.member.query"));
+    assert!(!names.iter().any(|name| name == "company.member.recruit"));
+    assert!(!names.iter().any(|name| name == "company.member.update"));
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    assert!(
+        registry
+            .runtime()
+            .execute(
+                &employee_access,
+                "company.member.recruit",
+                &mut ctx,
+                &call,
+                &json!({"name":"越权"})
+            )
+            .is_err()
+    );
+}

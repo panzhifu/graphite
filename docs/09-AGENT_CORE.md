@@ -134,7 +134,7 @@ pub trait Tool<C>: Send + Sync {
 
 `ToolRegistry<C, A>` 提供注册/disposer、global + 命名 scope 覆盖、条件激活 `when`、restriction、step-level `resolve`、作者可见性与参数级 authorizer、capability gate、approval、pre/guard/around/post/result 管线、timeout 检查、JSON Schema 输出校验和 `render_output`。`StepDispatcher` 实现 `ToolDispatcher`；`OperationJournal` 提供移动操作的幂等/replay/IdConflict/Unknown 语义。
 
-画布工具包 `pg-agent-canvas-host` 保留 `CanvasPort`、`CanvasContext`、`CanvasText` 和工具实现；`CanvasToolkit` 持有唯一运行时 `ToolRegistry<CanvasContext, Caller>`，`HostTools` 只是把 `CanvasContext` 适配成 `ToolDispatcher` 的薄层。画布工具、插件工具、`canvas.move_node`、工作流与开发者工具都通过同一管线执行；三端不再各自维护 authorizer match 或第二套注册表。公司应用另有基于同一运行时的 `CompanyToolRegistry`，按 profile 和 `PermissionAccess` 过滤（见 DOC-081）；其中已注册 `company.permission`、`company.task.query/create/assign/update/review/cancel` 与 `company.document.query/create/update/delete`，任务与文档分别复用 SQLite 任务账本和公司文档画布/`DocumentWorkbenchService`。
+画布工具包 `pg-agent-canvas-host` 保留 `CanvasPort`、`CanvasContext`、`CanvasText` 和工具实现；`CanvasToolkit` 持有唯一运行时 `ToolRegistry<CanvasContext, Caller>`，`HostTools` 只是把 `CanvasContext` 适配成 `ToolDispatcher` 的薄层。画布工具、插件工具、`canvas.move_node`、工作流与开发者工具都通过同一管线执行；三端不再各自维护 authorizer match 或第二套注册表。公司应用另有基于同一运行时的 `CompanyToolRegistry`，按 profile 和 `PermissionAccess` 过滤（见 DOC-081）；其中已注册 `company.permission`、`company.member.query/recruit/update`、`company.task.query/create/assign/update/review/cancel` 与 `company.document.query/create/update/delete`，成员、任务与文档分别复用员工目录、SQLite 任务账本和公司文档画布/`DocumentWorkbenchService`。
 
 `AgentStreamEvent::ToolResult { name, ok, output }` 把工具成功/失败/拒绝作为结构化生命周期事件送到面板与对话 UI；失败不会中断回合，模型可基于结果继续。
 
