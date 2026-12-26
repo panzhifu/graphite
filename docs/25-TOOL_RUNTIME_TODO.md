@@ -48,12 +48,13 @@
 - 分层方案：
   - `pg-tool-api`：只保留纯契约和类型；
   - **新增 `pg-tool-runtime`**：唯一通用注册中心 + 权限/作用域 + 执行管线；
-  - **画布职责属于工具本体**：
+  - **画布职责属于工具本体，但有三个边界**：
     - 画布操作 `canvas.query_graph / create_node / edit_text / connect_nodes / set_attribute / delete_node / undo / move_node / invoke_node_operation` 都是统一工具系统里的原生工具，不是独立“画布宿主”注册层；
-    - 删除 `pg-agent-canvas-host` 作为独立 `Tool/ToolRegistry/HostTools` 抽象层；`CanvasPort` 作为宿主服务接口放入统一运行时上下文，画布工具和其他工具一样声明 `spec / output / risk / capability / cancel`，走同一套 profile、权限、审批、执行管线与事件；
-    - 移动节点 `move_node` 的幂等/操作日志由工具元数据与运行时管线统一处理，不再由 `HostTools` 特判；
-    - 画布交互/绘制/相机/选择等 UI 状态不属于工具，仍留在各应用的 UI 层；
-    - 统一运行时可以保留画布工具模块（或单独 `crates/pg-tool-canvas` 子模块），但必须注册进同一个 `ToolRegistry`，不得再维护第二套 registry/authorizer；
+    - **边界 1（只工具化操作）**：只把画布数据操作作为工具；绘制、相机、缩放、选择、吸附、布局、命中测试、缓存等 UI/交互职责仍留在应用、`pg-canvas-ui`、`pg-interaction`，不进工具层；
+    - **边界 2（通用运行时保持画布无关）**：`pg-tool-runtime` 只做通用注册/管线，不依赖 `CanvasPort` 或 `pg-model` 画布实现；删除 `pg-agent-canvas-host` 的 `ToolRegistry/HostTools/通用 authorizer/独立管线`，但保留其画布工具实现与 `CanvasPort`，改造成画布工具包（建议 `pg-tool-canvas`，或保留原名但只作工具包），通过 `register_canvas_tools(&mut registry, ...)` 注册进唯一 `ToolRegistry`；不得再拥有第二套注册表/授权表；
+    - 画布工具和其他工具一样声明 `spec / output / risk / capability / cancel`，走同一套 profile、权限、审批、执行管线与事件；
+    - **边界 3（共用操作内核，分开调用路径）**：UI/快捷键直接操作与 Agent 工具调用共用 `pg-model`/操作内核，但 UI 直接路径保持原快速路径，不绕 Agent 工具权限与审批管线；Agent 工具路径才包装权限、审批、审计、取消与结构化结果；
+    - `move_node` 的幂等/版本检查/回执语义保留在共享操作内核与工具元数据中，UI 和 Agent 共用同一实现；运行时管线处理 Agent 调用路径，不再由 `HostTools` 特判；
   - `pg-agent-core`：AgentLoop 继续只依赖 `ToolDispatcher`，由运行时提供适配器和 step 工具集。
 - **不做向后兼容层**：直接迁移所有调用方，删除旧的重复注册/授权表和旧 `pg-tool-api::runtime` 实现（操作幂等日志迁移到新运行时）。
 - 权限/审批分层：
@@ -145,15 +146,15 @@
 - [ ] 提供 `AgentLoop` 的 step 工具集适配器（`ToolDispatcher`）
 - [ ] 单测覆盖：重名、作用域覆盖、restrict、条件、disposer、管线、取消、结构化错误、输出 render
 
-### 阶段 3：把画布职责并入统一工具层（替换 `pg-agent-canvas-host`）
+### 阶段 3：把画布职责并入统一工具层（改造 `pg-agent-canvas-host` 为画布工具包）
 
-- [ ] 删除 `pg-agent-canvas-host` 的通用 `ToolRegistry`、`HostTools`、`Tool` 抽象和旧运行时依赖
-- [ ] 将 `CanvasPort`、画布上下文与文本访问接口作为统一运行时宿主服务/上下文接入
-- [ ] 将画布工具（`canvas.*`）、插件工具（`plugin.*`）、文档/节点操作与 `move_node` 作为原生工具注册进新 `pg-tool-runtime`
+- [ ] 删除 `pg-agent-canvas-host` 的通用 `ToolRegistry`、`HostTools`、`Tool` 抽象、通用 authorizer 和旧运行时依赖
+- [ ] 保留 `CanvasPort`、画布上下文与文本访问接口，作为画布工具包的宿主服务接口（可迁入 `pg-tool-canvas` 或保留 crate 名）
+- [ ] 将画布工具（`canvas.*`）、插件工具（`plugin.*`）、文档/节点操作与 `move_node` 作为原生工具注册进新 `pg-tool-runtime`；画布工具包只提供 `register_canvas_tools(&mut ToolRegistry, ...)`
 - [ ] 画布工具声明 capability（如 `canvas.read / canvas.write / canvas.move`）、risk、取消与结构化输出，走统一管线
-- [ ] 移动操作 `move_node` 幂等日志、版本检查与审批语义并入统一操作管线
+- [ ] 保持 UI/快捷键直接路径只走共享操作内核，不经过 Agent 工具权限/审批；`move_node` 底层幂等/版本检查/回执保持不变
 - [ ] 迁移画布工具测试（原 `pg-agent-canvas-host` 的 `canvas_tools_tests.rs`、`tests/policy.rs`、`tests/movement.rs`）
-- [ ] 确认 `pg-agent-canvas-host` crate 被删除/吸收后，所有依赖方与 workspace 成员同步更新
+- [ ] 确认所有依赖方与 workspace 成员同步更新，且不存在第二套 registry/authorizer
 
 ### 阶段 4：迁移三个应用与工作流
 
