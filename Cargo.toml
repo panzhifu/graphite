@@ -61,6 +61,7 @@ pg-config = { path = "crates/pg-config" }
 pg-agent-core = { path = "crates/pg-agent-core" }
 pg-agent-canvas-host = { path = "crates/pg-agent-canvas-host" }
 pg-tool-api = { path = "crates/pg-tool-api" }
+pg-tool-runtime = { path = "crates/pg-tool-runtime" }
 pg-workflow = { path = "crates/pg-workflow" }
 graphite-company-model = { path = "apps/graphite-company/model" }
 pg-employee = { path = "apps/graphite-company/pg-employee" }

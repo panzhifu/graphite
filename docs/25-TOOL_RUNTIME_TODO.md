@@ -230,6 +230,7 @@
 - 2026-12-26：增加 `company_workbench/permission_policy.rs`：汇报树/部门树管理层级校验、目标等级低于操作者、能力子集校验、部门总管范围（本部门及子部门）、委派覆盖级联清除；与数据层合计 8 项权限单测通过。
 - 2026-12-26：增加 `OrganizationPolicy::from_snapshot`，从 `pg_employee::directory::DirectorySnapshot` 构建汇报关系与部门树，并补充临时目录集成单测；权限单测 9 项通过。
 - 2026-12-26：运行时增加 capability gate；公司侧增加 `PermissionAccess::operator / for_employee`，将有效能力转换为 `ToolCapability` 集合；单测补充。
+- 2026-12-26：新增 `company.permission` 原生工具（`permission_tool.rs`），经 `ToolRegistry<CompanyPermissionContext, PermissionAccess>` 注册并用 capability gate 过滤；验证总智能体/部门总管可用、普通员工不可发现；公司测试 341 项通过。
 
 ## 4. 待确认问题（开始编码前）
 

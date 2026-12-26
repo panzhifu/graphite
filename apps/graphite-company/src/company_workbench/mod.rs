@@ -15,6 +15,7 @@ pub mod host;
 pub mod ledger;
 pub mod model;
 pub mod permission_policy;
+pub mod permission_tool;
 pub mod permissions;
 pub(crate) mod sqlite;
 pub mod sqlite_task_repository;

@@ -3559,6 +3559,7 @@ dependencies = [
  "pg-shortcuts",
  "pg-storage",
  "pg-tool-api",
+ "pg-tool-runtime",
  "pg-updater",
  "pg-wasm",
  "pg-workflow",
