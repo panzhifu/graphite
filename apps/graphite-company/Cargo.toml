@@ -27,6 +27,7 @@ ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
 pg-model.workspace = true
 pg-canvas-ui.workspace = true
 pg-developer.workspace = true
+pg-worktree.workspace = true
 graphite-company-model.workspace = true
 pg-employee.workspace = true
 pg-interaction.workspace = true

@@ -63,7 +63,7 @@ impl Layout {
         }
     }
 
-    fn close_up(&self, index: usize, min_scale: Fixed) -> Camera {
+    fn close_up(&self, center: Point2D, min_scale: Fixed) -> Camera {
         let target = self
             .viewport
             .width
@@ -72,7 +72,7 @@ impl Layout {
             * 0.90;
         let mut camera = Camera::default();
         camera.set_scale(Fixed::from_f64(target / self.side).max(min_scale));
-        camera.center = self.centers[index];
+        camera.center = center;
         camera.center.y = camera.center.y + Fixed::from_f64(self.label * 0.5) / camera.scale;
         camera
     }
@@ -113,6 +113,8 @@ pub(crate) struct Scene {
     camera: Camera,
     layout: Layout,
     yaw: Vec<f32>,
+    positions: Vec<Option<Point2D>>,
+    moved: Option<(usize, (f64, f64))>,
     focus: Option<Focus>,
     travel: Option<Travel>,
     press: Option<Press>,
@@ -126,12 +128,33 @@ impl Scene {
             camera: Camera::default(),
             layout: Layout::new(count, Size2D::from_f64(1., 1.)),
             yaw: vec![0.; count],
+            positions: vec![None; count],
+            moved: None,
             focus: None,
             travel: None,
             press: None,
             pointer: None,
             profile: Profile::Hidden,
         }
+    }
+
+    pub(crate) fn set_positions(&mut self, positions: Vec<Option<Point2D>>) {
+        let count = self.yaw.len();
+        self.positions = (0..count)
+            .map(|index| positions.get(index).copied().flatten())
+            .collect();
+    }
+
+    pub(crate) fn take_moved(&mut self) -> Option<(usize, (f64, f64))> {
+        self.moved.take()
+    }
+
+    fn center(&self, index: usize) -> Point2D {
+        self.positions
+            .get(index)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| self.layout.centers[index])
     }
 
     pub(crate) fn resize(&mut self, w: f32, h: f32) {
@@ -143,7 +166,7 @@ impl Scene {
         self.profile.hide();
         self.press = None;
         if let Some(index) = self.focused() {
-            let target = self.layout.close_up(index, Fixed::ZERO);
+            let target = self.layout.close_up(self.center(index), Fixed::ZERO);
             if let Some(travel) = &mut self.travel {
                 travel.to = target;
             } else {
@@ -163,8 +186,10 @@ impl Scene {
             .centers
             .iter()
             .enumerate()
-            .map(|(index, &center)| {
-                let at = self.camera.world_to_screen(center, self.layout.viewport);
+            .map(|(index, _)| {
+                let at = self
+                    .camera
+                    .world_to_screen(self.center(index), self.layout.viewport);
                 Spot {
                     index,
                     x: at.x.to_f32(),
@@ -209,6 +234,7 @@ impl Scene {
 
     pub(crate) fn down(&mut self, x: f32, y: f32, hit: Option<usize>) {
         self.profile.hide();
+        self.moved = None;
         if !self.track(x, y) {
             return;
         }
@@ -248,8 +274,18 @@ impl Scene {
         press.dragging = true;
         press.last = (x, y);
         match press.hit {
-            Some(index) => {
+            Some(index) if self.focus.is_some() => {
                 self.yaw[index] = (self.yaw[index] + dx * 0.012) % std::f32::consts::TAU;
+            }
+            Some(index) => {
+                let scale = self.camera.scale.to_f64().max(1e-6);
+                let center = self.center(index);
+                let next = Point2D::from_f64(
+                    center.x.to_f64() + f64::from(dx) / scale,
+                    center.y.to_f64() + f64::from(dy) / scale,
+                );
+                self.positions[index] = Some(next);
+                self.moved = Some((index, (next.x.to_f64(), next.y.to_f64())));
             }
             None => {
                 self.travel = None;
@@ -281,7 +317,10 @@ impl Scene {
                     .map_or_else(|| self.camera.clone(), |travel| travel.to);
                 self.focus = Some(Focus { index, previous });
             }
-            self.animate(self.layout.close_up(index, self.camera.scale), now);
+            self.animate(
+                self.layout.close_up(self.center(index), self.camera.scale),
+                now,
+            );
         } else {
             self.reset(now);
         }

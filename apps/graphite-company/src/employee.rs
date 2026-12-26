@@ -156,13 +156,28 @@ impl EmployeeView {
         self.overview(cx);
     }
 
+    pub(super) fn scene_for(employees: &[Employee]) -> Scene {
+        let mut scene = Scene::new(employees.len());
+        scene.set_positions(
+            employees
+                .iter()
+                .map(|person| {
+                    person
+                        .position
+                        .map(|(x, y)| pg_model::Point2D::from_f64(x, y))
+                })
+                .collect(),
+        );
+        scene
+    }
+
     fn overview(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
         self.refresh_id += 1;
         if let Some(pilot) = &mut self.pilot {
             pilot.close();
         }
-        self.scene = Scene::new(self.employees.len());
+        self.scene = Self::scene_for(&self.employees);
         self.scene.resize(self.viewport.0, self.viewport.1);
         self.pressed = None;
         cx.notify();
@@ -266,6 +281,27 @@ impl EmployeeView {
                     let (x, y) = Self::local(event.position);
                     let hit = view.hit(x, y);
                     view.scene.up(x, y, hit, Instant::now());
+                    if let Some((index, (px, py))) = view.scene.take_moved()
+                        && let Some(person) = view.employees.get_mut(index)
+                    {
+                        person.position = Some((px, py));
+                        let id = person.id.clone();
+                        if let Some(store) = view.pilot.as_ref().and_then(|p| p.store.clone()) {
+                            cx.spawn(async move |weak, cx| {
+                                let result = cx
+                                    .background_executor()
+                                    .spawn(async move { store.set_employee_position(&id, px, py) })
+                                    .await;
+                                let _ = weak.update(cx, |view, cx| {
+                                    if let Err(error) = result {
+                                        view.error = Some(error);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }
+                    }
                     if view.scene.focused().is_some() {
                         view.panel = None;
                         view.refresh_id += 1;

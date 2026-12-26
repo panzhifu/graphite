@@ -207,6 +207,7 @@ fn base_tools(plugin_tools: Vec<AgentToolDescriptor>) -> ToolRegistry {
     let names: Vec<_> = plugin_tools.iter().map(|p| p.id.clone()).collect();
     let mut tools = canvas_tool_registry(graphite_notes::SIMPLE_NOTE_KIND, plugin_tools);
     tools.register(super::developer_tool::DeveloperPiTool::new());
+    tools.register(super::worktree_tool::WorktreeTool::new());
     tools
         .with_text_access(text::EditorText)
         .with_plugin_access(move |descriptor| enabled.contains(descriptor))
@@ -233,7 +234,7 @@ fn base_tools(plugin_tools: Vec<AgentToolDescriptor>) -> ToolRegistry {
                     caller.source == CallSource::Agent && cfg!(feature = "workflow")
                 }
                 _ if coordination(spec) => caller.source == CallSource::Agent,
-                "developer.pi" => caller.source == CallSource::Agent,
+                "developer.pi" | "developer.worktree" => caller.source == CallSource::Agent,
                 _ => spec.name.starts_with("plugin.") && names.contains(&spec.name),
             }
         })

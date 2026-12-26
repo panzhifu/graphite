@@ -11,6 +11,7 @@ mod workflow_executors;
 mod workflow_panel;
 #[cfg(feature = "workflow")]
 mod workflow_tools;
+mod worktree_tool;
 
 use super::{AppState, Workspace};
 use approval::Activity;

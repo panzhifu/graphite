@@ -116,6 +116,8 @@ pub struct Employee {
     pub start_date: String,
     pub skills: Vec<String>,
     pub reviews: usize,
+    /// Persisted gallery center in overview-canvas coordinates, when placed.
+    pub position: Option<(f64, f64)>,
     #[serde(skip)]
     pub model: Option<Arc<Model>>,
     pub model_error: Option<String>,
@@ -130,6 +132,8 @@ pub struct DirectorySnapshot {
     pub refs: Vec<EmployeeRef>,
     #[serde(skip)]
     pub(crate) employee_tags: BTreeMap<EmployeeId, Vec<EmployeeTag>>,
+    #[serde(skip)]
+    pub(crate) employee_positions: BTreeMap<EmployeeId, pg_model::Point2D>,
 }
 
 impl DirectorySnapshot {
@@ -147,6 +151,12 @@ impl DirectorySnapshot {
 
     pub fn tags_of(&self, id: &EmployeeId) -> &[EmployeeTag] {
         self.employee_tags.get(id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn position_of(&self, id: &EmployeeId) -> Option<(f64, f64)> {
+        self.employee_positions
+            .get(id)
+            .map(|point| (point.x.to_f64(), point.y.to_f64()))
     }
 
     pub fn visible_employees(&self) -> impl Iterator<Item = &EmployeeNode> {

@@ -432,8 +432,15 @@ pub(crate) fn save_changed_document(
 
 pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, DirectoryError> {
     let mut meta: Option<(CompanyMeta, NodeBinding)> = None;
-    let mut employees: BTreeMap<EmployeeId, (EmployeeNode, NodeBinding, Vec<pg_model::NodeTag>)> =
-        BTreeMap::new();
+    let mut employees: BTreeMap<
+        EmployeeId,
+        (
+            EmployeeNode,
+            NodeBinding,
+            Vec<pg_model::NodeTag>,
+            Option<pg_model::Point2D>,
+        ),
+    > = BTreeMap::new();
     let mut refs = Vec::new();
     for (key, node) in document.nodes().iter() {
         let node_id = NodeId::from_u128(*key);
@@ -452,8 +459,10 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             }
             CompanyContent::Employee(value) => {
                 let id = value.employee_id.clone();
+                let position = (node.transform != pg_model::Transform2D::identity())
+                    .then_some(node.transform.position);
                 if employees
-                    .insert(id.clone(), (*value, binding, node.tags.clone()))
+                    .insert(id.clone(), (*value, binding, node.tags.clone(), position))
                     .is_some()
                 {
                     return Err(DirectoryError::Corrupt(format!(
@@ -473,8 +482,12 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
     let mut employee_bindings = BTreeMap::new();
     let mut employee_list = Vec::with_capacity(employees.len());
     let mut employee_tags = BTreeMap::new();
-    for (id, (payload, binding, tags)) in employees {
+    let mut employee_positions = BTreeMap::new();
+    for (id, (payload, binding, tags, position)) in employees {
         employee_tags.insert(id.clone(), tag_nodes::decode(&meta.tag_dictionary, &tags));
+        if let Some(position) = position {
+            employee_positions.insert(id.clone(), position);
+        }
         employee_bindings.insert(id, binding);
         employee_list.push(payload);
     }
@@ -485,6 +498,7 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             employees: employee_list,
             refs,
             employee_tags,
+            employee_positions,
         },
         meta_binding,
         employee_bindings,

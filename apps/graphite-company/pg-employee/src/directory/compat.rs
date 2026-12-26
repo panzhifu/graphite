@@ -267,6 +267,7 @@ impl DirectoryCompany {
                     })
                     .collect(),
                 reviews: node.reviews.len(),
+                position: snapshot.position_of(&node.employee_id),
                 model,
                 model_error,
                 id,
@@ -278,6 +279,14 @@ impl DirectoryCompany {
 
     pub fn departments(&self) -> Result<Vec<String>, String> {
         self.directory.departments().map_err(err)
+    }
+
+    pub fn set_employee_position(&self, employee_id: &str, x: f64, y: f64) -> Result<(), String> {
+        let id = parse_id(employee_id)?;
+        self.directory
+            .set_employee_position(&id, x, y)
+            .map(|_| ())
+            .map_err(err)
     }
 
     pub fn set_department(

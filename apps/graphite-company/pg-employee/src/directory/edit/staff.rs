@@ -244,6 +244,26 @@ impl EmployeeDirectory {
         Ok(employee_id)
     }
 
+    /// Persist the employee node's gallery center in the overview document.
+    pub fn set_employee_position(
+        &self,
+        id: &EmployeeId,
+        x: f64,
+        y: f64,
+    ) -> Result<NodeBinding, DirectoryError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(DirectoryError::Invalid("员工位置必须是有限数字".into()));
+        }
+        let mut session = EditSession::begin(self)?;
+        session
+            .employee(id)
+            .filter(|node| is_canvas_visible(node.profile.status))
+            .ok_or_else(|| DirectoryError::NotFound(format!("试用库中没有在职员工 {id}")))?;
+        let binding = session.set_employee_position(id, x, y)?;
+        session.commit(self)?;
+        Ok(binding)
+    }
+
     /// 仅改变正式部门归属，保留汇报、岗位、技能与任职状态；员工须在任。
     pub fn set_department(
         &self,

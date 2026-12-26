@@ -1,5 +1,5 @@
 use super::{
-    EmployeeView, Scene,
+    EmployeeView,
     organization::{Management, ManagementEvent},
     store::EmployeeStore as _,
 };
@@ -106,7 +106,7 @@ impl EmployeeView {
                         view.error = None;
                         view.employees = people;
                         view.cache.clear(cx);
-                        view.scene = Scene::new(view.employees.len());
+                        view.scene = EmployeeView::scene_for(&view.employees);
                         view.scene.resize(view.viewport.0, view.viewport.1);
                         if let Some(id) = employee
                             && let Some(index) = view.employees.iter().position(|p| p.id == id)

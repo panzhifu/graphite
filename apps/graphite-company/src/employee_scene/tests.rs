@@ -193,36 +193,47 @@ fn pan_and_zoom_preserve_screen_delta_and_world_anchor() {
 }
 
 #[test]
-fn drag_keeps_the_original_model_and_never_becomes_a_click() {
+fn overview_drag_moves_position_and_focused_drag_rotates() {
     let mut scene = gallery(3, 1090., 750.);
     let now = Instant::now();
-    scene.motion(180., 410., Some(0));
+    let before = spot(&scene, 0);
+    scene.motion(before.x, before.y, Some(0));
     assert_eq!(scene.hover(), Some(0));
-    scene.down(180., 410., Some(0));
+    scene.down(before.x, before.y, Some(0));
     assert_eq!(scene.hover(), None);
-    scene.motion(182., 410., Some(0));
+    scene.motion(before.x + 70., before.y + 40., Some(0));
+    let after = spot(&scene, 0);
+    close(after.x, before.x + 70.);
+    close(after.y, before.y + 40.);
     assert_eq!(scene.yaw(0), 0.);
-    scene.motion(290., 420., None);
-    let right = scene.yaw(0);
-    assert!(right > 0.);
-    scene.motion(260., 420., Some(1));
-    assert!(scene.yaw(0) < right);
-    assert_eq!(scene.hover(), None);
-    scene.up(180., 410., Some(0), now);
     assert_eq!(scene.focused(), None);
-    assert_eq!(scene.yaw(1), 0.);
-    scene.motion(180., 410., Some(0));
-    assert_eq!(scene.hover(), None);
-    scene.down(180., 410., Some(0));
-    scene.up(100., 410., Some(0), now);
-    assert!(scene.yaw(0) < 0.);
+    let moved = scene.take_moved().unwrap();
+    assert_eq!(moved.0, 0);
+    let viewport = Size2D::from_f64(1090., 750.);
+    let before_world = scene.camera().screen_to_world(
+        Point2D::from_f64(before.x.into(), before.y.into()),
+        viewport,
+    );
+    close(moved.1.0 as f32, before_world.x.to_f32() + 70.);
+    scene.up(before.x + 70., before.y + 40., Some(0), now);
     assert_eq!(scene.focused(), None);
-    let yaw = scene.yaw(0);
-    scene.down(180., 410., Some(0));
-    scene.up(180., 440., Some(0), now);
-    assert_eq!(scene.yaw(0), yaw);
-    assert_eq!(scene.focused(), None);
-    assert_eq!(scene.camera(), &Camera::default());
+    assert_eq!(scene.yaw(0), 0.);
+
+    let position_spot = spot(&scene, 0);
+    click(&mut scene, 0, now);
+    finish(&mut scene, now);
+    let focused_before = spot(&scene, 0);
+    scene.motion(focused_before.x, focused_before.y, Some(0));
+    scene.down(focused_before.x, focused_before.y, Some(0));
+    scene.motion(focused_before.x + 60., focused_before.y, Some(0));
+    assert!(scene.yaw(0) > 0.);
+    assert!(scene.take_moved().is_none());
+    scene.up(focused_before.x + 60., focused_before.y, Some(0), now);
+    finish(&mut scene, now);
+    let focused_after = spot(&scene, 0);
+    close(focused_after.x, focused_before.x);
+    assert_eq!(scene.focused(), Some(0));
+    let _ = position_spot;
 }
 
 #[test]

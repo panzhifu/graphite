@@ -3429,6 +3429,7 @@ dependencies = [
  "pg-updater",
  "pg-wasm",
  "pg-workflow",
+ "pg-worktree",
  "ratex-layout",
  "ratex-parser",
  "ratex-render",
@@ -5811,6 +5812,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "pg-worktree"
+version = "0.1.1"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

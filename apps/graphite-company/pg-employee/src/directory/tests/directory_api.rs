@@ -157,3 +157,30 @@ fn find_memories_recall_and_purge_keep_old_semantics() {
     directory.verify_memory(&id("GH-0001"), again).unwrap();
     assert_eq!(directory.purge_archived_project("项目二").unwrap(), 0);
 }
+
+#[test]
+fn employee_position_round_trips_through_overview_node() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    directory
+        .add_employee(&id("GH-0001"), EmploymentStatus::Active, None, &edit("甲"))
+        .unwrap();
+    let before = directory.snapshot().unwrap();
+    assert_eq!(before.position_of(&id("GH-0001")), None);
+    assert!(
+        directory
+            .set_employee_position(&id("GH-0001"), f64::NAN, 0.)
+            .is_err()
+    );
+    directory
+        .set_employee_position(&id("GH-0001"), 321.5, -42.25)
+        .unwrap();
+    let snapshot = directory.snapshot().unwrap();
+    assert_eq!(snapshot.position_of(&id("GH-0001")), Some((321.5, -42.25)));
+    drop(directory);
+    let reopened = fixture.open();
+    assert_eq!(
+        reopened.snapshot().unwrap().position_of(&id("GH-0001")),
+        Some((321.5, -42.25))
+    );
+}
