@@ -48,7 +48,12 @@
 - 分层方案：
   - `pg-tool-api`：只保留纯契约和类型；
   - **新增 `pg-tool-runtime`**：唯一通用注册中心 + 权限/作用域 + 执行管线；
-  - `pg-agent-canvas-host`：只做画布适配（`CanvasPort`、画布工具、`HostTools`、画布工具注册），不再自己维护通用 registry；
+  - **画布职责属于工具本体**：
+    - 画布操作 `canvas.query_graph / create_node / edit_text / connect_nodes / set_attribute / delete_node / undo / move_node / invoke_node_operation` 都是统一工具系统里的原生工具，不是独立“画布宿主”注册层；
+    - 删除 `pg-agent-canvas-host` 作为独立 `Tool/ToolRegistry/HostTools` 抽象层；`CanvasPort` 作为宿主服务接口放入统一运行时上下文，画布工具和其他工具一样声明 `spec / output / risk / capability / cancel`，走同一套 profile、权限、审批、执行管线与事件；
+    - 移动节点 `move_node` 的幂等/操作日志由工具元数据与运行时管线统一处理，不再由 `HostTools` 特判；
+    - 画布交互/绘制/相机/选择等 UI 状态不属于工具，仍留在各应用的 UI 层；
+    - 统一运行时可以保留画布工具模块（或单独 `crates/pg-tool-canvas` 子模块），但必须注册进同一个 `ToolRegistry`，不得再维护第二套 registry/authorizer；
   - `pg-agent-core`：AgentLoop 继续只依赖 `ToolDispatcher`，由运行时提供适配器和 step 工具集。
 - **不做向后兼容层**：直接迁移所有调用方，删除旧的重复注册/授权表和旧 `pg-tool-api::runtime` 实现（操作幂等日志迁移到新运行时）。
 - 权限/审批分层：
@@ -140,13 +145,15 @@
 - [ ] 提供 `AgentLoop` 的 step 工具集适配器（`ToolDispatcher`）
 - [ ] 单测覆盖：重名、作用域覆盖、restrict、条件、disposer、管线、取消、结构化错误、输出 render
 
-### 阶段 3：迁移 `pg-agent-canvas-host`
+### 阶段 3：把画布职责并入统一工具层（替换 `pg-agent-canvas-host`）
 
-- [ ] 删除其通用 `ToolRegistry` 重复封装与旧运行时依赖
-- [ ] 保留 `CanvasPort`、画布 `ToolContext`、`HostTools` 画布适配器
-- [ ] 画布工具/插件工具/移动操作注册到新 `pg-tool-runtime`
-- [ ] 移动操作 `move_node` 幂等日志与审批语义迁移
-- [ ] 迁移 `pg-agent-canvas-host` 全部测试与 `tests/policy.rs`、`tests/movement.rs`
+- [ ] 删除 `pg-agent-canvas-host` 的通用 `ToolRegistry`、`HostTools`、`Tool` 抽象和旧运行时依赖
+- [ ] 将 `CanvasPort`、画布上下文与文本访问接口作为统一运行时宿主服务/上下文接入
+- [ ] 将画布工具（`canvas.*`）、插件工具（`plugin.*`）、文档/节点操作与 `move_node` 作为原生工具注册进新 `pg-tool-runtime`
+- [ ] 画布工具声明 capability（如 `canvas.read / canvas.write / canvas.move`）、risk、取消与结构化输出，走统一管线
+- [ ] 移动操作 `move_node` 幂等日志、版本检查与审批语义并入统一操作管线
+- [ ] 迁移画布工具测试（原 `pg-agent-canvas-host` 的 `canvas_tools_tests.rs`、`tests/policy.rs`、`tests/movement.rs`）
+- [ ] 确认 `pg-agent-canvas-host` crate 被删除/吸收后，所有依赖方与 workspace 成员同步更新
 
 ### 阶段 4：迁移三个应用与工作流
 
@@ -194,7 +201,8 @@
   cargo fmt --all -- --check
   python -I scripts/check_file_lines.py
   cargo clippy --locked --workspace --all-targets -- -D warnings
-  cargo test --locked --package pg-tool-api --package pg-tool-runtime --package pg-agent-core --package pg-agent-canvas-host
+  cargo test --locked --package pg-tool-api --package pg-tool-runtime --package pg-agent-core
+  # 若画布工具仍以独立测试 crate 存在，再加入对应 package；最终应不存在第二套 registry
   cargo test --locked --package graphite-company --package pg-app --package graphite-mindmap
   ```
 - [ ] 若改 `pg-employee` 数据库/目录接口，补 `pg-employee` 定向测试
