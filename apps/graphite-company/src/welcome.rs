@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use gpui_kit::{
-    AnyElement, Context, IntoElement, WindowControlArea,
+    AnyElement, Context, IntoElement,
     assets::IconName,
     component::{
         ActiveTheme, Icon,
@@ -397,20 +397,7 @@ impl Workspace {
             .size_full()
             .bg(surface)
             .text_color(fg)
-            .child(
-                h_flex()
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .child(shell::window_controls(cx)),
-            )
+            .child(shell::title_bar(cx, 38.))
             .child(
                 h_flex()
                     .flex_1()

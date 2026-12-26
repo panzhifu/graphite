@@ -7,7 +7,7 @@ use gpui_kit::{
     Context, Entity, IntoElement, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Icon,
+        ActiveTheme, TitleBar,
         button::{Button, ButtonVariants as _},
         dock::DockPlacement,
         h_flex,
@@ -17,8 +17,25 @@ use gpui_kit::{
     px,
 };
 
-/// Floating top bar: side-panel toggles, canvas tabs, window controls.
-/// The empty space between tabs and controls drags the window.
+pub(crate) fn title_bar(cx: &mut Context<Workspace>, height: f32) -> TitleBar {
+    let weak = cx.weak_entity();
+    let theme = cx.theme();
+    TitleBar::new()
+        .h(px(height))
+        .flex_shrink_0()
+        .pl(px(8.))
+        .bg(theme.background)
+        .border_color(theme.border)
+        .text_color(theme.foreground)
+        .text_size(px(13.))
+        .on_close_window(move |_, window, cx| {
+            let _ = weak.update(cx, |workspace, cx| {
+                workspace.request(crate::workspace::operations::Action::Exit, window, cx);
+            });
+        })
+}
+
+/// Floating top bar: side-panel toggles, canvas tabs and window controls.
 pub(super) fn floating_top_bar(
     state: &Entity<AppState>,
     workspace: &Entity<Workspace>,
@@ -26,20 +43,11 @@ pub(super) fn floating_top_bar(
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let s = state.read(cx);
-    let bar = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(40.))
-        .px_2()
-        .flex()
+    let mut toolbar = h_flex()
+        .flex_1()
+        .h_full()
         .items_center()
         .gap_1()
-        .text_sm()
-        .bg(cx.theme().background)
-        .border_b_1()
-        .border_color(cx.theme().border)
         .child(panel_toggle_left(workspace))
         .child(
             Button::new("open-file")
@@ -96,39 +104,43 @@ pub(super) fn floating_top_bar(
                 .tooltip(crate::i18n::ui().new_canvas)
                 .on_click(cx.listener(|w, _, window, cx| w.new_canvas(window, cx))),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(25.))
-                .h_full()
-                .window_control_area(gpui_kit::WindowControlArea::Drag),
-        );
+        .child(div().flex_1().min_w(px(25.)).h_full());
     #[cfg(feature = "agent")]
-    let bar = bar.when(!s.tabs.is_empty(), |bar| {
-        bar.child(
-            Button::new("toggle-agent")
-                .ghost()
-                .label("Agent")
-                .on_click(cx.listener(|w, _, window, cx| w.toggle_agent(window, cx))),
-        )
-    });
+    {
+        toolbar = toolbar.when(!s.tabs.is_empty(), |bar| {
+            bar.child(
+                Button::new("toggle-agent")
+                    .ghost()
+                    .label("Agent")
+                    .on_click(cx.listener(|w, _, window, cx| w.toggle_agent(window, cx))),
+            )
+        });
+    }
     #[cfg(all(feature = "workflow", not(feature = "agent")))]
-    let bar = bar.when(!s.tabs.is_empty(), |bar| {
-        bar.child(
-            Button::new("run-workflow")
+    {
+        toolbar = toolbar.when(!s.tabs.is_empty(), |bar| {
+            bar.child(
+                Button::new("run-workflow")
+                    .ghost()
+                    .label("运行工作流")
+                    .on_click(cx.listener(|w, _, _, cx| w.run_selected_workflow(cx))),
+            )
+        });
+    }
+    toolbar = toolbar
+        .child(
+            Button::new("company-workbench")
                 .ghost()
-                .label("运行工作流")
-                .on_click(cx.listener(|w, _, _, cx| w.run_selected_workflow(cx))),
+                .label("公司工作台")
+                .on_click(cx.listener(|w, _, window, cx| w.toggle_company(window, cx))),
         )
-    });
-    bar.child(
-        Button::new("company-workbench")
-            .ghost()
-            .label("公司工作台")
-            .on_click(cx.listener(|w, _, window, cx| w.toggle_company(window, cx))),
-    )
-    .child(panel_toggle_right(workspace))
-    .child(window_controls(cx))
+        .child(panel_toggle_right(workspace));
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .child(title_bar(cx, 40.).child(toolbar))
 }
 
 fn panel_toggle_left(workspace: &Entity<Workspace>) -> impl IntoElement {
@@ -155,72 +167,6 @@ fn panel_toggle_right(workspace: &Entity<Workspace>) -> impl IntoElement {
                 this.toggle_dock(DockPlacement::Right, window, cx)
             });
         })
-}
-
-fn window_controls_with(
-    cx: &gpui_kit::App,
-    on_close: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
-) -> impl IntoElement {
-    let hover_bg = cx.theme().accent.alpha(0.15);
-    let close_hover = cx.theme().danger.alpha(0.85);
-    let control = move |id: &'static str, area: gpui_kit::WindowControlArea, icon: IconName| {
-        let hover = if matches!(area, gpui_kit::WindowControlArea::Close) {
-            close_hover
-        } else {
-            hover_bg
-        };
-        div()
-            .id(id)
-            .window_control_area(area)
-            .w(px(46.0))
-            .h(px(32.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.0))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .child(Icon::new(icon))
-    };
-    h_flex()
-        .gap_0()
-        .child(
-            control(
-                "minimize-window",
-                gpui_kit::WindowControlArea::Min,
-                IconName::WindowMinimize,
-            )
-            .on_click(|_, window, _| window.minimize_window()),
-        )
-        .child(
-            control(
-                "zoom-window",
-                gpui_kit::WindowControlArea::Max,
-                IconName::WindowMaximize,
-            )
-            .on_click(|_, window, _| window.zoom_window()),
-        )
-        .child(
-            control(
-                "close-window",
-                gpui_kit::WindowControlArea::Close,
-                IconName::WindowClose,
-            )
-            .on_click(move |_, window, cx| on_close(window, cx)),
-        )
-}
-
-pub(crate) fn window_controls(cx: &mut Context<Workspace>) -> impl IntoElement {
-    let weak = cx.weak_entity();
-    window_controls_with(cx, move |window, cx| {
-        let _ = weak.update(cx, |workspace, cx| {
-            workspace.request(crate::workspace::operations::Action::Exit, window, cx);
-        });
-    })
-}
-
-pub(crate) fn window_controls_app(cx: &gpui_kit::App) -> impl IntoElement {
-    window_controls_with(cx, |window, _| window.remove_window())
 }
 
 /// Floating bottom status bar with a console toggle. No top border: it melts

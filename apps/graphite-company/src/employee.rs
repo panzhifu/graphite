@@ -11,14 +11,13 @@ pub(crate) mod store;
 use crate::{
     canvas_view,
     employee_scene::{Scene, Spot},
-    shell,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, MouseButton,
-    ObjectFit, Pixels, Point, RenderImage, StyledImage, Task, Window, WindowControlArea,
+    ObjectFit, Pixels, Point, RenderImage, StyledImage, Task, Window,
     assets::IconName,
     canvas,
-    component::{ActiveTheme, Icon, h_flex, input::InputState, v_flex},
+    component::{ActiveTheme, Icon, TitleBar, h_flex, input::InputState, v_flex},
     div, img,
     prelude::*,
     px,
@@ -358,18 +357,19 @@ impl EmployeeView {
     }
 
     fn title_bar(&self, cx: &App) -> impl IntoElement {
-        h_flex()
+        let theme = cx.theme();
+        TitleBar::new()
             .h(px(BAR))
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .pl(px(18.))
+            .bg(theme.background)
+            .border_color(theme.border)
+            .text_color(theme.foreground)
             .child(
                 h_flex()
                     .flex_1()
                     .h_full()
-                    .pl(px(18.))
                     .gap(px(9.))
-                    .window_control_area(WindowControlArea::Drag)
                     .child(img(self.logo.clone()).size(px(22.)))
                     .child(
                         div()
@@ -383,22 +383,21 @@ impl EmployeeView {
                                 .ml(px(4.))
                                 .gap_2()
                                 .text_size(px(12.))
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(theme.muted_foreground)
                                 .child(
                                     div()
-                                        .text_color(cx.theme().foreground)
+                                        .text_color(theme.foreground)
                                         .font_weight(FontWeight::MEDIUM)
                                         .rounded(px(6.))
                                         .px_2()
                                         .py_1()
-                                        .bg(cx.theme().info.alpha(0.14))
+                                        .bg(theme.info.alpha(0.14))
                                         .child("公司工作台"),
                                 )
                                 .child("本机管理 · 未启用身份验证"),
                         )
                     }),
             )
-            .child(shell::window_controls_app(cx))
     }
 
     fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
