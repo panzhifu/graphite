@@ -478,6 +478,16 @@ impl DirectoryCompany {
             .map_err(err)
     }
 
+    /// Soft-dismiss an active employee while retaining history and identity.
+    pub fn dismiss_employee(&self, employee_id: &str) -> Result<(), String> {
+        let id = parse_id(employee_id)?;
+        let binding = self.directory.employee_binding(&id).map_err(err)?;
+        self.directory
+            .dismiss_employee(&id, Some(binding.version))
+            .map(|_| ())
+            .map_err(err)
+    }
+
     pub fn tags(&self) -> Result<Vec<Tag>, String> {
         self.directory
             .tags(None)

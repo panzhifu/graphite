@@ -19,6 +19,7 @@ enum Style {
     Soft,
     Solid,
     Plain,
+    Danger,
 }
 
 fn title(text: impl Into<SharedString>) -> impl IntoElement {
@@ -61,10 +62,10 @@ impl Management {
         click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let hover = if matches!(style, Style::Solid) {
-            theme.primary_hover
-        } else {
-            theme.primary.alpha(0.13)
+        let hover = match style {
+            Style::Solid => theme.primary_hover,
+            Style::Danger => theme.danger.alpha(0.22),
+            _ => theme.primary.alpha(0.13),
         };
         let b = div()
             .id(id)
@@ -82,6 +83,7 @@ impl Management {
             Style::Soft => b.bg(theme.primary.alpha(0.07)).text_color(theme.primary),
             Style::Solid => b.bg(theme.primary).text_color(theme.primary_foreground),
             Style::Plain => b.text_color(theme.muted_foreground),
+            Style::Danger => b.bg(theme.danger.alpha(0.12)).text_color(theme.danger),
         };
         b.when(self.busy, |b| b.opacity(0.5))
             .when(!self.busy, |b| {
@@ -121,6 +123,7 @@ impl Management {
                     || org.root.clone(),
                     |p| format!("{} · {}", p.edit.name, p.employee_id),
                 );
+            let person_id = id.clone();
             staff = staff.child(
                 h_flex()
                     .w_full()
@@ -148,8 +151,28 @@ impl Management {
                         "档案",
                         Style::Soft,
                         cx,
-                        move |_, _, c| c.emit(ManagementEvent::Employee(id.clone())),
-                    )),
+                        move |_, _, c| c.emit(ManagementEvent::Employee(person_id.clone())),
+                    ))
+                    .when(id != "GH-0001", |row| {
+                        let id = id.clone();
+                        let name = person.edit.name.clone();
+                        row.child(self.button(
+                            format!("org-dismiss-{id}"),
+                            "辞退",
+                            Style::Danger,
+                            cx,
+                            move |d, w, c| {
+                                d.begin(
+                                    Change::Dismiss {
+                                        id: id.clone(),
+                                        name: name.clone(),
+                                    },
+                                    w,
+                                    c,
+                                )
+                            },
+                        ))
+                    }),
             );
         }
         let mut departments = section(cx).child(
@@ -267,6 +290,27 @@ impl Management {
                     .test_support(),
             )
         };
+        if let Change::Dismiss { id, name } = &form.kind {
+            return v_flex()
+                .gap_3()
+                .w_full()
+                .child(title("辞退员工"))
+                .child(note(
+                    format!("确认辞退 {name}（{id}）？软辞退会保留员工节点、工号、形象、标签、记忆和历史，只从员工画布与组织列表隐藏，并禁止该员工继续使用 Agent。"),
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.button("org-cancel", "取消", Style::Plain, cx, |d, _, c| {
+                            d.back(c)
+                        }))
+                        .child(self.button("org-confirm-dismiss", "确认辞退", Style::Danger, cx, |d, _, c| {
+                            d.save(c)
+                        })),
+                );
+        }
         let (heading, label) = match form.kind {
             Change::Root(_) => ("修改组织顶层", "顶层名称"),
             Change::Trial => ("登记试用员工", "姓名"),
@@ -274,6 +318,7 @@ impl Management {
             Change::Department(Some(_)) => ("编辑部门", "部门名称"),
             Change::Role(None) => ("新建岗位", "岗位名称"),
             Change::Role(Some(_)) => ("编辑岗位", "岗位名称"),
+            Change::Dismiss { .. } => unreachable!("handled above"),
         };
         let mut body = v_flex()
             .gap_3()
@@ -285,7 +330,7 @@ impl Management {
                 body=body.child(field("试用方向（可留空）","org-extra",&form.extra))
                     .child(note(format!("只在试用库登记，工号自动分配。初始汇报给 {}，不分配部门和岗位，不启动 Agent。",org.root),cx));
             }
-            Change::Root(_) => {}
+            Change::Root(_) | Change::Dismiss { .. } => {}
             Change::Department(_) | Change::Role(_) => {
                 let is_role = matches!(form.kind, Change::Role(_));
                 if let Change::Role(role) = &form.kind {

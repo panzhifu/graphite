@@ -31,6 +31,7 @@ enum Change {
     Department(Option<Department>),
     Role(Option<RoleInfo>),
     Trial,
+    Dismiss { id: String, name: String },
 }
 
 struct Form {
@@ -51,6 +52,10 @@ enum Save {
         department: i64,
     },
     Trial(String, String),
+    Dismiss {
+        id: String,
+        name: String,
+    },
 }
 
 impl Save {
@@ -81,6 +86,10 @@ impl Save {
                     company.add_role(&new_id, &title, department)?;
                 }
                 format!("已保存岗位「{title}」。")
+            }
+            Self::Dismiss { id, name } => {
+                company.dismiss_employee(&id)?;
+                format!("已辞退 {name} · {id}，历史档案与工号已保留。")
             }
             Self::Trial(name, direction) => {
                 let id = company.add_trial(&StaffEdit {
@@ -181,6 +190,7 @@ impl Management {
             Change::Department(None) => ("", None, "部门名称"),
             Change::Role(Some(r)) => (r.title.as_str(), Some(r.department_id), "岗位名称"),
             Change::Role(None) => ("", None, "岗位名称"),
+            Change::Dismiss { .. } => ("", None, ""),
         };
         self.form = Some(Form {
             name: input(name, hint, window, cx),
@@ -202,6 +212,10 @@ impl Management {
                 Save::Department(expected.clone(), name, form.department)
             }
             Change::Trial => Save::Trial(name, value(&form.extra, cx)),
+            Change::Dismiss { id, name } => Save::Dismiss {
+                id: id.clone(),
+                name: name.clone(),
+            },
             Change::Role(expected) => {
                 let Some(department) = form.department else {
                     self.feedback = Some(Err("请先选择岗位归属部门。".into()));

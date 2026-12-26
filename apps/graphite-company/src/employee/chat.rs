@@ -449,7 +449,9 @@ impl EmployeeView {
                     matches!(
                         event,
                         SessionEvent::ToolResult { name, ok: true, .. }
-                            if name == "company.member.recruit" || name == "company.member.update"
+                            if name == "company.member.recruit"
+                                || name == "company.member.update"
+                                || name == "company.member.dismiss"
                     )
                 });
                 self.chat.session = *session;

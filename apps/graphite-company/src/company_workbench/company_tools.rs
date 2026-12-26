@@ -257,6 +257,12 @@ impl CompanyRuntime {
         let snapshot = directory
             .snapshot()
             .map_err(|error| format!("无法读取员工总览：{error}"))?;
+        if let Ok(id) = graphite_company_model::EmployeeId::parse(employee_id)
+            && let Some(node) = snapshot.employee(&id)
+            && !pg_employee::directory::is_canvas_visible(node.profile.status)
+        {
+            return Err(format!("员工 {employee_id} 已离职或不在任"));
+        }
         let org = OrganizationPolicy::from_snapshot(&snapshot);
         let level = permissions
             .employee_level(employee_id)

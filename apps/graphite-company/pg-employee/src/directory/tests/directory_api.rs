@@ -184,3 +184,33 @@ fn employee_position_round_trips_through_overview_node() {
         Some((321.5, -42.25))
     );
 }
+
+#[test]
+fn dismiss_employee_soft_hides_but_keeps_node_and_id() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    let first = directory.add_trial(&edit("甲")).unwrap();
+    let second = directory.add_trial(&edit("乙")).unwrap();
+    assert_eq!(first.to_string(), "GH-0001");
+    assert_eq!(second.to_string(), "GH-0002");
+    let binding = directory.employee_binding(&first).unwrap();
+    directory
+        .dismiss_employee(&first, Some(binding.version))
+        .unwrap();
+    let snapshot = directory.snapshot().unwrap();
+    let node = snapshot.employee(&first).unwrap();
+    assert_eq!(node.profile.status, EmploymentStatus::Departed);
+    assert!(
+        snapshot
+            .canvas_employees()
+            .into_iter()
+            .all(|n| n.employee_id != first)
+    );
+    assert!(directory.profile(first.as_str(), false).is_err());
+    assert!(
+        directory.dismiss_employee(&first, None).is_err(),
+        "already departed cannot be dismissed again"
+    );
+    let next = directory.add_trial(&edit("丙")).unwrap();
+    assert_eq!(next.to_string(), "GH-0003", "departed ids are never reused");
+}

@@ -294,6 +294,27 @@ impl EmployeeDirectory {
         Ok(binding)
     }
 
+    /// Soft-dismiss an active employee: keep the node, employee id, avatar,
+    /// memories, tags and history, but mark the profile as Departed so the
+    /// employee disappears from active rosters and cannot run agents.
+    pub fn dismiss_employee(
+        &self,
+        id: &EmployeeId,
+        expected_version: Option<u64>,
+    ) -> Result<NodeBinding, DirectoryError> {
+        let mut session = EditSession::begin(self)?;
+        let mut node = session
+            .employee(id)
+            .cloned()
+            .filter(|node| is_canvas_visible(node.profile.status))
+            .ok_or_else(|| DirectoryError::NotFound(format!("试用库中没有在职员工 {id}")))?;
+        node.profile.status = EmploymentStatus::Departed;
+        node.profile.acting = None;
+        let binding = session.put_employee(node, expected_version)?;
+        session.commit(self)?;
+        Ok(binding)
+    }
+
     pub fn remove_employee(
         &self,
         id: &EmployeeId,

@@ -191,6 +191,7 @@ fn employee_cannot_discover_or_execute_member_manage_tools() {
     assert!(names.iter().any(|name| name == "company.member.query"));
     assert!(!names.iter().any(|name| name == "company.member.recruit"));
     assert!(!names.iter().any(|name| name == "company.member.update"));
+    assert!(!names.iter().any(|name| name == "company.member.dismiss"));
     let token = pg_agent_core::CancellationToken::default();
     let call = ToolCall::new("s", "c", &token);
     assert!(
@@ -204,5 +205,111 @@ fn employee_cannot_discover_or_execute_member_manage_tools() {
                 &json!({"name":"越权"})
             )
             .is_err()
+    );
+    assert!(
+        registry
+            .runtime()
+            .execute(
+                &employee_access,
+                "company.member.dismiss",
+                &mut ctx,
+                &call,
+                &json!({"employee_id":"GH-0001"})
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn dismiss_is_soft_preserves_node_blocks_runtime_and_audits() {
+    let (dir, registry, access, mut ctx) = setup();
+    call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.recruit",
+        json!({"name":"待辞退","direction":"测试","skills":["rust"]}),
+    )
+    .unwrap();
+    let dismissed = call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.dismiss",
+        json!({"employee_id":"GH-0002","reason":"岗位调整"}),
+    )
+    .unwrap();
+    assert_eq!(dismissed["employee_id"], "GH-0002");
+    assert_eq!(dismissed["status"], "departed");
+    assert_eq!(dismissed["dismissed"], true);
+    let directory = DirectoryCompany::open_at(dir.path()).unwrap();
+    assert!(
+        directory
+            .employees()
+            .unwrap()
+            .iter()
+            .all(|employee| employee.id != "GH-0002")
+    );
+    let snapshot = directory.directory().snapshot().unwrap();
+    let node = snapshot
+        .employee(&graphite_company_model::EmployeeId::parse("GH-0002").unwrap())
+        .unwrap();
+    assert_eq!(
+        node.profile.status,
+        graphite_company_model::EmploymentStatus::Departed
+    );
+    assert_eq!(node.profile.skills, vec!["rust".to_string()]);
+    let departed = call(
+        registry.runtime(),
+        &access,
+        &mut ctx,
+        "company.member.query",
+        json!({"action":"departed"}),
+    )
+    .unwrap();
+    assert!(
+        departed["departed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["employee_id"] == "GH-0002")
+    );
+    assert!(
+        ctx.permissions
+            .audit(10)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.action == "member.dismiss" && entry.target == "GH-0002")
+    );
+    // Cannot dismiss twice, self, or the root boss.
+    let token = pg_agent_core::CancellationToken::default();
+    let call = ToolCall::new("s", "c", &token);
+    assert!(
+        registry
+            .runtime()
+            .execute(
+                &access,
+                "company.member.dismiss",
+                &mut ctx,
+                &call,
+                &json!({"employee_id":"GH-0002"})
+            )
+            .is_err()
+    );
+    assert!(
+        registry
+            .runtime()
+            .execute(
+                &access,
+                "company.member.dismiss",
+                &mut ctx,
+                &call,
+                &json!({"employee_id":"GH-0001"})
+            )
+            .is_err()
+    );
+    assert!(
+        CompanyRuntime::open_at(dir.path(), "GH-0002").is_err(),
+        "departed employee must not open a company agent runtime"
     );
 }

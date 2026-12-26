@@ -10,37 +10,39 @@ use serde_json::{Map, Value, json};
 
 use super::permission_policy::OrganizationPolicy;
 use super::permission_tool::CompanyPermissionContext;
-use super::permissions::capabilities;
+use super::permissions::{DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberOp {
     Query,
     Recruit,
     Update,
+    Dismiss,
 }
 
 impl MemberOp {
-    pub const ALL: [Self; 3] = [Self::Query, Self::Recruit, Self::Update];
+    pub const ALL: [Self; 4] = [Self::Query, Self::Recruit, Self::Update, Self::Dismiss];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Query => "company.member.query",
             Self::Recruit => "company.member.recruit",
             Self::Update => "company.member.update",
+            Self::Dismiss => "company.member.dismiss",
         }
     }
 
     fn capability(self) -> &'static str {
         match self {
             Self::Query => capabilities::MEMBER_READ,
-            Self::Recruit | Self::Update => capabilities::MEMBER_MANAGE,
+            Self::Recruit | Self::Update | Self::Dismiss => capabilities::MEMBER_MANAGE,
         }
     }
 
     fn risk(self) -> ToolRisk {
         match self {
             Self::Query => ToolRisk::ReadOnly,
-            Self::Recruit | Self::Update => ToolRisk::Write,
+            Self::Recruit | Self::Update | Self::Dismiss => ToolRisk::Write,
         }
     }
 
@@ -55,6 +57,9 @@ impl MemberOp {
             Self::Update => {
                 "Update an active employee's staff fields (name, direction, acting, manager, department, roles, skills). Only provided fields change. Requires company.member.manage."
             }
+            Self::Dismiss => {
+                "Soft-dismiss an active employee (辞退): keep the node, GH id, avatar, memories, tags and history, mark the employee departed, hide them from active rosters, and block further agent runtime for that employee. Cannot dismiss GH-0001 or yourself. Requires company.member.manage."
+            }
         }
     }
 
@@ -63,7 +68,7 @@ impl MemberOp {
             Self::Query => json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["organization", "list", "profile"]},
+                    "action": {"type": "string", "enum": ["organization", "list", "profile", "departed"]},
                     "employee_id": {"type": "string", "description": "Employee id for action=profile."}
                 },
                 "required": ["action"],
@@ -94,6 +99,15 @@ impl MemberOp {
                     "department": {"type": ["string", "null"], "description": "Department name, or null to clear."},
                     "role_ids": {"type": "array", "items": {"type": "string"}},
                     "skills": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["employee_id"],
+                "additionalProperties": false
+            }),
+            Self::Dismiss => json!({
+                "type": "object",
+                "properties": {
+                    "employee_id": {"type": "string"},
+                    "reason": {"type": "string", "description": "Optional departure reason recorded in audit."}
                 },
                 "required": ["employee_id"],
                 "additionalProperties": false
@@ -161,6 +175,7 @@ fn execute(
         MemberOp::Query => query(ctx, object)?,
         MemberOp::Recruit => recruit(ctx, object)?,
         MemberOp::Update => update(ctx, object)?,
+        MemberOp::Dismiss => dismiss(ctx, object)?,
     };
     serde_json::to_string(&value).map_err(|error| invalid(&format!("serialize result: {error}")))
 }
@@ -188,6 +203,25 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
                 .find(|staff| staff.employee_id == id)
                 .map(|staff| staff.edit);
             Ok(json!({"profile": profile, "staff": staff}))
+        }
+        "departed" => {
+            let snapshot = company.directory().snapshot().map_err(tool_error)?;
+            let employees: Vec<_> = snapshot
+                .employees
+                .iter()
+                .filter(|node| !pg_employee::directory::is_canvas_visible(node.profile.status))
+                .map(|node| {
+                    json!({
+                        "employee_id": node.employee_id.to_string(),
+                        "name": node.profile.name,
+                        "direction": node.profile.direction,
+                        "department": node.profile.department.as_ref().map(|d| d.name.clone()),
+                        "skills": node.profile.skills,
+                        "status": "departed"
+                    })
+                })
+                .collect();
+            Ok(json!({"departed": employees}))
         }
         _ => Err(invalid("unsupported action")),
     }
@@ -347,6 +381,52 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
         .find(|staff| staff.employee_id == employee_id)
         .map(|staff| staff.edit);
     Ok(json!({"employee_id": employee_id, "profile": profile, "staff": staff}))
+}
+
+fn dismiss(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
+    check_keys(object, &["employee_id", "reason"])?;
+    require_keys(object, &["employee_id"])?;
+    let employee_id = required_str(object, "employee_id")?.to_owned();
+    let reason = optional_plain_string(object, "reason")?;
+    if employee_id == ctx.actor {
+        return Err(tool_error(AppError::new(
+            ErrorCode::PermissionDenied,
+            "不能辞退自己",
+        )));
+    }
+    let level = ctx
+        .permissions
+        .employee_level(&employee_id)
+        .map_err(tool_error)?
+        .unwrap_or(DEFAULT_LEVEL);
+    if employee_id == "GH-0001" || level >= LEVEL_BOSS {
+        return Err(tool_error(AppError::new(
+            ErrorCode::PermissionDenied,
+            "不能辞退总智能体或同级管理角色",
+        )));
+    }
+    let company = open_company(ctx)?;
+    let org = company.organization().map_err(tool_error)?;
+    let name = org
+        .staff
+        .iter()
+        .find(|staff| staff.employee_id == employee_id)
+        .map(|staff| staff.edit.name.clone())
+        .ok_or_else(|| invalid(&format!("unknown active employee {employee_id}")))?;
+    company.dismiss_employee(&employee_id).map_err(tool_error)?;
+    let detail = match reason.as_deref() {
+        Some(reason) => format!("name={name} reason={reason}"),
+        None => format!("name={name}"),
+    };
+    audit(ctx, &employee_id, "member.dismiss", Some(&detail))?;
+    refresh_org(ctx, &company);
+    Ok(json!({
+        "employee_id": employee_id,
+        "name": name,
+        "status": "departed",
+        "dismissed": true,
+        "reason": reason
+    }))
 }
 
 fn open_company(ctx: &CompanyPermissionContext) -> AgentResult<DirectoryCompany> {
