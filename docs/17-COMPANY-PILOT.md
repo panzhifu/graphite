@@ -59,7 +59,7 @@ cargo run --locked --package pg-employee -- company org
 
 点击员工形象放大后，左侧显示与该员工的对话结果区域，员工形象下方显示消息输入框和语音输入按钮，右侧仍为该员工的档案抽屉。对话使用 `config.json` 中当前的 AI 服务商配置和系统凭据管理器中的 API Key；本地地址与 Ollama 不读取 API Key。对话历史按员工持久化到配置目录 `agent-company/employee-sessions/<工号>/<session-id>.jsonl`（JSONL 会话日志）：重新打开员工对话自动恢复该员工最近一次会话，关闭面板或重启软件不丢历史；点击对话标题栏“新会话”可开始新会话，旧会话文件保留。重新进入时从 `SessionEvent` 重建用户/助手消息，工具调用与结果继续隐藏。模型输出的思考流（`reasoning_content` / `reasoning`）显示为“思考中…”，正式回复到达后替换为正文；后台线程异常退出、通道中断或请求失败都会结束“回复中”状态并显示错误，取消后可直接重新发送。
 
-对话通过 `CompanyRuntime` 按员工有效权限等级选择 `boss` / `department_head` / `employee` profile，使用统一工具运行时执行 `company.*` 工具；总智能体（`GH-0001`）首次运行自动初始化为 L3。工具调用与结果不在对话界面展示（仅高风险操作显示“允许/拒绝”确认条）；Shell/Network 与 worktree merge/discard 需要确认，公司内部写操作自动执行。工具失败或拒绝作为结构化结果返回模型继续对话；`developer.pi` 支持取消信号。
+对话通过 `CompanyRuntime` 按员工有效权限等级选择 `boss` / `department_head` / `employee` profile，使用统一工具运行时执行 `company.*` 工具；总智能体（`GH-0001`）首次运行自动初始化为 L3。工具调用与结果不在对话界面展示（仅高风险操作显示“允许/拒绝”确认条）；Shell/Network、`destructive` 风险工具（记忆取代/停用/删除/归档/清理）与 worktree merge/discard 需要确认，普通公司内部写操作自动执行。工具失败或拒绝作为结构化结果返回模型继续对话；`developer.pi` 支持取消信号。
 
 ## 公司任务与文档工具
 
@@ -73,7 +73,16 @@ cargo run --locked --package pg-employee -- company org
 - **主窗口入口**：公司工作台左侧导航栏提供“员工 / 任务 / 文档 / 设置”，其中“任务”打开右侧任务面板（读取 `agent_company.db` 任务账本，支持刷新），“文档”打开公司文档列表面板并预览 Markdown；左上角提供“组织管理”入口。任务不在画布上：任务数据在 SQLite 任务账本，画布只承载员工总览和公司文档节点。
 - **Skill 文档**：员工档案中的技能使用稳定 slug（如 `rust-best-practices`）并映射到 `company_documents.graphite` 中的 Markdown 文档，映射表为 `agent_company.db` 的 `company_skill_documents(skill_id, document_id)`。员工悬停档案卡和右侧档案抽屉中的技能名称可点击，只切换右侧卡片为文档面板并选中对应 Skill 文档，不改变员工画布、员工选中状态、对话或档案抽屉状态（关闭文档面板后仍回到原员工状态）；旧技能首次点击或招聘/更新员工时自动创建占位文档，已有文档不会被覆盖。
 - **员工长期记忆与技能 Knowledge**：`company_workbench/knowledge.rs` 的 `EmployeeKnowledgeStore` 按员工 scope（`employee:<工号>`）把员工总览中**已核实（verified）、未归档项目、未 superseded** 的记忆包装为 `pg_agent_core::KnowledgeItem`，并填入 `KnowledgeMetadata`（标题 = `项目 / 模块`、标签 = `memory/project/module`、来源 = `employee-memory:<id>`、时间与 project/module/memory_id/status 属性）；同时把员工 `profile.skills` 映射的 Skill 文档作为 `KnowledgeKind::Skill` 条目（标题/标签/skill_id/document_id 元数据）。对话构造 AgentLoop 时通过 `.with_knowledge(...)` 注入为“Reference data（untrusted，不授予权限）”；框架按用户消息做检索排序，预算内优先注入相关记忆/技能文档；pending/归档/其他员工记忆不会进入上下文。
-- **记忆工具与核实闭环**：新增 `company.memory.query`（`company.memory.read`，只读；`search` 通过底层 `Knowledge::search` 对已核实记忆按相关性排序，`get` 按编号查看）、`company.memory.propose`（`company.memory.propose`，写操作；默认写入当前员工 memory ledger 为 `pending` 并写审计，不能自我核实）、`company.memory.review`（`company.memory.verify`，写操作；上级/总智能体/部门总管可核实下属待核实记忆，不能核实自己的记忆，写审计）。L1 员工拥有 memory read/propose，L2 部门总管额外拥有 verify，L3 总智能体继承全部；`company.memory.query` 查询他人记忆需部门读取或总智能体权限。pending 记忆不会进入对话上下文，需人工在员工档案/CLI 或主管 `company.memory.review` 核实后才可召回。
+- **记忆工具与核实/遗忘闭环**：
+  - `company.memory.query`（`company.memory.read`，只读）：`search` 通过底层 `Knowledge::search` 对已核实记忆按相关性排序，`get` 按编号查看；`status` 支持 `verified` / `pending` / `disabled` / `all`；查询他人记忆需部门读取或总智能体权限；每次查询通过 `KnowledgeObserver` 写入 `memory.query` 审计。
+  - `company.memory.propose`（`company.memory.propose`，写操作）：默认写入当前员工 memory ledger 为 `pending` 并写审计，不能自我核实。
+  - `company.memory.review`（`company.memory.verify`，写操作）：上级/总智能体/部门总管可核实下属待核实记忆，不能核实自己的记忆，写审计。
+  - `company.memory.supersede`（`company.memory.supersede`，`destructive`）：用同一员工、项目、模块的新已核实记忆替代旧记忆，旧记录保留为 `superseded` 且不再召回，需用户确认并写审计。
+  - `company.memory.disable`（`company.memory.disable`，`destructive`）：`action=disable|enable` 软停用/重新启用已核实记忆（`disabled` 状态保留记录但不召回），需用户确认并写审计。
+  - `company.memory.forget`（`company.memory.forget`，`destructive`）：永久删除一条记忆，需用户确认并写审计。
+  - `company.memory.archive`（`company.memory.archive`，仅 L3/操作者，`destructive`）：`action=archive|restore|purge` 归档/恢复/永久清理项目记忆，需用户确认并写审计。
+  - 权限：L1 员工拥有 memory read/propose；L2 部门总管额外拥有 verify/supersede/disable/forget；L3 总智能体继承全部并额外拥有 archive；`propose`/`review`/`supersede`/`disable`/`forget` 均不能通过工具操作自己的记忆（操作者除外），只能管理下属或本部门员工。pending、disabled、superseded、归档项目记忆不会进入对话上下文。
+  - 统一审计与人工路径：员工抽屉/`pg-employee company` CLI 的 `remember/verify/supersede/disable-memory/enable-memory/forget-memory/archive-project/restore-project/purge-archived-project` 与 Agent 工具共用 `company_permission_audit` 表（人类操作 actor 为 `operator`），覆盖记忆创建、核实、停用/启用、取代、删除、归档/恢复/清理；抽屉与 CLI 均支持记忆“停用/启用”。
 - **回复刷新与输入历史**：工具变更员工后，对话完成只刷新员工列表/场景并保留当前选中员工、对话和右侧卡片，不再重置到总览；员工对话输入框记录已发送内容（去重、最多 100 条、自动从会话 User 消息恢复），聚焦时按 ↑/↓ 切换上一条/下一条历史输入，首次切换保留当前草稿；兼容 Pi 的 historyIndex/historyDraft 语义。
 - **自身形象视觉输入**：与员工/总智能体对话时，若该员工有固定 GLB 形象，应用会将其正面渲染为 512×512 PNG，通过 `AgentLoop::with_turn_images` 附加到本轮用户消息发给支持图像输入的多模态模型（`Message::UserWithImages`；OpenAI-compatible/DeepSeek、OpenAI Responses、Anthropic、Google 适配器已支持）。图片是临时请求上下文，不写入会话 JSONL。
 

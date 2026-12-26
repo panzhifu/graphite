@@ -364,6 +364,7 @@ fn observer_audits_allowed_and_denied_knowledge_actions() {
             .is_err()
     );
     assert!(k.load(&SessionId::new("intruder"), &key).unwrap().is_none());
+    k.search(&admin(), &KnowledgeQuery::text("kept")).unwrap();
     let audits = audits.lock().unwrap();
     assert!(audits.iter().any(|audit| {
         audit.action == KnowledgeAction::Propose
@@ -377,6 +378,11 @@ fn observer_audits_allowed_and_denied_knowledge_actions() {
     }));
     assert!(audits.iter().any(|audit| {
         audit.action == KnowledgeAction::Read && audit.outcome == KnowledgeOutcome::Denied
+    }));
+    assert!(audits.iter().any(|audit| {
+        audit.action == KnowledgeAction::Read
+            && audit.outcome == KnowledgeOutcome::Allowed
+            && audit.key.is_none()
     }));
 }
 

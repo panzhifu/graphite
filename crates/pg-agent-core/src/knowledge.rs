@@ -523,6 +523,7 @@ impl Knowledge {
         if query.limit > 0 {
             hits.truncate(query.limit);
         }
+        self.observe(who, None, KnowledgeAction::Read, KnowledgeOutcome::Allowed);
         Ok(hits)
     }
 

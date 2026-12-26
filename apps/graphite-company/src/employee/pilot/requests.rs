@@ -74,6 +74,8 @@ pub(super) enum Action {
         evidence: String,
     },
     Verify(i64),
+    Disable(i64),
+    Enable(i64),
     Forget(i64),
     Archive(String),
     Restore(String),
@@ -153,6 +155,14 @@ impl Action {
             Self::Verify(number) => {
                 c.verify_memory(id, number)?;
                 format!("记忆 #{number} 已核实。")
+            }
+            Self::Disable(number) => {
+                c.set_memory_disabled(id, number, true)?;
+                format!("记忆 #{number} 已停用，不再参与召回。")
+            }
+            Self::Enable(number) => {
+                c.set_memory_disabled(id, number, false)?;
+                format!("记忆 #{number} 已重新启用。")
             }
             Self::Forget(number) => {
                 c.forget_memory(id, number)?;

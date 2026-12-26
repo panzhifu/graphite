@@ -143,6 +143,10 @@ Agent 可重复使用的做事方法，例如整理一份周报的步骤。以 `
 
 工具运行时使用的调用身份与有效能力集合；由 `CompanyPermissions` 计算并可实时作为 capability gate。
 
+**破坏性工具风险（`ToolRisk::Destructive`）**
+
+会永久删除、不可逆或大范围改变状态的公司操作（如记忆取代/停用/删除/归档/清理）；在 `Trust` 权限模式下仍需用户审批确认。
+
 **能力 ID（`ToolCapability`）**
 
 模块.动作形式的最小权限单位，例如 `company.permission.grant_department`、`developer.pi`；工具通过声明 capability 由运行时统一过滤。

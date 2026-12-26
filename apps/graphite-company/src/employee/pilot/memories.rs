@@ -39,6 +39,7 @@ fn state(memory: &Memory) -> String {
             || "已失效".to_owned(),
             |id| format!("已失效 · 由 #{id} 取代"),
         ),
+        "disabled" => "已停用".to_owned(),
         _ => "状态未知".to_owned(),
     };
     if memory.archived {
@@ -255,6 +256,7 @@ impl Drawer {
                         match m.status.as_str() {
                             "verified" if !m.archived => cx.theme().success,
                             "pending" if !m.archived => cx.theme().warning,
+                            "disabled" => cx.theme().muted_foreground,
                             _ => cx.theme().muted_foreground,
                         },
                         cx,
@@ -326,6 +328,22 @@ impl Drawer {
                         cx,
                     )
                 },
+            ));
+            row = row.child(self.button(
+                ("disable", id as usize),
+                "停用",
+                Tone::Plain,
+                cx,
+                move |d, _, cx| d.request(Action::Disable(id), cx),
+            ));
+        }
+        if m.status == "disabled" {
+            row = row.child(self.button(
+                ("enable", id as usize),
+                "启用",
+                Tone::Soft,
+                cx,
+                move |d, _, cx| d.request(Action::Enable(id), cx),
             ));
         }
         if m.archived {

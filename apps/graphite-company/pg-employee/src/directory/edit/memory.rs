@@ -106,6 +106,42 @@ impl EmployeeDirectory {
         session.commit(self)
     }
 
+    pub fn set_memory_disabled(
+        &self,
+        employee_id: &EmployeeId,
+        id: i64,
+        disabled: bool,
+    ) -> Result<(), DirectoryError> {
+        let mut session = EditSession::begin(self)?;
+        require_visible(&session, employee_id)?;
+        let mut node = session.employee(employee_id).cloned().ok_or_else(|| {
+            DirectoryError::NotFound(format!("试用库中没有在职员工 {employee_id}"))
+        })?;
+        let Some(index) = node.memories.iter().position(|memory| memory.id == id) else {
+            return Err(DirectoryError::Invalid("未找到该员工的指定记忆".into()));
+        };
+        let project = node.memories[index].project.clone();
+        if archived(&session, &project) {
+            return Err(DirectoryError::Invalid(
+                "项目已归档，请先恢复项目再调整记忆状态".into(),
+            ));
+        }
+        let memory = &mut node.memories[index];
+        if disabled {
+            if memory.status != MemoryStatus::Verified {
+                return Err(DirectoryError::Invalid("只能停用已核实的记忆".into()));
+            }
+            memory.status = MemoryStatus::Disabled;
+        } else {
+            if memory.status != MemoryStatus::Disabled {
+                return Err(DirectoryError::Invalid("只能重新启用已停用的记忆".into()));
+            }
+            memory.status = MemoryStatus::Verified;
+        }
+        session.put_employee(node, None)?;
+        session.commit(self)
+    }
+
     pub fn supersede_memory(
         &self,
         employee_id: &EmployeeId,

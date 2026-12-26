@@ -115,6 +115,10 @@ mod tests {
 
         let trusted = PermissionPolicy::new(PermissionMode::Trust);
         assert_eq!(trusted.decide(ToolRisk::Write), PermissionDecision::Allow);
+        assert_eq!(
+            trusted.decide(ToolRisk::Destructive),
+            PermissionDecision::Ask
+        );
         assert_eq!(trusted.decide(ToolRisk::Shell), PermissionDecision::Ask);
 
         let default = PermissionPolicy::new(PermissionMode::Default);

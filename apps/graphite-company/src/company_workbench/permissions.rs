@@ -37,6 +37,10 @@ pub mod capabilities {
     pub const MEMORY_READ: &str = "company.memory.read";
     pub const MEMORY_PROPOSE: &str = "company.memory.propose";
     pub const MEMORY_VERIFY: &str = "company.memory.verify";
+    pub const MEMORY_SUPERSEDE: &str = "company.memory.supersede";
+    pub const MEMORY_DISABLE: &str = "company.memory.disable";
+    pub const MEMORY_FORGET: &str = "company.memory.forget";
+    pub const MEMORY_ARCHIVE: &str = "company.memory.archive";
     pub const MEMBER_READ: &str = "company.member.read";
     pub const MEMBER_READ_DEPARTMENT: &str = "company.member.read_department";
     pub const MEMBER_MANAGE: &str = "company.member.manage";
@@ -174,6 +178,9 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             PERMISSION_GRANT_DEPARTMENT,
             PERMISSION_REVOKE_DEPARTMENT,
             MEMORY_VERIFY,
+            MEMORY_SUPERSEDE,
+            MEMORY_DISABLE,
+            MEMORY_FORGET,
         ]
         .into_iter()
         .map(str::to_owned),
@@ -189,6 +196,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             DEVELOPER_WORKTREE,
             CANVAS_WRITE,
             WORKFLOW_RUN,
+            MEMORY_ARCHIVE,
         ]
         .into_iter()
         .map(str::to_owned),

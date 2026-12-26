@@ -123,6 +123,7 @@ pub enum MemoryStatus {
     Pending,
     Verified,
     Superseded,
+    Disabled,
 }
 
 /// Kind of reference target carrying shared tags.

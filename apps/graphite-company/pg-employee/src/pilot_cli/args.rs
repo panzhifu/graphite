@@ -57,6 +57,8 @@ pub(super) const HELP: &str = r#"Graphite 员工总览
   memory <记忆编号>                           按编号查看记录与完整凭证
   verify-memory <工号> <记忆编号>              人工核实后执行
   supersede-memory <工号> <旧编号> <新编号>    用新记忆替代旧经验，原记录仍可查询
+  disable-memory <工号> <记忆编号>             停用已核实记忆，保留记录但不再召回
+  enable-memory <工号> <记忆编号>              重新启用已停用的记忆
   新旧两条必须都已核实、未被替代、未归档，且属于同一员工、项目和模块。
   recall <工号> <项目> <模块> [查询] [--limit 数量]
   context <工号> <项目> <模块> [查询]          方向、标签、技能 ID 和最多 3 条带编号摘要
@@ -122,6 +124,8 @@ pub(super) enum Command<'a> {
     Find(Option<&'a str>, &'a str, usize),
     Memory(i64),
     Verify(&'a str, i64),
+    Disable(&'a str, i64),
+    Enable(&'a str, i64),
     Supersede(&'a str, i64, i64),
     Recall(&'a str, &'a str, &'a str, &'a str, usize),
     Context(&'a str, &'a str, &'a str, &'a str),
@@ -354,6 +358,8 @@ impl<'a> Command<'a> {
             }
             ["memory", id] => Memory(number(id.strip_prefix('#').unwrap_or(id))?),
             ["verify-memory", employee, id] => Verify(employee_id(employee)?, number(id)?),
+            ["disable-memory", employee, id] => Disable(employee_id(employee)?, number(id)?),
+            ["enable-memory", employee, id] => Enable(employee_id(employee)?, number(id)?),
             ["supersede-memory", employee, old, new] => {
                 let (old, new) = (number(old)?, number(new)?);
                 if old == new {

@@ -23,6 +23,7 @@ pub enum ToolRisk {
     #[default]
     ReadOnly,
     Write,
+    Destructive,
     Shell,
     Network,
     Unknown,

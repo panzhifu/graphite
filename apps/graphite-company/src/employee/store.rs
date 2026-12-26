@@ -97,6 +97,8 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
         evidence: &str,
     ) -> Result<i64, String>;
     fn verify_memory(&self, employee_id: &str, id: i64) -> Result<(), String>;
+    fn set_memory_disabled(&self, employee_id: &str, id: i64, disabled: bool)
+    -> Result<(), String>;
     fn supersede_memory(&self, employee_id: &str, old_id: i64, new_id: i64) -> Result<(), String>;
     fn forget_memory(&self, employee_id: &str, id: i64) -> Result<(), String>;
     fn archive_project(&self, project: &str) -> Result<usize, String>;
@@ -119,6 +121,17 @@ impl DirectoryStore {
     #[allow(dead_code)] // 集成测试核对存储位置时使用。
     pub(crate) fn path(&self) -> std::path::PathBuf {
         self.company.path()
+    }
+
+    fn audit(
+        &self,
+        target: &str,
+        action: &str,
+        capability: &str,
+        detail: &str,
+    ) -> Result<(), String> {
+        self.company
+            .audit_memory("operator", target, action, Some(capability), Some(detail))
     }
 }
 
@@ -268,22 +281,93 @@ impl EmployeeStore for DirectoryStore {
         summary: &str,
         evidence: &str,
     ) -> Result<i64, String> {
-        self.company
-            .remember(employee_id, project, module, summary, evidence)
+        let id = self
+            .company
+            .remember(employee_id, project, module, summary, evidence)?;
+        self.audit(
+            employee_id,
+            "memory.remember",
+            "company.memory.propose",
+            &format!("memory_id={id} project={project} module={module}"),
+        )?;
+        Ok(id)
     }
     fn verify_memory(&self, employee_id: &str, id: i64) -> Result<(), String> {
-        self.company.verify_memory(employee_id, id)
+        self.company.verify_memory(employee_id, id)?;
+        self.audit(
+            employee_id,
+            "memory.verify",
+            "company.memory.verify",
+            &format!("memory_id={id}"),
+        )
+    }
+    fn set_memory_disabled(
+        &self,
+        employee_id: &str,
+        id: i64,
+        disabled: bool,
+    ) -> Result<(), String> {
+        self.company
+            .set_memory_disabled(employee_id, id, disabled)?;
+        let (action, label) = if disabled {
+            ("memory.disable", "memory_id")
+        } else {
+            ("memory.enable", "memory_id")
+        };
+        self.audit(
+            employee_id,
+            action,
+            "company.memory.disable",
+            &format!("{label}={id}"),
+        )
     }
     fn supersede_memory(&self, employee_id: &str, old_id: i64, new_id: i64) -> Result<(), String> {
-        self.company.supersede_memory(employee_id, old_id, new_id)
+        self.company.supersede_memory(employee_id, old_id, new_id)?;
+        self.audit(
+            employee_id,
+            "memory.supersede",
+            "company.memory.supersede",
+            &format!("old_memory_id={old_id} new_memory_id={new_id}"),
+        )
     }
     fn forget_memory(&self, employee_id: &str, id: i64) -> Result<(), String> {
-        self.company.forget_memory(employee_id, id)
+        let detail = self
+            .company
+            .find_memory(id)
+            .ok()
+            .map(|memory| {
+                format!(
+                    "memory_id={id} project={} module={}",
+                    memory.project, memory.module
+                )
+            })
+            .unwrap_or_else(|| format!("memory_id={id}"));
+        self.company.forget_memory(employee_id, id)?;
+        self.audit(
+            employee_id,
+            "memory.forget",
+            "company.memory.forget",
+            &detail,
+        )
     }
     fn archive_project(&self, project: &str) -> Result<usize, String> {
-        self.company.archive_project(project)
+        let affected = self.company.archive_project(project)?;
+        self.audit(
+            project,
+            "memory.archive",
+            "company.memory.archive",
+            &format!("project={project} affected={affected}"),
+        )?;
+        Ok(affected)
     }
     fn restore_project(&self, project: &str) -> Result<usize, String> {
-        self.company.restore_project(project)
+        let affected = self.company.restore_project(project)?;
+        self.audit(
+            project,
+            "memory.restore",
+            "company.memory.archive",
+            &format!("project={project} affected={affected}"),
+        )?;
+        Ok(affected)
     }
 }

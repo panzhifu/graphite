@@ -720,6 +720,36 @@ impl DirectoryCompany {
             .map_err(err)
     }
 
+    pub fn set_memory_disabled(
+        &self,
+        employee_id: &str,
+        id: i64,
+        disabled: bool,
+    ) -> Result<(), String> {
+        self.directory
+            .set_memory_disabled(&parse_id(employee_id)?, id, disabled)
+            .map_err(err)
+    }
+
+    /// Record a memory operation in the shared company audit table.
+    pub fn audit_memory(
+        &self,
+        actor: &str,
+        target: &str,
+        action: &str,
+        capability: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<(), String> {
+        crate::memory_audit::record_memory_audit(
+            self.path().as_path(),
+            actor,
+            target,
+            action,
+            capability,
+            detail,
+        )
+    }
+
     pub fn supersede_memory(
         &self,
         employee_id: &str,

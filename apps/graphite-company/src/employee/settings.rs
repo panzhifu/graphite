@@ -422,7 +422,7 @@ impl EmployeeView {
             .group(SettingGroup::new().title("权限等级").items([
                 read_only_item("等级与默认能力", levels),
             ]))
-            .group(SettingGroup::new().title("最近权限审计").items([
+            .group(SettingGroup::new().title("最近公司审计").items([
                 read_only_item("审计记录", audit),
             ]))
     }

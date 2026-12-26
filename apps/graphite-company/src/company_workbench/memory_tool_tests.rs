@@ -247,6 +247,10 @@ fn registry_limits_memory_tools_by_capability_and_profile() {
     assert!(names.iter().any(|name| name == "company.memory.query"));
     assert!(names.iter().any(|name| name == "company.memory.propose"));
     assert!(names.iter().any(|name| name == "company.memory.review"));
+    assert!(names.iter().any(|name| name == "company.memory.supersede"));
+    assert!(names.iter().any(|name| name == "company.memory.disable"));
+    assert!(names.iter().any(|name| name == "company.memory.forget"));
+    assert!(names.iter().any(|name| name == "company.memory.archive"));
     let employee = CompanyRuntime::open_at(dir.path(), "GH-0099").unwrap();
     let employee_names: Vec<_> = employee
         .registry
@@ -264,11 +268,248 @@ fn registry_limits_memory_tools_by_capability_and_profile() {
             .iter()
             .any(|name| name == "company.memory.propose")
     );
-    assert!(
-        !employee_names
-            .iter()
-            .any(|name| name == "company.memory.review")
-    );
+    for destructive in [
+        "company.memory.review",
+        "company.memory.supersede",
+        "company.memory.disable",
+        "company.memory.forget",
+        "company.memory.archive",
+    ] {
+        assert!(!employee_names.iter().any(|name| name == destructive));
+    }
     assert_eq!(employee.profile, CompanyProfile::Employee);
     let _ = LEVEL_BOSS;
+}
+
+#[test]
+fn destructive_memory_tools_are_audited_and_guarded() {
+    use pg_agent_core::ToolRisk;
+
+    let (_dir, registry, mut ctx) = setup();
+    let specs = registry.specs();
+    for name in [
+        "company.memory.supersede",
+        "company.memory.disable",
+        "company.memory.forget",
+        "company.memory.archive",
+    ] {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"));
+        assert_eq!(spec.risk, ToolRisk::Destructive, "{name}");
+    }
+
+    let company = DirectoryCompany::open_at(&ctx.workspace.config_root).unwrap();
+    let old = company
+        .remember("GH-0003", "graphite", "渲染", "旧结论", "证据一")
+        .unwrap();
+    company.verify_memory("GH-0003", old).unwrap();
+    let new = company
+        .remember("GH-0003", "graphite", "渲染", "新结论", "证据二")
+        .unwrap();
+    company.verify_memory("GH-0003", new).unwrap();
+
+    ctx.actor = "GH-0002".into();
+    let supervisor = PermissionAccess::for_employee(&ctx.permissions, "GH-0002").unwrap();
+    let head_names: Vec<_> = registry
+        .discover(CompanyProfile::DepartmentHead, &supervisor)
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(
+        head_names
+            .iter()
+            .any(|name| name == "company.memory.supersede")
+    );
+    assert!(
+        head_names
+            .iter()
+            .any(|name| name == "company.memory.disable")
+    );
+    assert!(
+        head_names
+            .iter()
+            .any(|name| name == "company.memory.forget")
+    );
+    assert!(
+        !head_names
+            .iter()
+            .any(|name| name == "company.memory.archive")
+    );
+
+    let superseded = call(
+        registry.runtime(),
+        &supervisor,
+        &mut ctx,
+        "company.memory.supersede",
+        json!({"employee_id":"GH-0003","old_memory_id":old,"new_memory_id":new}),
+    )
+    .unwrap();
+    assert_eq!(superseded["status"], "superseded");
+    assert_eq!(company.find_memory(old).unwrap().status, "superseded");
+
+    let disabled = call(
+        registry.runtime(),
+        &supervisor,
+        &mut ctx,
+        "company.memory.disable",
+        json!({"action":"disable","employee_id":"GH-0003","memory_id":new}),
+    )
+    .unwrap();
+    assert_eq!(disabled["status"], "disabled");
+    let verified = call(
+        registry.runtime(),
+        &supervisor,
+        &mut ctx,
+        "company.memory.query",
+        json!({"action":"search","employee_id":"GH-0003","status":"verified"}),
+    )
+    .unwrap();
+    assert_eq!(verified["count"], 0);
+    let hidden = call(
+        registry.runtime(),
+        &supervisor,
+        &mut ctx,
+        "company.memory.query",
+        json!({"action":"search","employee_id":"GH-0003","status":"disabled"}),
+    )
+    .unwrap();
+    assert_eq!(hidden["count"], 1);
+    let enabled = call(
+        registry.runtime(),
+        &supervisor,
+        &mut ctx,
+        "company.memory.disable",
+        json!({"action":"enable","employee_id":"GH-0003","memory_id":new}),
+    )
+    .unwrap();
+    assert_eq!(enabled["status"], "verified");
+
+    let forgotten = call(
+        registry.runtime(),
+        &supervisor,
+        &mut ctx,
+        "company.memory.forget",
+        json!({"employee_id":"GH-0003","memory_id":new}),
+    )
+    .unwrap();
+    assert_eq!(forgotten["status"], "forgotten");
+    assert!(company.find_memory(new).is_err());
+
+    assert!(
+        call(
+            registry.runtime(),
+            &supervisor,
+            &mut ctx,
+            "company.memory.archive",
+            json!({"action":"archive","project":"legacy"}),
+        )
+        .is_err(),
+        "department head must not archive company-wide projects"
+    );
+
+    let legacy = company
+        .remember("GH-0003", "legacy", "模块", "遗留结论", "证据三")
+        .unwrap();
+    company.verify_memory("GH-0003", legacy).unwrap();
+    ctx.actor = "GH-0001".into();
+    let boss = PermissionAccess::for_employee(&ctx.permissions, "GH-0001").unwrap();
+    let archived = call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.memory.archive",
+        json!({"action":"archive","project":"legacy"}),
+    )
+    .unwrap();
+    assert_eq!(archived["affected"], 1);
+    let restored = call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.memory.archive",
+        json!({"action":"restore","project":"legacy"}),
+    )
+    .unwrap();
+    assert_eq!(restored["affected"], 1);
+    call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.memory.archive",
+        json!({"action":"archive","project":"legacy"}),
+    )
+    .unwrap();
+    let purged = call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.memory.archive",
+        json!({"action":"purge","project":"legacy"}),
+    )
+    .unwrap();
+    assert_eq!(purged["affected"], 1);
+    assert!(company.find_memory(legacy).is_err());
+
+    let audit = ctx.permissions.audit(50).unwrap();
+    for action in [
+        "memory.supersede",
+        "memory.disable",
+        "memory.enable",
+        "memory.forget",
+        "memory.query",
+        "memory.archive",
+        "memory.restore",
+        "memory.purge",
+    ] {
+        assert!(
+            audit.iter().any(|entry| entry.action == action),
+            "missing audit action {action}"
+        );
+    }
+}
+
+#[test]
+fn destructive_memory_tool_waits_for_approval_in_agent_loop() {
+    use pg_agent_core::{
+        AgentLoop, DenyAllApproval, MockModelAdapter, ModelResponse, PermissionMode, Session,
+        SessionEvent, SessionId,
+    };
+
+    let (dir, registry, mut ctx) = setup();
+    let company = DirectoryCompany::open_at(&ctx.workspace.config_root).unwrap();
+    let memory = company
+        .remember("GH-0003", "graphite", "渲染", "不应被未批准删除", "证据")
+        .unwrap();
+    company.verify_memory("GH-0003", memory).unwrap();
+    ctx.actor = "GH-0002".into();
+    let access = PermissionAccess::for_employee(&ctx.permissions, "GH-0002").unwrap();
+    let dispatcher = registry.dispatcher(CompanyProfile::DepartmentHead, access, ctx);
+    let adapter = MockModelAdapter::new();
+    adapter.push_response(ModelResponse::tool_call(
+        "company.memory.forget",
+        json!({"employee_id":"GH-0003","memory_id":memory}),
+    ));
+    adapter.push_response(ModelResponse::text("完成"));
+    let agent = AgentLoop::new(Box::new(adapter), dispatcher, 4)
+        .with_permission(PermissionMode::Trust)
+        .with_approval(Box::new(DenyAllApproval));
+    let mut session = Session::new(SessionId::new("memory-approval"));
+    agent.run_turn(&mut session, "删除这条记忆").unwrap();
+    let denied = session.events().any(|event| {
+        matches!(
+            event,
+            SessionEvent::ToolResult { name, ok: false, .. } if name == "company.memory.forget"
+        )
+    });
+    assert!(
+        denied,
+        "destructive tool must ask and be denied without approval"
+    );
+    let company = DirectoryCompany::open_at(dir.path()).unwrap();
+    assert_eq!(
+        company.find_memory(memory).unwrap().summary,
+        "不应被未批准删除"
+    );
 }

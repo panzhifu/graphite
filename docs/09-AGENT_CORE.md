@@ -168,7 +168,7 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 - **结构化元数据**：`KnowledgeMetadata { title, tags, source, created_at, updated_at, attributes }`，条目校验标题/标签/来源/属性长度与数量；`propose_memory_with_metadata` / `publish_skill_with_metadata` 写入，旧有简化写方法保持默认空元数据。
 - **自动持久化**：`KnowledgeFileStore::open(path)` 启动时加载 JSON，每次 `replace` 在同目录临时文件原子写入并 `sync_all` 后持久化再更新内存，重开路径即恢复最新版本；`KnowledgeArchive` 仍作为内存/手动快照存储。
 - **查询检索**：`KnowledgeQuery { text, tags, kind, include_unmatched, limit }` 与 `KnowledgeHit { item, score }`；`Knowledge::search` 按标题/标签/结构化属性/正文/来源做中英文词项与 CJK bigram 匹配并稳定排序。`AgentLoop` 构建请求时把最近一条用户消息文本传入 `Knowledge::context` 作为检索 query，预算内优先注入最相关的条目；无匹配时按存储顺序兜底。
-- **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘与越权读取；策略校验仍以 `SessionId` 为主。
+- **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘、越权读取与 `search` 召回；策略校验仍以 `SessionId` 为主。
 - 应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆与技能文档。
 
 `Message::UserWithImages { text, images }` 携带本轮临时图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
@@ -208,7 +208,7 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 | `plugin.<plugin_id>.<operation>` [已实现] | 原生插件 `NodeOperationDescriptor` 自动派生的 Agent 工具，经 `ResolvedCommand::Custom` 提交 |
 | `workflow.start/status/events/step/run/cancel` [可选] | `pg-app --features workflow` 下注册，经 `WorkflowHost` 启动、观察、推进和取消工作流 |
 
-工具在 `ToolSpec.risk` 中声明风险。宿主按命令执行插件校验，文档按命令和资源属性做 ABAC 检查。`Port` 在 Agent 执行前把 Agent 主体注册到快照；`canvas.move_node` 经 `pg_model::operation::plan_move_node` 再校验节点写权限与预期版本，其他工具仍由命令引擎统一 ABAC。原生插件工具执行器位于 `pg-app` 的宿主适配器，不再属于 Agent 核心。
+工具在 `ToolSpec.risk` 中声明风险（`read_only` / `write` / `destructive` / `shell` / `network` / `unknown`）；`destructive` 在公司对话的 `Trust` 模式下也会进入审批，不能被自动执行。宿主按命令执行插件校验，文档按命令和资源属性做 ABAC 检查。`Port` 在 Agent 执行前把 Agent 主体注册到快照；`canvas.move_node` 经 `pg_model::operation::plan_move_node` 再校验节点写权限与预期版本，其他工具仍由命令引擎统一 ABAC。原生插件工具执行器位于 `pg-app` 的宿主适配器，不再属于 Agent 核心。
 
 `preview_connect_nodes_arguments(arguments)` 可纯校验并归一化 `canvas.connect_nodes` 参数：普通模式不输出端口字段；端口模式补齐缺失的 `out` / `in`；非法 source/target、kind 或非字符串端口返回 `AgentError::InvalidArguments`。`ConnectNodesTool::execute` 复用同一归一化结果；预览只生成 JSON，不访问画布、不提交命令。
 

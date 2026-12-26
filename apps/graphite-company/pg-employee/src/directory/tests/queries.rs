@@ -401,3 +401,48 @@ fn memories_reviews_and_context_are_scoped_and_redacted() {
     let snapshot = directory.snapshot().unwrap();
     assert_eq!(snapshot.employee(&id("GH-0001")).unwrap().reviews.len(), 1);
 }
+
+#[test]
+fn disabled_memories_are_retained_but_not_recalled() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    visible_people(&directory);
+    let memory = directory
+        .add_memory(&id("GH-0001"), "项目", "模块", "可停用结论", "样本凭证")
+        .unwrap();
+    assert!(matches!(
+        directory.set_memory_disabled(&id("GH-0001"), memory, true),
+        Err(DirectoryError::Invalid(_))
+    ));
+    directory.verify_memory(&id("GH-0001"), memory).unwrap();
+    directory
+        .set_memory_disabled(&id("GH-0001"), memory, true)
+        .unwrap();
+    assert!(
+        directory
+            .context("GH-0001", "项目", "模块", "")
+            .unwrap()
+            .memories
+            .is_empty()
+    );
+    let found = directory
+        .find_memories(Some(&id("GH-0001")), "可停用", 10)
+        .unwrap();
+    assert_eq!(found[0].status, "disabled");
+    directory
+        .set_memory_disabled(&id("GH-0001"), memory, false)
+        .unwrap();
+    assert_eq!(
+        directory
+            .context("GH-0001", "项目", "模块", "")
+            .unwrap()
+            .memories
+            .len(),
+        1
+    );
+    directory.archive_project("项目").unwrap();
+    assert!(matches!(
+        directory.set_memory_disabled(&id("GH-0001"), memory, true),
+        Err(DirectoryError::Invalid(_))
+    ));
+}

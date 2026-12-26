@@ -6,6 +6,7 @@ extern crate self as pg_employee;
 pub mod directory;
 mod glb;
 pub mod memory;
+pub mod memory_audit;
 mod render;
 mod shape;
 

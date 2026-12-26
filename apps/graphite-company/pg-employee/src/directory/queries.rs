@@ -77,6 +77,7 @@ fn memory_status(status: MemoryStatus) -> &'static str {
         MemoryStatus::Pending => "pending",
         MemoryStatus::Verified => "verified",
         MemoryStatus::Superseded => "superseded",
+        MemoryStatus::Disabled => "disabled",
     }
 }
 

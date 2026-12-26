@@ -163,10 +163,20 @@ fn dispatch(
             module,
             summary,
             evidence,
-        } => Reply::Remembered {
-            id: company.remember(employee, project, module, summary, evidence)?,
-            status: "pending",
-        },
+        } => {
+            let id = company.remember(employee, project, module, summary, evidence)?;
+            company.audit_memory(
+                "operator",
+                employee,
+                "memory.remember",
+                Some("company.memory.propose"),
+                Some(&format!("memory_id={id} project={project} module={module}")),
+            )?;
+            Reply::Remembered {
+                id,
+                status: "pending",
+            }
+        }
         Command::Find(employee, query, limit) => {
             let mut records = company.find_memories(employee, query, limit)?;
             if employee.is_none() {
@@ -179,10 +189,46 @@ fn dispatch(
         Command::Memory(id) => Reply::Memory(company.find_memory(id)?),
         Command::Verify(employee, id) => {
             company.verify_memory(employee, id)?;
+            company.audit_memory(
+                "operator",
+                employee,
+                "memory.verify",
+                Some("company.memory.verify"),
+                Some(&format!("memory_id={id}")),
+            )?;
             Reply::done("已核实记忆")
+        }
+        Command::Disable(employee, id) => {
+            company.set_memory_disabled(employee, id, true)?;
+            company.audit_memory(
+                "operator",
+                employee,
+                "memory.disable",
+                Some("company.memory.disable"),
+                Some(&format!("memory_id={id}")),
+            )?;
+            Reply::done("已停用记忆")
+        }
+        Command::Enable(employee, id) => {
+            company.set_memory_disabled(employee, id, false)?;
+            company.audit_memory(
+                "operator",
+                employee,
+                "memory.enable",
+                Some("company.memory.disable"),
+                Some(&format!("memory_id={id}")),
+            )?;
+            Reply::done("已重新启用记忆")
         }
         Command::Supersede(employee, old, new) => {
             company.supersede_memory(employee, old, new)?;
+            company.audit_memory(
+                "operator",
+                employee,
+                "memory.supersede",
+                Some("company.memory.supersede"),
+                Some(&format!("old_memory_id={old} new_memory_id={new}")),
+            )?;
             Reply::done("已替代旧记忆，原记录仍可查询")
         }
         Command::Recall(employee, project, module, query, limit) => {
@@ -194,20 +240,64 @@ fn dispatch(
                 company.recall(&person.employee_id, project, module, query, CONTEXT_LIMIT)?;
             Reply::Context(Context::new(person, memories))
         }
-        Command::Archive(project) => Reply::Done {
-            message: "已归档项目记忆",
-            affected: Some(company.archive_project(project)?),
-        },
-        Command::Restore(project) => Reply::Done {
-            message: "已恢复项目记忆",
-            affected: Some(company.restore_project(project)?),
-        },
+        Command::Archive(project) => {
+            let affected = company.archive_project(project)?;
+            company.audit_memory(
+                "operator",
+                project,
+                "memory.archive",
+                Some("company.memory.archive"),
+                Some(&format!("project={project} affected={affected}")),
+            )?;
+            Reply::Done {
+                message: "已归档项目记忆",
+                affected: Some(affected),
+            }
+        }
+        Command::Restore(project) => {
+            let affected = company.restore_project(project)?;
+            company.audit_memory(
+                "operator",
+                project,
+                "memory.restore",
+                Some("company.memory.archive"),
+                Some(&format!("project={project} affected={affected}")),
+            )?;
+            Reply::Done {
+                message: "已恢复项目记忆",
+                affected: Some(affected),
+            }
+        }
         Command::Forget(employee, id) => {
+            let detail = company
+                .find_memory(id)
+                .ok()
+                .map(|memory| {
+                    format!(
+                        "memory_id={id} project={} module={}",
+                        memory.project, memory.module
+                    )
+                })
+                .unwrap_or_else(|| format!("memory_id={id}"));
             company.forget_memory(employee, id)?;
+            company.audit_memory(
+                "operator",
+                employee,
+                "memory.forget",
+                Some("company.memory.forget"),
+                Some(&detail),
+            )?;
             Reply::done("已永久删除记忆")
         }
         Command::Purge(project) => {
             let count = company.purge_archived_project(project)?;
+            company.audit_memory(
+                "operator",
+                project,
+                "memory.purge",
+                Some("company.memory.archive"),
+                Some(&format!("project={project} affected={count}")),
+            )?;
             Reply::Done {
                 message: if count == 0 {
                     "没有可清理的归档记忆"

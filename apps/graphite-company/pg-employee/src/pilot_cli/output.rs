@@ -173,6 +173,7 @@ fn memory(m: &Memory) -> String {
         "verified" => "已核实",
         "superseded" => "已被替代",
         "pending" => "待核实",
+        "disabled" => "已停用",
         other => other,
     };
     let replacement = m

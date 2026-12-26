@@ -405,3 +405,51 @@ fn archiving_is_reversible_and_deletes_require_the_exact_target() {
     db.json(&["forget-memory", A, &active, "--confirm", &active]);
     assert_eq!(db.json(&["find-memories", "第三条"]), json!([]));
 }
+
+#[test]
+fn memory_cli_mutations_audit_and_toggle_disabled_memories() {
+    let db = Sandbox::new();
+    let id = db.remember(A, "项目", "模块", "可停用", true);
+    let context = ["context", A, "项目", "模块"];
+    db.json(&["disable-memory", A, &id]);
+    assert_eq!(db.json(&context)["memories"], json!([]));
+    assert_eq!(db.json(&["memory", &id])["status"], "disabled");
+    assert!(
+        db.call(&["find-memories", "可停用"])
+            .unwrap()
+            .format(false)
+            .unwrap()
+            .contains("已停用")
+    );
+    db.json(&["enable-memory", A, &id]);
+    assert_eq!(db.json(&context)["memories"][0]["summary"], "可停用");
+    db.json(&["forget-memory", A, &id, "--confirm", &id]);
+    let database = db.0.path().join("config/agent-company/agent_company.db");
+    let connection = rusqlite::Connection::open(database).unwrap();
+    let mut statement = connection
+        .prepare(
+            "SELECT actor, target, action, capability FROM company_permission_audit ORDER BY id",
+        )
+        .unwrap();
+    let rows: Vec<(String, String, String, Option<String>)> = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let actions: Vec<&str> = rows.iter().map(|row| row.2.as_str()).collect();
+    for expected in [
+        "memory.remember",
+        "memory.verify",
+        "memory.disable",
+        "memory.enable",
+        "memory.forget",
+    ] {
+        assert!(
+            actions.contains(&expected),
+            "missing {expected}: {actions:?}"
+        );
+    }
+    assert!(rows.iter().all(|row| row.0 == "operator" && row.1 == A));
+}
