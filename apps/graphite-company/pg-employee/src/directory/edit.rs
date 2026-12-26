@@ -7,7 +7,9 @@ mod staff;
 mod tags;
 
 use graphite_company_model::CompanyContent;
-use graphite_company_model::{CompanyMeta, EmployeeId, EmployeeNode, EmployeeProfile, EmployeeTag};
+use graphite_company_model::{
+    CompanyMeta, EmployeeId, EmployeeNode, EmployeeProfile, EmployeeTag, ProjectId, ProjectNode,
+};
 use pg_model::{AssetRef, CommandEngine, Point2D, ReadSet, ResolvedCommand};
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +85,14 @@ impl EditSession {
 
     pub(crate) fn employee(&self, id: &EmployeeId) -> Option<&EmployeeNode> {
         self.parsed.snapshot.employee(id)
+    }
+
+    pub(crate) fn projects(&self) -> &[ProjectNode] {
+        &self.parsed.snapshot.projects
+    }
+
+    pub(crate) fn project(&self, id: &ProjectId) -> Option<&ProjectNode> {
+        self.parsed.snapshot.project(id)
     }
 
     pub(crate) fn tags(&self, id: &EmployeeId) -> &[EmployeeTag] {
@@ -231,6 +241,73 @@ impl EditSession {
             binding
         };
         Ok(binding)
+    }
+
+    pub(crate) fn put_project(
+        &mut self,
+        node: ProjectNode,
+        expected_version: Option<u64>,
+    ) -> Result<NodeBinding, DirectoryError> {
+        let id = node.project_id.clone();
+        let value = CompanyContent::Project(Box::new(node.clone()));
+        let binding = if let Some(existing) = self.parsed.project_bindings.get(&id).copied() {
+            let expected =
+                expected_version.unwrap_or_else(|| self.engine.version_of(existing.node_id));
+            let version = store::set_content(&mut self.engine, existing.node_id, expected, value)?;
+            let binding = NodeBinding {
+                node_id: existing.node_id,
+                version,
+            };
+            self.parsed.project_bindings.insert(id.clone(), binding);
+            let index = self
+                .parsed
+                .snapshot
+                .projects
+                .binary_search_by(|item| item.project_id.cmp(&id))
+                .map_err(|_| DirectoryError::Corrupt(format!("项目快照缺少 {id}")))?;
+            self.parsed.snapshot.projects[index] = node;
+            binding
+        } else {
+            if expected_version.is_some() {
+                return Err(DirectoryError::NotFound(format!("找不到项目节点 {id}")));
+            }
+            let binding = store::add_content(&mut self.engine, value)?;
+            self.parsed.project_bindings.insert(id.clone(), binding);
+            let position = self
+                .parsed
+                .snapshot
+                .projects
+                .binary_search_by(|item| item.project_id.cmp(&id))
+                .unwrap_or_else(|index| index);
+            self.parsed.snapshot.projects.insert(position, node);
+            binding
+        };
+        Ok(binding)
+    }
+
+    pub(crate) fn remove_project(
+        &mut self,
+        id: &ProjectId,
+        expected_version: Option<u64>,
+    ) -> Result<(), DirectoryError> {
+        let binding = self
+            .parsed
+            .project_bindings
+            .get(id)
+            .copied()
+            .ok_or_else(|| DirectoryError::NotFound(format!("找不到项目节点 {id}")))?;
+        let expected = expected_version.unwrap_or_else(|| self.engine.version_of(binding.node_id));
+        store::remove_node(&mut self.engine, binding.node_id, expected)?;
+        self.parsed.project_bindings.remove(id);
+        if let Ok(index) = self
+            .parsed
+            .snapshot
+            .projects
+            .binary_search_by(|item| item.project_id.cmp(id))
+        {
+            self.parsed.snapshot.projects.remove(index);
+        }
+        Ok(())
     }
 
     pub(crate) fn remove_employee(

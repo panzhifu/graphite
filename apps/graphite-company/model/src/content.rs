@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     COMPANY_META_VERSION, CompanyMeta, DOCUMENT_NODE_VERSION, DocumentNode, EMPLOYEE_NODE_VERSION,
-    EmployeeId, EmployeeNode, TASK_NODE_VERSION, TaskNode,
+    EmployeeId, EmployeeNode, PROJECT_NODE_VERSION, ProjectNode, TASK_NODE_VERSION, TaskNode,
 };
 
 pub const DISPLAY_CARD: KindId = KindId::from_u128(u128::from_be_bytes(*b"company/readonly"));
@@ -23,6 +23,7 @@ pub enum CompanyContent {
     Organization(Box<CompanyMeta>),
     Task(TaskNode),
     Document(DocumentNode),
+    Project(Box<ProjectNode>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,8 +46,10 @@ impl CompanyContent {
     pub fn field(&self, key: &str) -> Option<&str> {
         match (self, key) {
             (Self::Task(task), "task.description") => Some(&task.description),
+            (Self::Project(project), "project.description") => Some(&project.description),
             (Self::Task(_), "task.title")
             | (Self::Document(_), "document.title")
+            | (Self::Project(_), "project.name")
             | (Self::Employee(_) | Self::Reference(_) | Self::Organization(_), "employee.name") => {
                 Some(self.title())
             }
@@ -70,6 +73,7 @@ impl CompanyContent {
         }
         match (&mut data, key) {
             (Self::Task(task), "task.description") => task.description = value,
+            (Self::Project(project), "project.description") => project.description = value,
             _ => {
                 data.set_title(value).ok()?;
             }
@@ -83,7 +87,9 @@ impl CompanyContent {
 
     pub fn kind(&self) -> KindId {
         match self {
-            Self::Employee(_) | Self::Reference(_) | Self::Organization(_) => DISPLAY_CARD,
+            Self::Employee(_) | Self::Reference(_) | Self::Organization(_) | Self::Project(_) => {
+                DISPLAY_CARD
+            }
             Self::Task(_) | Self::Document(_) => TEXT_CARD,
         }
     }
@@ -103,6 +109,7 @@ impl CompanyContent {
             Self::Organization(o) => (o.schema_version, COMPANY_META_VERSION),
             Self::Task(t) => (t.schema_version, TASK_NODE_VERSION),
             Self::Document(d) => (d.schema_version, DOCUMENT_NODE_VERSION),
+            Self::Project(p) => (p.schema_version, PROJECT_NODE_VERSION),
         };
         if actual != expected {
             return Err(ContentError::UnsupportedVersion(actual));
@@ -144,6 +151,7 @@ impl CompanyContent {
             Self::Organization(o) => &o.root,
             Self::Task(t) => &t.title,
             Self::Document(d) => &d.title,
+            Self::Project(p) => &p.name,
         }
     }
 
@@ -152,6 +160,7 @@ impl CompanyContent {
         let current = match self {
             Self::Task(t) => &mut t.title,
             Self::Document(d) => &mut d.title,
+            Self::Project(p) => &mut p.name,
             _ => return Err(ContentError::ReadOnly),
         };
         if *current == title {

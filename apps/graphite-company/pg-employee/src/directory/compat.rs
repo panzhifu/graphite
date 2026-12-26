@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use super::project_compat::Project;
 use graphite_company_model::{
     CompanyDepartment, CompanyRole, DepartmentRef, EmployeeId, EmployeeTagKind,
 };

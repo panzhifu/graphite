@@ -2,6 +2,7 @@ use super::{
     BAR, EmployeeView,
     document_panel::{DocumentPanel, DocumentPanelEvent},
     organization::{Management, ManagementEvent},
+    project_panel::{ProjectPanel, ProjectPanelEvent},
     store::EmployeeStore as _,
     task_panel::{TaskPanel, TaskPanelEvent},
 };
@@ -55,6 +56,28 @@ impl EmployeeView {
         cx.notify();
     }
 
+    pub(super) fn open_projects_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        let panel = cx.new(|cx| ProjectPanel::new(window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |view, source, event: &ProjectPanelEvent, window, cx| {
+                if view.project_panel.as_ref() != Some(source) {
+                    return;
+                }
+                if matches!(event, ProjectPanelEvent::Close) {
+                    view.close_side_panels(None, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.project_panel = Some(panel);
+        cx.notify();
+    }
+
     pub(super) fn open_documents_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_documents_panel_at(None, window, cx);
     }
@@ -88,6 +111,7 @@ impl EmployeeView {
     ) {
         self.panel = None;
         self.task_panel = None;
+        self.project_panel = None;
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| DocumentPanel::new_with_selection(window, selected, cx));
         cx.subscribe_in(
@@ -128,6 +152,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
+        self.project_panel = None;
         self.focus.focus(window, cx);
         if employee.is_some() {
             self.refresh_people(employee, window, cx);

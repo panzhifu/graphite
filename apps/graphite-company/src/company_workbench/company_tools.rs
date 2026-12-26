@@ -23,6 +23,7 @@ use super::memory_tool::MemoryTool;
 use super::permission_policy::{OrganizationPolicy, PermissionAccess};
 use super::permission_tool::{CompanyPermissionContext, CompanyPermissionTool};
 use super::permissions::{CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD};
+use super::project_tool::ProjectTool;
 use super::task_tool::TaskTool;
 use pg_employee::directory::EmployeeDirectory;
 
@@ -135,6 +136,9 @@ impl CompanyToolRegistry {
             let _ = runtime.register(tool);
         }
         for tool in MemoryTool::all() {
+            let _ = runtime.register(tool);
+        }
+        for tool in ProjectTool::all() {
             let _ = runtime.register(tool);
         }
         for tool in TaskTool::all() {

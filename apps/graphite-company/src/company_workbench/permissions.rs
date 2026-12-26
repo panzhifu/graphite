@@ -34,6 +34,8 @@ pub mod capabilities {
     pub const DOCUMENT_DELETE: &str = "company.document.delete";
     pub const AVATAR_EDIT_SELF: &str = "company.avatar.edit_self";
     pub const AVATAR_EDIT_OTHER: &str = "company.avatar.edit_other";
+    pub const PROJECT_READ: &str = "company.project.read";
+    pub const PROJECT_MANAGE: &str = "company.project.manage";
     pub const MEMORY_READ: &str = "company.memory.read";
     pub const MEMORY_PROPOSE: &str = "company.memory.propose";
     pub const MEMORY_VERIFY: &str = "company.memory.verify";
@@ -149,6 +151,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
     use capabilities::*;
     let l1: BTreeSet<String> = [
         MEMBER_READ,
+        PROJECT_READ,
         MEMORY_READ,
         MEMORY_PROPOSE,
         MESSAGE_READ,
@@ -177,6 +180,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             MESSAGE_BROADCAST_DEPARTMENT,
             PERMISSION_GRANT_DEPARTMENT,
             PERMISSION_REVOKE_DEPARTMENT,
+            PROJECT_MANAGE,
             MEMORY_VERIFY,
             MEMORY_SUPERSEDE,
             MEMORY_DISABLE,
@@ -671,130 +675,5 @@ fn audit(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeds_three_cumulative_levels() {
-        let store = CompanyPermissions::in_memory().unwrap();
-        let levels = store.levels().unwrap();
-        assert_eq!(levels.len(), 3);
-        assert_eq!(levels[0].name, "员工");
-        assert_eq!(levels[1].name, "部门总管");
-        assert_eq!(levels[2].name, "总智能体");
-        assert!(levels[0].capabilities.is_subset(&levels[1].capabilities));
-        assert!(levels[1].capabilities.is_subset(&levels[2].capabilities));
-        assert!(levels[2].capabilities.contains(capabilities::DEVELOPER_PI));
-        assert_eq!(
-            store.effective_capabilities("GH-0001").unwrap(),
-            levels[0].capabilities
-        );
-    }
-
-    #[test]
-    fn level_and_overrides_control_effective_capabilities() {
-        let mut store = CompanyPermissions::in_memory().unwrap();
-        store
-            .set_employee_level("operator", "GH-0002", LEVEL_DEPARTMENT_HEAD)
-            .unwrap();
-        assert_eq!(store.employee_level("GH-0002").unwrap(), Some(2));
-        assert!(
-            store
-                .effective_capabilities("GH-0002")
-                .unwrap()
-                .contains(capabilities::TASK_ASSIGN)
-        );
-        store
-            .set_override(
-                "operator",
-                "GH-0002",
-                capabilities::DEVELOPER_PI,
-                OverrideEffect::Grant,
-            )
-            .unwrap();
-        store
-            .set_override(
-                "operator",
-                "GH-0002",
-                capabilities::TASK_ASSIGN,
-                OverrideEffect::Revoke,
-            )
-            .unwrap();
-        let effective = store.effective_capabilities("GH-0002").unwrap();
-        assert!(effective.contains(capabilities::DEVELOPER_PI));
-        assert!(!effective.contains(capabilities::TASK_ASSIGN));
-        store
-            .clear_override("operator", "GH-0002", capabilities::DEVELOPER_PI)
-            .unwrap();
-        assert!(
-            !store
-                .effective_capabilities("GH-0002")
-                .unwrap()
-                .contains(capabilities::DEVELOPER_PI)
-        );
-    }
-
-    #[test]
-    fn validates_ids_levels_and_capabilities() {
-        let mut store = CompanyPermissions::in_memory().unwrap();
-        assert!(store.set_employee_level("operator", "GH-0002", 99).is_err());
-        assert!(
-            store
-                .set_employee_level("operator", "not-an-id", 1)
-                .is_err()
-        );
-        store.set_employee_level("operator", "GH-0002", 1).unwrap();
-        assert!(
-            store
-                .set_override(
-                    "operator",
-                    "GH-0002",
-                    "Bad Capability",
-                    OverrideEffect::Grant
-                )
-                .is_err()
-        );
-        assert!(
-            store
-                .set_override(
-                    "operator",
-                    "GH-0003",
-                    capabilities::TASK_READ,
-                    OverrideEffect::Grant
-                )
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn department_supervisor_and_audit_persist() {
-        let mut store = CompanyPermissions::in_memory().unwrap();
-        store
-            .set_department_supervisor("operator", 7, Some("GH-0002"))
-            .unwrap();
-        assert_eq!(
-            store
-                .department_settings(7)
-                .unwrap()
-                .unwrap()
-                .supervisor_employee_id
-                .as_deref(),
-            Some("GH-0002")
-        );
-        store
-            .set_department_supervisor("operator", 7, None)
-            .unwrap();
-        assert_eq!(
-            store
-                .department_settings(7)
-                .unwrap()
-                .unwrap()
-                .supervisor_employee_id,
-            None
-        );
-        let entries = store.audit(10).unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].action, "set_supervisor");
-        assert_eq!(entries[0].target, "department:7");
-    }
-}
+#[path = "permissions_tests.rs"]
+mod tests;

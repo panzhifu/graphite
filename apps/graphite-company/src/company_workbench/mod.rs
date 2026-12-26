@@ -22,6 +22,7 @@ pub mod model;
 pub mod permission_policy;
 pub mod permission_tool;
 pub mod permissions;
+pub mod project_tool;
 pub mod skill_store;
 pub(crate) mod sqlite;
 pub mod sqlite_task_repository;

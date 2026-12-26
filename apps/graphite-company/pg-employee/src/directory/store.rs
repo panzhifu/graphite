@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::tag_nodes;
 use graphite_company_model::{
     CONTENT_VERSION, CompanyContent, CompanyMeta, ContentError, DISPLAY_CARD, EMPLOYEE_REF_VERSION,
-    EmployeeId, EmployeeNode, EmployeeRef,
+    EmployeeId, EmployeeNode, EmployeeRef, ProjectId as CompanyProjectId, ProjectNode,
 };
 use pg_model::{
     Action, ActorId, Attributes, Command, CommandEngine, Conflict, Decision, Document, DocumentId,
@@ -35,6 +35,7 @@ pub(crate) struct ParsedDirectory {
     pub snapshot: DirectorySnapshot,
     pub meta_binding: NodeBinding,
     pub employee_bindings: BTreeMap<EmployeeId, NodeBinding>,
+    pub project_bindings: BTreeMap<CompanyProjectId, NodeBinding>,
 }
 
 pub(crate) fn ensure_agent_dir(config_root: &Path) -> Result<PathBuf, DirectoryError> {
@@ -441,6 +442,10 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             Option<pg_model::Point2D>,
         ),
     > = BTreeMap::new();
+    let mut projects: BTreeMap<
+        CompanyProjectId,
+        (ProjectNode, NodeBinding, Option<pg_model::Point2D>),
+    > = BTreeMap::new();
     let mut refs = Vec::new();
     for (key, node) in document.nodes().iter() {
         let node_id = NodeId::from_u128(*key);
@@ -470,6 +475,19 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
                     )));
                 }
             }
+            CompanyContent::Project(value) => {
+                let id = value.project_id.clone();
+                let position = (node.transform != pg_model::Transform2D::identity())
+                    .then_some(node.transform.position);
+                if projects
+                    .insert(id.clone(), (*value, binding, position))
+                    .is_some()
+                {
+                    return Err(DirectoryError::Corrupt(format!(
+                        "总览画布包含重复的项目节点 {id}"
+                    )));
+                }
+            }
             CompanyContent::Reference(employee_id) => refs.push(EmployeeRef {
                 schema_version: EMPLOYEE_REF_VERSION,
                 employee_id,
@@ -483,6 +501,9 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
     let mut employee_list = Vec::with_capacity(employees.len());
     let mut employee_tags = BTreeMap::new();
     let mut employee_positions = BTreeMap::new();
+    let mut project_bindings = BTreeMap::new();
+    let mut project_list = Vec::with_capacity(projects.len());
+    let mut project_positions = BTreeMap::new();
     for (id, (payload, binding, tags, position)) in employees {
         employee_tags.insert(id.clone(), tag_nodes::decode(&meta.tag_dictionary, &tags));
         if let Some(position) = position {
@@ -491,17 +512,27 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
         employee_bindings.insert(id, binding);
         employee_list.push(payload);
     }
+    for (id, (payload, binding, position)) in projects {
+        if let Some(position) = position {
+            project_positions.insert(id.clone(), position);
+        }
+        project_bindings.insert(id, binding);
+        project_list.push(payload);
+    }
     refs.sort_by(|a, b| a.employee_id.cmp(&b.employee_id));
     Ok(ParsedDirectory {
         snapshot: DirectorySnapshot {
             meta,
             employees: employee_list,
+            projects: project_list,
             refs,
             employee_tags,
             employee_positions,
+            project_positions,
         },
         meta_binding,
         employee_bindings,
+        project_bindings,
     })
 }
 

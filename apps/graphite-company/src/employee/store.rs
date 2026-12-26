@@ -5,7 +5,7 @@
 use pg_employee::{
     directory::Employee,
     directory::compat::{
-        Department, DirectoryCompany, Organization, Profile, RoleInfo, StaffEdit, Tag,
+        Department, DirectoryCompany, Organization, Profile, Project, RoleInfo, StaffEdit, Tag,
     },
     memory::Memory,
 };
@@ -19,6 +19,27 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
     fn organization(&self) -> Result<Organization, String>;
     fn tags(&self) -> Result<Vec<Tag>, String>;
     fn departments(&self) -> Result<Vec<String>, String>;
+
+    fn projects(&self) -> Result<Vec<Project>, String>;
+    fn add_project(
+        &self,
+        name: &str,
+        kind: &str,
+        root_path: &str,
+        default_branch: &str,
+        description: &str,
+    ) -> Result<String, String>;
+    fn update_project(
+        &self,
+        project_id: &str,
+        name: &str,
+        kind: &str,
+        root_path: &str,
+        default_branch: &str,
+        description: &str,
+    ) -> Result<(), String>;
+    fn set_project_archived(&self, project_id: &str, archived: bool) -> Result<(), String>;
+    fn delete_project(&self, project_id: &str) -> Result<(), String>;
 
     fn find_memories(
         &self,
@@ -153,6 +174,69 @@ impl EmployeeStore for DirectoryStore {
     }
     fn departments(&self) -> Result<Vec<String>, String> {
         self.company.departments()
+    }
+    fn projects(&self) -> Result<Vec<Project>, String> {
+        self.company.projects()
+    }
+    fn add_project(
+        &self,
+        name: &str,
+        kind: &str,
+        root_path: &str,
+        default_branch: &str,
+        description: &str,
+    ) -> Result<String, String> {
+        let id = self
+            .company
+            .add_project(name, kind, root_path, default_branch, description)?;
+        self.audit(
+            &id,
+            "project.create",
+            "company.project.manage",
+            &format!("name={name} kind={kind} root={root_path}"),
+        )?;
+        Ok(id)
+    }
+    fn update_project(
+        &self,
+        project_id: &str,
+        name: &str,
+        kind: &str,
+        root_path: &str,
+        default_branch: &str,
+        description: &str,
+    ) -> Result<(), String> {
+        self.company.update_project(
+            project_id,
+            name,
+            kind,
+            root_path,
+            default_branch,
+            description,
+        )?;
+        self.audit(
+            project_id,
+            "project.update",
+            "company.project.manage",
+            &format!("name={name} kind={kind} root={root_path}"),
+        )
+    }
+    fn set_project_archived(&self, project_id: &str, archived: bool) -> Result<(), String> {
+        self.company.set_project_archived(project_id, archived)?;
+        self.audit(
+            project_id,
+            if archived {
+                "project.archive"
+            } else {
+                "project.restore"
+            },
+            "company.project.manage",
+            "",
+        )
+    }
+    fn delete_project(&self, project_id: &str) -> Result<(), String> {
+        self.company.delete_project(project_id)?;
+        self.audit(project_id, "project.delete", "company.project.manage", "")
     }
     fn find_memories(
         &self,

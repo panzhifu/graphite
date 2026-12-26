@@ -6,6 +6,8 @@
 pub mod compat;
 mod edit;
 mod fs;
+mod project;
+mod project_compat;
 mod queries;
 mod store;
 mod tag_nodes;
@@ -22,11 +24,13 @@ use std::collections::BTreeMap;
 
 use graphite_company_model::{
     CompanyMeta, EmployeeId, EmployeeNode, EmployeeRef, EmployeeTag, EmploymentStatus,
+    ProjectId as CompanyProjectId, ProjectNode,
 };
 use pg_model::{AssetRef, DocumentId, NodeId, ProjectId};
 use serde::Serialize;
 
 pub use edit::EmployeeEdit;
+pub use project::ProjectEdit;
 pub use queries::{
     DirectoryCandidate, DirectoryContext, DirectoryContextMemory, DirectoryContextTag,
     DirectoryMemory, DirectoryTag, DirectoryTagTarget, DirectoryTagUse,
@@ -131,11 +135,14 @@ pub struct Employee {
 pub struct DirectorySnapshot {
     pub meta: CompanyMeta,
     pub employees: Vec<EmployeeNode>,
+    pub projects: Vec<ProjectNode>,
     pub refs: Vec<EmployeeRef>,
     #[serde(skip)]
     pub(crate) employee_tags: BTreeMap<EmployeeId, Vec<EmployeeTag>>,
     #[serde(skip)]
     pub(crate) employee_positions: BTreeMap<EmployeeId, pg_model::Point2D>,
+    #[serde(skip)]
+    pub(crate) project_positions: BTreeMap<CompanyProjectId, pg_model::Point2D>,
 }
 
 impl DirectorySnapshot {
@@ -149,6 +156,25 @@ impl DirectorySnapshot {
     /// 所有仍在画布列表中的员工（试用或正式），按工号升序。
     pub fn canvas_employees(&self) -> Vec<EmployeeNode> {
         self.visible_employees().cloned().collect()
+    }
+
+    pub fn project(&self, id: &CompanyProjectId) -> Option<&ProjectNode> {
+        self.projects
+            .iter()
+            .find(|project| project.project_id == *id)
+    }
+
+    pub fn projects_by_name(&self, name: &str) -> Vec<&ProjectNode> {
+        self.projects
+            .iter()
+            .filter(|project| project.name == name)
+            .collect()
+    }
+
+    pub fn project_position_of(&self, id: &CompanyProjectId) -> Option<(f64, f64)> {
+        self.project_positions
+            .get(id)
+            .map(|point| (point.x.to_f64(), point.y.to_f64()))
     }
 
     pub fn tags_of(&self, id: &EmployeeId) -> &[EmployeeTag] {

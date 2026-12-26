@@ -3,6 +3,7 @@ pub mod document_node;
 pub mod document_pin;
 pub mod employee_node;
 pub mod markdown;
+pub mod project_node;
 pub mod task_node;
 
 pub use content::{CONTENT_VERSION, CompanyContent, ContentError, DISPLAY_CARD, TEXT_CARD};
@@ -20,5 +21,8 @@ pub use employee_node::{
 pub use markdown::{
     ASSET_SCHEME, MarkdownBlock, MarkdownDoc, MarkdownError, composite_to_markdown, document_title,
     markdown_to_composite, parse_markdown, render_markdown,
+};
+pub use project_node::{
+    InvalidProjectId, PROJECT_NODE_VERSION, ProjectId, ProjectKind, ProjectNode, ProjectStatus,
 };
 pub use task_node::{AssigneeId, InvalidAssigneeId, TASK_NODE_VERSION, TaskNode, TaskNodeStatus};

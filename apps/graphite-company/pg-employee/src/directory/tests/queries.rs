@@ -446,3 +446,91 @@ fn disabled_memories_are_retained_but_not_recalled() {
         Err(DirectoryError::Invalid(_))
     ));
 }
+
+#[test]
+fn project_nodes_are_managed_on_the_overview_canvas() {
+    use crate::directory::ProjectEdit;
+    use graphite_company_model::{ProjectKind, ProjectStatus};
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    let base = fixture.config.parent().unwrap();
+    let folder = base.join("real-project");
+    std::fs::create_dir(&folder).unwrap();
+    let edit = ProjectEdit {
+        name: "真实项目".into(),
+        kind: ProjectKind::Folder,
+        root_path: folder.to_string_lossy().into_owned(),
+        default_branch: String::new(),
+        description: "资料与文档".into(),
+    };
+    let id = directory.add_project(&edit).unwrap();
+    assert_eq!(id.to_string(), "PRJ-0001");
+    let snapshot = directory.snapshot().unwrap();
+    assert_eq!(snapshot.projects.len(), 1);
+    assert_eq!(snapshot.project(&id).unwrap().name, "真实项目");
+    assert!(matches!(
+        directory.add_project(&edit),
+        Err(DirectoryError::Duplicate(_))
+    ));
+
+    let updated = ProjectEdit {
+        name: "真实项目（更新）".into(),
+        description: "更新后的说明".into(),
+        ..edit.clone()
+    };
+    directory.update_project(&id, &updated).unwrap();
+    assert_eq!(
+        directory.snapshot().unwrap().project(&id).unwrap().name,
+        "真实项目（更新）"
+    );
+    directory.set_project_archived(&id, true).unwrap();
+    assert_eq!(
+        directory.snapshot().unwrap().project(&id).unwrap().status,
+        ProjectStatus::Archived
+    );
+    directory.set_project_archived(&id, false).unwrap();
+    assert_eq!(
+        directory.snapshot().unwrap().project(&id).unwrap().status,
+        ProjectStatus::Active
+    );
+
+    let graphite = base.join("graphite-project");
+    std::fs::create_dir_all(graphite.join("canvases")).unwrap();
+    std::fs::write(graphite.join("project.json"), "{}").unwrap();
+    let graphite_id = directory
+        .add_project(&ProjectEdit {
+            name: "Graphite 项目".into(),
+            kind: ProjectKind::GraphiteProject,
+            root_path: graphite.to_string_lossy().into_owned(),
+            default_branch: "ignored".into(),
+            description: String::new(),
+        })
+        .unwrap();
+    assert_eq!(graphite_id.to_string(), "PRJ-0002");
+    assert!(
+        directory
+            .snapshot()
+            .unwrap()
+            .project(&graphite_id)
+            .unwrap()
+            .default_branch
+            .is_empty()
+    );
+
+    let bad = base.join("not-graphite");
+    std::fs::create_dir(&bad).unwrap();
+    assert!(matches!(
+        directory.add_project(&ProjectEdit {
+            name: "错误类型".into(),
+            kind: ProjectKind::GraphiteProject,
+            root_path: bad.to_string_lossy().into_owned(),
+            default_branch: String::new(),
+            description: String::new(),
+        }),
+        Err(DirectoryError::Invalid(_))
+    ));
+
+    directory.delete_project(&id).unwrap();
+    assert!(directory.snapshot().unwrap().project(&id).is_none());
+    assert_eq!(directory.snapshot().unwrap().projects.len(), 1);
+}

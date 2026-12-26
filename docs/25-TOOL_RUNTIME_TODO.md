@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：新增公司项目节点管理：`graphite-company-model` 增加 `ProjectNode/ProjectId/ProjectKind/ProjectStatus` 与 `CompanyContent::Project`；`pg-employee` 总览解析/快照/编辑接口支持在 overview 画布持久化项目节点（校验目录、Git 分支、Graphite 项目结构，自动分配 `PRJ-xxxx`）；公司工作台左侧导航新增「项目」节点面板（新建/浏览目录/编辑/归档/恢复/删除二次确认，操作写审计）；新增 `company.project.query/register/update/archive/delete` 工具与 `company.project.read/manage` 能力；员工对话提示接入项目查询；更新文档与术语表。
 - 2026-12-26：完成阶段 1 基础契约（`208070d`）：`ToolCapability`、`ToolContent`、`ToolOutputSpec`、`ToolErrorInfo`、`ToolFailure`、`ToolDecision`、`ToolGuardDenial`；清理未引用的 `permission_types.rs`。
 - 2026-12-26：开始阶段 2（8176df7）：新增 `crates/pg-tool-runtime`，实现泛型 context 的基础 `Tool<C>` / `ToolRegistry<C, A>` 注册、唯一名、authorizer、discover/allows/execute、取消检查与能力/输出查询，并补充单测。
 - 2026-12-26：继续阶段 2：拆分 `tool/policy/registry` 模块；增加 registration disposer、`ToolRestriction`、条件激活、`resolve/execute_resolved` 失效检查、pre/approve/guard/post/result 管线钩子与 `AllowAllApproval`；单测 9 项通过。

@@ -1,0 +1,379 @@
+//! Company project node tools backed by project nodes on the overview canvas.
+
+use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_employee::directory::compat::DirectoryCompany;
+use pg_tool_api::{ToolCapability, ToolOutputSpec};
+use pg_tool_runtime::{Tool, ToolCall};
+use serde_json::{Map, Value, json};
+
+use super::permission_tool::CompanyPermissionContext;
+use super::permissions::capabilities;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectOp {
+    Query,
+    Register,
+    Update,
+    Archive,
+    Delete,
+}
+
+impl ProjectOp {
+    pub const ALL: [Self; 5] = [
+        Self::Query,
+        Self::Register,
+        Self::Update,
+        Self::Archive,
+        Self::Delete,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Query => "company.project.query",
+            Self::Register => "company.project.register",
+            Self::Update => "company.project.update",
+            Self::Archive => "company.project.archive",
+            Self::Delete => "company.project.delete",
+        }
+    }
+
+    fn capability(self) -> &'static str {
+        match self {
+            Self::Query => capabilities::PROJECT_READ,
+            Self::Register | Self::Update | Self::Archive | Self::Delete => {
+                capabilities::PROJECT_MANAGE
+            }
+        }
+    }
+
+    fn risk(self) -> ToolRisk {
+        match self {
+            Self::Query => ToolRisk::ReadOnly,
+            Self::Register | Self::Update | Self::Archive => ToolRisk::Write,
+            Self::Delete => ToolRisk::Destructive,
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Query => {
+                "List registered company project nodes or inspect one project node by PRJ id/name. Project nodes store the absolute root path, kind (git_repo/graphite_project/folder), default branch and description used by developer tools."
+            }
+            Self::Register => {
+                "Register a real local project directory as a project node (PRJ-xxxx) on the company overview canvas. Validates the absolute path and detects the Git branch when omitted. Requires company.project.manage."
+            }
+            Self::Update => {
+                "Update fields of a project node. Omitted fields stay unchanged; default_branch/description may be cleared with an empty string. Requires company.project.manage."
+            }
+            Self::Archive => {
+                "Archive or restore a project node (action=archive|restore). Archived projects remain in the overview but are marked inactive. Requires company.project.manage."
+            }
+            Self::Delete => {
+                "Permanently remove a project node from the overview canvas. This only removes the node record and never deletes the real project directory. Requires user approval."
+            }
+        }
+    }
+
+    fn parameters(self) -> Value {
+        match self {
+            Self::Query => json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "get"]},
+                    "project_id": {"type": "string", "description": "Project id (PRJ-xxxx) or exact project name for action=get."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+            Self::Register => json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["git_repo", "graphite_project", "folder"]},
+                    "root_path": {"type": "string", "description": "Absolute path to the real project directory."},
+                    "default_branch": {"type": "string", "description": "Optional Git base branch; detected when omitted for git_repo."},
+                    "description": {"type": "string"}
+                },
+                "required": ["name", "kind", "root_path"],
+                "additionalProperties": false
+            }),
+            Self::Update => json!({
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["git_repo", "graphite_project", "folder"]},
+                    "root_path": {"type": "string"},
+                    "default_branch": {"type": "string"},
+                    "description": {"type": "string"}
+                },
+                "required": ["project_id"],
+                "additionalProperties": false
+            }),
+            Self::Archive => json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["archive", "restore"]},
+                    "project_id": {"type": "string"}
+                },
+                "required": ["action", "project_id"],
+                "additionalProperties": false
+            }),
+            Self::Delete => json!({
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": false
+            }),
+        }
+    }
+}
+
+pub struct ProjectTool {
+    op: ProjectOp,
+}
+
+impl ProjectTool {
+    pub fn all() -> Vec<Self> {
+        ProjectOp::ALL.into_iter().map(Self::new).collect()
+    }
+
+    fn new(op: ProjectOp) -> Self {
+        Self { op }
+    }
+}
+
+impl Tool<CompanyPermissionContext> for ProjectTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.op.name().into(),
+            description: self.op.description().into(),
+            parameters: self.op.parameters(),
+            risk: self.op.risk(),
+        }
+    }
+
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse(self.op.capability()).ok()
+    }
+
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: json!({"type": "object"}),
+        }
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut CompanyPermissionContext,
+        call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
+        if call.cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let object = arguments
+            .as_object()
+            .ok_or_else(|| invalid("arguments must be an object"))?;
+        let value = match self.op {
+            ProjectOp::Query => query(ctx, object)?,
+            ProjectOp::Register => register(ctx, object)?,
+            ProjectOp::Update => update(ctx, object)?,
+            ProjectOp::Archive => archive(ctx, object)?,
+            ProjectOp::Delete => delete(ctx, object)?,
+        };
+        serde_json::to_string(&value)
+            .map_err(|error| invalid(&format!("serialize result: {error}")))
+    }
+}
+
+fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
+    check_keys(object, &["action", "project_id"])?;
+    let company = open_company(ctx)?;
+    match required_str(object, "action")? {
+        "list" => {
+            let projects = company.projects().map_err(tool_error)?;
+            Ok(json!({"count": projects.len(), "projects": projects}))
+        }
+        "get" => {
+            require_keys(object, &["project_id"])?;
+            let key = required_str(object, "project_id")?;
+            let project = company.project(key).map_err(tool_error)?;
+            Ok(json!({"project": project}))
+        }
+        other => Err(invalid(&format!("unknown action {other}"))),
+    }
+}
+
+fn register(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
+    check_keys(
+        object,
+        &["name", "kind", "root_path", "default_branch", "description"],
+    )?;
+    require_keys(object, &["name", "kind", "root_path"])?;
+    let name = required_str(object, "name")?;
+    let kind = required_str(object, "kind")?;
+    let root = required_str(object, "root_path")?;
+    let branch = optional_str(object, "default_branch")?.unwrap_or("");
+    let description = optional_str(object, "description")?.unwrap_or("");
+    let company = open_company(ctx)?;
+    let id = company
+        .add_project(name, kind, root, branch, description)
+        .map_err(tool_error)?;
+    audit(
+        ctx,
+        &id,
+        "project.create",
+        Some(&format!("name={name} kind={kind} root={root}")),
+    )?;
+    let project = company.project(&id).map_err(tool_error)?;
+    Ok(json!({"project_id": id, "project": project}))
+}
+
+fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
+    check_keys(
+        object,
+        &[
+            "project_id",
+            "name",
+            "kind",
+            "root_path",
+            "default_branch",
+            "description",
+        ],
+    )?;
+    require_keys(object, &["project_id"])?;
+    let id = required_str(object, "project_id")?.to_owned();
+    let company = open_company(ctx)?;
+    let current = company.project(&id).map_err(tool_error)?;
+    let name = optional_str(object, "name")?.unwrap_or(&current.name);
+    let kind = optional_str(object, "kind")?.unwrap_or(&current.kind);
+    let root = optional_str(object, "root_path")?.unwrap_or(&current.root_path);
+    let branch = optional_str(object, "default_branch")?.unwrap_or(&current.default_branch);
+    let description = optional_str(object, "description")?.unwrap_or(&current.description);
+    company
+        .update_project(&current.project_id, name, kind, root, branch, description)
+        .map_err(tool_error)?;
+    audit(
+        ctx,
+        &current.project_id,
+        "project.update",
+        Some(&format!("name={name} kind={kind} root={root}")),
+    )?;
+    let project = company.project(&current.project_id).map_err(tool_error)?;
+    Ok(json!({"project": project}))
+}
+
+fn archive(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
+    check_keys(object, &["action", "project_id"])?;
+    require_keys(object, &["action", "project_id"])?;
+    let archives = match required_str(object, "action")? {
+        "archive" => true,
+        "restore" => false,
+        other => return Err(invalid(&format!("unknown action {other}"))),
+    };
+    let key = required_str(object, "project_id")?;
+    let company = open_company(ctx)?;
+    let current = company.project(key).map_err(tool_error)?;
+    company
+        .set_project_archived(&current.project_id, archives)
+        .map_err(tool_error)?;
+    audit(
+        ctx,
+        &current.project_id,
+        if archives {
+            "project.archive"
+        } else {
+            "project.restore"
+        },
+        Some(&format!("project={}", current.project_id)),
+    )?;
+    let project = company.project(&current.project_id).map_err(tool_error)?;
+    Ok(json!({"project": project}))
+}
+
+fn delete(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
+    check_keys(object, &["project_id"])?;
+    require_keys(object, &["project_id"])?;
+    let key = required_str(object, "project_id")?;
+    let company = open_company(ctx)?;
+    let current = company.project(key).map_err(tool_error)?;
+    company
+        .delete_project(&current.project_id)
+        .map_err(tool_error)?;
+    audit(
+        ctx,
+        &current.project_id,
+        "project.delete",
+        Some(&format!("name={} root={}", current.name, current.root_path)),
+    )?;
+    Ok(json!({
+        "project_id": current.project_id,
+        "status": "deleted",
+    }))
+}
+
+fn open_company(ctx: &CompanyPermissionContext) -> AgentResult<DirectoryCompany> {
+    ctx.workspace.data_dir().map_err(tool_error)?;
+    DirectoryCompany::open_at(&ctx.workspace.config_root).map_err(tool_error)
+}
+
+fn audit(
+    ctx: &mut CompanyPermissionContext,
+    target: &str,
+    action: &str,
+    detail: Option<&str>,
+) -> AgentResult<()> {
+    ctx.permissions
+        .record_audit(
+            &ctx.actor,
+            target,
+            action,
+            Some(capabilities::PROJECT_MANAGE),
+            detail,
+        )
+        .map_err(|error| tool_error(error.to_string()))
+}
+
+fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(invalid(&format!("unknown argument {key}")));
+    }
+    Ok(())
+}
+
+fn require_keys(object: &Map<String, Value>, required: &[&str]) -> AgentResult<()> {
+    if let Some(key) = required.iter().find(|key| !object.contains_key(**key)) {
+        return Err(invalid(&format!("missing argument {key}")));
+    }
+    Ok(())
+}
+
+fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
+}
+
+fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.trim())),
+        Some(_) => Err(invalid(&format!("{key} must be a string"))),
+    }
+}
+
+fn invalid(message: &str) -> AgentError {
+    AgentError::InvalidArguments(message.into())
+}
+
+fn tool_error(error: impl std::fmt::Display) -> AgentError {
+    AgentError::InvalidArguments(error.to_string())
+}
+
+#[cfg(test)]
+#[path = "project_tool_tests.rs"]
+mod tests;
