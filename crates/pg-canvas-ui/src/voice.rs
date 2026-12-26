@@ -1,146 +1,227 @@
-//! Reusable GPUI voice-input button.
+//! Reusable GPUI voice-input component.
 //!
-//! Hosts embed an `Entity<VoiceInput>`, subscribe to [`VoiceInputEvent`], and
-//! insert `Transcript` text into their own focused input. The component owns
-//! only recording/transcription state; it never touches document or business
-//! data.
+//! The trigger is an icon-only microphone button intended to sit inside an
+//! input's suffix. While dictating, [`VoicePanel`] shows the live transcript
+//! lines and the input waveform above the field. Hosts subscribe to
+//! [`VoiceInputEvent`] to insert `Transcript` text into their own input.
+
+mod recognizer;
 
 use gpui_kit::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, Window,
+    AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, RenderOnce,
+    Window,
     component::{
-        ActiveTheme, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        ActiveTheme, Sizable as _,
+        speech::{
+            SpeechButton, SpeechError, SpeechEvent, SpeechState, SpeechStatus, SpeechWaveform,
+        },
+        v_flex,
     },
     div,
     prelude::*,
+    px,
 };
 use pg_config::VoiceConfig;
-use pg_voice::VoiceSession;
+
+use recognizer::make_speech_state;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceInputEvent {
-    /// Recognized text ready to insert into the caller's input.
+    /// Final recognized text ready to insert into the caller's input.
     Transcript(String),
     /// Recording or transcription failed; the message is display-ready.
     Error(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Idle,
-    Recording,
-    Transcribing,
-}
-
 pub struct VoiceInput {
     config: VoiceConfig,
     api_key: Option<String>,
-    session: Option<VoiceSession>,
-    phase: Phase,
+    state: Entity<SpeechState>,
+    live: String,
     error: Option<String>,
 }
 
 impl EventEmitter<VoiceInputEvent> for VoiceInput {}
 
 impl VoiceInput {
-    pub fn new(config: VoiceConfig, api_key: Option<String>) -> Self {
-        Self {
+    pub fn new(config: VoiceConfig, api_key: Option<String>, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| make_speech_state(&config, api_key.as_deref(), cx));
+        let mut this = Self {
             config,
             api_key,
-            session: None,
-            phase: Phase::Idle,
+            state,
+            live: String::new(),
             error: None,
-        }
+        };
+        this.bind(cx);
+        this
     }
 
-    pub fn set_config(&mut self, config: VoiceConfig, api_key: Option<String>) {
-        if self.phase == Phase::Idle {
-            self.config = config;
-            self.api_key = api_key;
-            self.error = None;
-        }
-    }
-
-    pub fn is_recording(&self) -> bool {
-        self.phase == Phase::Recording
-    }
-
-    fn toggle(&mut self, cx: &mut Context<Self>) {
-        match self.phase {
-            Phase::Idle => match VoiceSession::start(&self.config, self.api_key.as_deref()) {
-                Ok(session) => {
-                    self.session = Some(session);
-                    self.phase = Phase::Recording;
-                    self.error = None;
-                    cx.notify();
-                }
-                Err(error) => self.fail(error.to_string(), cx),
-            },
-            Phase::Recording => {
-                let Some(session) = self.session.take() else {
-                    self.phase = Phase::Idle;
-                    cx.notify();
-                    return;
-                };
-                self.phase = Phase::Transcribing;
+    fn bind(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        cx.subscribe(&state, |this, _, event: &SpeechEvent, cx| match event {
+            SpeechEvent::Started => {
+                this.live.clear();
+                this.error = None;
                 cx.notify();
-                cx.spawn(async move |weak, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { session.stop() })
-                        .await;
-                    let _ = weak.update(cx, |this, cx| {
-                        this.phase = Phase::Idle;
-                        match result {
-                            Ok(text) => {
-                                this.error = None;
-                                cx.emit(VoiceInputEvent::Transcript(text));
-                                cx.notify();
-                            }
-                            Err(error) => this.fail(error.to_string(), cx),
-                        }
-                    });
-                })
-                .detach();
             }
-            Phase::Transcribing => {}
-        }
+            SpeechEvent::Partial(text) => {
+                this.live = text.to_string();
+                cx.notify();
+            }
+            SpeechEvent::Final(text) => {
+                this.live.clear();
+                this.error = None;
+                let text = text.trim().to_owned();
+                if text.is_empty() {
+                    let message = "没有识别到语音内容".to_owned();
+                    this.error = Some(message.clone());
+                    cx.emit(VoiceInputEvent::Error(message));
+                } else {
+                    cx.emit(VoiceInputEvent::Transcript(text));
+                }
+                cx.notify();
+            }
+            SpeechEvent::Cancelled => {
+                this.live.clear();
+                this.error = None;
+                cx.notify();
+            }
+            SpeechEvent::Error(error) => {
+                this.live.clear();
+                let message = describe_error(error);
+                this.error = Some(message.clone());
+                cx.emit(VoiceInputEvent::Error(message));
+                cx.notify();
+            }
+        })
+        .detach();
     }
 
-    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
-        self.phase = Phase::Idle;
-        self.error = Some(message.clone());
-        cx.emit(VoiceInputEvent::Error(message));
+    pub fn set_config(
+        &mut self,
+        config: VoiceConfig,
+        api_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.read(cx).status().is_active() {
+            return;
+        }
+        self.config = config;
+        self.api_key = api_key;
+        self.live.clear();
+        self.error = None;
+        self.state = cx.new(|cx| make_speech_state(&self.config, self.api_key.as_deref(), cx));
+        self.bind(cx);
         cx.notify();
+    }
+
+    pub fn panel_visible(&self, cx: &App) -> bool {
+        self.state.read(cx).status().is_active() || !self.live.is_empty() || self.error.is_some()
+    }
+}
+
+fn describe_error(error: &SpeechError) -> String {
+    match error {
+        SpeechError::PermissionDenied => "没有麦克风访问权限".into(),
+        SpeechError::NoInputDevice => "没有找到可用的麦克风输入设备".into(),
+        SpeechError::Unsupported => "当前环境不支持语音输入".into(),
+        SpeechError::Input(error) => format!("录音失败：{error}"),
+        SpeechError::Recognizer(error) => format!("语音识别失败：{error}"),
     }
 }
 
 impl Render for VoiceInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (label, primary) = match self.phase {
-            Phase::Idle => (
-                if self.config.provider == "cloud" {
-                    "语音输入（云端）"
-                } else {
-                    "语音输入"
-                },
-                false,
-            ),
-            Phase::Recording => ("停止录音", true),
-            Phase::Transcribing => ("识别中…", false),
-        };
-        let mut button = Button::new("voice-input")
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        SpeechButton::new(&self.state)
             .small()
-            .label(label)
-            .disabled(self.phase == Phase::Transcribing)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
-        if primary {
-            button = button.primary();
-        }
-        div()
-            .when_some(self.error.clone(), |view, error| {
-                view.child(div().text_xs().text_color(cx.theme().danger).child(error))
-            })
-            .child(button)
+            .show_when_unsupported(true)
     }
+}
+
+/// Recording overlay shown above the input: live transcript lines on top and
+/// the microphone waveform below.
+#[derive(IntoElement)]
+pub struct VoicePanel {
+    input: Entity<VoiceInput>,
+}
+
+impl VoicePanel {
+    pub fn new(input: &Entity<VoiceInput>) -> Self {
+        Self {
+            input: input.clone(),
+        }
+    }
+}
+
+impl RenderOnce for VoicePanel {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let this = self.input.read(cx);
+        let state = this.state.read(cx);
+        let status = state.status();
+        let active = status.is_active();
+        let live = this.live.clone();
+        let error = this.error.clone();
+        if !active && live.is_empty() && error.is_none() {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        let status_text = match status {
+            SpeechStatus::Connecting => "正在连接语音识别…",
+            SpeechStatus::Recording if live.is_empty() => "正在聆听…",
+            SpeechStatus::Stopping => "正在识别…",
+            _ => "",
+        };
+        let mut panel = v_flex()
+            .occlude()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted.alpha(0.32))
+            .text_color(theme.foreground);
+        if !live.is_empty() {
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .child(live),
+            );
+        } else if !status_text.is_empty() {
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(status_text),
+            );
+        }
+        if active {
+            panel = panel.child(
+                SpeechWaveform::new(&this.state)
+                    .w_full()
+                    .with_size(gpui_kit::component::Size::Size(px(30.))),
+            );
+        }
+        if let Some(error) = error {
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(error),
+            );
+        }
+        panel.into_any_element()
+    }
+}
+
+pub fn voice_panel(input: &Entity<VoiceInput>, cx: &App) -> Option<AnyElement> {
+    input
+        .read(cx)
+        .panel_visible(cx)
+        .then(|| VoicePanel::new(input).into_any_element())
 }

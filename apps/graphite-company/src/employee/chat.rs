@@ -22,7 +22,7 @@ use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, AgentStreamEvent, CancellationToken, ContextBudget,
     ModelProviderConfig, NoTools, Session, SessionId,
 };
-use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent};
+use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
 
 const VOICE_CREDENTIAL_KEY: &str = "graphite://voice/cloud";
 
@@ -142,7 +142,7 @@ impl EmployeeView {
             }
         })
         .detach();
-        let voice = cx.new(|_| VoiceInput::new(self.config.voice.clone(), None));
+        let voice = cx.new(|cx| VoiceInput::new(self.config.voice.clone(), None, cx));
         let credential_task = cx.read_credentials(VOICE_CREDENTIAL_KEY);
         let voice_for_key = voice.clone();
         cx.spawn(async move |weak, cx| {
@@ -151,7 +151,7 @@ impl EmployeeView {
                 let _ = weak.update(cx, |view, cx| {
                     let config = view.config.voice.clone();
                     voice_for_key.update(cx, |voice, cx| {
-                        voice.set_config(config, Some(key));
+                        voice.set_config(config, Some(key), cx);
                         cx.notify();
                     });
                 });
@@ -459,6 +459,7 @@ impl EmployeeView {
 
     pub(super) fn chat_composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let input = self.chat.input.clone()?;
+        let voice = self.chat.voice.clone()?;
         let theme = cx.theme();
         let mut row = h_flex()
             .id("employee-chat-composer")
@@ -472,10 +473,12 @@ impl EmployeeView {
             .border_color(theme.border)
             .bg(theme.background)
             .shadow_lg()
-            .child(div().flex_1().min_w_0().child(Input::new(&input)));
-        if let Some(voice) = self.chat.voice.clone() {
-            row = row.child(voice);
-        }
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&input).appearance(false).suffix(voice.clone())),
+            );
         if self.chat.streaming {
             row = row.child(
                 Button::new("chat-cancel")
@@ -492,6 +495,10 @@ impl EmployeeView {
                     .on_click(cx.listener(|view, _, window, cx| view.send_chat(window, cx))),
             );
         }
-        Some(row.into_any_element())
+        let mut column = v_flex().w_full().gap_2();
+        if let Some(panel) = voice_panel(&voice, cx) {
+            column = column.child(panel);
+        }
+        Some(column.child(row).into_any_element())
     }
 }

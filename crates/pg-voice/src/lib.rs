@@ -340,6 +340,38 @@ pub(crate) fn parse_sherpa_text(stdout: &str) -> Result<String, VoiceError> {
     }
 }
 
+/// Encode 16-bit mono PCM samples as a canonical WAV file.
+pub fn encode_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    wav
+}
+
+/// Upload a recorded WAV buffer to the configured OpenAI-compatible cloud
+/// transcription endpoint.
+pub fn transcribe_cloud_wav(
+    config: &VoiceConfig,
+    api_key: &str,
+    wav: &[u8],
+) -> Result<String, VoiceError> {
+    transcribe_cloud(config, api_key, wav)
+}
+
 fn transcribe_cloud(config: &VoiceConfig, api_key: &str, wav: &[u8]) -> Result<String, VoiceError> {
     let base = config.cloud_base_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -457,6 +489,15 @@ mod tests {
         assert!(args.iter().any(|arg| arg.starts_with("--encoder=")));
         assert!(args.iter().any(|arg| arg.starts_with("--decoder=")));
         assert!(args.iter().any(|arg| arg.starts_with("--joiner=")));
+    }
+
+    #[test]
+    fn wav_encoder_has_valid_riff_header() {
+        let wav = encode_wav(&[1, -2, 3], 16_000);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 6);
+        assert_eq!(wav.len(), 50);
     }
 
     #[test]

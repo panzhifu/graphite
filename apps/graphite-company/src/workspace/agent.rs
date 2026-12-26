@@ -33,7 +33,7 @@ use pg_agent_core::{
     AgentError, AgentStreamEvent, CancellationToken, ModelProviderConfig, Session, SessionId,
     SessionStore,
 };
-use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent};
+use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
 use pg_model::DocumentId;
 #[cfg(feature = "workflow")]
 use pg_workflow::WorkflowHost;
@@ -151,7 +151,7 @@ impl Workspace {
             }
             let ai = self.config.ai.clone();
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入消息…"));
-            let voice = cx.new(|_| VoiceInput::new(self.config.voice.clone(), None));
+            let voice = cx.new(|cx| VoiceInput::new(self.config.voice.clone(), None, cx));
             let voice_task = cx.read_credentials(voice_credential_key());
             let voice_for_key = voice.clone();
             cx.spawn(async move |weak, cx| {
@@ -160,7 +160,7 @@ impl Workspace {
                     let _ = weak.update(cx, |w, cx| {
                         let config = w.config.voice.clone();
                         voice_for_key.update(cx, |voice, cx| {
-                            voice.set_config(config, Some(key));
+                            voice.set_config(config, Some(key), cx);
                             cx.notify();
                         });
                     });
@@ -625,8 +625,11 @@ impl Workspace {
             controls = controls.child("状态 · 执行中");
         } else {
             controls = controls
-                .child(div().flex_1().child(Input::new(&panel.input)))
-                .child(panel.voice.clone())
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&panel.input).suffix(panel.voice.clone())),
+                )
                 .child(
                     Button::new("send-agent")
                         .primary()
@@ -747,6 +750,7 @@ impl Workspace {
                             ),
                     )
                 })
+                .when_some(voice_panel(&panel.voice, cx), |v, panel| v.child(panel))
                 .child(controls.flex_shrink_0())
                 .into_any_element(),
         )
