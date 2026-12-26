@@ -1,3 +1,5 @@
+#[cfg(feature = "agent")]
+mod chat;
 mod frames;
 mod organization;
 mod panels;
@@ -60,6 +62,8 @@ pub(crate) struct EmployeeView {
     settings_open: bool,
     settings_error: Option<crate::ui_error::UiError>,
     settings_info: Option<String>,
+    #[cfg(feature = "agent")]
+    chat: chat::ChatState,
 }
 
 impl EmployeeView {
@@ -103,6 +107,8 @@ impl EmployeeView {
             settings_open: false,
             settings_error: None,
             settings_info: None,
+            #[cfg(feature = "agent")]
+            chat: chat::ChatState::default(),
         };
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
@@ -173,6 +179,8 @@ impl EmployeeView {
 
     fn overview(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
+        #[cfg(feature = "agent")]
+        self.close_chat(cx);
         self.refresh_id += 1;
         if let Some(pilot) = &mut self.pilot {
             pilot.close();
@@ -223,6 +231,8 @@ impl EmployeeView {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
+        #[cfg(feature = "agent")]
+        self.close_chat(cx);
         self.refresh_id += 1;
         if let Some(pilot) = &mut self.pilot {
             pilot.close();
@@ -302,9 +312,14 @@ impl EmployeeView {
                             .detach();
                         }
                     }
-                    if view.scene.focused().is_some() {
+                    if let Some(index) = view.scene.focused() {
                         view.panel = None;
                         view.refresh_id += 1;
+                        #[cfg(feature = "agent")]
+                        view.open_chat(index, window, cx);
+                    } else {
+                        #[cfg(feature = "agent")]
+                        view.close_chat(cx);
                     }
                     if let Some(pilot) = &mut view.pilot {
                         pilot.show(view.scene.focused().map(|i| &view.employees[i]), window, cx);
@@ -446,57 +461,6 @@ impl EmployeeView {
             .pb(px(14.))
     }
 
-    fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let hover = theme.muted;
-        let icon = |id: &'static str, glyph: IconName, factor: f32| {
-            div()
-                .id(id)
-                .size(px(30.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |d| d.bg(hover))
-                .child(Icon::new(glyph).size(px(16.)))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.focus.focus(window, cx);
-                    if factor == 1. {
-                        view.reset(cx);
-                    } else {
-                        let (w, h) = view.viewport;
-                        view.zoom_at(w * 0.5, h * 0.5, factor, cx);
-                    }
-                }))
-        };
-        h_flex()
-            .id("zoom-controls")
-            .absolute()
-            .bottom(px(18.))
-            .right(px(20.))
-            .occlude()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .shadow_sm()
-            .p(px(3.))
-            .child(icon("zoom-out", IconName::Minus, 1. / 1.2))
-            .child(
-                div()
-                    .w(px(50.))
-                    .text_center()
-                    .text_size(px(12.))
-                    .child(format!("{:.0}%", self.scene.camera().scale.to_f64() * 100.)),
-            )
-            .child(icon("zoom-in", IconName::Plus, 1.2))
-            .when(self.scene.focused().is_some(), |row| {
-                row.child(div().h(px(14.)).w(px(1.)).mx(px(3.)).bg(theme.border))
-                    .child(icon("overview", IconName::Scan, 1.))
-            })
-    }
-
     fn draw_employee(&self, spot: Spot, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let person = &self.employees[spot.index];
@@ -626,7 +590,12 @@ impl Render for EmployeeView {
         } else {
             0.
         };
-        let w = (size.width.as_f32() - RAIL - width).max(1.);
+        #[cfg(feature = "agent")]
+        let chat_active = self.chat.active();
+        #[cfg(not(feature = "agent"))]
+        let chat_active = false;
+        let chat_width = if chat_active { 340. } else { 0. };
+        let w = (size.width.as_f32() - RAIL - width - chat_width).max(1.);
         let h = (size.height.as_f32() - BAR).max(1.);
         if self.viewport != (w, h) {
             self.viewport = (w, h);
@@ -700,6 +669,18 @@ impl Render for EmployeeView {
         if self.panel.is_none() && self.pilot.as_ref().and_then(|p| p.store.as_ref()).is_some() {
             content = content.child(self.panel_buttons(cx));
         }
+        #[cfg(feature = "agent")]
+        if let Some(composer) = self.chat_composer(cx) {
+            let composer_width = 520_f32.min((w - 32.).max(260.));
+            content = content.child(
+                div()
+                    .absolute()
+                    .left(px((w - composer_width) * 0.5))
+                    .bottom(px(18.))
+                    .w(px(composer_width))
+                    .child(composer),
+            );
+        }
         if issue && (self.pilot.is_none() || self.error.is_some()) {
             let hover = cx.theme().muted;
             content = content.child(
@@ -728,6 +709,10 @@ impl Render for EmployeeView {
                     })),
             );
         }
+        #[cfg(feature = "agent")]
+        let chat_panel = chat_active.then(|| self.chat_panel(cx)).flatten();
+        #[cfg(not(feature = "agent"))]
+        let chat_panel: Option<gpui_kit::AnyElement> = None;
         let settings_overlay = self.settings_open.then(|| self.settings_view(cx));
         let root = v_flex()
             .relative()
@@ -763,6 +748,9 @@ impl Render for EmployeeView {
                     .flex_1()
                     .min_h_0()
                     .child(self.navigation(cx))
+                    .when_some(chat_panel, |row, panel| {
+                        row.child(div().h_full().w(px(340.)).flex_shrink_0().child(panel))
+                    })
                     .child(content)
                     .when_some(self.panel.as_ref(), |row, panel| {
                         row.child(

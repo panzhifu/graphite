@@ -54,6 +54,10 @@ cargo run --locked --package pg-employee -- company org
 
 命令完整参数以 `pg-employee company --help` 为准。
 
+## 智能体对话面板
+
+点击员工形象放大后，左侧显示与该员工的对话结果区域，员工形象下方显示消息输入框和语音输入按钮，右侧仍为该员工的档案抽屉。对话使用 `config.json` 中当前的 AI 服务商配置和系统凭据管理器中的 API Key；不修改画布或员工数据。对话历史目前仅在本次运行内保留，切换员工后重新开始。
+
 ## 审阅与分配权限
 
 公司工作台任务模块保留通用 `ReviewerAuthority` / `RosterLookup` 接口，但当前生产环境使用默认拒绝的 `NoReviewerAuthority`，不授予审阅或负责人分配权限。专门的审阅分配权限功能另行设计。

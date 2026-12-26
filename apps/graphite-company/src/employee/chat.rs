@@ -1,0 +1,497 @@
+//! Employee conversation panel: left result history and composer under the
+//! focused employee. Uses the configured AI provider; voice input reuses the
+//! shared component.
+
+use super::EmployeeView;
+use gpui_kit::{
+    AnyElement, Context, Entity, Focusable as _, FontWeight, IntoElement, ParentElement,
+    ScrollHandle, Styled, Task, Window,
+    component::{
+        ActiveTheme, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use pg_agent_core::{
+    AgentError, AgentLoop, AgentResult, AgentStreamEvent, CancellationToken, ContextBudget,
+    ModelProviderConfig, NoTools, Session, SessionId,
+};
+use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent};
+
+const VOICE_CREDENTIAL_KEY: &str = "graphite://voice/cloud";
+
+fn ai_credential_key(provider: &str) -> String {
+    match provider {
+        pg_config::AI_PROVIDER_DEEPSEEK => "graphite://agent/deepseek".into(),
+        other => format!("graphite://agent/{other}"),
+    }
+}
+
+#[derive(Clone)]
+struct ChatTarget {
+    id: String,
+    name: String,
+    title: String,
+    department: String,
+    skills: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    User,
+    Assistant,
+}
+
+struct ChatMessage {
+    role: Role,
+    text: String,
+}
+
+pub(super) struct ChatState {
+    target: Option<ChatTarget>,
+    input: Option<Entity<InputState>>,
+    voice: Option<Entity<VoiceInput>>,
+    messages: Vec<ChatMessage>,
+    streaming: bool,
+    cancel: CancellationToken,
+    task: Option<Task<()>>,
+    error: Option<String>,
+    session: Session,
+    scroll: ScrollHandle,
+}
+
+impl Default for ChatState {
+    fn default() -> Self {
+        Self {
+            target: None,
+            input: None,
+            voice: None,
+            messages: Vec::new(),
+            streaming: false,
+            cancel: CancellationToken::default(),
+            task: None,
+            error: None,
+            session: Session::new(SessionId::generate()),
+            scroll: ScrollHandle::new(),
+        }
+    }
+}
+
+impl ChatState {
+    pub(super) fn active(&self) -> bool {
+        self.target.is_some()
+    }
+}
+
+enum ChatEvent {
+    Delta(String),
+    Finished(Box<Session>, AgentResult<()>),
+}
+
+fn system_prompt(target: &ChatTarget) -> String {
+    let skills = if target.skills.is_empty() {
+        "暂无".to_owned()
+    } else {
+        target.skills.join("、")
+    };
+    format!(
+        "你是「{}」，公司中的{}，归属部门：{}。\n职责与描述：{}\n技能：{}\n请用中文简洁回答，专注当前任务。",
+        target.name, target.title, target.department, target.title, skills
+    )
+}
+
+fn error_message(error: &AgentError) -> String {
+    format!("对话失败 · {error}")
+}
+
+impl EmployeeView {
+    pub(super) fn open_chat(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(person) = self.employees.get(index).cloned() else {
+            return;
+        };
+        let target = ChatTarget {
+            id: person.id.clone(),
+            name: person.name.clone(),
+            title: person.title.clone(),
+            department: person.department.clone(),
+            skills: person.skills.clone(),
+        };
+        if self
+            .chat
+            .target
+            .as_ref()
+            .is_some_and(|current| current.id == target.id)
+        {
+            self.chat.target = Some(target);
+            return;
+        }
+        self.chat.cancel.cancel();
+        self.chat = ChatState::default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("给「{}」发消息…", person.name))
+        });
+        cx.subscribe_in(&input, window, |view, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                view.send_chat(window, cx);
+            }
+        })
+        .detach();
+        let voice = cx.new(|_| VoiceInput::new(self.config.voice.clone(), None));
+        let credential_task = cx.read_credentials(VOICE_CREDENTIAL_KEY);
+        let voice_for_key = voice.clone();
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Some((_, bytes))) = credential_task.await {
+                let key = String::from_utf8_lossy(&bytes).into_owned();
+                let _ = weak.update(cx, |view, cx| {
+                    let config = view.config.voice.clone();
+                    voice_for_key.update(cx, |voice, cx| {
+                        voice.set_config(config, Some(key));
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
+        cx.subscribe_in(
+            &voice,
+            window,
+            |view, _, event: &VoiceInputEvent, window, cx| {
+                match event {
+                    VoiceInputEvent::Transcript(text) => {
+                        if let Some(input) = &view.chat.input {
+                            let current = input.read(cx).value().to_string();
+                            let next = if current.trim().is_empty() {
+                                text.clone()
+                            } else {
+                                format!("{} {}", current.trim_end(), text)
+                            };
+                            input.update(cx, |input, cx| input.set_value(next, window, cx));
+                            input.focus_handle(cx).focus(window, cx);
+                        }
+                    }
+                    VoiceInputEvent::Error(error) => {
+                        view.chat.error = Some(format!("语音输入失败 · {error}"));
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.chat.target = Some(target);
+        self.chat.input = Some(input.clone());
+        self.chat.voice = Some(voice);
+        input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_chat(&mut self, _cx: &mut Context<Self>) {
+        self.chat.cancel.cancel();
+        self.chat.task = None;
+        self.chat = ChatState::default();
+    }
+
+    pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.streaming {
+            return;
+        }
+        let Some(target) = self.chat.target.clone() else {
+            return;
+        };
+        let Some(input) = self.chat.input.clone() else {
+            return;
+        };
+        let text = input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        let ai = self.config.ai.clone();
+        let provider = ai.provider.clone();
+        let needs_key = provider != pg_config::AI_PROVIDER_OLLAMA;
+        let credential_key = ai_credential_key(&provider);
+        let credential_task = cx.read_credentials(&credential_key);
+        self.chat.error = None;
+        self.chat.messages.push(ChatMessage {
+            role: Role::User,
+            text: text.clone(),
+        });
+        self.chat.messages.push(ChatMessage {
+            role: Role::Assistant,
+            text: String::new(),
+        });
+        self.chat.streaming = true;
+        self.chat.cancel = CancellationToken::default();
+        let cancel = self.chat.cancel.clone();
+        self.chat.scroll.scroll_to_bottom();
+        let session = self.chat.session.clone();
+        let budget = ContextBudget::new(
+            ai.context_max_events,
+            ai.context_max_chars,
+            ai.context_keep_recent,
+        );
+        cx.notify();
+        let task = cx.spawn(async move |weak, cx| {
+            let api_key = if needs_key {
+                match credential_task.await {
+                    Ok(Some((_, bytes))) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                    Ok(None) => {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.chat_failed("请先在设置 → AI 保存 API Key".into(), cx);
+                        });
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.chat_failed("读取 API Key 失败".into(), cx);
+                        });
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let config = ModelProviderConfig {
+                provider,
+                api: ai.api,
+                api_key,
+                base_url: ai.base_url,
+                model: ai.model,
+            };
+            let adapter = match config.into_adapter() {
+                Ok(adapter) => adapter,
+                Err(error) => {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.chat_failed(error_message(&error), cx);
+                    });
+                    return;
+                }
+            };
+            let agent = AgentLoop::new(adapter, NoTools, 1)
+                .with_system_prompt(system_prompt(&target))
+                .with_context_budget(budget);
+            let (tx, rx) = async_channel::bounded::<ChatEvent>(32);
+            let thread = std::thread::Builder::new()
+                .name("employee-chat".into())
+                .spawn(move || {
+                    let mut local = session;
+                    let result = agent.run_turn_stream_with_cancel(
+                        &mut local,
+                        text,
+                        &mut |event| {
+                            if let AgentStreamEvent::TextDelta(delta) = event {
+                                let _ = tx.send_blocking(ChatEvent::Delta(delta));
+                            }
+                            Ok(())
+                        },
+                        &cancel,
+                    );
+                    let _ =
+                        tx.send_blocking(ChatEvent::Finished(Box::new(local), result.map(|_| ())));
+                });
+            if thread.is_err() {
+                let _ = weak.update(cx, |view, cx| {
+                    view.chat_failed("无法启动对话线程".into(), cx);
+                });
+                return;
+            }
+            while let Ok(event) = rx.recv().await {
+                if weak
+                    .update(cx, |view, cx| view.handle_chat_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.chat.task = Some(task);
+    }
+
+    fn handle_chat_event(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
+        match event {
+            ChatEvent::Delta(delta) => {
+                if let Some(message) = self
+                    .chat
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|message| message.role == Role::Assistant)
+                {
+                    message.text.push_str(&delta);
+                }
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::Finished(session, result) => {
+                self.chat.session = *session;
+                self.chat.streaming = false;
+                if let Err(error) = result {
+                    self.chat_failed(error_message(&error), cx);
+                    return;
+                } else if let Some(last) = self.chat.messages.last_mut()
+                    && last.role == Role::Assistant
+                    && last.text.trim().is_empty()
+                {
+                    last.text = "（没有回复内容）".into();
+                }
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+        }
+    }
+
+    fn chat_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.chat.streaming = false;
+        self.chat.error = Some(message);
+        if self
+            .chat
+            .messages
+            .last()
+            .is_some_and(|last| last.role == Role::Assistant && last.text.trim().is_empty())
+        {
+            self.chat.messages.pop();
+        }
+        cx.notify();
+    }
+
+    fn cancel_chat(&mut self, cx: &mut Context<Self>) {
+        self.chat.cancel.cancel();
+        self.chat_failed("已取消本次回复".into(), cx);
+    }
+
+    pub(super) fn chat_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.chat.target.as_ref()?;
+        let theme = cx.theme();
+        let mut scroll = div()
+            .id("employee-chat-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.chat.scroll)
+            .p_3();
+        if self.chat.messages.is_empty() {
+            scroll = scroll.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("向「{}」发送消息开始对话。", target.name)),
+            );
+        }
+        for message in &self.chat.messages {
+            let (label, color) = match message.role {
+                Role::User => ("你", theme.primary),
+                Role::Assistant => (target.name.as_str(), theme.success),
+            };
+            let text = if message.text.is_empty() && self.chat.streaming {
+                "正在回复…".to_owned()
+            } else {
+                message.text.clone()
+            };
+            scroll = scroll.child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .mb_3()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(label.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(8.))
+                            .bg(theme.muted.alpha(0.42))
+                            .p_2()
+                            .text_size(px(13.))
+                            .text_color(theme.foreground)
+                            .child(text),
+                    ),
+            );
+        }
+        let mut panel = v_flex()
+            .id("employee-chat-panel")
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("与 {} 对话", target.name)),
+                    )
+                    .when(self.chat.streaming, |row| {
+                        row.child(div().text_xs().text_color(theme.primary).child("回复中…"))
+                    }),
+            )
+            .child(scroll.vertical_scrollbar(&self.chat.scroll));
+        if let Some(error) = &self.chat.error {
+            panel = panel.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(error.clone()),
+            );
+        }
+        Some(panel.into_any_element())
+    }
+
+    pub(super) fn chat_composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let input = self.chat.input.clone()?;
+        let theme = cx.theme();
+        let mut row = h_flex()
+            .id("employee-chat-composer")
+            .occlude()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .p_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_lg()
+            .child(div().flex_1().min_w_0().child(Input::new(&input)));
+        if let Some(voice) = self.chat.voice.clone() {
+            row = row.child(voice);
+        }
+        if self.chat.streaming {
+            row = row.child(
+                Button::new("chat-cancel")
+                    .small()
+                    .label("取消")
+                    .on_click(cx.listener(|view, _, _, cx| view.cancel_chat(cx))),
+            );
+        } else {
+            row = row.child(
+                Button::new("chat-send")
+                    .primary()
+                    .small()
+                    .label("发送")
+                    .on_click(cx.listener(|view, _, window, cx| view.send_chat(window, cx))),
+            );
+        }
+        Some(row.into_any_element())
+    }
+}

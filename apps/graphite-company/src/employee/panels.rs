@@ -4,9 +4,9 @@ use super::{
     store::EmployeeStore as _,
 };
 use gpui_kit::{
-    Context, TestSupportExt, Window,
+    Context, IntoElement, TestSupportExt, Window,
     assets::IconName,
-    component::{ActiveTheme, Icon},
+    component::{ActiveTheme, Icon, h_flex},
     div,
     prelude::*,
     px,
@@ -124,5 +124,58 @@ impl EmployeeView {
             });
         })
         .detach();
+    }
+}
+
+impl EmployeeView {
+    pub(super) fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let hover = theme.muted;
+        let icon = |id: &'static str, glyph: IconName, factor: f32| {
+            div()
+                .id(id)
+                .size(px(30.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover))
+                .child(Icon::new(glyph).size(px(16.)))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.focus.focus(window, cx);
+                    if factor == 1. {
+                        view.reset(cx);
+                    } else {
+                        let (w, h) = view.viewport;
+                        view.zoom_at(w * 0.5, h * 0.5, factor, cx);
+                    }
+                }))
+        };
+        h_flex()
+            .id("zoom-controls")
+            .absolute()
+            .bottom(px(18.))
+            .right(px(20.))
+            .occlude()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_sm()
+            .p(px(3.))
+            .child(icon("zoom-out", IconName::Minus, 1. / 1.2))
+            .child(
+                div()
+                    .w(px(50.))
+                    .text_center()
+                    .text_size(px(12.))
+                    .child(format!("{:.0}%", self.scene.camera().scale.to_f64() * 100.)),
+            )
+            .child(icon("zoom-in", IconName::Plus, 1.2))
+            .when(self.scene.focused().is_some(), |row| {
+                row.child(div().h(px(14.)).w(px(1.)).mx(px(3.)).bg(theme.border))
+                    .child(icon("overview", IconName::Scan, 1.))
+            })
     }
 }
