@@ -140,6 +140,12 @@ impl Document {
     /// Validate a transaction without mutating the document. Used by history
     /// adapters so a rejected transaction never enters the undo stack.
     pub fn check_transaction(&self, transaction: &Transaction) -> Result<(), Conflict> {
+        self.validate_transaction(transaction).map(|_| ())
+    }
+
+    fn validate_transaction(&self, transaction: &Transaction) -> Result<Vec<usize>, Conflict> {
+        self.undo_manager.check_available()?;
+        let mut unchanged = Vec::new();
         if transaction.is_empty() {
             return Err(Conflict::Invalid {
                 reason: "empty transaction".into(),
@@ -157,12 +163,12 @@ impl Document {
         // A paste or split can reference nodes/edges created earlier in this
         // transaction. Validate against staged results before writing any event.
         let mut staged = (transaction.commands.len() > 1
-            && transaction
-                .commands
-                .iter()
-                .any(|cmd| cmd.payload.touches_wiring()))
+            && transaction.commands.iter().any(|cmd| {
+                cmd.payload.touches_wiring()
+                    || matches!(cmd.payload, ResolvedCommand::SetNodeContent { .. })
+            }))
         .then(|| self.clone());
-        for command in &transaction.commands {
+        for (index, command) in transaction.commands.iter().enumerate() {
             if command.actor != transaction.actor || command.revision.peer() != transaction.actor {
                 return Err(Conflict::Invalid {
                     reason: "command does not belong to transaction".into(),
@@ -187,11 +193,6 @@ impl Document {
                     reason: "permission denied".into(),
                 });
             }
-            if let Some(doc) = &mut staged {
-                doc.apply(&command.payload, command.revision)?;
-            } else if command.payload.touches_wiring() {
-                self.check_wiring(&command.payload)?;
-            }
             for read in &command.reads {
                 if let ReadSet::Node {
                     id,
@@ -208,8 +209,45 @@ impl Document {
                     }
                 }
             }
+            if let ResolvedCommand::SetNodeContent {
+                id,
+                content,
+                expected_version,
+            } = &command.payload
+            {
+                let actual = self.version_of(*id);
+                if actual != *expected_version {
+                    return Err(Conflict::VersionMismatch {
+                        id: *id,
+                        expected: *expected_version,
+                        actual,
+                    });
+                }
+                let node = staged
+                    .as_ref()
+                    .unwrap_or(self)
+                    .nodes
+                    .get(*id)
+                    .ok_or_else(|| Conflict::Invalid {
+                        reason: "missing node".into(),
+                    })?;
+                if node.content == *content {
+                    unchanged.push(index);
+                    continue;
+                }
+                if command.revision <= node.revision {
+                    return Err(Conflict::Invalid {
+                        reason: "stale content revision".into(),
+                    });
+                }
+            }
+            if let Some(doc) = &mut staged {
+                doc.apply(&command.payload, command.revision)?;
+            } else if command.payload.touches_wiring() {
+                self.check_wiring(&command.payload)?;
+            }
         }
-        Ok(())
+        Ok(unchanged)
     }
 
     pub fn commit(&mut self, transaction: Transaction) -> Result<(), Conflict> {
@@ -226,9 +264,7 @@ impl Document {
         &mut self,
         transaction: Transaction,
     ) -> Result<Vec<crate::InverseOp>, Conflict> {
-        let inverses = self.commit_collecting_silent(transaction.clone())?;
-        self.pending_edits.push(CommittedEdit { transaction });
-        Ok(inverses)
+        self.commit_with_history_owner(transaction.actor, transaction, true)
     }
 
     /// Commit a transaction and return the inverse operation of every applied
@@ -237,7 +273,7 @@ impl Document {
         &mut self,
         transaction: Transaction,
     ) -> Result<Vec<crate::InverseOp>, Conflict> {
-        self.commit_with_history_owner(transaction.actor, transaction)
+        self.commit_with_history_owner(transaction.actor, transaction, false)
     }
 
     /// The host has approved this specific agent edit on the local canvas.
@@ -258,16 +294,28 @@ impl Document {
                 reason: "agent edit requires approval by the local actor".into(),
             });
         }
-        self.commit_with_history_owner(approver, transaction)
+        self.commit_with_history_owner(approver, transaction, false)
             .map(|_| ())
     }
 
     fn commit_with_history_owner(
         &mut self,
         history_owner: ActorId,
-        transaction: Transaction,
+        mut transaction: Transaction,
+        queue: bool,
     ) -> Result<Vec<crate::InverseOp>, Conflict> {
-        self.check_transaction(&transaction)?;
+        let unchanged = self.validate_transaction(&transaction)?;
+        if !unchanged.is_empty() {
+            let mut index = 0;
+            transaction.commands.retain(|_| {
+                let keep = unchanged.binary_search(&index).is_err();
+                index += 1;
+                keep
+            });
+            if transaction.is_empty() {
+                return Ok(Vec::new());
+            }
+        }
 
         for command in &transaction.commands {
             self.lamport = self.lamport.max(command.revision.lamport());
@@ -314,6 +362,11 @@ impl Document {
                 undo_op_ids,
                 inverses.clone(),
             ));
+        } else {
+            self.undo_manager.external_epoch += 1;
+        }
+        if queue {
+            self.pending_edits.push(CommittedEdit { transaction });
         }
         Ok(inverses)
     }
@@ -422,7 +475,7 @@ impl Document {
     }
 }
 
-fn action_for(command: &ResolvedCommand) -> Action {
+pub(crate) fn action_for(command: &ResolvedCommand) -> Action {
     match command {
         ResolvedCommand::AddNode { .. }
         | ResolvedCommand::AddEdge { .. }

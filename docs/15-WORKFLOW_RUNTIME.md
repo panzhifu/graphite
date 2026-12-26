@@ -33,17 +33,17 @@
 
 ## 1.1 可选引入
 
-`pg-workflow` 是**可选 feature**，不是思维导图开发的前置依赖：
+`pg-workflow` 是**可选 feature**，不是基础画布/节点编辑的前置依赖：
 
 - `pg-app` 默认 feature 为空，不引入 `pg-workflow`
 - 需要图执行能力时，使用 `--features workflow` 显式开启
-- 纯思维导图、画布编辑、导入导出、撤销重做不依赖该 crate
+- 纯画布编辑、导入导出、撤销重做不依赖该 crate
 - 二次开发也可以直接依赖 `pg-workflow`，不经过 `pg-app` feature
 
 命令示例：
 
 ```bash
-# 纯思维导图开发：不编译、不引入 pg-workflow
+# 基础画布开发：不编译、不引入 pg-workflow
 cargo check -p pg-app
 
 # 工作流 / 漫剧执行能力：显式开启
@@ -208,7 +208,7 @@ LLM / Tool / Subgraph 执行器需要宿主服务注入，不放在 `pg-workflow
 | 工具调用 | `WORKFLOW_TOOL_KIND` | 工具调用 |
 | 子流程 | `WORKFLOW_SUBGRAPH_KIND` | 子流程 |
 
-这些节点只在工作流 feature 下出现；默认思维导图构建不引入它们。属性通过通用属性面板设置，使用上文 `graphite.workflow.*` 键名。
+这些节点只在工作流 feature 下出现；默认画布构建不引入它们。属性通过通用属性面板设置，使用上文 `graphite.workflow.*` 键名。
 
 ---
 

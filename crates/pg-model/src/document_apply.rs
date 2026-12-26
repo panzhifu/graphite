@@ -49,6 +49,7 @@ impl Document {
             }
             ResolvedCommand::RemoveNode { id }
             | ResolvedCommand::ResizeNode { id, .. }
+            | ResolvedCommand::SetNodeContent { id, .. }
             | ResolvedCommand::SetTransform { id, .. }
             | ResolvedCommand::SetNodeFlag { id, .. }
             | ResolvedCommand::SetParent { id, .. }
@@ -117,7 +118,8 @@ impl Document {
         revision: Revision,
     ) -> Result<crate::event::InverseOp, Conflict> {
         use crate::event::InverseOp;
-        self.state.folded_branches.clear();
+        self.check_edge_rules(command)?;
+        self.invalidate_visibility();
         match command {
             ResolvedCommand::AddNode {
                 id,
@@ -216,7 +218,7 @@ impl Document {
                 self.remove_node_cascade(*id);
                 Ok(InverseOp::RestoreNode {
                     id: *id,
-                    node,
+                    node: Box::new(node),
                     index_in_parent,
                     descendants: saved_descendants,
                     edges: saved_edges,
@@ -258,7 +260,12 @@ impl Document {
                 self.refresh_subtree_bounds(*id);
                 Ok(InverseOp::SetTransform { id: *id, old })
             }
-            ResolvedCommand::SetNodeFlag { id, flag, enabled } => {
+            ResolvedCommand::SetNodeFlag { id, flag, enabled }
+            | ResolvedCommand::SetNodeFlags {
+                id,
+                flags: flag,
+                enabled,
+            } => {
                 let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
                     reason: "missing node".into(),
                 })?;
@@ -280,6 +287,20 @@ impl Document {
             } => self.apply_connection(*id, Some(*kind), connection, revision),
             ResolvedCommand::ReconnectPorts { id, connection } => {
                 self.apply_connection(*id, None, connection, revision)
+            }
+            ResolvedCommand::SetNodeContent { id, content, .. } => {
+                let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
+                    reason: "missing node".into(),
+                })?;
+                let old = if revision >= node.revision {
+                    node.revision = revision;
+                    std::mem::replace(&mut node.content, content.clone())
+                } else {
+                    node.content.clone()
+                };
+                self.bump_version(*id);
+                self.refresh_bounds(*id);
+                Ok(InverseOp::SetNodeContent { id: *id, old })
             }
             ResolvedCommand::SetAttribute { target, key, value } => {
                 self.validate_port_attribute(target, key, Some(value))?;
@@ -399,9 +420,6 @@ impl Document {
                     });
                 }
 
-                if *kind == crate::mindmap::BRANCH {
-                    crate::mindmap::validate_branch(self, *source, *target)?;
-                }
                 self.edges.insert(
                     *id,
                     Edge {
@@ -464,29 +482,6 @@ impl Document {
                     key: "name".into(),
                     old,
                 })
-            }
-            ResolvedCommand::SetNodeFlags { id, flags, enabled } => {
-                let node = self.nodes.get_mut(*id).ok_or(Conflict::Invalid {
-                    reason: "missing node".into(),
-                })?;
-                let old = node.flags;
-                let flags = NodeFlags::from_bits(*flags);
-                for bit in [
-                    NodeFlags::HIDDEN,
-                    NodeFlags::LOCKED,
-                    NodeFlags::COLLAPSED,
-                    NodeFlags::BRANCH_COLLAPSED,
-                ] {
-                    if flags.contains(bit) {
-                        if *enabled {
-                            node.flags.set(bit);
-                        } else {
-                            node.flags.clear(bit);
-                        }
-                    }
-                }
-                self.bump_version(*id);
-                Ok(InverseOp::SetFlags { id: *id, old })
             }
             ResolvedCommand::RemoveAttribute { target, key } => {
                 self.validate_port_attribute(target, key, None)?;
@@ -574,7 +569,7 @@ impl Document {
             // for every replica (local or remote) to reproduce the same result.
             ResolvedCommand::UndoTransaction { inverse_ops, .. } => {
                 for inverse in inverse_ops.iter().rev() {
-                    self.apply_inverse(inverse);
+                    self.apply_inverse(inverse, revision);
                 }
                 Ok(InverseOp::None)
             }

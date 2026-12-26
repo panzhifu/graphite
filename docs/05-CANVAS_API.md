@@ -17,7 +17,7 @@
 - 在文件树选择目录后点击「＋」或按 Ctrl+N 添加画布。双击文件打开，按 F2 重命名，拖到目录移动。右键项目名称可导入画布、导入资源、打开所在位置和关闭项目。双击标签可重命名，中键关闭。关闭最后一张画布后保留项目和文件树。
 - Ctrl+Shift+N 新建项目，Ctrl+O 选择项目目录，Ctrl+S 保存当前画布，Ctrl+Alt+S 保存全部，Ctrl+Shift+S 另存副本，Ctrl+W 关闭标签，Ctrl+B 切换侧边栏。保存通过快捷键或 File 菜单触发；设置中可修改快捷键、主题、画布文本默认字号、碰撞策略和自动备份间隔。
 - 后台按设置将有未保存修改的画布写入 `.graphite/recovery/`。每个画布仅保留一份最新快照，后续自动备份会替换它。应用不提供手动恢复入口；如需找回快照，可到项目目录的 `.graphite/recovery/` 中按画布 ID 找到对应 `.graphite` 文件。
-- 按 Space 打开节点创建面板，可按名称、别名或分类选择要创建的类型。右键空白画布也可快捷创建。双击空图片占位区域选择本地图片。「笔记」演示嵌套容器、折叠区域、选项卡和滚动区。布局定义见 [layout.rs](../crates/pg-app/src/node_ui/layout.rs)。
+- 按 Space 打开节点创建面板，可按名称、别名或分类选择要创建的类型。右键空白画布也可快捷创建。双击空图片占位区域选择本地图片。「笔记」演示嵌套容器、折叠区域、选项卡和滚动区。布局定义见 [layout.rs](../apps/graphite-editor/src/node_ui/layout.rs)。
 
 ### 在当前画布中查找节点
 
@@ -51,9 +51,13 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - `Document` 唯一拥有节点 arena、边、事件日志、ABAC 策略与空间索引
 - `CommandEngine` 是唯一写入入口：UI 经 `AppState::commit_commands` → `engine.submit_silent`；Agent 审批写经 `engine.submit_approved_agent_silent`；整体替换（切标签 / 导入 / 重置）走显式 `engine.replace_document`
 - `AppState` 不再持有独立的 `document` / `plugins` 字段；读取经 `CommandEngine` 的 `Deref<Target=Document>` 与 `plugins()` 访问器
-- 逆操作随提交产生，`pg-history` 据此实现全局撤销
+- `Document` 的 `UndoManager` 维护本地撤销历史，`pg-history` 提供操作接口
 - 只读查询通过 `Document::query_*` / `text_of` / 渲染树
 - UI 状态（选择、拖拽、平移）留在 `pg-interaction::Selection` / `ToolState`
+
+### 移动操作统一入口 [已实现]
+
+`pg_model::operation::plan_move_node` 是移动节点的唯一操作实现：接收 `MoveNodeRequest`（操作编号、文档、节点、预期版本、目标位置），校验主体写权限与节点版本，保留原尺寸并返回 `SetTransform` 命令和 `ReadSet`。鼠标拖动与 `canvas.move_node` 均调用它；零位移返回 `Unchanged`，不产生空事务。当前只覆盖移动，其他操作仍按原路径 [DOC-072](20-PHASE1_MOVE_OPERATION.md)。
 
 当前差距：
 
@@ -61,7 +65,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 | --- | --- |
 | UI 唯一经 `CommandEngine` 写入 | ✅ 已接入：`commit_exact_commands` → `engine.submit_silent`；Agent → `submit_approved_agent_silent` |
 | 命令自动驱动历史 | `DocumentHistory` 已实现，撤销/重做由可配置快捷键驱动，事件日志保持一致 |
-| 事件订阅 | `EventLog` 已实现，UI 尚未消费事件流 |
+| 事件订阅 | `EventLog` 已实现，状态栏已只读消费最近事件；完整事件面板/订阅仍待做 |
 | 插件 / Agent 统一 API | `CommandEngine` + `Plugin` 已提供基础，Agent 工具已接入命令引擎 |
 | 节点类型注册 | `PluginRegistry` / 组件 schema / 节点操作注册表已提供 |
 | 剪贴板（复制 / 剪切 / 粘贴） | 已实现：`pg_model::clipboard` 生成 payload 与单事务命令；内部剪贴板 + 系统剪贴板 JSON；居中粘贴；外来纯文本回退为文本节点 |
@@ -71,7 +75,7 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 ### 画布缩放与界面语言 [已实现]
 
 - 滚轮向上放大、向下缩小。触控板的纵向滚动按位移量缩放，纯横向滚动保持当前比例。缩放中心跟随指针，坐标换算会扣除停靠面板的偏移。
-- 界面文案集中在 [assets/i18n](../crates/pg-app/assets/i18n) 下，每种语言一个 TOML 文件（共 11 种语言：`zh-CN.toml`、`zh-TW.toml`、`en.toml`、`ja-JP.toml`、`ko-KR.toml`、`es-ES.toml`、`de-DE.toml`、`fr-FR.toml`、`ru-RU.toml`、`tr-TR.toml`、`pt-BR.toml`），键名与代码里的 `Messages` 字段一一对应。启动时按 `config.appearance.locale` 选择语言，可在设置面板的语言下拉框中实时切换，选择立即生效并写回配置文件。
+- 界面文案集中在 [assets/i18n](../apps/graphite-editor/assets/i18n) 下，每种语言一个 TOML 文件（共 11 种语言：`zh-CN.toml`、`zh-TW.toml`、`en.toml`、`ja-JP.toml`、`ko-KR.toml`、`es-ES.toml`、`de-DE.toml`、`fr-FR.toml`、`ru-RU.toml`、`tr-TR.toml`、`pt-BR.toml`），键名与代码里的 `Messages` 字段一一对应。启动时按 `config.appearance.locale` 选择语言，可在设置面板的语言下拉框中实时切换，选择立即生效并写回配置文件。
 - 语言文件由测试 `language_files_have_identical_complete_key_sets` 强制校验：所有语言文件的键集合必须与代码键清单 `i18n::keys::KEYS` 完全一致、且所有值非空，缺键 / 多键 / 空值都会让 `cargo test` 与 CI 失败；文件本身损坏时启动即报错。工程名、节点名、输入内容、连线标签、端口 ID 和数据类型始终按原始数据存储，不受界面文案影响。节点选项的显示文字与保存值分开处理。
 
 ### 分组容器、智能吸附与节点样式 [已实现]
@@ -80,34 +84,14 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 - 按 `Ctrl/Cmd+G` 分组，按 `Ctrl/Cmd+Shift+G` 取消分组。按 `Ctrl+Alt+G`（macOS 上为 `Cmd+Option+G`）切换网格。
 - 拖动节点时 `pg_interaction::snap_move` 比较移动集与其他节点的左/中/右、上/中/下边缘，在阈值内吸附并输出 `SnapGuide`，由画布叠加层绘制辅助线。`config.editor.smart_snap` 与 `snap_threshold_px` 控制开关和像素阈值。
 - 节点样式是 `Node.attributes["graphite.style"]` 中的序列化 `NodeStyle`（填充/边框/宽度/圆角/文字色/字号），经 `SetAttribute` 提交、可撤销并随工程保存。`resolve_style` 按节点 → 父容器 → kind 默认值合并；检查器提供色板、数值增减、复制/粘贴/重置。
-- 复合节点的内容块保存在 `Node.attributes["graphite.composite.blocks"]` 中。`pg_model::CompositeBlocks` 是版本化 JSON helper，`BlockKind` 包含 `Paragraph`、`Formula`、`Code`、`Image`、`Video`、`Audio`；版本 1 为纯文本块，新增代码或媒体块时升级到版本 2。媒体块只持有 `AssetRef`，字节保存在文档 `AssetStore` 中，通过普通 `AssetStore::put` 和工程资源文件随文档持久化。`write_to_attributes` 与 `command` 生成普通 `SetAttribute`，因此块编辑自动进入 OpLog、撤销历史、快照与插件可见的 `NodeView.attributes`。块是节点内部内容，没有 `NodeId`，不进入分组的 `parent/children`，也不进入思维导图的 `BRANCH` 边集。
+- 复合节点的内容块保存在 `Node.attributes["graphite.composite.blocks"]` 中。`pg_model::CompositeBlocks` 是版本化 JSON helper，`BlockKind` 包含 `Paragraph`、`Formula`、`Code`、`Image`、`Video`、`Audio`；版本 1 为纯文本块，新增代码或媒体块时升级到版本 2。媒体块只持有 `AssetRef`，字节保存在文档 `AssetStore` 中，通过普通 `AssetStore::put` 和工程资源文件随文档持久化。`write_to_attributes` 与 `command` 生成普通 `SetAttribute`，因此块编辑自动进入 OpLog、撤销历史、快照与插件可见的 `NodeView.attributes`。块是节点内部内容，没有 `NodeId`，不进入分组的 `parent/children`。
 - 内置文本节点优先使用节点样式中的字号，未指定时使用本机的 `appearance.font_size`（默认 14 px）。修改默认字号会立即刷新各分栏的文本绘制、自动尺寸和连线布局，手动尺寸保持不变。此偏好保存在本机配置中，不写入工程。
 
-### 思维导图键盘流 [已实现]
+### 轻量笔记与复合笔记 [已实现]
 
-单选可见主题后：`Tab` 新建子主题，`\` 新建同级主题，`Enter` 开始编辑，方向键在分支内导航。`Alt+Shift+F` 从当前主题整理其子树（按实测尺寸向右排布）；编辑框、查找框、创建面板或右键菜单打开时不接管这些按键。一次新建、整理或编辑提交对应一次撤销。
+`SIMPLE_NOTE_KIND` 是单行标题笔记节点，面板只有一行 `note.title`，点击即可编辑，规格尺寸 220 × 90（不含端口布局附加空间），不写入 `graphite.composite.blocks`。双击空白或粘贴纯文本同样创建轻量笔记节点。需要正文、公式、代码或媒体块时，从创建面板按需创建复合笔记节点（`COMPOSITE_KIND`）：默认包含一个段落块和一个公式块。点击复合笔记对应单元格编辑，段落保存普通文字，公式保存 LaTeX 源文本，例如 `\frac{a}{b}`。右键复合笔记可选择插入代码、图片、视频或音频块；代码块点击后直接编辑，媒体块双击替换素材、点击 × 删除，图片也支持从系统剪贴板粘贴。每次提交生成一个 `SetAttribute`，一次撤销只恢复对应块的修改。画布查找覆盖轻量笔记标题与复合笔记所有块正文，包括代码源和多块内容，结果定位到所属节点。
 
-### 整体移动思维导图分支 [已实现]
-
-使用选择工具，先单击一个主题，再按住 `Ctrl`（macOS 用 `Cmd`），从该主题按下左键并拖动。起拖后可以松开修饰键。直接用左键拖动仍执行普通移动。
-
-- 从根主题拖动可移动整棵树，从中间主题拖动只移动该主题及其全部后代，拖动叶子只移动该叶子。父主题、同级分支和其他树留在原处。跨分支的普通连线保持连接，端点随主题移动。
-- 拖动中各主题保持原有间距和尺寸。整支可与其他节点重叠，不吸附或推开邻居。在画布内松手提交，一次撤销或重做覆盖整支。按 `Esc`、在画布外松手或画布失焦都会取消预览。
-- 多选、孤立节点、文本编辑或查找框聚焦时无法开始子树拖动。移动范围内有锁定、隐藏、分组容器、组内节点或无效边界时整支保持原位。分支隐藏、缺失端点、多父或环也会阻止移动。
-
-### 折叠和展开思维导图分支 [已实现]
-
-右键有子主题的主题，选择「折叠分支」或「展开分支」。折叠后主题右上角显示 `+`。展开外层分支时，内层主题保留各自的折叠状态。折叠与展开各占一次撤销，保存工程后重新打开可恢复折叠状态。
-
-- 折叠仅沿 `BRANCH` 隐藏后代。隐藏主题及与其相连的线不会出现在画布里。缩略图、大纲、命中、查找和方向键导航也跳过隐藏主题。普通连线及分组成员关系保留原义，两个可见端点之间的连线照常显示。
-- 整体拖动和向右整理仍包含折叠后代。展开时会看到这些主题随所属分支一起移动或整理后的布局。
-- 在折叠主题上按 Tab 创建子主题时会同时展开该主题，以便立即编辑新主题。一次撤销同时移除新主题并恢复原折叠状态。
-
-### 复合笔记主题与数学公式 [已实现]
-
-`Tab` 和 `\` 创建的思维导图主题是复合节点，默认包含一个段落块和一个公式块。点击对应单元格编辑，段落保存普通文字，公式保存 LaTeX 源文本，例如 `\frac{a}{b}`。右键主题可选择插入代码、图片、视频或音频块；代码块点击后直接编辑，媒体块双击替换素材、点击 × 删除，图片也支持从系统剪贴板粘贴。每次提交生成一个 `SetAttribute`，一次撤销只恢复对应块的修改。画布查找覆盖所有块正文，包括代码源和多块内容，结果定位到所属主题。
-
-公式单元格使用 `ratex-gpui` 渲染；渲染结果按源文本、字号和设备像素比缓存，解析失败时显示原始 LaTeX。公式源保留在文档属性中，应用重启后仍可重建渲染。块不是图节点，折叠、整树整理、子树拖动和分组关系仍按各自原有语义处理。
+公式单元格使用 `ratex-gpui` 渲染；渲染结果按源文本、字号和设备像素比缓存，解析失败时显示原始 LaTeX。公式源保留在文档属性中，应用重启后仍可重建渲染。块不是图节点，不进入分组关系。
 
 ### 在鼠标位置创建图形 [已实现]
 
@@ -147,15 +131,15 @@ EventLog + InverseOp（驱动 pg-history 撤销与 pg-storage 同步）
 
 #### 直接在 Rust 源码中扩展
 
-1. 在 [node_ui](../crates/pg-app/src/node_ui/mod.rs) 下参考 [note.rs](../crates/pg-app/src/node_ui/note.rs) 新增模块。声明唯一的节点类型 ID 和 `Panel`，用 `rows` 数组从上到下排列控件。宽度、高度和间距使用画布世界单位。
+1. 在 [node_ui](../apps/graphite-editor/src/node_ui/mod.rs) 下参考 [note.rs](../apps/graphite-editor/src/node_ui/note.rs) 新增模块。声明唯一的节点类型 ID 和 `Panel`，用 `rows` 数组从上到下排列控件。宽度、高度和间距使用画布世界单位。
 
 节点内部控件支持**横向布局与嵌套布局**：`rows` 中放入 `Row::Group { children, gap }` 会把子控件横向排列在同一纵向带内；`children` 可以再包含 `Row::Group` 形成嵌套分组。`Panel::rows()` 对外仍返回扁平的 `(Row, Rect)`，绘制、命中和编辑无需感知分组。分组宽度平分，组内控件过窄时数值输入框的加减按钮可能与相邻控件重叠，因此只把紧凑控件（Toggle / Button / 短文本）放进横向组。宽度、高度和间距仍使用画布世界单位。分镜卡移除前，底部用横向组放置「已确认」和「重置卡片」；现在可参考笔记面板里的横向分组用法。
-2. 在 [node_registry.rs](../crates/pg-app/src/node_registry.rs) 的 `ENTRIES` 注册类型 ID、显示名和默认尺寸。在 `node_ui::panel_for_id` 返回该类型的富面板布局，在 [seed.rs](../crates/pg-app/src/seed.rs) 的 `ports_for_kind` 注册初始端口。菜单通过 `AppState::create_kind_at` 在指定位置创建节点。新类型的键盘快捷键需单独绑定。
-3. 属性键在节点内保持唯一且稳定，嵌套分组内的键也必须唯一。文本、下拉框写入字符串，开关写入布尔值，按钮回调返回一组 `ResolvedCommand`。一次点击产生一个撤销单元。布局与命中共用 `Panel::rows`。临时输入状态由 [editor.rs](../crates/pg-app/src/node_ui/editor.rs) 管理，绘制由 [paint.rs](../crates/pg-app/src/node_ui/paint.rs) 负责。
+2. 在 [node_registry.rs](../apps/graphite-editor/src/node_registry.rs) 的 `ENTRIES` 注册类型 ID、显示名和默认尺寸。在 `node_ui::panel_for_id` 返回该类型的富面板布局，在 [seed.rs](../apps/graphite-editor/src/seed.rs) 的 `ports_for_kind` 注册初始端口。菜单通过 `AppState::create_kind_at` 在指定位置创建节点。新类型的键盘快捷键需单独绑定。
+3. 属性键在节点内保持唯一且稳定，嵌套分组内的键也必须唯一。文本、下拉框写入字符串，开关写入布尔值，按钮回调返回一组 `ResolvedCommand`。一次点击产生一个撤销单元。布局与命中共用 `Panel::rows`。临时输入状态由 [editor.rs](../apps/graphite-editor/src/node_ui/editor.rs) 管理，绘制由 [paint.rs](../apps/graphite-editor/src/node_ui/paint.rs) 负责。
 
 `Row::Text` 的 `lines` 为 1 时使用单行输入框，大于 1 时使用原生多行编辑器，行数决定预览高度。完整内容保存在字符串属性中。
 
-`Row::number` 的数值采用整数存储，`decimals` 指定小数位数。比如时长用十分之一秒为单位，`decimals: 1` 时的 `default: 30` 显示为 3.0 秒。步长须为正数，上限和默认值须从下限按步长可达。`slider: false` 只显示数值输入框和加减按钮。控件定义和校验见 [number.rs](../crates/pg-app/src/node_ui/number.rs)。
+`Row::number` 的数值采用整数存储，`decimals` 指定小数位数。比如时长用十分之一秒为单位，`decimals: 1` 时的 `default: 30` 显示为 3.0 秒。步长须为正数，上限和默认值须从下限按步长可达。`slider: false` 只显示数值输入框和加减按钮。控件定义和校验见 [number.rs](../apps/graphite-editor/src/node_ui/number.rs)。
 
 下面是可放在 `node_ui` 子模块里的笔记节点示例。
 
@@ -195,7 +179,7 @@ pub(super) const PANEL: Panel = Panel {
 
 ### 端口与连线 [已实现]
 
-Graphite 有两种连线模式。所有内置内容节点默认没有端口：在节点主体上按下并拖到另一个节点即可创建普通边，箭头表示 source → target，节点类型决定语义。思维导图分支沿用同一无端口路径，按中心连接绘制。普通边没有 `graphite.endpoints` 属性，用 `Document::has_plain_edge(source, target)` 检查重复。
+Graphite 有两种连线模式。所有内置内容节点默认没有端口：在节点主体上按下并拖到另一个节点即可创建普通边，箭头表示 source → target，节点类型决定语义。普通无端口边按节点中心连接绘制；普通边没有 `graphite.endpoints` 属性，用 `Document::has_plain_edge(source, target)` 检查重复。
 
 高级端口模式供插件和工作流节点显式启用。节点必须声明非空端口列表才会显示端口并参与类型化连线；未声明或空列表都表示无端口。只在连线进行中或悬停到具体端口时显示端口圆点。定义与校验见 [ports.rs](../crates/pg-model/src/ports.rs)，应用创建入口为 `AppState::create_node`。插件通过 `NodeTypeDescriptor.ports` 声明端口；仓库内节点仍可通过 `seed::ports_for_kind` 返回初始端口。`Port::new` 默认把输入放在左侧、输出放在右侧。持久化时每个端口必须包含 `side` 和 `direction`，不迁移旧工程。
 
@@ -870,7 +854,7 @@ MigrationApi      数据迁移注册
 
 - UI、插件、Agent 都通过同一套 API 操作画布
 - 所有写操作都能进入命令总线
-- 所有命令都能被撤销重做
+- 进入文档本地历史且支持逆操作的事务可撤销和重做
 - 所有变化都能产生事件
 - 插件可以注册新节点类型
 - 插件可以只读查询画布

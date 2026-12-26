@@ -12,12 +12,25 @@ members = [
     "crates/pg-error",
     "crates/pg-log",
     "crates/pg-config",
+    "crates/pg-tool-api",
     "crates/pg-agent-core",
+    "crates/pg-agent-canvas-host",
     "crates/pg-workflow",
-    "crates/pg-app",
+    "crates/pg-canvas-ui",
+    "apps/graphite-notes",
+    "apps/graphite-editor",
+    "apps/graphite-mindmap",
+    "apps/graphite-mindmap/model",
+    "apps/graphite-company",
+    "apps/graphite-company/model",
+    "apps/graphite-company/pg-employee",
     "performance",
 ]
-default-members = ["crates/pg-geometry", "crates/pg-model", "crates/pg-app"]
+default-members = [
+    "crates/pg-geometry",
+    "crates/pg-model",
+    "apps/graphite-editor",
+]
 resolver = "3"
 
 [workspace.package]
@@ -26,6 +39,7 @@ edition = "2024"
 
 [workspace.dependencies]
 pg-geometry = { path = "crates/pg-geometry" }
+pg-canvas-ui = { path = "crates/pg-canvas-ui" }
 pg-model = { path = "crates/pg-model" }
 pg-storage = { path = "crates/pg-storage" }
 pg-history = { path = "crates/pg-history" }
@@ -37,7 +51,12 @@ pg-interaction = { path = "crates/pg-interaction" }
 pg-error = { path = "crates/pg-error" }
 pg-log = { path = "crates/pg-log" }
 pg-config = { path = "crates/pg-config" }
+pg-agent-core = { path = "crates/pg-agent-core" }
+pg-agent-canvas-host = { path = "crates/pg-agent-canvas-host" }
+pg-tool-api = { path = "crates/pg-tool-api" }
 pg-workflow = { path = "crates/pg-workflow" }
+graphite-company-model = { path = "apps/graphite-company/model" }
+pg-employee = { path = "apps/graphite-company/pg-employee" }
 bincode = "1.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -48,3 +67,6 @@ log = { version = "0.4", features = ["std"] }
 thiserror = "2"
 ureq = { version = "2", features = ["json"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+
+[profile.dev.package.pg-employee]
+opt-level = 2

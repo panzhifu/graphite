@@ -52,8 +52,8 @@
    - skill / principle / playbook 使用方式
 
 10. `docs/14-BRANCH_STRATEGY.md`
-   - 双分支并行开发策略
-   - `main`（框架）与 `canvas-data-structure`（思维导图产品）的分工与同步规则
+   - 在一个工作区内协作，按包选择应用
+   - [工作区和接入清单](docs/22-WORKSPACE_APPS.md)中的产品目录、模型归属和节点内容契约
    - 参考项目管理（`reference/` 目录检查与项目清单）
 
 按任务追加阅读：
@@ -65,7 +65,9 @@
 - 修改日志：`docs/07-LOGGING.md`
 - 新增节点类型、插件、Agent 工具：`docs/08-EXTENSIBILITY.md`
 - 判断文档中的实现状态：`docs/10-STATUS_CONVENTIONS.md`
-- 分支同步或管理参考项目：`docs/14-BRANCH_STRATEGY.md`
+- 工作区协作或管理参考项目见 [DOC-052](docs/14-BRANCH_STRATEGY.md)
+- 导图分支、布局和手势见 [DOC-064](docs/23-MINDMAP.md)
+- 公司应用见 [员工画布](docs/16-EMPLOYEES.md)、[试用库](docs/17-COMPANY-PILOT.md) 和 [工作台设计](docs/12-AGENT_COMPANY_WORKBENCH.md)
 
 ## 2. 已安装 Skills
 
@@ -126,7 +128,7 @@ Claude Code 项目级注册入口在：
 - 是否涉及数据格式
 - 是否涉及插件或 Agent 可见接口
 - 是否需要同步更新文档
-- 是否需要迁移旧数据
+- 是否涉及数据迁移。日常运行只读写新格式，禁止旧格式回退、自动转换和双写。旧数据通过独立的一次性工具显式迁移，保留原件与可恢复备份，逐项核对并报告失败。新格式内的未知内容须原样保留
 
 如果涉及公共 API，必须先阅读：
 
@@ -139,7 +141,8 @@ docs/01-PLATFORM_DESIGN.md
 ## 4. 编码约束
 
 - `pg-app` 只做 UI 组合和交互状态，不写复杂业务逻辑
-- 纯逻辑放在 `pg-geometry`、`pg-model`
+- 通用几何和文档逻辑分别放在 `pg-geometry`、`pg-model`。产品业务留在 `apps/`，应用可复用独立模型库，入口之间不互相依赖
+- 节点内容按 [DOC-074](docs/22-WORKSPACE_APPS.md) 的方案 B 接入，旧设计中的业务载荷示例不作为当前接口
 - 动作与工具映射放在 `pg-interaction`
 - 配置读写放在 `pg-config`
 - 工程存储放在 `pg-storage`
@@ -170,8 +173,8 @@ docs/01-PLATFORM_DESIGN.md
 
 ```bash
 cargo fmt --all
-cargo clippy -p <changed-crate> --all-targets -- -D warnings
-cargo test -p <changed-crate>
+cargo clippy --locked --package <changed-crate> --all-targets -- -D warnings
+cargo test --locked --package <changed-crate>
 ```
 
 涉及多个 crate 或公共 API：
@@ -179,8 +182,8 @@ cargo test -p <changed-crate>
 ```bash
 cargo fmt --all -- --check
 python -I scripts/check_file_lines.py
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p <changed-crate> -p <direct-dependent-crate>
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --package <changed-crate> --package <direct-dependent-crate>
 ```
 
 单个 Rust 源文件不得超过 800 行。超限时按职责拆分模块。
@@ -188,7 +191,7 @@ cargo test -p <changed-crate> -p <direct-dependent-crate>
 不要默认运行：
 
 ```bash
-cargo test --workspace
+cargo test --locked --workspace
 ```
 
 除非用户明确要求、发布前、或跨 crate 大范围重构。
@@ -211,6 +214,7 @@ cargo test --workspace
 | 平台架构变化 | `docs/01-PLATFORM_DESIGN.md` |
 | 开发流程变化 | `docs/11-AI_WORKFLOW.md` |
 | SQLite 元数据或存储变化 | `docs/12-SQLITE_STORAGE.md` |
+| 应用目录、包名或依赖边界变化 | [工作区指南](docs/22-WORKSPACE_APPS.md) |
 | 分支策略或参考项目清单变化 | `docs/14-BRANCH_STRATEGY.md` |
 
 ## 8. 用户协作偏好
@@ -218,5 +222,5 @@ cargo test --workspace
 - 使用中文沟通
 - 大方向先讨论，确认后再实现
 - 用户偏好直接推进，但涉及架构级改动要先给方案
-- 提交推送使用 git，直接在 `main` 分支提交并推送
+- 按任务指定的工作树、分支和授权范围操作 Git，提交、集成与推送分别遵循任务安排
 - 不要频繁反问环境细节，优先查看仓库和文档

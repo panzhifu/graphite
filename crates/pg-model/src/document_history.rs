@@ -22,8 +22,8 @@ impl Document {
         result
     }
 
-    pub(crate) fn apply_inverse(&mut self, inverse: &crate::event::InverseOp) {
-        self.state.folded_branches.clear();
+    pub(crate) fn apply_inverse(&mut self, inverse: &crate::event::InverseOp, revision: Revision) {
+        self.invalidate_visibility();
         match inverse {
             InverseOp::None => {}
             InverseOp::RemoveNode(id) => self.remove_node_cascade(*id),
@@ -36,7 +36,7 @@ impl Document {
                 components,
                 text_buffers,
             } => {
-                self.nodes.insert(*id, node.clone());
+                self.nodes.insert(*id, node.as_ref().clone());
                 match node.parent {
                     Some(parent) => {
                         if let Some(parent_node) = self.nodes.get_mut(parent) {
@@ -51,14 +51,10 @@ impl Document {
                 }
                 self.version.insert(id.get().as_u128(), 1);
                 for (child_id, child_node) in descendants {
-                    let parent = child_node.parent;
                     self.nodes.insert(*child_id, child_node.clone());
-                    if let Some(parent) = parent
-                        && let Some(parent_node) = self.nodes.get_mut(parent)
-                    {
-                        parent_node.children.push(*child_id);
-                    }
                     self.version.insert(child_id.get().as_u128(), 1);
+                }
+                for (child_id, _) in descendants {
                     self.refresh_bounds(*child_id);
                 }
                 for (edge_id, edge) in edges {
@@ -98,6 +94,16 @@ impl Document {
                 if let Some(node) = self.nodes.get_mut(*id) {
                     node.flags = *old;
                     self.bump_version(*id);
+                }
+            }
+            InverseOp::SetNodeContent { id, old } => {
+                if let Some(node) = self.nodes.get_mut(*id) {
+                    if revision >= node.revision {
+                        node.revision = revision;
+                        node.content.clone_from(old);
+                    }
+                    self.bump_version(*id);
+                    self.refresh_bounds(*id);
                 }
             }
             InverseOp::SetAttribute { target, key, old } => match target {
@@ -260,10 +266,18 @@ impl Document {
     }
 
     pub fn undo_via_manager(&mut self) -> Result<Option<serde_json::Value>, Conflict> {
+        self.undo_manager.check_canvas_only(false)?;
         let Some(entry) = self.undo_manager.undo_entry() else {
             return Ok(None);
         };
         let transaction = entry.transaction;
+        if entry
+            .inverses
+            .iter()
+            .any(|op| matches!(op, InverseOp::SetNodeContent { .. }))
+        {
+            self.check_content_history(entry, &self.recorded_payloads(entry)?, false)?;
+        }
         let payload = ResolvedCommand::UndoTransaction {
             transaction,
             inverse_ops: entry.inverses.clone(),
@@ -275,9 +289,78 @@ impl Document {
     }
 
     pub fn redo_via_manager(&mut self) -> Result<Option<serde_json::Value>, Conflict> {
+        self.undo_manager.check_canvas_only(true)?;
         let Some(entry) = self.undo_manager.redo_entry() else {
             return Ok(None);
         };
+        let transaction = entry.transaction;
+        let payloads = self.recorded_payloads(entry)?;
+        self.check_content_history(entry, &payloads, true)?;
+        let revision = self.next_history_revision();
+        let inverses = self.replay_commands(&payloads, revision)?;
+        self.append_history_marker(
+            transaction,
+            ResolvedCommand::RedoTransaction {
+                transaction,
+                payloads,
+            },
+            revision,
+        );
+        Ok(self.undo_manager.finish_redo(inverses))
+    }
+
+    fn check_content_history(
+        &self,
+        entry: &crate::UndoEntry,
+        payloads: &[ResolvedCommand],
+        redo: bool,
+    ) -> Result<(), Conflict> {
+        let mut expected = std::collections::BTreeMap::new();
+        for (cmd, inverse) in payloads.iter().zip(&entry.inverses) {
+            match (cmd, inverse) {
+                (ResolvedCommand::AddNode { id, .. }, _) if redo => {
+                    expected.insert(*id, None);
+                }
+                (
+                    _,
+                    InverseOp::RestoreNode {
+                        id, descendants, ..
+                    },
+                ) if !redo => {
+                    expected.remove(id);
+                    for (child, _) in descendants {
+                        expected.remove(child);
+                    }
+                }
+                (
+                    ResolvedCommand::SetNodeContent { id, content, .. },
+                    InverseOp::SetNodeContent { old, .. },
+                ) => {
+                    if redo {
+                        expected.entry(*id).or_insert(Some(old));
+                    } else {
+                        expected.insert(*id, Some(content));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (id, wanted) in expected {
+            if let Some(wanted) = wanted
+                && self.nodes.get(id).map(|n| &n.content) != Some(wanted)
+            {
+                return Err(Conflict::Invalid {
+                    reason: "node content changed since history entry".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recorded_payloads(
+        &self,
+        entry: &crate::UndoEntry,
+    ) -> Result<Vec<ResolvedCommand>, Conflict> {
         let transaction = entry.transaction;
         let missing = || Conflict::MissingDependency { transaction };
         let &(start, end) = self
@@ -309,18 +392,7 @@ impl Document {
         {
             return Err(missing());
         }
-        let payloads: Vec<_> = events.into_iter().map(|e| e.payload.clone()).collect();
-        let revision = self.next_history_revision();
-        let inverses = self.replay_commands(&payloads, revision)?;
-        self.append_history_marker(
-            transaction,
-            ResolvedCommand::RedoTransaction {
-                transaction,
-                payloads,
-            },
-            revision,
-        );
-        Ok(self.undo_manager.finish_redo(inverses))
+        Ok(events.into_iter().map(|e| e.payload.clone()).collect())
     }
 
     fn next_history_revision(&self) -> Revision {

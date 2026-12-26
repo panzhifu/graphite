@@ -1,0 +1,559 @@
+//! Render implementation for the canvas panel, split out to keep each source file small.
+
+use super::{CanvasPanel, CanvasSnapshot, measure_text, paint::paint_canvas};
+use crate::{
+    actions,
+    clipboard_ui::{GpuiClipboard, SystemClipboard},
+};
+use gpui_kit::{
+    App, Context, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Render, ScrollEvent, Window, canvas, div, prelude::*,
+};
+use std::{sync::Arc, time::Instant};
+impl Render for CanvasPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let (layout, wires) = self
+            .layout
+            .get(state, |text, size| measure_text(window, text, size));
+        let find = self.find_overlay(&layout, cx);
+        let handles = crate::resize::handles(state, &layout);
+        let mouse = window.mouse_position();
+        let hovered =
+            handles.and_then(|h| h.hit(state.screen_to_world(mouse.x.as_f32(), mouse.y.as_f32())));
+        let cursor = state
+            .resize
+            .as_ref()
+            .map(|drag| drag.handle)
+            .or(hovered)
+            .map(crate::resize::cursor);
+        let slice_start = Arc::clone(&layout);
+        let slice_move = Arc::clone(&layout);
+        let slice_end = Arc::clone(&layout);
+        let slice_wires = Arc::clone(&wires);
+        let slice_release = Arc::clone(&wires);
+        let moving = Arc::clone(&wires);
+        let releasing = Arc::clone(&wires);
+        let menu_layout = Arc::clone(&layout);
+        let scroll_layout = Arc::clone(&layout);
+        let editor = self.editor.overlay(&layout, cx);
+        let origin = state.canvas_origin;
+        let menu_hovered = self
+            .context_menu
+            .as_ref()
+            .and_then(|menu| menu.hit(mouse.x.as_f32() - origin.0, mouse.y.as_f32() - origin.1));
+        let snapshot = CanvasSnapshot {
+            selection: state.selection.clone(),
+            card_view: self.editor.view.clone(),
+            creation: crate::creation::preview(state),
+            context_menu: self.context_menu.clone(),
+            context_menu_hovered: menu_hovered,
+            handles,
+            slider: state.slider.as_ref().map(|capture| *capture.state()),
+            card_menu: self.editor.menu,
+            wires: Arc::clone(&wires),
+            edge: state.wiring.selected,
+            wire_preview: state.wiring.preview_with_doc(Some(&state.engine), &wires),
+            wiring_active: state.wiring.active(),
+            wire_hint: self
+                .editor
+                .error
+                .as_ref()
+                .map(crate::ui_error::UiError::message)
+                .or_else(|| {
+                    state
+                        .wiring
+                        .hint
+                        .map(|hint| crate::i18n::ui().hint(hint).to_owned())
+                })
+                .or_else(|| {
+                    state
+                        .edit_error
+                        .as_ref()
+                        .map(crate::ui_error::UiError::message)
+                }),
+            cursor: pg_model::Point2D::from_f64(state.cursor_world.0, state.cursor_world.1),
+            camera: state.camera.clone(),
+            font: state.font.clone(),
+            plugins: Arc::clone(state.plugins()),
+            document: Arc::clone(&layout),
+            grid_visible: state.grid_visible,
+            snap_guides: state.tool.snap_guides().to_vec(),
+        };
+        let focus_handle = self.focus_handle.clone();
+
+        let surface = div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .track_focus(&focus_handle)
+            .key_context("canvas")
+            .when(
+                state.wiring.slicing() || state.create_kind != crate::app_state::CreateKind::None,
+                |surface| surface.cursor(gpui_kit::CursorStyle::Crosshair),
+            )
+            .when_some(
+                cursor.filter(|_| !state.wiring.slicing()),
+                |surface, cursor| surface.cursor(cursor),
+            )
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui_kit::ModifiersChangedEvent, window, cx| {
+                    if this.state.read(cx).resize.is_some() {
+                        let p = window.mouse_position();
+                        this.state.update(cx, |s, _| {
+                            s.update_resize(
+                                s.screen_to_world(p.x.as_f32(), p.y.as_f32()),
+                                event.modifiers.shift,
+                                event.modifiers.alt,
+                            );
+                        });
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let modified = event.keystroke.modifiers.modified();
+                if key == "space" && !modified {
+                    this.open_palette(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+
+                if key == "escape" {
+                    this.editor.menu = None;
+                    this.context_menu = None;
+                    this.right_press = None;
+                    this.editor.error = None;
+                    this.empty_click.clear();
+                    this.state.update(cx, |state, _| state.cancel_drag());
+                    cx.notify();
+                }
+                this.set_pan_key(&event.keystroke, true, window, cx);
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                this.set_pan_key(&event.keystroke, false, window, cx);
+            }))
+            // Global shortcuts are handled once by the workspace root; this
+            // view only owns canvas-context actions.
+            .on_action(cx.listener(|this, _: &actions::FindNodes, window, cx| {
+                this.open_find(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopySelection, window, cx| {
+                let json = this.state.update(cx, |state, _| {
+                    state
+                        .copy_selection()
+                        .and_then(|payload| payload.to_system_json().ok())
+                });
+                if let Some(json) = json {
+                    GpuiClipboard::new(window, cx).write_text(json);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::CutSelection, window, cx| {
+                let json = this.state.update(cx, |state, _| {
+                    state
+                        .cut_selection()
+                        .and_then(|payload| payload.to_system_json().ok())
+                });
+                if let Some(json) = json {
+                    GpuiClipboard::new(window, cx).write_text(json);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::PasteClipboard, _, cx| {
+                crate::canvas_view::paste_clipboard(this, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::DeleteSelection, _, cx| {
+                this.state.update(cx, |state, _| {
+                    state.run_action(pg_interaction::action_names::DELETE)
+                });
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectAll, _, cx| {
+                this.state.update(cx, |state, _| {
+                    state.run_action(pg_interaction::action_names::SELECT_ALL)
+                });
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::ZoomIn, _, cx| {
+                this.state.update(cx, |state, _| state.zoom(1.25));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::ZoomOut, _, cx| {
+                this.state.update(cx, |state, _| state.zoom(0.8));
+                cx.notify();
+            }))
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                if this.editor.scroll(&scroll_layout, event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                let pos = (event.position.x.as_f32(), event.position.y.as_f32());
+                if this
+                    .state
+                    .update(cx, |state, _| state.scroll_zoom(event.delta, pos))
+                {
+                    this.empty_click.clear();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.empty_click.clear();
+                    this.editor.menu = None;
+                    this.context_menu = None;
+                    let (x, y) = (event.position.x.as_f32(), event.position.y.as_f32());
+                    let at = this.state.read(cx).screen_to_world(x, y);
+                    let node = pg_interaction::tool::hit_test(&menu_layout, at);
+                    if node.is_some_and(|id| {
+                        crate::node_ui::read_only(&menu_layout, id, this.state.read(cx).plugins())
+                    }) {
+                        this.right_press = None;
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let origin = this.state.read(cx).canvas_origin;
+                    this.right_press = Some(crate::context_menu::Press {
+                        at: (x - origin.0, y - origin.1),
+                        world: at,
+                        node,
+                    });
+                    // Focus the canvas so keyboard shortcuts keep working.
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                    let press = this.right_press.take();
+                    if this.state.read(cx).wiring.slicing() {
+                        this.state.update(cx, |s, _| {
+                            let at = s.screen_to_world(
+                                event.position.x.as_f32(),
+                                event.position.y.as_f32(),
+                            );
+                            s.finish_slice(&slice_end, &slice_release, at);
+                        });
+                        App::notify(cx, this.state.entity_id());
+                    } else if let Some(press) = press {
+                        let origin = this.state.read(cx).canvas_origin;
+                        let at = (
+                            event.position.x.as_f32() - origin.0,
+                            event.position.y.as_f32() - origin.1,
+                        );
+                        let state = this.state.read(cx);
+                        this.context_menu = Some(
+                            crate::context_menu::State::new(at, press.world, press.node)
+                                .with_node_actions(&state.engine)
+                                .with_plugins(state.plugins())
+                                .fit(state.viewport),
+                        );
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.right_press = None;
+                    this.state.update(cx, |s, _| {
+                        if s.wiring.slicing() {
+                            s.wiring.cancel();
+                        }
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // The right-click menu is canvas-local; consume the click
+                    // before any canvas interaction if it lands on an item.
+                    if let Some(menu) = this.context_menu.as_ref() {
+                        let origin = this.state.read(cx).canvas_origin;
+                        let local = (
+                            event.position.x.as_f32() - origin.0,
+                            event.position.y.as_f32() - origin.1,
+                        );
+                        if let Some(item) = menu.hit(local.0, local.1)
+                            && this.activate_menu_item(item, window, cx)
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        this.context_menu = None;
+                        cx.notify();
+                    }
+                    if this.state.read(cx).wiring.slicing() {
+                        return;
+                    }
+
+                    this.focus_handle.focus(window, cx);
+                    let shift = event.modifiers.shift;
+                    this.state.update(cx, |state, _| state.edit_error = None);
+                    let position = (event.position.x.as_f32(), event.position.y.as_f32());
+                    if this.editor.menu.is_some()
+                        && this.editor.press(&layout, position, window, cx)
+                    {
+                        return;
+                    }
+                    let state = this.state.read(cx);
+                    let world = state.screen_to_world(position.0, position.1);
+                    if pg_interaction::tool::hit_test(&layout, world)
+                        .is_some_and(|id| crate::node_ui::read_only(&layout, id, state.plugins()))
+                    {
+                        this.empty_click.clear();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let over_port = wires
+                        .port_at(
+                            this.state.read(cx).screen_to_world(position.0, position.1),
+                            false,
+                        )
+                        .is_some();
+                    if !over_port
+                        && event.click_count == 2
+                        && this.attach_media(&layout, position, cx)
+                    {
+                        return;
+                    }
+                    if !event.modifiers.alt
+                        && !over_port
+                        && this.editor.press(&layout, position, window, cx)
+                    {
+                        this.empty_click.clear();
+                        return;
+                    }
+                    // Edge drag resizes the selected node; the center stays
+                    // free for the normal move drag. Ports and in-node controls
+                    // above already claimed their clicks.
+                    if !over_port && !event.modifiers.alt {
+                        let at = this.state.read(cx).screen_to_world(position.0, position.1);
+                        if let Some(h) = handles
+                            && let Some(handle) = h.hit(at)
+                        {
+                            this.editor.menu = None;
+                            this.empty_click.clear();
+                            this.state
+                                .update(cx, |s, _| s.begin_resize(&layout, h.id, handle, at));
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    this.state.update(cx, |state, _| {
+                        let world = state.screen_to_world(position.0, position.1);
+                        if state.create_kind != crate::app_state::CreateKind::None {
+                            this.empty_click.clear();
+                            state.begin_create(world, event.click_count);
+                            return;
+                        }
+                        if state.wire_press(&layout, &wires, world, event.modifiers.alt, shift) {
+                            this.empty_click.clear();
+                            return;
+                        }
+                        if state.tool.tool() == pg_interaction::ToolKind::Select
+                            && !event.modifiers.modified()
+                            && pg_interaction::tool::hit_test(&layout, world).is_none()
+                        {
+                            if this.empty_click.press(
+                                state.engine.document().id,
+                                state.canvas_point(position.0, position.1),
+                                event.click_count,
+                                Instant::now(),
+                            ) {
+                                state.cancel_drag();
+                                state.create_default_shape_at(world);
+                                return;
+                            }
+                        } else {
+                            this.empty_click.clear();
+                        }
+                        let outcome = state.tool_pointer_down(&layout, world, shift);
+                        Self::apply_outcome(outcome, state);
+                    });
+                    App::notify(cx, this.state.entity_id());
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let point = (event.position.x.as_f32(), event.position.y.as_f32());
+                    this.state.update(cx, |state, _| {
+                        this.empty_click.clear();
+                        if state.wiring.slicing() {
+                            state.wiring.cancel();
+                        }
+                        state.panning = true;
+                        state.last_screen = Some(point);
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let current = Self::screen_point(event);
+                this.state.update(cx, |state, _| {
+                    this.empty_click
+                        .moved(state.canvas_point(current.0, current.1));
+                    if state.panning {
+                        if let Some(last) = state.last_screen {
+                            let dx = current.0 - last.0;
+                            let dy = current.1 - last.1;
+                            state
+                                .camera
+                                .pan_by_screen_delta(pg_model::Vector2D::from_f64(
+                                    dx as f64, dy as f64,
+                                ));
+                        }
+                        state.last_screen = Some(current);
+                    }
+                    let world = state.screen_to_world(current.0, current.1);
+                    state.cursor_world = (world.x.to_f64(), world.y.to_f64());
+                    // A held right button starts as a pending click; crossing
+                    // the slice threshold turns it into a wire-cut drag.
+                    if let Some(press) = this.right_press
+                        && crate::context_menu::crossed_slice_threshold(
+                            press.at,
+                            state.canvas_origin,
+                            current,
+                        )
+                    {
+                        this.right_press = None;
+                        state.begin_slice(&slice_start, &slice_wires, press.world);
+                        state.wiring.update(&slice_move, &moving, world);
+                    }
+                    if state.wiring.slicing() {
+                        if event.pressed_button == Some(MouseButton::Right) {
+                            state.wiring.update(&slice_move, &moving, world);
+                        } else {
+                            state.wiring.cancel();
+                        }
+                        return;
+                    }
+                    if state.create_start.is_some() {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            state.cancel_drag();
+                        }
+                        return;
+                    }
+                    if state.resize.is_some() {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            state.update_resize(world, event.modifiers.shift, event.modifiers.alt);
+                        } else {
+                            state.cancel_drag();
+                        }
+                        return;
+                    }
+                    if state.slider.is_some() && event.pressed_button != Some(MouseButton::Left) {
+                        state.cancel_drag();
+                        return;
+                    }
+                    if state.move_slider(world) {
+                        return;
+                    }
+                    if state.wiring.active() {
+                        state.wiring.update(&state.engine, &moving, world);
+                        return;
+                    }
+
+                    let outcome = state.tool.pointer_move(world);
+                    Self::apply_outcome(outcome, state);
+                });
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |state, _| {
+                        state.panning = false;
+                        state.last_screen = None;
+                        state.cancel_drag();
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseUpEvent, _window, cx| {
+                    let position = (event.position.x.as_f32(), event.position.y.as_f32());
+                    this.state.update(cx, |state, _| {
+                        let world = state.screen_to_world(position.0, position.1);
+                        if state.wiring.slicing() {
+                            return;
+                        }
+                        if state.resize.is_some() {
+                            state.finish_resize(world, event.modifiers.shift, event.modifiers.alt);
+                            return;
+                        }
+                        if state.release_slider(world) {
+                            return;
+                        }
+                        if state.wiring.active() {
+                            let commands = state.wiring.release(&state.engine, &releasing, world);
+                            state.submit_wires(commands);
+                            return;
+                        }
+                        if state.create_start.is_some() {
+                            state.finish_create_drag(world);
+                            return;
+                        }
+                        Self::finish_tool_drag(state, world);
+                    });
+                    App::notify(cx, this.state.entity_id());
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    this.state.update(cx, |state, _scx| {
+                        if state.tool.is_dragging()
+                            || state.resize.is_some()
+                            || state.slider.is_some()
+                            || state.wiring.active()
+                            || state.create_start.is_some()
+                        {
+                            state.cancel_drag();
+                        }
+                    });
+                    cx.notify();
+                }),
+            )
+            .child({
+                let viewport_state = self.state.clone();
+                canvas(
+                    move |bounds, _window, cx| {
+                        let (width, height) =
+                            (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+                        let (origin_x, origin_y) =
+                            (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
+                        // Keep the shared viewport in step with the real panel
+                        // size so coordinate math never uses the stale default.
+                        viewport_state.update(cx, |state, _| {
+                            state.set_viewport(width, height);
+                            state.set_canvas_origin(origin_x, origin_y);
+                        });
+                        snapshot
+                    },
+                    move |bounds, snapshot, window, cx| {
+                        paint_canvas(bounds, &snapshot, window, cx);
+                    },
+                )
+                .size_full()
+            });
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(surface)
+            .children(self.arrange_overlay(cx))
+            .children(editor)
+            .children(self.palette_overlay(cx))
+            .children(find)
+    }
+}

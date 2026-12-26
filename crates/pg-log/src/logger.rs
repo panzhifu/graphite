@@ -3,8 +3,8 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -19,22 +19,105 @@ static HANDLE: OnceLock<LoggerHandle> = OnceLock::new();
 
 #[derive(Clone)]
 pub struct LoggerHandle {
-    ring: Arc<Mutex<VecDeque<LogEntry>>>,
     seq: Arc<AtomicU64>,
-    sinks: Arc<Vec<Box<dyn LogSink>>>,
+    filter: LevelFilter,
+    memory: Arc<RingSink>,
+    file: Option<Arc<FileSink>>,
+    failed: Arc<AtomicBool>,
+    global: Arc<AtomicBool>,
 }
 
 impl LoggerHandle {
+    fn new(config: &LogConfig) -> Self {
+        let memory = Arc::new(RingSink::new(1000));
+        let file = if config.level == LevelFilter::Off {
+            None
+        } else {
+            FileSink::open(config).ok().map(Arc::new)
+        };
+        let handle = Self {
+            memory,
+            seq: Arc::new(AtomicU64::new(0)),
+            filter: config.level,
+            file,
+            failed: Arc::new(AtomicBool::new(false)),
+            global: Arc::new(AtomicBool::new(false)),
+        };
+        if handle.file.is_none() && handle.filter != LevelFilter::Off {
+            handle.disable_file();
+        }
+        handle
+    }
+
+    /// True when file output failed or another logger owns the global facade.
+    pub fn is_degraded(&self) -> bool {
+        self.failed.load(Ordering::Relaxed) || !self.global.load(Ordering::Relaxed)
+    }
+
+    fn disable_file(&self) {
+        if !self.failed.swap(true, Ordering::Relaxed) {
+            self.notice("file logging unavailable");
+        }
+    }
+
+    fn notice(&self, message: &'static str) {
+        if self.filter.accepts(log::Level::Warn) {
+            self.local(&LogEntry {
+                seq: self.next_seq(),
+                timestamp: now_timestamp(),
+                level: "WARN".into(),
+                target: "pg_log".into(),
+                message: message.into(),
+                fields: BTreeMap::new(),
+            });
+        }
+    }
+
+    fn local(&self, entry: &LogEntry) {
+        self.memory.write(entry);
+        StderrSink.write(entry);
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     pub fn current_seq(&self) -> u64 {
         self.seq.load(Ordering::Relaxed)
     }
 
-    /// Write a fully structured entry (including fields) through every sink.
     pub fn record_structured(&self, entry: LogEntry) {
-        let mut entry = entry;
-        entry.seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        for sink in self.sinks.iter() {
-            sink.write(&entry);
+        let Ok(level) = entry.level.parse::<log::Level>() else {
+            return;
+        };
+        self.record(level, &entry.target, entry.fields);
+    }
+
+    fn record(&self, level: log::Level, target: &str, mut fields: BTreeMap<String, String>) {
+        if !self.filter.accepts(level) || !targets_our_crates(target) {
+            return;
+        }
+        fields.retain(|key, value| pg_error::is_diagnostic_field(key, value));
+        let target = safe_target(target);
+        let message = match fields.get("code") {
+            Some(code) => format!("operation failed [{code}]"),
+            None if target == "pg_log::panic" => "application panic".into(),
+            None => format!("{target} {}", level.as_str()),
+        };
+        let entry = LogEntry {
+            seq: self.next_seq(),
+            timestamp: now_timestamp(),
+            level: level.as_str().into(),
+            target: target.into(),
+            message,
+            fields,
+        };
+        self.local(&entry);
+        if !self.failed.load(Ordering::Relaxed)
+            && let Some(file) = &self.file
+            && file.try_write(&entry).is_err()
+        {
+            self.disable_file();
         }
     }
 
@@ -44,7 +127,8 @@ impl LoggerHandle {
         level: Option<LevelFilter>,
         target_prefix: Option<&str>,
     ) -> Vec<LogEntry> {
-        let guard = match self.ring.lock() {
+        let ring = self.memory.handle();
+        let guard = match ring.lock() {
             Ok(guard) => guard,
             Err(_) => return Vec::new(),
         };
@@ -64,41 +148,40 @@ impl LoggerHandle {
     }
 }
 
-use std::collections::VecDeque;
-
-struct Logger {
-    filter: LevelFilter,
-    sinks: Arc<Vec<Box<dyn LogSink>>>,
-    seq: Arc<AtomicU64>,
-}
-
-impl log::Log for Logger {
+impl log::Log for LoggerHandle {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         self.filter.accepts(metadata.level()) && targets_our_crates(metadata.target())
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let entry = LogEntry {
-            seq,
-            timestamp: now_timestamp(),
-            level: record.level().as_str().to_string(),
-            target: record.target().to_string(),
-            message: record.args().to_string(),
-            fields: BTreeMap::new(),
-        };
-        for sink in self.sinks.iter() {
-            sink.write(&entry);
-        }
+        self.record(record.level(), record.target(), BTreeMap::new());
     }
 
     fn flush(&self) {
-        for sink in self.sinks.iter() {
-            sink.flush();
+        if !self.failed.load(Ordering::Relaxed)
+            && let Some(file) = &self.file
+            && file.try_flush().is_err()
+        {
+            self.disable_file();
         }
+    }
+}
+
+fn safe_target(target: &str) -> &str {
+    match target {
+        "pg_log::panic"
+        | "pg_model::document"
+        | "pg_agent_core::plugin_tools"
+        | "pg_interaction::action"
+        | "pg_storage::store" => target,
+        _ => match target.split("::").next() {
+            Some(
+                name @ ("graphite" | "pg_app" | "pg_error" | "pg_agent_core" | "pg_model"
+                | "pg_storage" | "pg_history" | "pg_interaction" | "pg_shortcuts"
+                | "pg_wasm" | "pg_log" | "pg_config" | "pg_workflow" | "pg_plugin_host"),
+            ) => name,
+            _ => "graphite",
+        },
     }
 }
 
@@ -115,33 +198,21 @@ fn now_timestamp() -> String {
     format!("{seconds}")
 }
 
-/// Install the global logger. Returns a handle for structured queries.
+/// The first initialization sets the process filter. When installation or file
+/// output fails, the returned handle still accepts safe structured entries.
 pub fn init(config: &LogConfig) -> pg_error::AppResult<LoggerHandle> {
-    let file_sink = FileSink::open(config)?;
-    let ring_sink = RingSink::new(1000);
-    let ring = ring_sink.handle();
-    let sinks: Arc<Vec<Box<dyn LogSink>>> = Arc::new(vec![
-        Box::new(StderrSink),
-        Box::new(file_sink),
-        Box::new(ring_sink),
-    ]);
-    let logger = Logger {
-        filter: config.level,
-        sinks: Arc::clone(&sinks),
-        seq: Arc::new(AtomicU64::new(0)),
-    };
-    let handle = LoggerHandle {
-        ring,
-        seq: Arc::clone(&logger.seq),
-        sinks,
-    };
-    log::set_boxed_logger(Box::new(logger)).map_err(|error| {
-        pg_error::AppError::operation_failed("installing log logger").with_source(error)
-    })?;
-    log::set_max_level(config.level.to_log_level_filter());
-    install_panic_hook();
-    let _ = HANDLE.set(handle.clone());
-    Ok(handle)
+    let handle = HANDLE.get_or_init(|| {
+        let handle = LoggerHandle::new(config);
+        if log::set_boxed_logger(Box::new(handle.clone())).is_ok() {
+            handle.global.store(true, Ordering::Relaxed);
+            log::set_max_level(config.level.to_log_level_filter());
+            install_panic_hook();
+        } else {
+            handle.notice("global logger unavailable");
+        }
+        handle
+    });
+    Ok(handle.clone())
 }
 
 impl LevelFilter {
@@ -162,21 +233,17 @@ pub fn handle() -> Option<LoggerHandle> {
 }
 
 pub fn flush() {
-    log::logger().flush();
+    if let Some(handle) = HANDLE.get() {
+        log::Log::flush(handle);
+    } else {
+        log::logger().flush();
+    }
 }
 
 fn install_panic_hook() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let payload = info
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("unknown");
-        log::error!("panic: {payload}");
+    std::panic::set_hook(Box::new(|_| {
+        log::error!(target: "pg_log::panic", "application panic");
         flush();
-        previous(info);
     }));
 }
 
@@ -196,24 +263,13 @@ fn redact_home(path: &str, home: Option<&str>) -> String {
     path.to_owned()
 }
 
-/// Log an AppError with its full chain and structured fields.
 pub fn log_error(error: &AppError) {
-    let chain = error.chain().join(" -> ");
-    if let Some(handle) = handle() {
-        let mut fields = error.fields.clone();
-        fields.insert("code".into(), error.code.as_str().into());
-        fields.insert("severity".into(), error.severity.to_string());
-        fields.insert("chain".into(), chain.clone());
-        handle.record_structured(LogEntry {
-            seq: 0,
-            timestamp: now_timestamp(),
-            level: log::Level::Error.as_str().to_string(),
-            target: "pg_error".into(),
-            message: format!("[{}] {}", error.code, error.message),
-            fields,
-        });
+    if let Some(handle) = HANDLE.get() {
+        if handle.filter.accepts(log::Level::Error) {
+            handle.record(log::Level::Error, "pg_error", error.diagnostic_fields());
+        }
     } else {
-        log::error!("[{}] {} [{}]", error.code, error.message, chain);
+        log::error!(target: "pg_error", "operation failed [{}]", error.code);
     }
 }
 
@@ -243,16 +299,14 @@ mod tests {
 
     #[test]
     fn logger_handle_filters_and_structured_fields() {
-        use crate::RingSink;
-        let ring_sink = RingSink::new(10);
-        let ring = ring_sink.handle();
-        let sinks: Arc<Vec<Box<dyn LogSink>>> = Arc::new(vec![Box::new(ring_sink)]);
+        let handle = LoggerHandle::new(&LogConfig {
+            level: LevelFilter::Off,
+            ..Default::default()
+        });
         let handle = LoggerHandle {
-            ring: Arc::clone(&ring),
-            seq: Arc::new(AtomicU64::new(0)),
-            sinks,
+            filter: LevelFilter::Info,
+            ..handle
         };
-
         let mut fields = BTreeMap::new();
         fields.insert("code".to_string(), "UNKNOWN_NODE".to_string());
         handle.record_structured(LogEntry {
@@ -282,6 +336,7 @@ mod tests {
         );
         let json = error.to_json_line();
         assert!(json.contains("UNKNOWN_NODE"));
+        assert!(!json.contains("node missing"));
     }
 
     #[test]

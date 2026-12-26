@@ -4,11 +4,14 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-pg-model.workspace = true
 pg-error.workspace = true
+pg-tool-api = { path = "../pg-tool-api", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
 log.workspace = true
 tempfile = "3"
+
+[dev-dependencies]
+pg-tool-api = { path = "../pg-tool-api", features = ["runtime"] }

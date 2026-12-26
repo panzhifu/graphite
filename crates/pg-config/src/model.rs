@@ -1,4 +1,4 @@
-//! Application configuration model. All fields are defaultable for forward compatibility.
+//! Application configuration model.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,8 +10,8 @@ pub const AI_PROVIDER_OPENAI_COMPATIBLE: &str = "openai-compatible";
 pub const AI_PROVIDER_OLLAMA: &str = "ollama";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppConfig {
-    #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default)]
     pub log: LogConfig,
@@ -38,7 +38,7 @@ pub struct AppConfig {
 /// Non-secret AI provider settings. API keys are stored in the system
 /// credential manager, never in `config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AiConfig {
     pub provider: String,
     pub model: String,
@@ -110,15 +110,16 @@ impl AiConfig {
 
 /// Plugin enable flags mirrored from the plugin catalog's `plugins.json`.
 /// The catalog on disk is the source of truth; this copy is only persisted
-/// through the settings dialog so existing config files stay compatible.
+/// through the settings dialog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PluginConfig {
     pub enabled: std::collections::BTreeMap<String, bool>,
 }
 
 /// A recently opened 剧目 (project), for the project switcher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecentProjectRef {
     pub id: String,
     pub name: String,
@@ -129,10 +130,6 @@ pub struct RecentProjectRef {
     pub favorite: bool,
     #[serde(default)]
     pub canvases: usize,
-}
-
-fn default_version() -> u32 {
-    CONFIG_VERSION
 }
 
 impl Default for AppConfig {
@@ -154,6 +151,7 @@ impl Default for AppConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LogConfig {
     #[serde(default = "default_log_directory")]
     pub directory: String,
@@ -196,6 +194,7 @@ impl Default for LogConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppearanceConfig {
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -232,6 +231,7 @@ impl Default for AppearanceConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EditorConfig {
     #[serde(default = "default_autosave")]
     pub autosave_interval_secs: u64,
@@ -282,6 +282,7 @@ impl Default for EditorConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SyncConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -317,7 +318,7 @@ pub fn default_update_manifest_url(target: &str) -> String {
 /// When empty, only the manifest's SHA-256 is enforced; set the key before
 /// pointing `manifest_url` at an untrusted feed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct UpdateConfig {
     /// HTTPS URL of the release manifest (`latest.json`). Empty disables checks.
     pub manifest_url: String,
@@ -370,6 +371,7 @@ impl Default for SyncConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShortcutsConfig {
     #[serde(default = "default_keymap")]
     pub keymap_path: String,
@@ -391,7 +393,7 @@ impl Default for ShortcutsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct WorkspacePreferences {
     pub default_directory: std::path::PathBuf,
     pub restore_tabs: bool,
@@ -503,9 +505,9 @@ mod tests {
     }
 
     #[test]
-    fn missing_fields_use_defaults() {
+    fn optional_fields_use_defaults_with_explicit_version() {
         let config: AppConfig =
-            serde_json::from_str(r#"{"appearance":{"theme":"light"}}"#).unwrap();
+            serde_json::from_str(r#"{"version":1,"appearance":{"theme":"light"}}"#).unwrap();
         assert_eq!(config.appearance.theme, "light");
         assert_eq!(config.appearance.theme_variant, "Default");
         assert_eq!(config.appearance.font_size, 14);

@@ -1,0 +1,139 @@
+use super::{super::AppState, super::ui_test};
+use crate::workspace::Workspace;
+use gpui_kit::{
+    AnyWindowHandle, AsyncApp, Entity, EntityInputHandler, Focusable, component::input::InputState,
+    point, px,
+};
+use pg_model::{KindId, Point2D};
+use std::{cell::RefCell, rc::Rc};
+
+fn setup(s: &mut AppState) {
+    for x in [1000., 2000.] {
+        let id = s.create_kind_at(
+            KindId::from_u128(crate::node_registry::IMAGE),
+            Point2D::from_f64(x, 0.),
+        );
+        s.set_node_text(id, "word 你好");
+    }
+}
+
+fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut AsyncApp) {
+    let state = workspace.read_with(cx, |ws, _| ws.state.clone());
+    state.update(cx, |s, cx| {
+        for x in [1000., 2000.] {
+            let id = s.create_kind_at(
+                KindId::from_u128(crate::node_registry::IMAGE),
+                Point2D::from_f64(x, 0.),
+            );
+            s.set_node_text(id, "word 你好");
+        }
+        s.selection.clear();
+        s.dirty = false;
+        cx.notify();
+    });
+    let before = state.read_with(cx, |s, _| s.engine.document().clone());
+    let ids = before.roots();
+    let selected = |cx: &AsyncApp| state.read_with(cx, |s, _| s.selection.anchor());
+    let field = Rc::new(RefCell::new(None));
+    let slot = field.clone();
+    let _observer = cx.update(|cx| {
+        cx.observe_new::<InputState>(move |_, _, cx| {
+            *slot.borrow_mut() = Some(cx.weak_entity());
+        })
+    });
+    let canvas_focused = |cx: &mut AsyncApp| {
+        handle
+            .update(cx, |_, window, cx| {
+                workspace
+                    .read(cx)
+                    .canvas_focus_handle(cx)
+                    .is_focused(window)
+            })
+            .unwrap()
+    };
+
+    ui_test::key(handle, cx, "ctrl-f");
+    let input = field.borrow().as_ref().unwrap().upgrade().unwrap();
+    for k in ["w", "o", "r", "d", "space", "backspace"] {
+        ui_test::key(handle, cx, k);
+    }
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "word");
+    assert_eq!(selected(cx), Some(ids[0]));
+    ui_test::key(handle, cx, "up");
+    assert_eq!(selected(cx), Some(ids[1]));
+    ui_test::key(handle, cx, "down");
+    assert_eq!(selected(cx), Some(ids[0]));
+
+    let click = |cx: &mut AsyncApp, index_from_right: f32| {
+        ui_test::click(handle, cx, |window, cx| {
+            let s = state.read(cx);
+            // Right inset + border, then padding and half a small button.
+            let offset = px(11.) + window.rem_size() * (1.25 + 1.75 * index_from_right);
+            point(
+                px(s.canvas_origin.0 + s.viewport.0) - offset,
+                input.read(cx).input_bounds().center().y,
+            )
+        });
+    };
+    click(cx, 1.);
+    assert_eq!(selected(cx), Some(ids[1]));
+    click(cx, 2.);
+    assert_eq!(selected(cx), Some(ids[0]));
+
+    ui_test::key(handle, cx, "ctrl-a");
+    ui_test::key(handle, cx, "delete");
+    ui_test::key(handle, cx, "enter");
+    assert!(!canvas_focused(cx));
+    handle
+        .update(cx, |_, window, cx| {
+            input.update(cx, |i, cx| {
+                i.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx)
+            })
+        })
+        .unwrap();
+    for k in ["down", "up", "enter", "escape"] {
+        ui_test::key(handle, cx, k);
+        assert_eq!(selected(cx), Some(ids[0]));
+        handle
+            .update(cx, |_, window, cx| {
+                assert!(
+                    input.focus_handle(cx).is_focused(window),
+                    "lost focus on {k}"
+                );
+                assert!(input.read(cx).is_composing(), "IME ended on {k}");
+            })
+            .unwrap();
+    }
+    handle
+        .update(cx, |_, window, cx| {
+            input.update(cx, |i, cx| i.replace_text_in_range(None, "你", window, cx))
+        })
+        .unwrap();
+    ui_test::key(handle, cx, "down");
+    ui_test::key(handle, cx, "enter");
+    assert_eq!(selected(cx), Some(ids[1]));
+    assert!(canvas_focused(cx));
+    ui_test::key(handle, cx, "ctrl-f");
+    ui_test::key(handle, cx, "escape");
+    assert!(canvas_focused(cx));
+
+    ui_test::key(handle, cx, "space");
+    let palette = field.borrow().as_ref().unwrap().upgrade().unwrap();
+    ui_test::key(handle, cx, "ctrl-f");
+    handle
+        .update(cx, |_, window, cx| {
+            assert!(palette.focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
+    ui_test::key(handle, cx, "escape");
+    state.read_with(cx, |s, _| {
+        assert_eq!(s.engine.document(), &before);
+        assert!(!s.dirty);
+    });
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and an isolated GRAPHITE_CONFIG_DIR"]
+fn find_keyboard_and_composition() {
+    ui_test::run(setup, exercise);
+}

@@ -51,7 +51,7 @@ impl CollisionDrag {
             .collect();
         let mut index = layout.spatial().clone();
         for &id in original.keys() {
-            if layout.is_branch_hidden(id) {
+            if !layout.is_node_visible(id) {
                 index.remove(id);
             }
         }

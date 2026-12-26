@@ -118,6 +118,17 @@ impl ComponentStore {
         component: ComponentId,
         values: Attributes,
     ) -> AppResult<()> {
+        self.validate_values(component, &values)?;
+        self.values
+            .insert((node.get().as_u128(), component.get().as_u128()), values);
+        Ok(())
+    }
+
+    pub(crate) fn validate_values(
+        &self,
+        component: ComponentId,
+        values: &Attributes,
+    ) -> AppResult<()> {
         let schema = self.schema(component).ok_or_else(|| {
             AppError::new(ErrorCode::InvalidArgument, "unregistered component")
                 .with_field("component", format!("{component:?}"))
@@ -142,14 +153,19 @@ impl ComponentStore {
                 _ => {}
             }
         }
-        self.values
-            .insert((node.get().as_u128(), component.get().as_u128()), values);
         Ok(())
     }
 
     pub fn get(&self, node: crate::NodeId, component: ComponentId) -> Option<&Attributes> {
         self.values
             .get(&(node.get().as_u128(), component.get().as_u128()))
+    }
+
+    pub(crate) fn has_unregistered_component(&self, node: crate::NodeId) -> bool {
+        let key = node.get().as_u128();
+        self.values
+            .range((key, 0)..=(key, u128::MAX))
+            .any(|((_, id), _)| !self.schemas.contains_key(id))
     }
 
     /// All component values attached to a node, with their schemas. Used by

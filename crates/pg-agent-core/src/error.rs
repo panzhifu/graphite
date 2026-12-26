@@ -3,8 +3,6 @@ use std::collections::BTreeMap;
 use pg_error::{AppError, ErrorCode, StructuredError};
 use thiserror::Error;
 
-use crate::port::PortError;
-
 #[derive(Debug, Error)]
 pub enum AgentError {
     #[error("unknown tool: {0}")]
@@ -37,9 +35,6 @@ pub enum AgentError {
     #[error("stream error: {0}")]
     Stream(String),
 
-    #[error("canvas port error: {0}")]
-    Port(#[from] PortError),
-
     #[error("delegation depth limit exceeded: {0}")]
     DelegationLimitExceeded(usize),
 
@@ -56,7 +51,7 @@ impl StructuredError for AgentError {
             Self::Stream(_) => ErrorCode::AgentStreamError,
             Self::MissingApiKey => ErrorCode::InvalidCredential,
             Self::UnknownTool(_) | Self::InvalidArguments(_) => ErrorCode::InvalidArgument,
-            Self::ToolFailed { .. } | Self::Port(_) | Self::Cancelled => ErrorCode::CommandRejected,
+            Self::ToolFailed { .. } | Self::Cancelled => ErrorCode::CommandRejected,
             Self::MaxStepsExceeded(_)
             | Self::InvalidEvent(_)
             | Self::Io(_)
@@ -85,7 +80,7 @@ impl StructuredError for AgentError {
             }
             Self::Stream(_) | Self::InvalidArguments(_) | Self::InvalidEvent(_) => {}
             Self::Io(_) | Self::Json(_) => {}
-            Self::Port(_) | Self::Cancelled => {}
+            Self::Cancelled => {}
             Self::DelegationLimitExceeded(limit) => {
                 fields.insert("limit".into(), limit.to_string());
             }

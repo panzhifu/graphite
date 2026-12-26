@@ -12,7 +12,6 @@ impl NodeFlags {
     pub const HIDDEN: Self = Self(1 << 0);
     pub const LOCKED: Self = Self(1 << 1);
     pub const COLLAPSED: Self = Self(1 << 2);
-    pub const BRANCH_COLLAPSED: Self = Self(1 << 3);
 
     pub const fn from_bits(bits: u32) -> Self {
         Self(bits)
@@ -42,13 +41,25 @@ impl Default for NodeFlags {
 }
 
 /// How a node derives its size. `Auto` fits the size to its text content;
-/// `Manual` keeps an explicit size. Serialized with a default so older
-/// documents (which predate this field) still load as `Auto`.
+/// `Manual` keeps an explicit size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SizeAdjust {
     #[default]
     Auto,
     Manual,
+}
+
+/// Opaque application bytes. The schema version is independent of the optimistic node version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeContent {
+    pub version: u32,
+    pub data: Vec<u8>,
+}
+
+impl NodeContent {
+    pub fn new(version: u32, data: Vec<u8>) -> Self {
+        Self { version, data }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,8 +71,8 @@ pub struct Node {
     pub flags: NodeFlags,
     pub attributes: Attributes,
     pub revision: Revision,
-    #[serde(default)]
     pub size_adjust: SizeAdjust,
+    pub content: NodeContent,
 }
 
 impl Node {
@@ -75,6 +86,7 @@ impl Node {
             attributes: Attributes::new(),
             revision,
             size_adjust: SizeAdjust::default(),
+            content: NodeContent::default(),
         }
     }
 }

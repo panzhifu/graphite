@@ -1,19 +1,20 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    ApprovalRequest,
     cancel::CancellationToken,
+    collaboration::{Collaboration, Member, Supervisor},
     context::{ContextBudget, compress_session},
     error::{AgentError, AgentResult},
-    permission::{
-        ApprovalResolver, PermissionDecision, PermissionMode, PermissionPolicy, ToolRisk,
-    },
+    permission::{ApprovalResolver, PermissionDecision, PermissionMode, PermissionPolicy},
     session::{Session, SessionEvent, ToolCallId},
     streaming::{AgentStreamEvent, ModelStreamEvent},
-    tool::{ToolContext, ToolRegistry, ToolSpec},
+    tool::{NoTools, ToolDispatcher, ToolInvocation, ToolSpec},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,27 +122,62 @@ pub enum TurnEndReason {
     Cancelled,
 }
 
+#[derive(Clone)]
 pub struct AgentLoop {
-    model: Box<dyn ModelAdapter>,
-    tools: ToolRegistry,
+    model: Arc<dyn ModelAdapter>,
+    tools: Arc<dyn ToolDispatcher>,
     max_steps: usize,
     system_prompt: String,
     permission: PermissionPolicy,
-    approval: Option<Box<dyn ApprovalResolver>>,
+    approval: Option<Arc<dyn ApprovalResolver>>,
+    collaboration: Option<Collaboration>,
+    member: Option<Member>,
+    approval_timeout: Duration,
     context_budget: ContextBudget,
+    knowledge: Option<crate::Knowledge>,
 }
 
 impl AgentLoop {
-    pub fn new(model: Box<dyn ModelAdapter>, tools: ToolRegistry, max_steps: usize) -> Self {
+    pub fn new<D: ToolDispatcher + 'static>(
+        model: Box<dyn ModelAdapter>,
+        tools: D,
+        max_steps: usize,
+    ) -> Self {
+        Self::from_shared(Arc::from(model), tools, max_steps)
+    }
+
+    pub fn from_shared(
+        model: Arc<dyn ModelAdapter>,
+        tools: impl ToolDispatcher + 'static,
+        max_steps: usize,
+    ) -> Self {
         Self {
             model,
-            tools,
+            tools: Arc::new(tools),
+            member: None,
+            collaboration: None,
+            approval_timeout: Duration::from_secs(300),
             max_steps: max_steps.max(1),
             system_prompt: "You are a helpful assistant.".into(),
             permission: PermissionPolicy::new(PermissionMode::Yolo),
             approval: None,
             context_budget: ContextBudget::default(),
+            knowledge: None,
         }
+    }
+
+    pub fn without_tools(model: Box<dyn ModelAdapter>, max_steps: usize) -> Self {
+        Self::new(model, NoTools, max_steps)
+    }
+
+    pub fn with_approval_timeout(mut self, timeout: Duration) -> Self {
+        self.approval_timeout = timeout;
+        self
+    }
+
+    pub fn with_collaboration(mut self, collaboration: Collaboration) -> Self {
+        self.collaboration = Some(collaboration);
+        self
     }
 
     pub fn with_permission(mut self, mode: PermissionMode) -> Self {
@@ -150,12 +186,17 @@ impl AgentLoop {
     }
 
     pub fn with_approval(mut self, approval: Box<dyn ApprovalResolver>) -> Self {
-        self.approval = Some(approval);
+        self.approval = Some(Arc::from(approval));
         self
     }
 
     pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.system_prompt = prompt.into();
+        self
+    }
+
+    pub fn with_knowledge(mut self, knowledge: crate::Knowledge) -> Self {
+        self.knowledge = Some(knowledge);
         self
     }
 
@@ -172,20 +213,22 @@ impl AgentLoop {
         self.model.name()
     }
 
-    pub fn tools(&self) -> &ToolRegistry {
-        &self.tools
+    pub fn tools(&self) -> &dyn ToolDispatcher {
+        self.tools.as_ref()
+    }
+
+    pub(crate) fn shared_tools(&self) -> Arc<dyn ToolDispatcher> {
+        self.tools.clone()
     }
 
     pub fn run_turn(
         &self,
         session: &mut Session,
         input: impl Into<String>,
-        ctx: &mut ToolContext<'_>,
     ) -> AgentResult<TurnEndReason> {
         self.run_turn_stream_with_cancel(
             session,
             input,
-            ctx,
             &mut |_| Ok(()),
             &CancellationToken::default(),
         )
@@ -195,39 +238,98 @@ impl AgentLoop {
         &self,
         session: &mut Session,
         input: impl Into<String>,
-        ctx: &mut ToolContext<'_>,
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<TurnEndReason> {
-        self.run_turn_stream_with_cancel(
-            session,
-            input,
-            ctx,
-            on_event,
-            &CancellationToken::default(),
-        )
+        self.run_turn_stream_with_cancel(session, input, on_event, &CancellationToken::default())
     }
 
     pub fn run_turn_stream_with_cancel(
         &self,
         session: &mut Session,
         input: impl Into<String>,
-        ctx: &mut ToolContext<'_>,
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
     ) -> AgentResult<TurnEndReason> {
         if cancellation.is_cancelled() {
-            return self.cancel_turn(session, on_event);
+            return Self::finish_turn(session, Err(AgentError::Cancelled), on_event);
         }
 
-        session.append(SessionEvent::User { text: input.into() });
+        let input = Some(input.into());
+        let Some(config) = &self.collaboration else {
+            if session.collaboration.is_some() {
+                return Err(AgentError::InvalidEvent(
+                    "collaboration scope required".into(),
+                ));
+            }
+            let result = self.run_steps(session, input, on_event, cancellation);
+            return Self::finish_turn(session, result, on_event);
+        };
+        if self
+            .knowledge
+            .as_ref()
+            .is_some_and(|k| k.scope() != config.scope())
+        {
+            return Err(AgentError::InvalidArguments(
+                "knowledge scope mismatch".into(),
+            ));
+        }
+        let mut child = self.clone();
+        child.collaboration = None;
+        child.max_steps = self.max_steps.min(32);
+        let supervisor = Supervisor::start(session, config.clone(), child, cancellation)?;
+        let result =
+            self.clone()
+                .bind(supervisor.lead())
+                .run_steps(session, input, on_event, cancellation);
+        supervisor.finish(session, &result);
+        Self::finish_turn(session, result, on_event)
+    }
 
-        for _ in 0..self.max_steps {
+    fn bind(mut self, member: Member) -> Self {
+        member.describe(&mut self.system_prompt);
+        self.member = Some(member);
+        self.collaboration = None;
+        self
+    }
+
+    pub(crate) fn run_child(
+        mut self,
+        member: Member,
+        tools: impl ToolDispatcher + 'static,
+        session: &mut Session,
+        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<TurnEndReason> {
+        self.tools = Arc::new(tools);
+        let result = self
+            .bind(member)
+            .run_steps(session, None, on_event, cancellation);
+        Self::finish_turn(session, result, on_event)
+    }
+
+    fn run_steps(
+        &self,
+        session: &mut Session,
+        input: Option<String>,
+        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<TurnEndReason> {
+        if let Some(text) = input {
+            session.append(SessionEvent::User { text });
+        }
+        for step in 0..self.max_steps {
             if cancellation.is_cancelled() {
-                return self.cancel_turn(session, on_event);
+                return Err(AgentError::Cancelled);
             }
 
-            let request = self.build_request(session);
-            let response = match self.model.complete_stream_with_cancel(
+            if let Some(member) = &self.member {
+                member.admit(session);
+            }
+            let request = self.build_request(session)?;
+            if cancellation.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let response = self.model.complete_stream_with_cancel(
                 &request,
                 &mut |event| {
                     match event {
@@ -239,127 +341,120 @@ impl AgentLoop {
                     Ok(())
                 },
                 cancellation,
-            ) {
-                Ok(response) => response,
-                Err(AgentError::Cancelled) => return self.cancel_turn(session, on_event),
-                Err(error) => return Err(error),
-            };
+            )?;
 
             if cancellation.is_cancelled() {
-                return self.cancel_turn(session, on_event);
+                return Err(AgentError::Cancelled);
             }
 
-            let used_tool = match self.apply_response_with_cancel(
+            let used_tool = self.apply_response_with_cancel(
                 session,
                 response,
-                ctx,
+                &request.tools,
                 on_event,
                 cancellation,
-            ) {
-                Ok(used) => used,
-                Err(AgentError::Cancelled) => return self.cancel_turn(session, on_event),
-                Err(error) => return Err(error),
-            };
-
-            if !used_tool {
-                let reason = TurnEndReason::Completed;
-                append_turn_end(session, &reason);
-                on_event(AgentStreamEvent::TurnEnd(reason.clone()))?;
-                return Ok(reason);
+            )?;
+            if used_tool {
+                continue;
             }
+            if let Some(member) = &self.member
+                && !member.settled(step + 1 < self.max_steps)?
+            {
+                continue;
+            }
+            return Ok(TurnEndReason::Completed);
         }
-
-        let reason = TurnEndReason::MaxSteps;
-        append_turn_end(session, &reason);
-        on_event(AgentStreamEvent::TurnEnd(reason.clone()))?;
-        Ok(reason)
+        Ok(TurnEndReason::MaxSteps)
     }
 
-    fn cancel_turn(
-        &self,
+    // The lead's end marker follows supervision, including any input that
+    // arrived during cancellation or while the last step exhausted its budget.
+    fn finish_turn(
         session: &mut Session,
+        result: AgentResult<TurnEndReason>,
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<TurnEndReason> {
-        let reason = TurnEndReason::Cancelled;
+        let reason = match &result {
+            Ok(reason) => reason.clone(),
+            Err(AgentError::Cancelled) => TurnEndReason::Cancelled,
+            Err(_) => return result,
+        };
         append_turn_end(session, &reason);
         on_event(AgentStreamEvent::TurnEnd(reason))?;
-        Err(AgentError::Cancelled)
+        result
     }
 
     fn apply_response_with_cancel(
         &self,
         session: &mut Session,
         response: ModelResponse,
-        ctx: &mut ToolContext<'_>,
+        offered: &[ToolSpec],
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
     ) -> AgentResult<bool> {
         let mut used_tool = false;
 
+        if self.member.is_some() && response.actions.len() > 32 {
+            return Err(AgentError::InvalidEvent(
+                "too many actions in one collaboration step".into(),
+            ));
+        }
         for action in response.actions {
+            if cancellation.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
             match action {
                 ModelAction::Text(text) => {
                     session.append(SessionEvent::Assistant { text });
                 }
                 ModelAction::ToolCall { name, arguments } => {
                     used_tool = true;
+                    if self.member.is_some() && name.trim().is_empty() {
+                        return Err(AgentError::InvalidArguments("empty tool name".into()));
+                    }
                     on_event(AgentStreamEvent::ToolCall {
                         name: name.clone(),
                         arguments: arguments.clone(),
                     })?;
 
                     let call_id = ToolCallId::generate();
-                    session.append(SessionEvent::ToolCall {
-                        id: call_id.clone(),
-                        name: name.clone(),
-                        arguments: arguments.clone(),
-                    });
-
-                    let risk = self.tools.risk(&name).unwrap_or(ToolRisk::Unknown);
-                    let allowed = match self.permission.decide(risk) {
-                        PermissionDecision::Allow => true,
-                        PermissionDecision::Deny => false,
-                        PermissionDecision::Ask => self
-                            .approval
-                            .as_ref()
-                            .map(|approval| approval.approve(&name, &arguments))
-                            .transpose()?
-                            .unwrap_or(false),
+                    let call = ToolInvocation {
+                        name: &name,
+                        arguments: &arguments,
+                        session_id: session.id(),
+                        call_id: &call_id,
+                        cancellation,
+                        member: self.member.as_ref(),
+                        agent: self.member.as_ref().map(Member::path),
                     };
-
-                    if !allowed {
-                        session.append(SessionEvent::ToolResult {
-                            call_id,
-                            name,
-                            output: "permission denied".into(),
-                            ok: false,
-                        });
-                        continue;
-                    }
-
+                    let spec = offered.iter().find(|spec| spec.name == name);
+                    let allowed = match spec {
+                        Some(spec) => self.authorize(&call, spec)?,
+                        None => false,
+                    };
                     if cancellation.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
-
-                    match self.tools.execute(&name, ctx, &arguments) {
-                        Ok(output) => {
-                            session.append(SessionEvent::ToolResult {
-                                call_id,
-                                name,
-                                output,
-                                ok: true,
-                            });
+                    let (output, ok) = if allowed {
+                        match self.tools.execute_with(&call) {
+                            Ok(output) => (output, true),
+                            Err(AgentError::UnknownTool(_)) => ("permission denied".into(), false),
+                            Err(error) => (error.to_string(), false),
                         }
-                        Err(error) => {
-                            session.append(SessionEvent::ToolResult {
-                                call_id,
-                                name,
-                                output: error.to_string(),
-                                ok: false,
-                            });
-                        }
-                    }
-
+                    } else {
+                        ("permission denied".into(), false)
+                    };
+                    session.append(SessionEvent::ToolCall {
+                        id: call_id.clone(),
+                        name: name.clone(),
+                        arguments,
+                    });
+                    session.append(SessionEvent::ToolResult {
+                        call_id,
+                        name,
+                        output,
+                        ok,
+                    });
                     if cancellation.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
@@ -370,11 +465,76 @@ impl AgentLoop {
         Ok(used_tool)
     }
 
-    fn build_request(&self, session: &Session) -> ModelRequest {
-        ModelRequest {
-            messages: compress_session(session, self.context_budget, &self.system_prompt),
-            tools: self.tools.specs(),
+    fn authorize(&self, call: &ToolInvocation<'_>, spec: &ToolSpec) -> AgentResult<bool> {
+        let current = || {
+            self.tools.risk(call.name) == Some(spec.risk)
+                && self.tools.specs().contains(spec)
+                && self.tools.allows(call.name, call.arguments)
+        };
+        if call.cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
         }
+        if !current() {
+            return Ok(false);
+        }
+        match self.permission.decide(spec.risk) {
+            PermissionDecision::Allow => Ok(true),
+            PermissionDecision::Deny => Ok(false),
+            PermissionDecision::Ask => {
+                let Some(approval) = &self.approval else {
+                    return Ok(false);
+                };
+                let Some(expires_at) = Instant::now().checked_add(self.approval_timeout) else {
+                    return Ok(false);
+                };
+                let granted = match call.agent {
+                    Some(agent) => approval.approve_request(&ApprovalRequest {
+                        agent,
+                        session_id: call.session_id,
+                        call_id: call.call_id,
+                        tool: call.name,
+                        arguments: call.arguments,
+                        cancellation: call.cancellation,
+                        expires_at,
+                    })?,
+                    None => approval.approve(call.name, call.arguments)?,
+                };
+                Ok(granted
+                    && !call.cancellation.is_cancelled()
+                    && current()
+                    && Instant::now() < expires_at)
+            }
+        }
+    }
+
+    fn build_request(&self, session: &Session) -> AgentResult<ModelRequest> {
+        let tools: Vec<_> = self
+            .tools
+            .specs()
+            .into_iter()
+            .filter(|spec| {
+                self.permission.decide(spec.risk) != PermissionDecision::Deny
+                    && self.tools.risk(&spec.name) == Some(spec.risk)
+            })
+            .collect();
+        let mut messages = compress_session(session, self.context_budget, &self.system_prompt);
+        if let Some(knowledge) = &self.knowledge {
+            let ancestors = match &self.member {
+                Some(member) => member.ancestors(),
+                None => session.header.parent_session.iter().cloned().collect(),
+            };
+            if ancestors.len() == session.header.delegation_depth as usize
+                && let Some(text) = knowledge.context(
+                    session.id(),
+                    &ancestors,
+                    &tools,
+                    self.context_budget.max_chars / 2,
+                )?
+            {
+                messages.insert(1, Message::User { text });
+            }
+        }
+        Ok(ModelRequest { messages, tools })
     }
 }
 
@@ -428,25 +588,26 @@ impl ModelAdapter for MockModelAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::port::register_agent_principal;
-    use crate::tool::{Tool, ToolContext, ToolSpec};
-    use crate::{AGENT_SESSION_VERSION, SessionId};
-    use pg_model::{ActorId, CommandEngine, Document, DocumentId};
+    use crate::{AGENT_SESSION_VERSION, SessionId, ToolRisk};
     use serde_json::json;
 
-    struct EchoTool;
+    struct EchoDispatcher;
 
-    impl Tool for EchoTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
+    impl ToolDispatcher for EchoDispatcher {
+        fn specs(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
                 name: "echo".into(),
                 description: "Echo text".into(),
                 parameters: json!({"type": "object"}),
                 risk: ToolRisk::ReadOnly,
-            }
+            }]
         }
 
-        fn execute(&self, _ctx: &mut ToolContext<'_>, arguments: &Value) -> AgentResult<String> {
+        fn risk(&self, name: &str) -> Option<ToolRisk> {
+            (name == "echo").then_some(ToolRisk::ReadOnly)
+        }
+
+        fn execute(&self, _name: &str, arguments: &Value) -> AgentResult<String> {
             Ok(arguments
                 .get("text")
                 .and_then(Value::as_str)
@@ -455,11 +616,20 @@ mod tests {
         }
     }
 
-    fn test_engine() -> (CommandEngine, ActorId) {
-        let mut document = Document::new(DocumentId::new());
-        let actor = ActorId::from_u128(1);
-        register_agent_principal(&mut document, actor);
-        (CommandEngine::new(document), actor)
+    struct EmptyDispatcher;
+
+    impl ToolDispatcher for EmptyDispatcher {
+        fn specs(&self) -> Vec<ToolSpec> {
+            Vec::new()
+        }
+
+        fn risk(&self, _: &str) -> Option<ToolRisk> {
+            None
+        }
+
+        fn execute(&self, name: &str, _: &Value) -> AgentResult<String> {
+            Err(AgentError::UnknownTool(name.into()))
+        }
     }
 
     #[test]
@@ -468,16 +638,9 @@ mod tests {
         model.push_response(ModelResponse::tool_call("echo", json!({"text": "hi"})));
         model.push_response(ModelResponse::text("done"));
 
-        let mut tools = ToolRegistry::new();
-        tools.register(EchoTool);
-        let loop_engine = AgentLoop::new(Box::new(model), tools, 4);
-
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher, 4);
         let mut session = Session::new(SessionId::new("s1"));
-        let reason = loop_engine
-            .run_turn(&mut session, "say hi", &mut ctx)
-            .unwrap();
+        let reason = loop_engine.run_turn(&mut session, "say hi").unwrap();
 
         assert_eq!(reason, TurnEndReason::Completed);
         assert_eq!(session.len(), 5);
@@ -489,6 +652,33 @@ mod tests {
             event,
             SessionEvent::Assistant { text } if text == "done"
         )));
+    }
+
+    struct RecordingAdapter {
+        seen: std::sync::Arc<std::sync::Mutex<Option<ModelRequest>>>,
+    }
+
+    impl ModelAdapter for RecordingAdapter {
+        fn name(&self) -> &str {
+            "recording"
+        }
+
+        fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
+            *self.seen.lock().unwrap() = Some(request.clone());
+            Ok(ModelResponse::text("done"))
+        }
+    }
+
+    #[test]
+    fn no_tools_reaches_model_as_empty_list() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let adapter = RecordingAdapter { seen: seen.clone() };
+        let loop_engine = AgentLoop::new(Box::new(adapter), EmptyDispatcher, 1);
+
+        let mut session = Session::new(SessionId::new("s-no-tools"));
+        loop_engine.run_turn(&mut session, "hello").unwrap();
+
+        assert_eq!(seen.lock().unwrap().as_ref().unwrap().tools, Vec::new());
     }
 
     struct CancelOnCallAdapter {
@@ -510,15 +700,13 @@ mod tests {
     fn cancelled_before_start_appends_turn_end() {
         let model = MockModelAdapter::new();
         model.push_response(ModelResponse::text("unused"));
-        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
         let mut session = Session::new(SessionId::new("s1"));
         let token = CancellationToken::default();
         token.cancel();
 
         let error = loop_engine
-            .run_turn_stream_with_cancel(&mut session, "hi", &mut ctx, &mut |_| Ok(()), &token)
+            .run_turn_stream_with_cancel(&mut session, "hi", &mut |_| Ok(()), &token)
             .unwrap_err();
 
         assert!(matches!(error, AgentError::Cancelled));
@@ -534,13 +722,11 @@ mod tests {
         let model = CancelOnCallAdapter {
             token: token.clone(),
         };
-        let loop_engine = AgentLoop::new(Box::new(model), ToolRegistry::new(), 4);
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
         let mut session = Session::new(SessionId::new("s1"));
 
         let error = loop_engine
-            .run_turn_stream_with_cancel(&mut session, "hi", &mut ctx, &mut |_| Ok(()), &token)
+            .run_turn_stream_with_cancel(&mut session, "hi", &mut |_| Ok(()), &token)
             .unwrap_err();
 
         assert!(matches!(error, AgentError::Cancelled));
@@ -557,16 +743,9 @@ mod tests {
             model.push_response(ModelResponse::tool_call("echo", json!({"text": "again"})));
         }
 
-        let mut tools = ToolRegistry::new();
-        tools.register(EchoTool);
-        let loop_engine = AgentLoop::new(Box::new(model), tools, 2);
-
-        let (mut engine, actor) = test_engine();
-        let mut ctx = ToolContext::new(&mut engine, actor);
+        let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher, 2);
         let mut session = Session::new(SessionId::new("s1"));
-        let reason = loop_engine
-            .run_turn(&mut session, "loop", &mut ctx)
-            .unwrap();
+        let reason = loop_engine.run_turn(&mut session, "loop").unwrap();
 
         assert_eq!(reason, TurnEndReason::MaxSteps);
         assert_eq!(session.header.version, AGENT_SESSION_VERSION);

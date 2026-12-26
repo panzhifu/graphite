@@ -30,9 +30,13 @@ pub struct StderrSink;
 
 impl LogSink for StderrSink {
     fn write(&self, entry: &LogEntry) {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr().lock(),
             "{} {} {} {}",
-            entry.timestamp, entry.level, entry.target, entry.message
+            entry.timestamp,
+            entry.level,
+            entry.target,
+            entry.message
         );
     }
 }
@@ -57,7 +61,9 @@ impl RingSink {
 
 impl LogSink for RingSink {
     fn write(&self, entry: &LogEntry) {
-        if let Ok(mut buffer) = self.buffer.lock() {
+        if self.capacity > 0
+            && let Ok(mut buffer) = self.buffer.lock()
+        {
             if buffer.len() == self.capacity {
                 buffer.pop_front();
             }
@@ -78,6 +84,7 @@ impl FileSink {
         std::fs::create_dir_all(&config.directory)
             .map_err(|error| io_at(&config.directory, "creating log directory", error))?;
         let path = config.directory.join(&config.file_name);
+        regular_log(&path)?;
         let (file, size) = Self::open_file(&path)?;
         Ok(Self {
             path,
@@ -100,26 +107,61 @@ impl FileSink {
         Ok((file, size))
     }
 
-    fn rotate(&self) -> AppResult<()> {
+    fn rotate(&self) -> AppResult<(File, u64)> {
         // graph.1.log <- graph.log, graph.2.log <- graph.1.log, ...
         for index in (1..=self.max_archives).rev() {
             let from = archived_path(&self.path, index - 1);
             let to = archived_path(&self.path, index);
-            if from.exists() {
+            if regular_log(&from)? {
+                regular_log(&to)?;
                 std::fs::rename(&from, &to)
                     .map_err(|error| io_at(&from, "rotating log file", error))?;
             }
         }
-        let (file, size) = Self::open_file(&self.path)?;
-        *self
+        Self::open_file(&self.path)
+    }
+
+    pub(crate) fn try_write(&self, entry: &LogEntry) -> AppResult<()> {
+        let line = format!("{}\n", entry.to_json_line());
+        let mut guard = self
             .current
             .lock()
-            .map_err(|_| AppError::operation_failed("log sink lock poisoned"))? = (file, size);
+            .map_err(|_| AppError::operation_failed("log sink lock poisoned"))?;
+        let needed = line.len() as u64;
+        if self.max_bytes > 0 && guard.1 > 0 && guard.1.saturating_add(needed) > self.max_bytes {
+            *guard = self.rotate()?;
+        }
+        guard
+            .0
+            .write_all(line.as_bytes())
+            .map_err(|e| io_at(&self.path, "writing log file", e))?;
+        guard.1 += needed;
         Ok(())
+    }
+
+    pub(crate) fn try_flush(&self) -> AppResult<()> {
+        self.current
+            .lock()
+            .map_err(|_| AppError::operation_failed("log sink lock poisoned"))?
+            .0
+            .flush()
+            .map_err(|e| io_at(&self.path, "flushing log file", e))
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+fn regular_log(path: &Path) -> AppResult<bool> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_at(path, "checking log path", e)),
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(AppError::new(
+            ErrorCode::StorageIoError,
+            "expected a regular log file",
+        )),
     }
 }
 
@@ -140,31 +182,11 @@ fn archived_path(path: &Path, index: usize) -> PathBuf {
 
 impl LogSink for FileSink {
     fn write(&self, entry: &LogEntry) {
-        let line = format!("{}\n", entry.to_json_line());
-        let mut guard = match self.current.lock() {
-            Ok(guard) => guard,
-            Err(_) => return,
-        };
-        let needed = line.len() as u64;
-        if guard.1 + needed > self.max_bytes && self.max_bytes > 0 {
-            drop(guard);
-            if self.rotate().is_err() {
-                return;
-            }
-            guard = match self.current.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            };
-        }
-        if guard.0.write_all(line.as_bytes()).is_ok() {
-            guard.1 += needed;
-        }
+        let _ = self.try_write(entry);
     }
 
     fn flush(&self) {
-        if let Ok(mut guard) = self.current.lock() {
-            let _ = guard.0.flush();
-        }
+        let _ = self.try_flush();
     }
 }
 

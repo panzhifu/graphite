@@ -11,10 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{
-    error,
-    sqlite_store::folder::paths::{prepare_file, regular_entry},
-};
+use crate::{canvas_file::PendingCanvas, error, sqlite_store::folder::paths::regular_entry};
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{Document, DocumentId, ProjectId};
 
@@ -57,16 +54,12 @@ fn now_secs() -> u64 {
 }
 
 pub struct PendingSnapshot {
-    temp: tempfile::NamedTempFile,
-    target: PathBuf,
+    pending: PendingCanvas,
     entry: RecoveryEntry,
 }
 impl PendingSnapshot {
     pub fn publish(self) -> AppResult<RecoveryEntry> {
-        regular_entry(&self.target)?;
-        self.temp
-            .persist(&self.target)
-            .map_err(|e| error::io_at(&self.target, e.error))?;
+        self.pending.publish()?;
         Ok(self.entry)
     }
 }
@@ -114,10 +107,8 @@ impl AutosaveStore {
         let directory = self.root.join(project.to_string());
         fs::create_dir_all(&directory).map_err(|e| error::io_at(&directory, e))?;
         let bytes = document.to_binary()?;
-        let temp = prepare_file(&target, &bytes)?;
         Ok(PendingSnapshot {
-            temp,
-            target,
+            pending: PendingCanvas::prepare(target, canvas, &bytes)?,
             entry: RecoveryEntry {
                 project,
                 canvas,
@@ -221,6 +212,9 @@ impl AutosaveStore {
     /// Remove a recovery snapshot after the user saved or discarded it.
     pub fn clear_recovery(&self, project: ProjectId, canvas: DocumentId) -> AppResult<()> {
         let path = self.path_for(project, canvas)?;
+        let Some(_guard) = crate::canvas_file::validate_removal(&path, canvas)? else {
+            return Ok(());
+        };
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -1,12 +1,12 @@
 //! Local, per-peer structured undo manager (Loro-style).
 //!
 //! Local edits and explicitly approved agent edits share a single stack.
-//! Remote replay never enters it. Undo is performed by appending
-//! a compensating operation to the OpLog — history is never physically
-//! truncated — so the undo itself is observable by collaborators.
+//! Remote replay never enters it. Only canvas changes produce compensating
+//! OpLog entries. Application receipts remain local to the history slot.
 
 use serde::{Deserialize, Serialize};
 
+use crate::business_history::{BusinessUnit, PendingRecovery};
 use crate::{ActorId, InverseOp, OpId, TransactionId};
 
 /// One undoable unit: the ops it produced and their inverses, plus optional
@@ -36,14 +36,37 @@ impl UndoEntry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(transparent)]
+struct Slot {
+    entry: UndoEntry,
+    #[serde(skip)]
+    business: Option<Box<BusinessUnit>>,
+}
+
+impl Serialize for Slot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.business.is_some() {
+            return Err(serde::ser::Error::custom(
+                "local business history requires DocumentSnapshot",
+            ));
+        }
+        self.entry.serialize(serializer)
+    }
+}
+
 /// Stack of local undo/redo entries. Pure data; the Document drives the actual
 /// state changes and OpLog appends when invoking undo/redo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UndoManager {
     #[serde(default = "default_peer")]
     peer: ActorId,
-    undo_stack: Vec<UndoEntry>,
-    redo_stack: Vec<UndoEntry>,
+    undo_stack: Vec<Slot>,
+    redo_stack: Vec<Slot>,
+    #[serde(skip)]
+    pub(crate) recovery: Option<Box<PendingRecovery>>,
+    #[serde(skip)]
+    pub(crate) external_epoch: u64,
     /// When Some(n), subsequent pushes merge into the entry at index n.
     group_start: Option<usize>,
 }
@@ -63,6 +86,8 @@ impl UndoManager {
         Self {
             peer,
             undo_stack: Vec::new(),
+            recovery: None,
+            external_epoch: 0,
             redo_stack: Vec::new(),
             group_start: None,
         }
@@ -73,7 +98,7 @@ impl UndoManager {
     }
 
     pub fn set_peer(&mut self, peer: ActorId) {
-        if self.peer != peer {
+        if self.recovery.is_none() && self.peer != peer {
             // A new peer gets a fresh stack (Loro semantics).
             self.peer = peer;
             self.undo_stack.clear();
@@ -100,15 +125,74 @@ impl UndoManager {
 
     /// Push a completed unit of local work. New work clears the redo branch.
     pub fn push(&mut self, entry: UndoEntry) {
+        if self.recovery.is_some() {
+            return;
+        }
         self.redo_stack.clear();
         if let Some(index) = self.group_start
             && let Some(existing) = self.undo_stack.get_mut(index)
+            && existing.business.is_none()
         {
-            existing.op_ids.extend(entry.op_ids);
-            existing.inverses.extend(entry.inverses);
+            existing.entry.op_ids.extend(entry.op_ids);
+            existing.entry.inverses.extend(entry.inverses);
             return;
         }
-        self.undo_stack.push(entry);
+        self.undo_stack.push(Slot {
+            entry,
+            business: None,
+        });
+    }
+
+    pub fn pending_recovery(&self) -> Option<&PendingRecovery> {
+        self.recovery.as_deref()
+    }
+
+    fn stack(&self, redo: bool) -> &[Slot] {
+        if redo {
+            &self.redo_stack
+        } else {
+            &self.undo_stack
+        }
+    }
+
+    pub(crate) fn business(&self, redo: bool) -> Option<&BusinessUnit> {
+        self.stack(redo).last()?.business.as_deref()
+    }
+
+    pub(crate) fn set_business(&mut self, redo: bool, unit: Option<BusinessUnit>) {
+        let stack = if redo {
+            &mut self.redo_stack
+        } else {
+            &mut self.undo_stack
+        };
+        stack.last_mut().expect("history entry exists").business = unit.map(Box::new);
+    }
+
+    pub(crate) fn rebind(&mut self, target: &str, old: u64, new: u64) {
+        for slot in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            if let Some(unit) = &mut slot.business {
+                unit.rebind(target, old, new);
+            }
+        }
+    }
+
+    pub(crate) fn check_available(&self) -> Result<(), crate::Conflict> {
+        if self.recovery.is_some() {
+            return Err(crate::Conflict::Invalid {
+                reason: "history requires recovery".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_canvas_only(&self, redo: bool) -> Result<(), crate::Conflict> {
+        self.check_available()?;
+        if self.business(redo).is_some() {
+            return Err(crate::Conflict::Invalid {
+                reason: "business history handler required".into(),
+            });
+        }
+        Ok(())
     }
 
     /// Begin grouping subsequent pushes into one undo step.
@@ -123,15 +207,15 @@ impl UndoManager {
     }
 
     pub(crate) fn undo_entry(&self) -> Option<&UndoEntry> {
-        self.undo_stack.last()
+        self.undo_stack.last().map(|slot| &slot.entry)
     }
 
     pub(crate) fn redo_entry(&self) -> Option<&UndoEntry> {
-        self.redo_stack.last()
+        self.redo_stack.last().map(|slot| &slot.entry)
     }
 
     pub(crate) fn finish_redo(&mut self, inverses: Vec<InverseOp>) -> Option<serde_json::Value> {
-        self.redo_stack.last_mut()?.inverses = inverses;
+        self.redo_stack.last_mut()?.entry.inverses = inverses;
         self.move_redo().map(|entry| entry.custom_state.clone())
     }
 
@@ -143,30 +227,38 @@ impl UndoManager {
         let entry = self.undo_stack.pop()?;
         self.group_end();
         self.redo_stack.push(entry);
-        self.redo_stack.last()
+        self.redo_stack.last().map(|slot| &slot.entry)
     }
 
     fn move_redo(&mut self) -> Option<&UndoEntry> {
         let entry = self.redo_stack.pop()?;
         self.group_end();
         self.undo_stack.push(entry);
-        self.undo_stack.last()
+        self.undo_stack.last().map(|slot| &slot.entry)
     }
 
     pub(crate) fn trim(&mut self, limit: usize) {
+        if self.recovery.is_some() {
+            return;
+        }
         let excess = self.undo_stack.len().saturating_sub(limit);
         self.undo_stack.drain(..excess);
     }
 
     pub fn pop_undo(&mut self) -> Option<UndoEntry> {
+        self.check_canvas_only(false).ok()?;
         self.move_undo().cloned()
     }
 
     pub fn pop_redo(&mut self) -> Option<UndoEntry> {
+        self.check_canvas_only(true).ok()?;
         self.move_redo().cloned()
     }
 
     pub fn clear(&mut self) {
+        if self.recovery.is_some() {
+            return;
+        }
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.group_start = None;

@@ -29,14 +29,17 @@ pub struct ChangeSet {
     pub events: Vec<Event>,
     /// Original causal dependencies of each op, keyed by OpId. Keeps the
     /// real DAG on the wire instead of substituting local apply-time frontiers.
-    #[serde(default, with = "wire_deps")]
+    #[serde(with = "wire_deps")]
     pub deps: BTreeMap<OpId, Frontiers>,
 }
 
 // JSON object keys cannot represent OpId. Keep the native map for binary codecs.
 mod wire_deps {
     use super::*;
-    use serde::{Deserializer, Serializer};
+    use serde::{
+        Deserializer, Serializer,
+        de::{Error, MapAccess, SeqAccess, Visitor},
+    };
 
     type Deps = BTreeMap<OpId, Frontiers>;
 
@@ -48,20 +51,42 @@ mod wire_deps {
         }
     }
 
+    struct UniqueDeps;
+
+    impl<'de> Visitor<'de> for UniqueDeps {
+        type Value = Deps;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unique operation dependency pairs")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Deps, A::Error> {
+            let mut deps = Deps::new();
+            while let Some((id, frontier)) = seq.next_element()? {
+                if deps.insert(id, frontier).is_some() {
+                    return Err(A::Error::custom("duplicate operation dependency"));
+                }
+            }
+            Ok(deps)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Deps, A::Error> {
+            let mut deps = Deps::new();
+            while let Some((id, frontier)) = map.next_entry()? {
+                if deps.insert(id, frontier).is_some() {
+                    return Err(A::Error::custom("duplicate operation dependency"));
+                }
+            }
+            Ok(deps)
+        }
+    }
+
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Deps, D::Error> {
-        if !deserializer.is_human_readable() {
-            return Deps::deserialize(deserializer);
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_seq(UniqueDeps)
+        } else {
+            deserializer.deserialize_map(UniqueDeps)
         }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Wire {
-            Pairs(Vec<(OpId, Frontiers)>),
-            Legacy(Deps),
-        }
-        Ok(match Wire::deserialize(deserializer)? {
-            Wire::Pairs(pairs) => pairs.into_iter().collect(),
-            Wire::Legacy(map) => map,
-        })
     }
 }
 
@@ -162,6 +187,9 @@ impl Document {
     /// authorized at the origin, so no local ABAC or optimistic-lock check is
     /// performed here; only idempotency and deterministic ordering matter.
     pub fn apply_changes(&mut self, changes: &ChangeSet) -> AppResult<usize> {
+        self.undo_manager
+            .check_available()
+            .map_err(AppError::from)?;
         for event in &changes.events {
             if self.has_event(event.id) {
                 continue;
@@ -214,14 +242,16 @@ impl Document {
                 }
                 let inverse = match self.apply(&event.payload, event.revision) {
                     Ok(inverse) => inverse,
-                    // Add-wins: a concurrent create of the same id is already
-                    // represented locally; the event is still recorded so the
-                    // change is idempotent on future exchanges.
+                    // A concurrent create can conflict with the local graph. Keep
+                    // its event so the peer does not retransmit it indefinitely.
                     Err(crate::Conflict::Invalid { reason })
                         if reason == "duplicate node"
                             || reason == "invalid edge endpoints"
-                            || reason == "invalid or cyclic mind map branch"
-                            || reason == "mind map topic already has a parent" =>
+                            || (self.has_rules()
+                                && matches!(
+                                    event.payload,
+                                    crate::ResolvedCommand::AddEdge { .. }
+                                )) =>
                     {
                         crate::InverseOp::None
                     }
@@ -240,7 +270,11 @@ impl Document {
                     }
                 };
                 self.lamport_mut_assign(event.revision.lamport());
-                event.inverse = inverse;
+                // Concurrent content writes carry the author's pre-image. The receiver's
+                // arrival order must not change the replicated event or its inverse.
+                if !matches!(event.payload, crate::ResolvedCommand::SetNodeContent { .. }) {
+                    event.inverse = inverse;
+                }
                 self.oplog.append(crate::OpEntry::new(
                     OpId::from_revision(event.revision),
                     deps.unwrap_or_else(|| self.oplog.frontiers().clone()),
@@ -248,6 +282,7 @@ impl Document {
                 ));
                 self.state.bump_state_version();
                 self.append_event(event);
+                self.undo_manager.external_epoch += 1;
                 applied += 1;
                 made_progress = true;
             }
@@ -570,77 +605,35 @@ mod tests {
         assert_eq!(a.event_log().entries().len(), 4);
     }
 
-    fn add_branch(
-        doc: &mut Document,
-        actor: ActorId,
-        lamport: u64,
-        id: u128,
-        source: u128,
-        target: u128,
-    ) {
-        let tx = TransactionId::from_u128(id + 3000);
-        doc.commit(Transaction::new(
-            tx,
-            actor,
-            vec![Command::new(
-                EventId::new(),
-                tx,
-                actor,
-                Revision::new(lamport, actor),
-                vec![],
-                ResolvedCommand::AddEdge {
-                    id: crate::EdgeId::from_u128(id),
-                    kind: crate::mindmap::BRANCH,
-                    source: crate::NodeId::from_u128(source),
-                    target: crate::NodeId::from_u128(target),
-                },
-            )],
-        ))
-        .unwrap();
-    }
-
     #[test]
-    fn concurrent_cyclic_branch_is_recorded_without_corrupting_the_tree() {
-        let a_id = ActorId::from_u128(1);
-        let b_id = ActorId::from_u128(2);
-        let mut a = peer(1);
-        let mut b = peer(2);
-        add(&mut a, a_id, 1, 1, 10.0);
-        add(&mut a, a_id, 2, 2, 20.0);
-        let base = a.changes_since(None);
-        b.apply_changes(&base).unwrap();
-
-        add_branch(&mut a, a_id, 3, 11, 1, 2);
-        add_branch(&mut b, b_id, 3, 12, 2, 1);
-
-        let changes_b = b.changes_since(Some(SyncCursor::new(Revision::new(2, a_id))));
-        assert_eq!(a.apply_changes(&changes_b).unwrap(), 1);
-        assert_eq!(a.edges().iter().count(), 1);
-        assert!(
-            a.oplog()
-                .contains(OpId::from_revision(Revision::new(3, b_id)))
-        );
-        assert_eq!(a.event_log().entries().len(), 4);
-    }
-
-    #[test]
-    fn legacy_json_accepts_absent_deps_and_empty_objects() {
-        let [first, second, _] = chain();
-        let mut target = peer(2);
-        let mut legacy = serde_json::to_value(&first).unwrap();
-        legacy.as_object_mut().unwrap().remove("deps");
-        let decoded: ChangeSet = serde_json::from_value(legacy).unwrap();
-        assert!(decoded.deps.is_empty());
-        assert_eq!(target.apply_changes(&decoded).unwrap(), 1);
-
-        let mut legacy = serde_json::to_value(&second).unwrap();
-        legacy["deps"] = serde_json::json!({});
-        let decoded: ChangeSet = serde_json::from_value(legacy).unwrap();
-        assert_eq!(target.apply_changes(&decoded).unwrap(), 1);
+    fn strict_wire_requires_json_pairs_even_when_empty() {
+        let [first, _, _] = chain();
+        let mut wire = serde_json::to_value(&first).unwrap();
+        assert!(wire["deps"].is_array());
         assert_eq!(
-            target.oplog().ops()[1].deps,
-            *second.deps.values().next().unwrap()
+            serde_json::from_value::<ChangeSet>(wire.clone()).unwrap(),
+            first
         );
+        wire.as_object_mut().unwrap().remove("deps");
+        assert!(serde_json::from_value::<ChangeSet>(wire.clone()).is_err());
+        wire["deps"] = serde_json::json!({});
+        assert!(serde_json::from_value::<ChangeSet>(wire).is_err());
+        let empty = ChangeSet::new(first.origin, Vec::new());
+        let value = serde_json::to_value(&empty).unwrap();
+        assert_eq!(value["deps"], serde_json::json!([]));
+        assert_eq!(serde_json::from_value::<ChangeSet>(value).unwrap(), empty);
+    }
+
+    #[test]
+    fn strict_wire_rejects_duplicate_dependency_keys() {
+        let [_, second, _] = chain();
+        let pair = second.deps.first_key_value().unwrap();
+        let pairs = vec![pair, pair];
+        let mut wire = serde_json::to_value(&second).unwrap();
+        wire["deps"] = serde_json::to_value(&pairs).unwrap();
+        assert!(serde_json::from_value::<ChangeSet>(wire).is_err());
+        let bytes = bincode::serialize(&(second.origin, &second.events, pairs)).unwrap();
+        assert!(bincode::deserialize::<ChangeSet>(&bytes).is_err());
     }
 
     #[test]

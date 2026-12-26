@@ -54,6 +54,7 @@ define_id!(ActorId);
 define_id!(KindId);
 define_id!(TransactionId);
 define_id!(EventId);
+define_id!(OperationId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Revision {

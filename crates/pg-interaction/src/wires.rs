@@ -78,7 +78,7 @@ impl WireLayout {
                 let (Some(a), Some(b)) = (center(e.source), center(e.target)) else {
                     continue;
                 };
-                if e.kind == pg_model::mindmap::BRANCH || e.port_pair().is_none() {
+                if e.port_pair().is_none() {
                     (a, b, [Side::Right, Side::Left])
                 } else {
                     let a = anchor(a, b, doc.spatial().bounds_of(e.source).map(|b| b.rect));

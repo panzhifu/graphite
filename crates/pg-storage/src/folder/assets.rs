@@ -195,6 +195,30 @@ impl SqliteProjectStore {
         project: ProjectId,
         doc: &Document,
     ) -> AppResult<()> {
+        Self::for_each_asset(doc, |hash, mime, bytes| {
+            self.write_asset(project, hash, mime, bytes)
+        })
+    }
+
+    pub(in crate::sqlite_store) fn reindex_existing_assets(
+        &self,
+        project: ProjectId,
+        doc: &Document,
+    ) -> AppResult<()> {
+        Self::for_each_asset(doc, |hash, mime, bytes| {
+            let relative = Path::new("assets").join(directory(mime)).join(hash);
+            let path = child(self.project_folder()?, &relative)?;
+            if fs::read(&path).map_err(|e| error::io_at(&path, e))? != bytes {
+                return Err(error::corrupt("Stored asset content mismatch"));
+            }
+            self.index_asset(project, hash, mime, &relative, bytes.len() as u64)
+        })
+    }
+
+    fn for_each_asset(
+        doc: &Document,
+        mut visit: impl FnMut(&str, &str, &[u8]) -> AppResult<()>,
+    ) -> AppResult<()> {
         for hash in doc.assets().hashes() {
             let bytes = doc.assets().get_by_hash(&hash).ok_or_else(|| {
                 error::corrupt("Missing embedded asset").with_field("hash", &hash)
@@ -209,7 +233,7 @@ impl SqliteProjectStore {
             if format!("{:x}", Sha256::digest(bytes)) != hash {
                 return Err(error::corrupt("Asset content mismatch").with_field("hash", &hash));
             }
-            self.write_asset(project, &hash, mime, bytes)?;
+            visit(&hash, mime, bytes)?;
         }
         Ok(())
     }

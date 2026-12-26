@@ -47,11 +47,13 @@ impl DocumentStore for FileSystemStore {
     fn save(&mut self, document: &Document) -> AppResult<()> {
         self.ensure_root()?;
         let target = self.path_for(document.id);
-        let temporary = target.with_extension(format!("{EXTENSION}.tmp"));
-        let bytes = document.to_binary()?;
-        std::fs::write(&temporary, bytes).map_err(|error| error::io_at(&temporary, error))?;
-        std::fs::rename(&temporary, &target).map_err(|error| error::io_at(&temporary, error))?;
-        log::debug!(target: "pg_storage::store", "saved document {} ({} bytes)", document.id, std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0));
+        if crate::sqlite_store::folder::paths::regular_entry(&target)? {
+            let (_, mut file) = crate::CanvasFile::open(&target)?;
+            file.save(document)?;
+        } else {
+            crate::CanvasFile::save_as(&target, document)?;
+        }
+        log::debug!(target: "pg_storage::store", "saved document");
         Ok(())
     }
 
@@ -67,7 +69,11 @@ impl DocumentStore for FileSystemStore {
                 error::io_at(&path, error)
             }
         })?;
-        Document::from_bytes(&bytes)
+        let doc = crate::canvas_file::decode(&bytes)?;
+        if doc.id != id {
+            return Err(error::corrupt("Stored canvas identity mismatch"));
+        }
+        Ok(doc)
     }
 
     fn list(&self) -> AppResult<Vec<DocumentId>> {
@@ -94,6 +100,9 @@ impl DocumentStore for FileSystemStore {
 
     fn delete(&mut self, id: DocumentId) -> AppResult<()> {
         let path = self.path_for(id);
+        let Some(_guard) = crate::canvas_file::validate_removal(&path, id)? else {
+            return Ok(());
+        };
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -148,6 +157,72 @@ mod tests {
         ))
         .unwrap();
         (doc, node)
+    }
+
+    #[test]
+    fn standalone_round_trip_preserves_current_bytes_and_unknown_payload() {
+        use crate::CanvasFile;
+        use pg_model::{ComponentId, ComponentSchema};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("graphite.db");
+        fs::write(&blocked, b"unavailable database sentinel").unwrap();
+        let original = dir.path().join("画布 原件.graphite");
+        let copy = dir.path().join("副本.GRAPHITE");
+        let (mut doc, node) = document_with_node();
+        let component = ComponentId::new();
+        let mut payload = Attributes::new();
+        payload.insert(
+            "opaque",
+            AttrValue::Str(r#"{"future":true,"外部引用":"unknown:42"}"#.into()),
+        );
+        doc.components_mut()
+            .register(ComponentSchema {
+                id: component,
+                kind: KindId::from_u128(1),
+                version: 999,
+                fields: vec![],
+            })
+            .unwrap();
+        doc.components_mut()
+            .set(node, component, payload.clone())
+            .unwrap();
+        doc.assets_mut()
+            .put("application/octet-stream", b"\0\xff\x01");
+        let current = doc.to_binary().unwrap();
+        assert_eq!(&current[..12], b"GRAPHITE\x05\0\0\0");
+        fs::write(&original, &current).unwrap();
+        let (mut loaded, _) = CanvasFile::open(&original).unwrap();
+        let mut file = CanvasFile::save_as(&copy, &loaded).unwrap();
+        assert_eq!(file.path(), copy);
+        assert_eq!(fs::read(&copy).unwrap(), current);
+        for contents in [b"first".as_slice(), b"second"] {
+            loaded.assets_mut().put("image/png", contents);
+            file.save(&loaded).unwrap();
+            let recovered = Document::from_binary(&fs::read(&copy).unwrap()).unwrap();
+            assert_eq!(recovered.snapshot(), loaded.snapshot());
+            assert_eq!(recovered.components().get(node, component), Some(&payload));
+        }
+        assert_eq!(fs::read(original).unwrap(), current);
+        assert_eq!(fs::read(blocked).unwrap(), b"unavailable database sentinel");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn legacy_store_refuses_to_replace_an_unrecognized_canvas() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileSystemStore::new(dir.path());
+        let doc = Document::new(DocumentId::new());
+        let path = store.path_for(doc.id);
+        for bytes in [
+            b"unsupported".to_vec(),
+            Document::new(DocumentId::new()).to_binary().unwrap(),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(store.save(&doc).is_err());
+            assert!(store.load(doc.id).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 
     #[test]

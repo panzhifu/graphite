@@ -15,9 +15,12 @@ use pg_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    error, project::CANVAS_DIR, sqlite_schema::open_and_migrate, sync_engine::SyncCursorDirection,
+    canvas_file::PendingCanvas, error, project::CANVAS_DIR, sqlite_schema::open_and_migrate,
+    sync_engine::SyncCursorDirection,
 };
 use pg_error::AppResult;
+
+mod canvas_save;
 
 #[path = "folder/mod.rs"]
 pub(crate) mod folder;
@@ -36,6 +39,7 @@ pub struct SqliteProjectStore {
     projects_root: PathBuf,
     connection: Rc<Connection>,
     folder_project: Option<ProjectId>,
+    revisions: canvas_save::Revisions,
 }
 
 impl SqliteProjectStore {
@@ -53,6 +57,7 @@ impl SqliteProjectStore {
             projects_root,
             folder_project: None,
             connection: Rc::new(connection),
+            revisions: Default::default(),
         })
     }
 
@@ -70,6 +75,7 @@ impl SqliteProjectStore {
             projects_root,
             folder_project: None,
             connection,
+            revisions: Default::default(),
         })
     }
 
@@ -232,7 +238,25 @@ impl SqliteProjectStore {
         Ok(manifest)
     }
 
+    fn check_canvas_versions(&self, project: ProjectId) -> AppResult<()> {
+        let mismatch = self
+            .connection()
+            .query_row(
+            "SELECT binary_version, snapshot_format_version FROM canvases
+             WHERE project_id=?1 AND deleted_at IS NULL AND (binary_version != ?2 OR snapshot_format_version != ?3) LIMIT 1",
+            params![project.to_string(), BINARY_VERSION, DocumentSnapshot::FORMAT_VERSION],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| error::sqlite("reading canvas versions", e))?;
+        if let Some((binary, format)) = mismatch {
+            DocumentSnapshot::check_versions(binary, format)?;
+        }
+        Ok(())
+    }
+
     fn read_manifest(&self, id: ProjectId) -> AppResult<ProjectManifest> {
+        self.check_canvas_versions(id)?;
         let connection = self.connection();
         let row: Option<(String, i32, Option<String>, i64, i64)> = connection
             .query_row(
@@ -314,6 +338,7 @@ impl SqliteProjectStore {
         if self.folder_project.is_some() {
             return self.save_folder_manifest(manifest);
         }
+        self.check_canvas_versions(manifest.id)?;
         let connection = self.connection();
         let tx = connection
             .unchecked_transaction()
@@ -427,6 +452,7 @@ impl SqliteProjectStore {
                 .map_err(|e| error::io_at(&path, e).context(error.to_string()))?;
             return Err(error);
         }
+        self.observe_canvas(project, document.id, &bytes);
         self.read_manifest(project)
     }
 
@@ -434,7 +460,7 @@ impl SqliteProjectStore {
     pub fn load_canvas(&self, project: ProjectId, canvas: DocumentId) -> AppResult<Document> {
         let path = self.registered_canvas_path(project, canvas)?;
         let bytes = fs::read(&path).map_err(|e| error::io_at(&path, e))?;
-        let document = Document::from_binary(&bytes)?;
+        let document = crate::canvas_file::decode(&bytes)?;
         if document.id != canvas {
             return Err(error::corrupt(format!(
                 "canvas id mismatch: expected {canvas}, found {}",
@@ -443,44 +469,8 @@ impl SqliteProjectStore {
             .with_field("expected_canvas", canvas.to_string())
             .with_field("actual_canvas", document.id.to_string()));
         }
+        self.observe_canvas(project, canvas, &bytes);
         Ok(document)
-    }
-
-    /// Save canvas bytes atomically and update metadata.
-    pub fn save_canvas(&self, project: ProjectId, document: &Document) -> AppResult<()> {
-        let path = self.registered_canvas_path(project, document.id)?;
-        let bytes = document.to_binary()?;
-        self.ensure_canvas_identity(&path, document.id)?;
-        let tx = self
-            .connection()
-            .unchecked_transaction()
-            .map_err(|e| error::sqlite("starting canvas save", e))?;
-        let updated = tx.execute(
-            "UPDATE canvases SET snapshot_format_version=?3, binary_version=?4, document_schema_version=?5,
-             byte_size=?6, updated_at=?7 WHERE project_id=?1 AND canvas_id=?2 AND deleted_at IS NULL",
-            params![
-                project.to_string(),
-                document.id.to_string(),
-                DocumentSnapshot::FORMAT_VERSION,
-                BINARY_VERSION,
-                document.schema_version,
-                bytes.len() as i64,
-                now_secs() as i64
-            ]
-        ).map_err(|e| error::sqlite("updating canvas row", e))?;
-        if updated != 1 {
-            return Err(error::not_found(format!(
-                "canvas {} is not registered in project {project}",
-                document.id
-            )));
-        }
-        if self.folder_project.is_some() {
-            self.persist_assets(project, document)?;
-            self.index_asset_links(project, document)?;
-        }
-        folder::write_atomic(&path, &bytes)?;
-        tx.commit()
-            .map_err(|e| error::sqlite("committing canvas save", e))
     }
 
     /// Remove a canvas row, compact positions, then delete its file.
@@ -494,6 +484,8 @@ impl SqliteProjectStore {
             self.trash_entry(&relative)?;
             return self.read_manifest(project);
         }
+        let path = self.registered_canvas_path(project, canvas)?;
+        let guard = crate::canvas_file::validate_removal(&path, canvas)?;
         let connection = self.connection();
         let tx = connection
             .unchecked_transaction()
@@ -547,7 +539,9 @@ impl SqliteProjectStore {
         }
         tx.commit()
             .map_err(|e| error::sqlite("committing canvas removal", e))?;
-        let _ = fs::remove_file(self.canvas_path(project, canvas));
+        if guard.is_some() {
+            fs::remove_file(&path).map_err(|e| error::io_at(&path, e))?;
+        }
         self.read_manifest(project)
     }
 
@@ -642,7 +636,9 @@ impl SqliteProjectStore {
         if self.folder_project.is_some() {
             return Err(error::invalid("choose a new project folder for import"));
         }
+        self.check_canvas_versions(project_id)?;
         let manifest = source.open(project_id)?;
+        let mut pending = Vec::new();
         let source_dir = source.project_dir(project_id);
         let target_dir = self.project_dir(project_id);
         fs::create_dir_all(target_dir.join(CANVAS_DIR))
@@ -671,17 +667,13 @@ impl SqliteProjectStore {
         )
         .map_err(|e| error::sqlite("importing project row", e))?;
         for (position, canvas_id) in manifest.canvas_ids.iter().enumerate() {
-            // Copy canvas bytes from the source directory.
-            let source_canvas = source_dir
-                .join(CANVAS_DIR)
-                .join(format!("{canvas_id}.graphite"));
-            let bytes = fs::read(&source_canvas).map_err(|e| error::io_at(&source_canvas, e))?;
-            let target_canvas = self.canvas_path(project_id, *canvas_id);
-            if let Some(parent) = target_canvas.parent() {
-                fs::create_dir_all(parent).map_err(|e| error::io_at(parent, e))?;
-            }
-            fs::write(&target_canvas, &bytes).map_err(|e| error::io_at(&target_canvas, e))?;
-            let snapshot = DocumentSnapshot::from_binary(&bytes)?;
+            let source_canvas = source_dir.join(Self::relative_canvas_path(*canvas_id));
+            let (copy, schema, size) = PendingCanvas::copy(
+                &source_canvas,
+                self.canvas_path(project_id, *canvas_id),
+                *canvas_id,
+            )?;
+            pending.push(copy);
             tx.execute(
                 "INSERT INTO canvases(project_id, canvas_id, position, relative_path,
                     snapshot_format_version, binary_version, document_schema_version,
@@ -697,10 +689,10 @@ impl SqliteProjectStore {
                     canvas_id.to_string(),
                     position as i64,
                     Self::relative_canvas_path(*canvas_id),
-                    snapshot.format_version as i64,
+                    DocumentSnapshot::FORMAT_VERSION,
                     BINARY_VERSION as i64,
-                    snapshot.schema_version as i64,
-                    bytes.len() as i64,
+                    schema,
+                    size as i64,
                     manifest.updated_at as i64
                 ],
             )
@@ -718,6 +710,9 @@ impl SqliteProjectStore {
             ],
         )
         .map_err(|e| error::sqlite("recording imported project", e))?;
+        for copy in pending {
+            copy.publish()?;
+        }
         tx.commit()
             .map_err(|e| error::sqlite("committing project import", e))?;
         self.read_manifest(project_id)
@@ -733,12 +728,17 @@ impl SqliteProjectStore {
         let target_dir = target.project_dir(project_id);
         fs::create_dir_all(target_dir.join(CANVAS_DIR))
             .map_err(|e| error::io_at(&target_dir.join(CANVAS_DIR), e))?;
+        let mut pending = Vec::new();
         for canvas_id in &manifest.canvas_ids {
             let source = self.registered_canvas_path(project_id, *canvas_id)?;
             let dest = target_dir
                 .join(CANVAS_DIR)
                 .join(format!("{canvas_id}.graphite"));
-            fs::copy(&source, &dest).map_err(|e| error::io_at(&source, e))?;
+            let (copy, _, _) = PendingCanvas::copy(&source, dest, *canvas_id)?;
+            pending.push(copy);
+        }
+        for copy in pending {
+            copy.publish()?;
         }
         target.save_manifest(&manifest)?;
         Ok(manifest)

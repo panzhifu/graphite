@@ -1,5 +1,6 @@
 //! Local-first persistence and cloud sync for Graphite documents.
 
+mod canvas_file;
 mod error;
 
 pub mod asset_library;
@@ -13,6 +14,7 @@ pub mod sync_engine;
 use pg_error::{AppError, AppResult, ErrorCode};
 
 pub use asset_library::{AssetEntry, AssetKind, OrphanAsset};
+pub use canvas_file::CanvasFile;
 pub use project::{ASSET_DIR, CANVAS_DIR, MANIFEST_FILE, ProjectStore};
 pub use recovery::{AutosaveStore, PendingSnapshot, RecoveryEntry};
 pub use sqlite_schema::{

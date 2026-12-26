@@ -23,7 +23,7 @@ jobs:
   check:
     name: Format, lint, test, build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -40,6 +40,14 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
+      - name: Prepare locked dependencies for offline checks
+        run: cargo fetch --locked
+
+      - name: Check architecture and guardrail tests
+        run: |
+          python3 -I scripts/test_checks.py
+          python3 -I scripts/check_architecture.py
+
       - name: Check file line limits
         run: python3 -I scripts/check_file_lines.py
 
@@ -51,28 +59,68 @@ jobs:
           pkg-config --print-errors --exists fontconfig freetype2 wayland-client xkbcommon
 
       - name: Check workspace targets
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Check optional features
         run: |
-          cargo check -p pg-app --all-targets --features workflow
-          cargo check -p pg-updater --all-targets --features sign
+          cargo check --locked -p pg-app --all-targets --features workflow
+          cargo check --locked -p pg-updater --all-targets --features sign
 
       - name: Clippy optional features
         run: |
-          cargo clippy -p pg-app --all-targets --features workflow -- -D warnings
-          cargo clippy -p pg-updater --all-targets --features sign -- -D warnings
+          cargo clippy --locked -p pg-app --all-targets --features workflow -- -D warnings
+          cargo clippy --locked -p pg-updater --all-targets --features sign -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets
 
       - name: Run optional feature tests
         run: |
-          cargo test -p pg-app --features workflow
-          cargo test -p pg-updater --features sign
+          cargo test --locked -p pg-app --features workflow
+          cargo test --locked -p pg-updater --features sign
 
       - name: Build all targets
-        run: cargo build --workspace --all-targets
+        run: cargo build --locked --workspace --all-targets
+
+  products:
+    name: Product / ${{ matrix.product }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [pg-app, graphite-mindmap, graphite-company]
+    env:
+      PRODUCT: ${{ matrix.product }}
+      CARGO_TARGET_DIR: target/products/${{ matrix.product }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: product-${{ matrix.product }}
+          workspaces: ". -> target/products/${{ matrix.product }}"
+
+      - name: Install Linux dependencies for GPUI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev
+
+      - name: Check canvas, workflow and agent independently
+        run: |
+          cargo check --locked -p "$PRODUCT" --all-targets --no-default-features
+          cargo check --locked -p "$PRODUCT" --all-targets --no-default-features --features workflow
+          cargo check --locked -p "$PRODUCT" --all-targets --no-default-features --features agent
+
+      - name: Lint, test and build this product with all features
+        run: |
+          cargo clippy --locked -p "$PRODUCT" --all-targets --all-features -- -D warnings
+          cargo test --locked -p "$PRODUCT" --all-targets --all-features
+          cargo build --locked -p "$PRODUCT" --bin "$PRODUCT" --all-features
+          test -x "$CARGO_TARGET_DIR/debug/$PRODUCT"

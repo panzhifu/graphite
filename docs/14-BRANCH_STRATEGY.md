@@ -1,45 +1,22 @@
-# [DOC-052] 双分支并行开发策略
+# [DOC-052] 单工作区协作与参考项目
 
 > 状态：项目规范  
-> 适用范围：Git 分支管理、框架与产品协作开发、参考项目管理。
+> 适用于 Graphite 自身的开发和迁移。
 
-仓库采用双分支并行开发：一条分支维护基础框架，一条分支在框架之上开发思维导图软件。
+## 在同一份源码中开发
 
-## 分支分工 [已实现]
+在任务指定的仓库和分支工作。一份根 `Cargo.toml`、一份 `Cargo.lock` 和一套 `crates/` 服务三个桌面入口。应用按目录和包名区分。日常开发无需在产品工作树之间合并或 cherry-pick。
 
-| 分支 | 定位 | 开发内容 |
-| --- | --- | --- |
-| `main` | 基础框架 | 只开发框架本身（数据模型、画布 API、存储、Agent 核心等），跟踪 `origin/main`，与远端保持同步 |
-| `canvas-data-structure` | 思维导图产品 | 在框架基础上开发思维导图软件，产品功能、UI 组合与产品专用交互都在此分支进行 |
+1. 用 `git rev-parse --show-toplevel`、`git branch --show-current` 和 `git remote get-url origin` 确认工作位置。分别查看 `git diff --stat` 与 `git diff --cached --stat`，保留并行改动。
+2. 从 [DOC-074](22-WORKSPACE_APPS.md) 选择入口、模型或框架包。导图主题、员工资料、笔记格式等业务各自留在 `apps/`。通用能力在 `crates/` 只改一次，同步适配受影响的调用方。
+3. 用 `cargo test --locked --package graphite-mindmap-model` 这样的定向命令验证所改包。公共接口还需核对直接使用它的应用与库，按 [DOC-001](../AGENTS.md) 记录命令、命中数和未覆盖项。
+4. 在任务授权范围内按职责分组交付，先核查路径与差异。并行迁移时由集成人依次接入，统一处理根清单和锁文件。
 
-约束：
+## 迁移期间如何判断状态
 
-- `main` 不直接承载产品功能开发。
-- `canvas-data-structure` 上的产品改动不得破坏框架层公共 API 约束（见 DOC-030）与 crate 职责边界（见 DOC-001、DOC-020）。
-- `canvas-data-structure` 目前为本地分支；需要跨设备协作时推送到远端。
+导图与公司应用已分别位于 `apps/graphite-mindmap` 和 `apps/graphite-company`。在当前工作区核对产品行为，例如[导图](23-MINDMAP.md)的无端口分支与跨链接。当前版本以根清单、独立构建和回归记录为准。
 
-## 分支同步 [已实现]
-
-### 框架 → 产品：吸收框架进化
-
-框架更新只发生在 `origin/main`，定期合并进产品分支：
-
-```bash
-git fetch --all --prune
-git checkout main
-git merge --ff-only origin/main      # main 先与远端框架对齐
-git checkout canvas-data-structure
-git merge origin/main                # 框架更新合入产品分支
-git checkout main
-```
-
-### 产品 → 框架：产品进化框架
-
-思维导图开发过程中沉淀出的框架级能力（通用数据结构、画布 API、存储格式、Agent 能力等）必须回流 `main`：
-
-- 回流内容限于框架层 crate（`pg-model`、`pg-geometry`、`pg-storage`、`pg-history` 等），不携带产品专用 UI 或交互逻辑。
-- 回流以合并或 cherry-pick 方式进行，回流后相关 crate 的测试与 clippy 必须通过（验证顺序见 DOC-001）。
-- 回流完成后，产品分支再次从 `main` 合并，保持两侧一致。
+若缺少应用目录或包，向集成人标明缺项和当前提交。三端回归完成后，旧工作树由负责人另行安排处理。本文不代表已合入 `main`，也不授权清理工作树。公司工作台为所管理的外部项目隔离任务的流程单列在 [DOC-063](12-AGENT_COMPANY_WORKBENCH.md)。
 
 ## 参考项目管理 [已实现]
 

@@ -1,10 +1,9 @@
 //! Reconstruct the catalog from file paths and fixed-size snapshot prefixes.
-//! Full documents are read only for new files or when rebuilding a missing index.
 use super::paths::{is_canvas, portable, regular_entry, write_atomic};
 use super::{CANVAS_DIR, MANIFEST_FILE, SqliteProjectStore, now_secs, read_manifest};
 use crate::error;
 use pg_error::AppResult;
-use pg_model::{BINARY_VERSION, DocumentId, DocumentSnapshot, MAGIC, ProjectManifest};
+use pg_model::{DocumentId, DocumentSnapshot, MAGIC, ProjectManifest};
 use rusqlite::params;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,27 +35,12 @@ fn prefix(path: &Path) -> AppResult<(u32, DocumentId, u32, u32)> {
                 .with_field("path", path.display().to_string()),
         );
     }
-    if binary != BINARY_VERSION {
-        return Err(pg_error::AppError::new(
-            pg_error::ErrorCode::ProjectVersionUnsupported,
-            format!("Unsupported binary document version {binary}; expected {BINARY_VERSION}"),
-        )
-        .with_field("path", path.display().to_string()));
-    }
     let (snapshot, id, schema): (u32, DocumentId, u32) = bincode::deserialize_from(file.take(64))
         .map_err(|e| {
         error::corrupt(format!("Unreadable canvas header: {}", path.display())).with_source(e)
     })?;
-    if snapshot != DocumentSnapshot::FORMAT_VERSION {
-        return Err(pg_error::AppError::new(
-            pg_error::ErrorCode::ProjectVersionUnsupported,
-            format!(
-                "Unsupported snapshot format version {snapshot}; expected {}",
-                DocumentSnapshot::FORMAT_VERSION
-            ),
-        )
-        .with_field("path", path.display().to_string()));
-    }
+    DocumentSnapshot::check_versions(binary, snapshot)
+        .map_err(|e| e.with_field("path", path.display().to_string()))?;
     Ok((snapshot, id, schema, binary))
 }
 
@@ -139,6 +123,7 @@ impl SqliteProjectStore {
         let previous = read_manifest(root)?;
         let id = manifest.id;
         self.check_project(id)?;
+        self.check_canvas_versions(id)?;
         if previous.id != id {
             return Err(error::stale("Project identity changed"));
         }
@@ -185,13 +170,15 @@ impl SqliteProjectStore {
         if manifest != previous {
             manifest.updated_at = now;
         }
-        let known: BTreeSet<_> = self
+        let known = self
             .connection()
-            .prepare("SELECT canvas_id FROM canvases WHERE project_id=?1 AND deleted_at IS NULL")
+            .prepare("SELECT canvas_id, byte_size FROM canvases WHERE project_id=?1 AND deleted_at IS NULL")
             .map_err(|e| error::sqlite("reading canvas index", e))?
-            .query_map([id.to_string()], |r| r.get::<_, String>(0))
+            .query_map([id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .map_err(|e| error::sqlite("reading canvas index", e))?
-            .collect::<Result<BTreeSet<_>, _>>()
+            .collect::<Result<BTreeMap<_, _>, _>>()
             .map_err(|e| error::sqlite("reading canvas index", e))?;
         let tx = self
             .connection()
@@ -249,7 +236,7 @@ impl SqliteProjectStore {
         self.scan_assets(id)?;
         for c in files
             .values()
-            .filter(|f| !known.contains(&f.id.to_string()))
+            .filter(|f| known.get(&f.id.to_string()) != Some(&(f.bytes as i64)))
         {
             let document = Self::read_canvas_file(&root.join(&c.path))?;
             self.persist_assets(id, &document)?;

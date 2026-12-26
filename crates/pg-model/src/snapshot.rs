@@ -1,3 +1,4 @@
+use bincode::Options;
 use pg_error::{AppError, AppResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +9,7 @@ use crate::{
 
 /// Magic bytes identifying a Graphite binary document.
 pub const MAGIC: &[u8; 8] = b"GRAPHITE";
-/// Version of the binary container. Version 4 is the Loro-style OpLog format;
-/// older files are intentionally not accepted.
-pub const BINARY_VERSION: u32 = 4;
+pub const BINARY_VERSION: u32 = 5;
 
 /// On-disk / on-wire representation of a document.
 ///
@@ -38,7 +37,27 @@ pub struct DocumentSnapshot {
 }
 
 impl DocumentSnapshot {
-    pub const FORMAT_VERSION: u32 = 2;
+    pub const FORMAT_VERSION: u32 = 3;
+
+    pub fn check_versions(binary: u32, snapshot: u32) -> AppResult<()> {
+        if binary != BINARY_VERSION {
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!("unsupported binary document version {binary}; expected {BINARY_VERSION}"),
+            )
+            .with_field("version", binary.to_string())
+            .with_field("expected_version", BINARY_VERSION.to_string()));
+        }
+        if snapshot != Self::FORMAT_VERSION {
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!("unsupported snapshot format version {snapshot}"),
+            )
+            .with_field("format_version", snapshot.to_string())
+            .with_field("expected_version", Self::FORMAT_VERSION.to_string()));
+        }
+        Ok(())
+    }
 
     pub fn from_document(doc: &Document) -> Self {
         Self {
@@ -74,17 +93,7 @@ impl DocumentSnapshot {
     }
 
     pub fn into_document(self) -> AppResult<Document> {
-        if self.format_version != Self::FORMAT_VERSION {
-            return Err(AppError::new(
-                ErrorCode::ProjectVersionUnsupported,
-                format!(
-                    "unsupported snapshot format version {}",
-                    self.format_version
-                ),
-            )
-            .with_field("format_version", self.format_version.to_string())
-            .with_field("expected_version", Self::FORMAT_VERSION.to_string()));
-        }
+        Self::check_versions(BINARY_VERSION, self.format_version)?;
         let mut doc = Document::new(self.id);
         doc.schema_version = self.schema_version;
         doc.set_nodes(self.nodes);
@@ -107,6 +116,7 @@ impl DocumentSnapshot {
 
     /// Serialize to a `.graphite` binary container: magic + version + bincode payload.
     pub fn to_binary(&self) -> AppResult<Vec<u8>> {
+        Self::check_versions(BINARY_VERSION, self.format_version)?;
         let payload = bincode::serialize(self).map_err(|error| {
             AppError::operation_failed("failed to serialize snapshot").with_source(error)
         })?;
@@ -137,22 +147,29 @@ impl DocumentSnapshot {
             bytes[MAGIC.len() + 2],
             bytes[MAGIC.len() + 3],
         ]);
-        let payload = &bytes[HEADER..];
-        match version {
-            BINARY_VERSION => bincode::deserialize(payload).map_err(|error| {
+        let mut payload = &bytes[HEADER..];
+        let format = bincode::deserialize(payload).map_err(|error| {
+            AppError::new(ErrorCode::ProjectCorrupted, "missing snapshot format").with_source(error)
+        })?;
+        Self::check_versions(version, format)?;
+        let snapshot: Self = bincode::options()
+            .with_fixint_encoding()
+            .with_limit(payload.len() as u64)
+            .deserialize_from(&mut payload)
+            .map_err(|error| {
                 AppError::new(
                     ErrorCode::ProjectCorrupted,
                     "failed to decode binary document",
                 )
                 .with_source(error)
-            }),
-            _ => Err(AppError::new(
+            })?;
+        if !payload.is_empty() {
+            return Err(AppError::new(
                 ErrorCode::ProjectVersionUnsupported,
-                format!("unsupported binary document version {version}; expected {BINARY_VERSION}"),
-            )
-            .with_field("version", version.to_string())
-            .with_field("expected_version", BINARY_VERSION.to_string())),
+                "unsupported trailing snapshot data",
+            ));
         }
+        Ok(snapshot)
     }
 
     pub fn to_bytes(&self) -> AppResult<Vec<u8>> {
@@ -266,6 +283,44 @@ mod tests {
         assert_eq!(original.snapshot(), restored.snapshot());
         assert_eq!(restored.assets().mime_of(&clip.hash), Some("video/mp4"));
         assert_eq!(restored.spatial().len(), 1);
+    }
+
+    #[test]
+    fn strict_snapshot_requires_current_versions_and_complete_payload() {
+        let mut snapshot = seeded_document().snapshot();
+        let bytes = snapshot.to_binary().unwrap();
+        assert_eq!(&bytes[8..16], &[5, 0, 0, 0, 3, 0, 0, 0]);
+        for (binary, format) in [(4, 2), (4, 3), (5, 2), (6, 3), (5, 4)] {
+            let mut invalid = bytes.clone();
+            invalid[8] = binary;
+            invalid[12] = format;
+            assert_eq!(
+                Document::from_binary(&invalid).unwrap_err().code,
+                ErrorCode::ProjectVersionUnsupported
+            );
+        }
+        for length in [0, 8, 12, 15, bytes.len() - 1] {
+            assert_eq!(
+                Document::from_binary(&bytes[..length]).unwrap_err().code,
+                ErrorCode::ProjectCorrupted
+            );
+        }
+        for version in [2, 4] {
+            snapshot.format_version = version;
+            assert!(snapshot.to_binary().is_err());
+            assert!(snapshot.clone().into_document().is_err());
+        }
+    }
+
+    #[test]
+    fn strict_node_requires_explicit_content_and_size_adjust() {
+        let doc = seeded_document();
+        let node = doc.nodes().get(NodeId::from_u128(9)).unwrap();
+        for field in ["content", "size_adjust"] {
+            let mut value = serde_json::to_value(node).unwrap();
+            value.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<Node>(value).is_err());
+        }
     }
 
     #[test]

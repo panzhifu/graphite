@@ -12,7 +12,7 @@ pub use action::{
 };
 pub use pg_geometry::Arrangement;
 pub use selection::Selection;
-pub use tool::{ToolKind, ToolOutcome, ToolState};
+pub use tool::{ToolKind, ToolOutcome, ToolState, move_commands, plan_move_shortcut};
 
 mod wire_path;
 pub mod wires;

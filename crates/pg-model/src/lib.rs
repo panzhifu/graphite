@@ -5,11 +5,15 @@
 
 pub mod abac;
 pub mod attribute;
+mod business_history;
+pub use business_history::{
+    BusinessChange, BusinessHandler, BusinessReceipt, BusinessRejection, HistoryDirection,
+    HistoryError, PendingRecovery,
+};
 pub mod clipboard;
 pub mod collision;
 pub mod command;
 pub mod component;
-pub mod composite;
 pub mod conflict;
 pub mod crdt;
 pub mod data;
@@ -18,6 +22,7 @@ pub mod document;
 pub mod document_access;
 pub mod document_apply;
 mod document_history;
+mod document_rules;
 pub mod engine;
 pub mod errors;
 pub mod event;
@@ -26,9 +31,9 @@ pub mod geometry;
 pub mod group;
 pub mod id;
 pub mod migration;
-pub mod mindmap;
 pub mod node;
 pub mod node_type;
+pub mod operation;
 pub mod oplog;
 pub mod plugin;
 pub mod ports;
@@ -58,14 +63,11 @@ pub use command::{AttributeTarget, Command, ReadSet, ResolvedCommand};
 pub use component::{
     AssetRef, AssetStore, ComponentId, ComponentSchema, ComponentStore, FieldDef, FieldType,
 };
-pub use composite::{
-    BLOCKS_KEY, BLOCKS_VERSION, BlockId, BlockKind, COMPOSITE_KIND, CompositeBlocks,
-    CompositeError, ContentBlock, blocks_of, is_composite,
-};
 pub use conflict::{CommitResult, Conflict};
 pub use data::{DataValue, PortValues};
 pub use doc_state::DocState;
 pub use document::Document;
+pub use document_rules::{DocumentRules, NodeVisibility};
 pub use engine::{CommandEngine, CommittedEdit, EngineError};
 pub use event::{Event, EventLog, InverseOp, Transaction};
 pub use frontier::{Frontiers, OpId};
@@ -77,12 +79,15 @@ pub use group::{
     world_rect,
 };
 pub use id::{
-    ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, ProjectId, Revision,
-    TransactionId,
+    ActorId, AssetId, CanvasId, DocumentId, EdgeId, EventId, KindId, NodeId, OperationId,
+    ProjectId, Revision, TransactionId,
 };
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
-pub use node::{Arena, Edge, EdgeFlags, Node, NodeFlags, SizeAdjust};
+pub use node::{Arena, Edge, EdgeFlags, Node, NodeContent, NodeFlags, SizeAdjust};
 pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
+pub use operation::{
+    MOVE_NODE, MoveNodeError, MoveNodeOutcome, MoveNodePlan, MoveNodeRequest, plan_move_node,
+};
 pub use oplog::{OpEntry, OpLog};
 pub use plugin::{
     AgentToolDescriptor, Color, NodeView, Plugin, PluginRegistry, RenderDescriptor, Stroke,

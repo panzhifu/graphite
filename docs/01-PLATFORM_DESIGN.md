@@ -1,6 +1,7 @@
 # [DOC-010] Graphite 基础画布平台设计
 
 > 状态：目标设计 [设计中]
+> 三套系统的独立使用与组合见 [DOC-043](adr/0007-independent-modules.md)，完整目标架构见 [DOC-070](18-TARGET_ARCHITECTURE.md)。
 > 目标：把 Graphite 从单功能画布应用升级为可二次开发的基础画布平台。
 >
 > **架构变更（`ebd8e28`）**：画布内核已整体重构（`pg-model::CommandEngine`、ABAC、CRDT、`pg-wasm` 等），旧 `pg-runtime` / `pg-render` / `pg-camera` / `pg-agent-core` / `pg-i18n` 已删除，Dock / 多标签页 / Agent 面板等旧 UI 已移除（此后 `pg-agent-core` 已重建完成，多语言能力由 `pg-app::i18n` 以 TOML 文件重新实现）。本文件中的"当前能力 / 当前起点"等小节写于重构前，仅作历史记录；当前实现状态见 [02-ARCHITECTURE.md](02-ARCHITECTURE.md) 和 [10-STATUS_CONVENTIONS.md](10-STATUS_CONVENTIONS.md)。
@@ -68,7 +69,7 @@
 
 别人可以基于该平台开发：
 
-- 思维导图工具
+- 通用节点图工具
 - 流程图工具
 - 节点式工作流编辑器
 - AI Agent 编排画布
@@ -119,6 +120,8 @@
 不应直接在 `pg-app` 中实现复杂业务算法。
 
 ### 4.3 所有修改走命令总线
+
+> [设计中] 业务应用接入统一操作历史的约定见 [DOC-027](adr/0003-shared-history.md)。
 
 所有画布修改统一进入命令层：
 
@@ -368,6 +371,8 @@ pub enum CanvasEvent {
 
 ### 10.1 节点模型
 
+> [设计中] 节点内容的保留与解释见 [DOC-024](adr/0001-node-data-ownership.md)，下方示例不限定节点内容的表示方式。
+
 ```rust
 pub struct Node {
     pub id: NodeId,
@@ -413,6 +418,8 @@ pub trait NodeType: Send + Sync {
 
 ### 10.3 渲染 Trait
 
+> [设计中] 节点内部渲染与交互的职责划分见 [DOC-028](adr/0004-node-rendering-and-interaction.md)，下方接口仅为早期设计示例。
+
 渲染接口单独放在渲染层：
 
 ```rust
@@ -429,6 +436,8 @@ pub trait NodeRenderer: Send + Sync {
 - 插件可以提供自己的节点渲染器
 
 ## 11. 存储系统
+
+> [设计中] 单张画布的独立保存与打开见 [DOC-025](adr/0002-standalone-canvas.md)。
 
 ### 11.1 当前格式
 
@@ -469,7 +478,9 @@ my-project.pgproj/
 }
 ```
 
-### 11.4 迁移策略
+### 11.4 旧迁移设想 [设计中]
+
+第 11.1–11.4 节记录早期的 `.pg.json` 迁移设想，当前未采用。现有保存流程见 [DOC-071](19-PLATFORM_SERVICES.md)。
 
 ```text
 .pg.json v1
@@ -558,11 +569,11 @@ pub trait PluginSettings {
 
 插件只能读写自己的 namespace。
 
-## 13. 错误处理 [已实现]
+## 13. 错误处理 [已实现 + 设计中]
 
-> 详细设计见 [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md)。
+> 错误模型见 [DOC-032](06-ERROR_HANDLING.md)。故障处理与重试条件见 [DOC-071](19-PLATFORM_SERVICES.md)。
 
-### 13.1 错误模型
+### 13.1 错误模型 [已实现]
 
 ```rust
 pub type AppResult<T> = Result<T, AppError>;
@@ -582,28 +593,36 @@ pub struct AppError {
     // source: Option<Box<dyn StructuredError>>，context: Vec<String>
 }
 
-pub trait StructuredError: std::error::Error + Send + Sync {
+pub trait StructuredError: std::error::Error + Send + Sync + AsAny {
     fn code(&self) -> ErrorCode;
     fn fields(&self) -> BTreeMap<String, String>;
 }
 ```
 
-公共 API 统一返回 `AppResult<T>` 或明确的 `Option<T>`；不再使用 `Result<_, String>` 与 `From<String> for AppError`。
+`pg-config` 和 `pg-storage` 通过 `AppResult<T>` 返回结构化错误。
 
-### 13.2 错误码
+### 13.2 错误码 [已实现]
 
 完整 27 个错误码见 [06-ERROR_HANDLING.md](06-ERROR_HANDLING.md) 第 5 节，UI 通过 `ErrorCode` 本地化，日志通过 `pg_log::log_error` 记录错误码、字段与错误链。
 
-### 13.3 处理策略
+### 13.3 当前处理 [已实现]
 
-| 错误 | 处理 |
+| 场景 | 处理 |
 | --- | --- |
-| 配置损坏 | 归档 `.bad`，用默认配置 |
+| 配置加载 | `FileConfigStore::load` 在 `path.exists()` 为假时尝试写入默认配置。读取、解析或版本检查失败时返回错误，不自动归档为 `.bad`。`pg-app` 在加载失败时向标准错误输出诊断，使用内存默认值继续启动。 |
+| 插件加载 | 启动时 `PluginCatalog::build_registry` 失败，`pg-app` 记录警告并使用内置插件。运行中重载失败时保留原注册表，报告错误。 |
+| 文件 IO | `pg-storage` 在临时文件写入、同步或替换失败时返回错误。当前没有通用自动重试机制。 |
+
+### 13.4 处理目标 [设计中]
+
+| 场景 | 处理 |
+| --- | --- |
+| 配置损坏 | 保留原件，提示用户正在使用临时设置 |
 | 项目版本不支持 | 提示用户，不覆盖 |
-| 插件加载失败 | 禁用插件并记录日志 |
+| 插件加载失败 | 隔离故障插件并记录错误 |
 | Agent HTTP 失败 | UI 提示 + 日志 |
 | 节点类型缺失 | 用占位节点显示 |
-| IO 失败 | 重试 + 日志 |
+| IO 失败 | 仅在故障是暂时的且重复执行安全时限次重试。结果未知时先核对写入状态。 |
 
 ## 14. 日志系统 [已实现 + 设计中]
 
@@ -645,6 +664,8 @@ C:\Users\Alice\project → ~/project
 
 ## 15. Agent 功能
 
+> [设计中] 可选 Agent 模块及其长期记忆与 Skill 能力见 [DOC-029](adr/0005-optional-agent.md)，工具的统一注册与调用见 [DOC-042](adr/0006-application-tools.md)。
+
 ### 15.1 当前能力 [已废弃 → 重建中]
 
 旧 `pg-agent-core`（Session、ToolRegistry、ModelAdapter、DeepSeekAdapter、SSE 流式解析、权限策略、子 Agent）已在 `ebd8e28` 中删除，重建设计见 [09-AGENT_CORE.md](09-AGENT_CORE.md)。
@@ -670,7 +691,7 @@ Document
 | `canvas.create_node` | 创建节点 |
 | `canvas.edit_node` | 编辑节点 |
 | `canvas.move_node` | 移动节点 |
-| `canvas.connect_nodes` | 连线 |
+| `canvas.connect_nodes` | 连线（默认无端口边且 kind 为 `DEFAULT_EDGE_KIND`；显式传 `kind` 时覆盖边 kind；显式传端口参数时走端口连接） |
 | `canvas.delete_node` | 删除节点 |
 | `canvas.query_graph` | 查询图结构 |
 | `canvas.save_project` | 保存工程 |
@@ -1043,7 +1064,7 @@ Agent 可以通过标准工具安全操作画布
 - `pg-error` 错误码与结构化错误
 - `pg-storage` 二进制持久化与同步引擎
 - `pg-model` 命令引擎、ABAC、CRDT、空间索引、快照
-- `pg-history` 全局撤销历史
+- `pg-history` 提供文档本地历史接口
 - `pg-wasm` WASM 插件运行时
 - 基础节点交互（`pg-interaction`）
 - `pg-agent-core` 已重建（画布工具、DeepSeek 适配、流式输出、逐次审批、会话存储、单层子 Agent）
@@ -1063,7 +1084,7 @@ Agent 可以通过标准工具安全操作画布
 Agent 与宿主集成已完成（打开工程、保存、Agent 面板与流式输出均已接入）。当前优先级：
 
 ```text
-1. `pg-app` 写入完整切换到 `pg-model::CommandEngine`，UI 消费 EventLog 事件流
+1. `pg-app` 写入完整切换到 `pg-model::CommandEngine`（已接入；状态栏已只读消费最近事件，完整事件面板/订阅仍待做）
 2. 插件面板与 capabilities 强制执行
-3. 快捷键配置 UI（当前可编辑 `keymap.json`）
+3. 快捷键配置 UI（已实现）
 ```

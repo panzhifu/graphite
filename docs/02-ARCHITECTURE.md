@@ -3,6 +3,8 @@
 > 状态：当前实现说明 + 目标设计索引  
 > 相关文档：[03-DATA_STRUCTURES.md](03-DATA_STRUCTURES.md)、[05-CANVAS_API.md](05-CANVAS_API.md)、[09-AGENT_CORE.md](09-AGENT_CORE.md)、[08-EXTENSIBILITY.md](08-EXTENSIBILITY.md)、[01-PLATFORM_DESIGN.md](01-PLATFORM_DESIGN.md)
 
+> [设计中] [DOC-070](18-TARGET_ARCHITECTURE.md) 描述目标架构。[DOC-071](19-PLATFORM_SERVICES.md) 说明错误处理、日志等基础服务。[DOC-043](adr/0007-independent-modules.md) 说明画布、Agent 和工具系统如何独立使用与组合。下文的工作区结构记录当前实现。
+
 ## 1. 目标
 
 本项目是一个 Rust 原生节点图工具，目标能力包括：
@@ -12,9 +14,9 @@
 - 文档内核确定性：命令、事件、撤销、同步可在任何机器上字节级复现
 - 后续逐步加入 Agent 工具化、插件系统与多节点类型
 
-当前阶段已完成：确定性文档内核（命令 / 事件 / 事务）、ABAC 权限、CRDT 文本、空间索引、渲染树、全局撤销历史、二进制持久化与同步游标、WASM 插件运行时、动作分发层、GPUI 画布应用。
+当前阶段已完成：确定性文档内核（命令 / 事件 / 事务）、ABAC 权限、CRDT 文本、空间索引、渲染树、文档本地撤销历史、二进制持久化与同步游标、WASM 插件运行时、动作分发层、GPUI 画布应用。
 
-## 2. 工作区结构
+## 2. 工作区结构 [已实现]
 
 ```text
 graphite/
@@ -32,47 +34,71 @@ graphite/
 │   ├── pg-shortcuts/          # 快捷键 keymap 与解析
 │   ├── pg-error/              # 统一错误码与结构化错误
 │   ├── pg-log/                # 文件日志与脱敏
-│   ├── pg-config/             # 应用配置（JSON）读写
-│   └── pg-app/                # GPUI 应用入口
-├── performance/               # 基准成员
+│   ├── pg-config/           # 应用配置（JSON）读写
+│   ├── pg-tool-api/         # 工具描述、风险与目录元数据
+│   ├── pg-agent-core/       # Agent 执行循环、模型适配与工具调用
+│   └── pg-workflow/           # 图工作流执行计划与运行时
+├── apps/
+│   └── graphite-editor/       # 通用画布编辑器（GPUI 应用入口）
+├── performance/               # pg-bench 基准测试
 └── docs/                      # 架构与设计文档
 ```
 
-根 `Cargo.toml` 是纯 workspace 清单；应用入口在 `crates/pg-app`，`default-members` 包含 `pg-geometry`、`pg-model`、`pg-app`。
+根 `Cargo.toml` 是纯 workspace 清单；通用编辑器入口在 `apps/graphite-editor`，`default-members` 包含 `pg-geometry`、`pg-model`、`apps/graphite-editor`。后续产品应用按 `apps/graphite-mindmap`、`apps/graphite-company` 独立加入，共享 `crates/` 基础框架。
 
 工作区使用 `resolver = "3"`；所有 crate 通过 `edition.workspace = true` 继承 `edition = "2024"`。
 
 ## 3. Crate 依赖方向 [已实现]
 
+图例采用 `使用方 --> 依赖项`，仅列工作区内部的直接普通依赖。实线表示必选依赖，虚线表示 `pg-app` 启用 `workflow` 特性时引入的唯一可选依赖。
+
 ```mermaid
 graph TD
-    pg_geometry[pg-geometry] --> pg_model[pg-model]
-    pg_error[pg-error] --> pg_model
-    pg_geometry --> pg_interaction[pg-interaction]
-    pg_error --> pg_interaction
-    pg_model --> pg_interaction
-    pg_model --> pg_storage[pg-storage]
-    pg_model --> pg_history[pg-history]
-    pg_model --> pg_wasm[pg-wasm]
-    pg_model --> pg_plugin_host[pg-plugin-host]
-    pg_model --> pg_workflow[pg-workflow]
-    pg_error --> pg_workflow
-    pg_wasm --> pg_plugin_host
-    pg_error --> pg_shortcuts[pg-shortcuts]
-    pg_error --> pg_config[pg-config]
-    pg_error --> pg_log[pg-log]
-    pg_model --> pg_app[pg-app]
-    pg_interaction --> pg_app
-    pg_config --> pg_app
-    pg_log --> pg_app
-    pg_updater[pg-updater] --> pg_app
+    pg_app[pg-app] --> pg_agent_core[pg-agent-core]
+    pg_app --> pg_config[pg-config]
+    pg_app --> pg_error[pg-error]
+    pg_app --> pg_history[pg-history]
+    pg_app --> pg_interaction[pg-interaction]
+    pg_app --> pg_log[pg-log]
+    pg_app --> pg_model[pg-model]
+    pg_app --> pg_plugin_host[pg-plugin-host]
+    pg_app --> pg_shortcuts[pg-shortcuts]
+    pg_app --> pg_storage[pg-storage]
+    pg_app --> pg_tool_api[pg-tool-api]
+    pg_app --> pg_updater[pg-updater]
+    pg_app --> pg_wasm[pg-wasm]
+    pg_app -.-> pg_workflow[pg-workflow]
+
+    pg_agent_core --> pg_error
+    pg_agent_core --> pg_tool_api
+    pg_bench[pg-bench] --> pg_model
+    pg_config --> pg_error
+    pg_history --> pg_model
+    pg_interaction --> pg_error
+    pg_interaction --> pg_geometry[pg-geometry]
+    pg_interaction --> pg_model
+    pg_log --> pg_error
+    pg_model --> pg_error
+    pg_model --> pg_geometry
+    pg_plugin_host --> pg_error
+    pg_plugin_host --> pg_model
+    pg_plugin_host --> pg_wasm
+    pg_shortcuts --> pg_error
+    pg_storage --> pg_error
+    pg_storage --> pg_model
+    pg_updater --> pg_error
+    pg_wasm --> pg_error
+    pg_wasm --> pg_model
+    pg_workflow --> pg_error
+    pg_workflow --> pg_model
 ```
 
 依赖原则：
 
 - `pg-geometry` 与 `pg-error` 不依赖任何上层 crate，也不依赖 GPUI
 - `pg-model` 只依赖 `pg-geometry` 与 `pg-error`
-- `pg-app` 是唯一组合所有 crates 的地方，也是唯一依赖 GPUI 的 crate
+- `pg-agent-core` 只依赖 `pg-error` 与 `pg-tool-api`，不依赖 `pg-model`
+- `pg-app` 负责桌面应用的装配，是工作区中唯一直接依赖 GPUI 的成员
 - `pg-storage`、`pg-history`、`pg-shortcuts`、`pg-wasm`、`pg-plugin-host` 是 `pg-app` 的正式依赖；插件管理走 `pg-plugin-host`
 - `pg-workflow` 只读 `pg-model` 图快照，运行态由自身拥有，不依赖 GPUI，也不直接写 `Document`
 
@@ -104,6 +130,7 @@ graph TD
 | `command` | `Command` / `ResolvedCommand` / `Transaction` / `ReadSet` |
 | `event` | `Event` / `EventLog` / `InverseOp`（精确逆操作） |
 | `engine` | `CommandEngine`：插件校验 → ABAC → 提交的唯一写入入口 |
+| `operation` | 可复用画布操作：`MoveNodeRequest` / `plan_move_node`，生成命令并校验主体写权限与节点版本 |
 | `abac` / `principal` | `Principal`（User / Agent / Service）、`Policy` / `PolicySet` / `Decision` |
 | `geometry` | `WorldBounds` / 父子世界坐标、环检测 |
 | `group` | 分组容器：`plan_group` / `plan_ungroup` / `fit_command`，复用 `parent/children` 与命令总线 |
@@ -118,6 +145,8 @@ graph TD
 | `sync` | `SyncCursor` / `ChangeSet` / `VersionVector`：增量同步与远端变更合并 |
 | `migration` | 版本迁移注册表 |
 
+> `mindmap` 等思维导图专用模块只在 `canvas-data-structure` 分支维护；框架分支的 `pg-model` 只保留通用节点、边、分组、文本与内容块能力。
+
 不变量：
 
 - 删除节点时级联删除关联边与后代
@@ -127,12 +156,12 @@ graph TD
 
 ### 4.3 pg-history [已实现]
 
-每份文档由 `UndoManager` 维护当前本地 actor 的撤销和重做记录。
+每份 `Document` 都有独立的 `UndoManager`。只有历史归属与文档的本地 actor 一致时，提交的事务才进入本地历史。桌面端的两条写入路径都经过插件校验和 ABAC 检查。
 
 - `DocumentHistory::with_limit` 控制历史栈上限；容量限制在事务提交后执行
-- UI 路径：`AppState::commit_commands` → `CommandEngine::submit_silent`（插件校验 + ABAC + 提交）
-- Agent 审批路径：`CommandEngine::submit_approved_agent_silent` 将用户批准的 Agent 事务纳入同一撤销栈，事件仍由 Agent 署名
-- `undo` / `redo` 复用 `CommandEngine::undo` / `redo`（即 `Document` 自身的事务撤销与重做路径），事件日志与撤销标记同步更新
+- UI 经 `AppState::commit_commands` 调用 `CommandEngine::submit_silent`，事务作者和历史归属均为本地用户
+- 宿主经 `CommandEngine::submit_approved_agent_silent` 提交获批的 Agent 事务。授权检查和事件署名使用 Agent 身份，历史归属为本地审批人
+- 桌面端通过 `CommandEngine::undo` 和 `redo` 回放文档历史。`pg-history` 的 `DocumentHistory` 也使用同一份文档历史
 - 远端重放不改变本地历史
 - 整体文档替换（切标签 / 导入 / 重置）走 `CommandEngine::replace_document`，不进撤销栈
 
@@ -205,13 +234,13 @@ GPUI 桌面应用入口，当前模块：
 - `canvas_view.rs`：画布渲染（渲染树 + 视口裁剪）、指针交互、动作分发
 - `actions.rs`：GPUI Action 类型与 KeyBinding
 
-当前 UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令，经 `AppState::commit_commands` → `CommandEngine::submit_silent` 提交并进入全局撤销栈。撤销和重做快捷键可通过 `keymap.json` 配置。经用户审批的 `canvas.undo` 也会撤销最近一次本地编辑。
+UI 通过 `pg-interaction::dispatch_action` 与 `ToolState` 生成命令。UI 编辑与获批的 Agent 写入共享当前文档的本地历史，提交路径见第 4.3 节。撤销和重做快捷键可通过 `keymap.json` 配置。经审批的 `canvas.undo` 请求宿主撤销当前文档最近一次本地编辑，可能撤销用户的操作。
 
 ### 4.13 pg-workflow [已实现：最小内核，可选 feature]
 
 图工作流运行时，见 [15-WORKFLOW_RUNTIME.md](15-WORKFLOW_RUNTIME.md)。
 
-`pg-workflow` 不是思维导图开发的前置依赖。`pg-app` 默认 feature 为空；只有启用 `workflow` feature 时才引入该 crate。二次开发也可以直接依赖 `pg-workflow`，不经过 `pg-app`。
+`pg-workflow` 不是基础画布/节点编辑的前置依赖。`pg-app` 默认 feature 为空；只有启用 `workflow` feature 时才引入该 crate。二次开发也可以直接依赖 `pg-workflow`，不经过 `pg-app`。
 
 当前实现：
 
@@ -228,7 +257,11 @@ GPUI 桌面应用入口，当前模块：
 - 不调用 `CommandEngine`
 - 结果需要落盘或回写画布时，由宿主另行提交命令
 
-### 4.14 已删除的旧 crate [已废弃]
+### 4.14 pg-tool-api [已实现]
+
+工具目录与描述层：`ToolSpec`、`ToolRisk`、`ToolCatalog`。只保存稳定名称、参数 schema 与风险，不依赖 `pg-model`、GPUI、Agent 循环或数据库。`ToolCatalog` 默认拒绝同名后到者；`ToolRegistry::register` 的旧覆盖语义通过 `upsert` 保留。
+
+### 4.15 已删除的旧 crate [已废弃]
 
 以下 crate 在 `ebd8e28` 重构中删除，文档中如再出现请以本表为准：
 
@@ -267,7 +300,6 @@ GPUI 桌面应用入口，当前模块：
 | 右键点击空白处 | 快捷创建菜单（从统一节点注册中心读取类型） |
 | 右键拖拽空白处 | 划线预览并批量删除节点与连线 |
 | 左键拖拽节点 | 移动（Shift 追加选择） |
-| `Ctrl` / `Cmd` + 左键拖动单选主题 | 整体移动该主题及其后代，保留相对位置。按 `Esc` 取消 |
 | 框选 | 拖出矩形选择 |
 | 双击画布空白处 | 在指针处放置默认尺寸矩形节点（无需先选工具） |
 | 创建工具（R/O）下拖拽 / 双击 | 画出对应节点 / 放置该类型的默认尺寸节点（宿主层实现） |
@@ -279,24 +311,10 @@ GPUI 桌面应用入口，当前模块：
 | `Shift+V` / `Shift+A` | 切换到视频或音频节点创建工具 |
 | `Ctrl+Z` / `Ctrl+Shift+Z`（Cmd 同） | 撤销 / 重做（可通过 `keymap.json` 重绑定） |
 | `Ctrl+0` / `Ctrl+9`（Cmd 同） | 放大 / 缩小 |
-| `Tab` | 在单选主题右侧创建子主题，自动进入编辑 |
-| `\` | 在同一父主题下追加同级主题，根主题无此操作 |
-| `Enter` | 编辑选中主题，矩形文字写入 CRDT。提交后回到画布 |
-| `←` / `→` | 选择父主题或首个子主题 |
-| `↑` / `↓` | 按纵向位置选择上一或下一同级主题 |
-| `Alt+Shift+F` | 单选任一主题，将所在整棵思维导图向右整理，根主题位置不变 |
 
-画布聚焦时使用上述快捷键。文本编辑时保留输入法与字符输入，按 Enter 提交后再继续生长。新节点与分支连线一次撤销，文字修改单独撤销。仅新建的 `pg_model::mindmap::BRANCH` 边参与树关系，旧普通连线和分组父子关系保持原义。新增主题避让现有节点，不移动已排好的分支。
+画布聚焦时使用通用快捷键。文本编辑时保留输入法与字符输入，按 Enter 提交。节点与普通边一次撤销，文字修改单独撤销。普通节点不声明端口时，节点主体拖到另一个节点生成 `DEFAULT_EDGE_KIND` 普通边；分组父子关系保持原义。
 
-`ToolState::begin_subtree_move` 按画布实测范围命中单选主题。`pg_model::mindmap::SubtreeMove` 校验祖先链，沿 `BRANCH` 向下收集移动范围，记录文档版本和原始变换。预览按起点到当前指针的世界坐标位移计算，绕过吸附和碰撞推挤。松手时若文档版本或选区已变则放弃，否则按最后一次预览的位移在同一事务中提交所有 `SetTransform`。零位移或坐标越界时清空预览，不写历史。
-
-整树整理可从根、分支或叶子触发，保留当前选择和视角。同级主题按整理前的中心纵坐标从上到下排列，纵坐标相同时按节点 ID 排序。`pg_model::mindmap::layout_right` 使用画布实测边界，自底向上计算每棵子树占用的高度，再从根向右放置。父子水平间距为 60，同级子树垂直间距为 24，均为画布单位。普通连线不参与遍历，连线数据不变，端点随主题移动。其他树和散点保持原位，不参与本树避让。
-
-整理只将位置变化的主题作为一批 `SetTransform` 提交，一次撤销或重做覆盖整棵树。重复整理未产生位移时不写历史。多选、孤立节点、拖动中、文本编辑、输入法优先输入或按键自动重复时不触发整理。树中有锁定、隐藏、分组容器或组内节点，或存在环、多父、缺失端点、无效边界时，整棵树保持原状。
-
-分支折叠用独立的 `NodeFlags::BRANCH_COLLAPSED` 位，经 `SetNodeFlag` 写入文档历史。模型从专用 `BRANCH` 边推导后代可见性，渲染、命中、连线和导航复用该结果。隐藏后代的空间边界仍保留，供整支拖动与整树整理使用。
-
-思维导图主题使用复合节点：新建主题时同时写入一个段落块和一个公式块，内容保存在 `graphite.composite.blocks` 版本化属性中。段落块保存普通笔记正文，公式块保存 LaTeX 源文本；右键主题可继续插入代码、图片、视频或音频块，代码块可点击编辑，媒体块可双击替换、点击删除。块是节点内部内容，不是图节点，不进入 `BRANCH` 边集或分组 `parent/children`。版本 1 仅含段落 / 公式，加入代码或媒体后升级为版本 2；媒体块只持有 `AssetRef`，字节存于文档 `AssetStore`。公式渲染由 `pg-app` 调用 `ratex-gpui` 完成，并按源文本、字号和 DPR 缓存；解析失败时显示原始源码。`pg-model` 不依赖公式、GPUI 或字体库。
+内置轻量笔记节点（`SIMPLE_NOTE_KIND`）使用单行 `note.title` 文本字段；复合笔记节点（`COMPOSITE_KIND`）使用版本化内容块，可包含段落、公式、代码及图片 / 视频 / 音频块。块是节点内部内容，不是图节点，不进入分组 `parent/children`。
 
 ## 7. 验证策略
 

@@ -115,6 +115,8 @@ pub struct NodeView {
     pub locked: bool,
     pub attributes: Attributes,
     pub components: Vec<(ComponentSchema, Attributes)>,
+    #[serde(default)]
+    pub content: crate::NodeContent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +214,7 @@ pub trait Plugin: Send + Sync {
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn Plugin>>,
     operations: NodeOperationRegistry,
+    content_access: std::collections::BTreeMap<usize, Vec<KindId>>,
 }
 
 impl PluginRegistry {
@@ -220,11 +223,70 @@ impl PluginRegistry {
     }
 
     pub fn register(&mut self, plugin: Box<dyn Plugin>) {
+        if let Err(error) = self.install(plugin, false) {
+            log::warn!("{}", error.reason);
+        }
+    }
+
+    /// Only the host can grant a particular instance access to these view kinds.
+    pub fn register_with_content(
+        &mut self,
+        plugin: Box<dyn Plugin>,
+        kinds: &[KindId],
+    ) -> Result<(), ValidationError> {
+        let index = self.plugins.len();
+        self.install(plugin, true)?;
+        self.content_access.insert(index, kinds.to_vec());
+        Ok(())
+    }
+
+    /// Use for new registrations. Legacy register permits a descriptor overlay
+    /// for built-in kinds, as required by existing editor plugins.
+    pub fn register_unique(&mut self, plugin: Box<dyn Plugin>) -> Result<(), ValidationError> {
+        self.install(plugin, true)
+    }
+
+    fn install(&mut self, plugin: Box<dyn Plugin>, strict: bool) -> Result<(), ValidationError> {
+        if self
+            .plugins
+            .iter()
+            .any(|existing| existing.id() == plugin.id())
+        {
+            return Err(ValidationError {
+                reason: "duplicate plugin id".into(),
+            });
+        }
+        let mut operations = self.operations.clone();
         let mut descriptors = plugin.node_types();
-        for kind in plugin.node_kinds() {
+        let kinds = plugin.node_kinds();
+        if strict {
+            let existing = self.kinds();
+            if kinds
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != kinds.len()
+                || kinds
+                    .iter()
+                    .copied()
+                    .chain(descriptors.iter().map(|d| d.kind))
+                    .any(|kind| existing.contains(&kind) || self.node_type(kind).is_some())
+            {
+                return Err(ValidationError {
+                    reason: "duplicate node kind".into(),
+                });
+            }
+        }
+        for kind in kinds {
             let Some(descriptor) = plugin.node_type(kind) else {
                 continue;
             };
+            if strict && descriptor.kind != kind {
+                return Err(ValidationError {
+                    reason: "inconsistent node kind".into(),
+                });
+            }
             if let Some(existing) = descriptors.iter_mut().find(|d| d.kind == kind) {
                 *existing = descriptor;
             } else {
@@ -233,12 +295,18 @@ impl PluginRegistry {
         }
         for descriptor in descriptors {
             let descriptor = self.complete_descriptor(plugin.id(), descriptor);
-            self.operations.register_type(descriptor);
+            if strict {
+                operations.register_type_unique(descriptor)?;
+            } else {
+                operations.replace_type(descriptor);
+            }
         }
         for operation in plugin.operations() {
-            self.operations.register_operation(operation);
+            operations.register_operation_unique(operation)?;
         }
+        self.operations = operations;
         self.plugins.push(plugin);
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -260,14 +328,77 @@ impl PluginRegistry {
         action: Action,
         command: &ResolvedCommand,
     ) -> Result<(), ValidationError> {
+        let redacted;
+        let command = match command {
+            ResolvedCommand::SetNodeContent {
+                id,
+                expected_version,
+                ..
+            } => {
+                redacted = ResolvedCommand::SetNodeContent {
+                    id: *id,
+                    expected_version: *expected_version,
+                    content: Default::default(),
+                };
+                &redacted
+            }
+            ResolvedCommand::UndoTransaction { .. } | ResolvedCommand::RedoTransaction { .. } => {
+                return Err(ValidationError {
+                    reason: "history markers require the history API".into(),
+                });
+            }
+            _ => command,
+        };
         for plugin in &self.plugins {
             plugin.validate(actor, action, command)?;
         }
         Ok(())
     }
 
+    pub(crate) fn view_content(&self, node: &crate::Node) -> crate::NodeContent {
+        if self
+            .content_access
+            .values()
+            .any(|kinds| kinds.contains(&node.kind))
+        {
+            node.content.clone()
+        } else {
+            crate::NodeContent::default()
+        }
+    }
+
     pub fn render(&self, view: &NodeView) -> Option<RenderDescriptor> {
-        self.plugins.iter().find_map(|plugin| plugin.render(view))
+        self.with_view(view, |plugin, visible| plugin.render(visible))
+    }
+
+    fn with_view<T>(
+        &self,
+        view: &NodeView,
+        mut call: impl FnMut(&dyn Plugin, &NodeView) -> Option<T>,
+    ) -> Option<T> {
+        let mut redacted = None;
+        self.plugins.iter().enumerate().find_map(|(index, plugin)| {
+            let visible = if view.content == crate::NodeContent::default()
+                || self
+                    .content_access
+                    .get(&index)
+                    .is_some_and(|kinds| kinds.contains(&view.kind))
+            {
+                view
+            } else {
+                redacted.get_or_insert_with(|| NodeView {
+                    id: view.id,
+                    kind: view.kind,
+                    transform: view.transform,
+                    hidden: view.hidden,
+                    locked: view.locked,
+                    attributes: view.attributes.clone(),
+                    components: view.components.clone(),
+                    content: Default::default(),
+                })
+            };
+            call(plugin.as_ref(), visible)
+        })
     }
 
     pub fn tool(&self, kind: KindId) -> Option<ToolDescriptor> {
@@ -287,6 +418,14 @@ impl PluginRegistry {
             .iter()
             .flat_map(|plugin| plugin.component_schemas())
             .collect()
+    }
+
+    pub fn recognizes_kind(&self, kind: KindId) -> bool {
+        self.node_type(kind).is_some()
+            || self
+                .plugins
+                .iter()
+                .any(|plugin| plugin.node_kinds().contains(&kind))
     }
 
     pub fn kinds(&self) -> Vec<KindId> {
@@ -331,9 +470,9 @@ impl PluginRegistry {
         payload: &serde_json::Value,
         view: &NodeView,
     ) -> Option<serde_json::Value> {
-        self.plugins
-            .iter()
-            .find_map(|plugin| plugin.invoke(kind, operation, payload, view))
+        self.with_view(view, |plugin, visible| {
+            plugin.invoke(kind, operation, payload, visible)
+        })
     }
 }
 
@@ -404,6 +543,7 @@ mod tests {
             hidden: false,
             locked: NodeFlags::NONE.bits() != 0,
             attributes: Attributes::new(),
+            content: Default::default(),
             components,
         }
     }

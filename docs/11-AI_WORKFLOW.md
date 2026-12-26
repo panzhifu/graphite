@@ -44,8 +44,8 @@ docs/11-AI_WORKFLOW.md
 按任务追加：
 
 ```text
-UI / Dock：crates/pg-app/src、docs/05-CANVAS_API.md
-Agent：docs/09-AGENT_CORE.md（pg-agent-core 重建中）
+UI / Dock：apps/graphite-editor/src、docs/05-CANVAS_API.md
+Agent：docs/09-AGENT_CORE.md（Agent 核心与宿主工具分发）
 配置：crates/pg-config、docs/02-ARCHITECTURE.md
 日志：crates/pg-log、docs/07-LOGGING.md
 存储：crates/pg-storage、docs/03-DATA_STRUCTURES.md

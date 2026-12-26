@@ -9,7 +9,7 @@ mod trash;
 
 use super::{SqliteProjectStore, now_secs};
 use crate::{CANVAS_DIR, MANIFEST_FILE, error};
-pub(in crate::sqlite_store) use paths::write_atomic;
+use paths::write_atomic;
 use paths::{child, ensure_dir, is_canvas, portable, regular_entry, unused, valid_name, write_new};
 use pg_error::{AppResult, ErrorCode};
 use pg_model::{Document, DocumentId, ProjectId, ProjectManifest};
@@ -240,6 +240,7 @@ impl SqliteProjectStore {
 
     pub fn canvas_files(&self, project: ProjectId) -> AppResult<Vec<(DocumentId, PathBuf)>> {
         self.check_project(project)?;
+        self.check_canvas_versions(project)?;
         let mut stmt = self
             .connection()
             .prepare(
@@ -268,13 +269,13 @@ impl SqliteProjectStore {
         canvas: DocumentId,
     ) -> AppResult<PathBuf> {
         self.check_project(project)?;
-        let path: String = self
+        let (path, binary, format): (String, u32, u32) = self
             .connection()
             .query_row(
-                "SELECT relative_path FROM canvases
+                "SELECT relative_path, binary_version, snapshot_format_version FROM canvases
              WHERE project_id=?1 AND canvas_id=?2 AND deleted_at IS NULL",
                 params![project.to_string(), canvas.to_string()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .map_err(|e| {
                 if e == rusqlite::Error::QueryReturnedNoRows {
@@ -285,6 +286,7 @@ impl SqliteProjectStore {
                     error::sqlite("reading canvas path", e)
                 }
             })?;
+        pg_model::DocumentSnapshot::check_versions(binary, format)?;
         split_canvas_path(&path)
     }
 
@@ -308,7 +310,7 @@ impl SqliteProjectStore {
     }
 
     pub fn read_canvas_file(path: &Path) -> AppResult<Document> {
-        Document::from_binary(&fs::read(path).map_err(|e| error::io_at(path, e))?)
+        crate::canvas_file::decode(&fs::read(path).map_err(|e| error::io_at(path, e))?)
     }
 
     pub fn copy_canvas_as(
@@ -351,6 +353,7 @@ impl SqliteProjectStore {
             self.refresh_folder().map_err(|e| e.context(message))?;
             return Err(error);
         }
+        self.observe_canvas(project, document.id, &bytes);
         result
     }
 

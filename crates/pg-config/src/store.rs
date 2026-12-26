@@ -1,6 +1,11 @@
 //! Config file storage with atomic writes and cross-platform config directory.
 
-use std::path::PathBuf;
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use pg_error::{AppError, AppResult, ErrorCode};
 
@@ -49,22 +54,27 @@ impl FileConfigStore {
     pub fn with_default_directory() -> Self {
         Self::new(Self::default_directory())
     }
-}
 
-impl ConfigStore for FileConfigStore {
-    fn load(&self) -> AppResult<AppConfig> {
+    fn read_existing(&self) -> AppResult<Option<Vec<u8>>> {
         let path = self.path();
-        if !path.exists() {
-            let config = AppConfig::default();
-            self.save(&config)?;
-            return Ok(config);
-        }
-        let bytes = std::fs::read(&path).map_err(|error| {
+        let read_error = |error| {
             AppError::new(ErrorCode::ConfigReadFailed, "failed to read config file")
                 .with_source(error)
                 .with_field("path", path.display().to_string())
-        })?;
-        let text = String::from_utf8(bytes).map_err(|error| {
+        };
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(read_error(e)),
+            Ok(meta) if !meta.is_file() => Err(read_error(std::io::Error::other(
+                "expected a regular config file",
+            ))),
+            Ok(_) => fs::read(path.as_path()).map(Some).map_err(read_error),
+        }
+    }
+
+    fn parse(&self, bytes: &[u8]) -> AppResult<AppConfig> {
+        let path = self.path();
+        let text = std::str::from_utf8(bytes).map_err(|error| {
             AppError::new(
                 ErrorCode::ConfigParseFailed,
                 "config file is not valid UTF-8",
@@ -72,55 +82,87 @@ impl ConfigStore for FileConfigStore {
             .with_source(error)
             .with_field("path", path.display().to_string())
         })?;
-        let mut config: AppConfig = serde_json::from_str(&text).map_err(|error| {
+        let mut config: AppConfig = serde_json::from_str(text).map_err(|error| {
             AppError::new(ErrorCode::ConfigParseFailed, "failed to parse config file")
                 .with_source(error)
                 .with_field("path", path.display().to_string())
         })?;
-        if config.version != CONFIG_VERSION {
-            return Err(AppError::new(
-                ErrorCode::ProjectVersionUnsupported,
-                format!(
-                    "unsupported config version {} (expected {CONFIG_VERSION})",
-                    config.version
-                ),
-            )
-            .with_field("version", config.version.to_string())
-            .with_field("expected_version", CONFIG_VERSION.to_string()));
-        }
+        Self::check_version(config.version)?;
         config.update.normalize();
         Ok(config)
     }
 
-    fn save(&self, config: &AppConfig) -> AppResult<()> {
-        std::fs::create_dir_all(&self.directory).map_err(|error| {
-            AppError::new(
-                ErrorCode::ConfigWriteFailed,
-                "failed to create config directory",
+    fn check_version(version: u32) -> AppResult<()> {
+        if version != CONFIG_VERSION {
+            return Err(AppError::new(
+                ErrorCode::ProjectVersionUnsupported,
+                format!("unsupported config version {version} (expected {CONFIG_VERSION})"),
             )
-            .with_source(error)
-            .with_field("path", self.directory.display().to_string())
-        })?;
+            .with_field("version", version.to_string())
+            .with_field("expected_version", CONFIG_VERSION.to_string()));
+        }
+        Ok(())
+    }
+
+    fn publish(&self, config: &AppConfig, original: Option<&[u8]>) -> AppResult<()> {
+        Self::check_version(config.version)?;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let target = self.path();
-        let temporary = self.directory.join("config.json.tmp");
+        let write_error = |e| {
+            AppError::new(ErrorCode::ConfigWriteFailed, "failed to write config file")
+                .with_source(e)
+                .with_field("path", target.display().to_string())
+        };
         let bytes = serde_json::to_vec_pretty(config).map_err(|error| {
             AppError::new(ErrorCode::ConfigWriteFailed, "failed to serialize config")
                 .with_source(error)
         })?;
-        std::fs::write(&temporary, bytes).map_err(|error| {
-            AppError::new(ErrorCode::ConfigWriteFailed, "failed to write config file")
-                .with_source(error)
-                .with_field("path", temporary.display().to_string())
-        })?;
-        std::fs::rename(&temporary, &target).map_err(|error| {
-            AppError::new(
-                ErrorCode::ConfigWriteFailed,
-                "failed to replace config file",
-            )
-            .with_source(error)
-            .with_field("path", target.display().to_string())
-        })?;
-        Ok(())
+        fs::create_dir_all(&self.directory).map_err(write_error)?;
+        let temporary = self.directory.join(format!(
+            ".config-{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = fs::File::create_new(&temporary).map_err(write_error)?;
+        let result = (|| {
+            let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+            drop(file);
+            written.map_err(write_error)?;
+            if let Some(previous) = original {
+                if self.read_existing()?.as_deref() != Some(previous) {
+                    return Err(AppError::new(
+                        ErrorCode::StaleData,
+                        "config changed while saving",
+                    ));
+                }
+                fs::rename(&temporary, &target).map_err(write_error)
+            } else {
+                fs::hard_link(&temporary, &target).map_err(write_error)
+            }
+        })();
+        if result.is_err() || original.is_none() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
+    }
+}
+
+impl ConfigStore for FileConfigStore {
+    fn load(&self) -> AppResult<AppConfig> {
+        if let Some(bytes) = self.read_existing()? {
+            return self.parse(&bytes);
+        }
+        let config = AppConfig::default();
+        self.publish(&config, None)?;
+        Ok(config)
+    }
+
+    fn save(&self, config: &AppConfig) -> AppResult<()> {
+        let original = self.read_existing()?;
+        if let Some(bytes) = &original {
+            self.parse(bytes)?;
+        }
+        self.publish(config, original.as_deref())
     }
 
     fn path(&self) -> PathBuf {
@@ -202,6 +244,75 @@ mod tests {
         let error = store.load().unwrap_err();
         assert_eq!(error.code, ErrorCode::ProjectVersionUnsupported);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unreadable_or_invalid_original_survives_fallback_save() {
+        let root =
+            std::env::temp_dir().join(format!("graphite-config-guard-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let store = FileConfigStore::new(&root);
+        for (bytes, code) in [
+            (&b"{"[..], ErrorCode::ConfigParseFailed),
+            (&br#"{}"#[..], ErrorCode::ConfigParseFailed),
+            (
+                &br#"{"version":0}"#[..],
+                ErrorCode::ProjectVersionUnsupported,
+            ),
+            (
+                &br#"{"version":1,"future":true}"#[..],
+                ErrorCode::ConfigParseFailed,
+            ),
+            (
+                &br#"{"version":1,"editor":{"future":true}}"#[..],
+                ErrorCode::ConfigParseFailed,
+            ),
+            (&b"\xff"[..], ErrorCode::ConfigParseFailed),
+            (
+                &br#"{"version":999}"#[..],
+                ErrorCode::ProjectVersionUnsupported,
+            ),
+        ] {
+            std::fs::write(store.path(), bytes).unwrap();
+            assert_eq!(store.load().unwrap_err().code, code);
+            assert_eq!(store.save(&AppConfig::default()).unwrap_err().code, code);
+            assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
+        }
+        std::fs::remove_file(store.path()).unwrap();
+        std::fs::create_dir(store.path()).unwrap();
+        assert_eq!(store.load().unwrap_err().code, ErrorCode::ConfigReadFailed);
+        assert_eq!(
+            store.save(&AppConfig::default()).unwrap_err().code,
+            ErrorCode::ConfigReadFailed
+        );
+        assert!(store.path().is_dir());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn strict_save_rejects_unsupported_input_for_missing_and_existing_files() {
+        let root = std::env::temp_dir().join(format!("version-write-{}", std::process::id()));
+        let store = FileConfigStore::new(&root);
+        for version in [0, CONFIG_VERSION + 1] {
+            let invalid = AppConfig {
+                version,
+                ..Default::default()
+            };
+            assert_eq!(
+                store.save(&invalid).unwrap_err().code,
+                ErrorCode::ProjectVersionUnsupported
+            );
+            assert!(!store.path().exists());
+        }
+        let config = store.load().unwrap();
+        let bytes = fs::read(store.path()).unwrap();
+        let invalid = AppConfig {
+            version: 0,
+            ..config
+        };
+        assert!(store.save(&invalid).is_err());
+        assert_eq!(fs::read(store.path()).unwrap(), bytes);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -2318,6 +2318,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8babf46d4c1c9d92deac9f7be466f76dfc4482b6452fc5024b5e8daf6ffeb3ee"
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2357,6 +2363,42 @@ dependencies = [
  "slotmap",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "gltf"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7"
+dependencies = [
+ "byteorder",
+ "gltf-json",
+ "lazy_static",
+ "serde_json",
+]
+
+[[package]]
+name = "gltf-derive"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14070e711538afba5d6c807edb74bcb84e5dbb9211a3bf5dea0dfab5b24f4c51"
+dependencies = [
+ "inflections",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gltf-json"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6176f9d60a7eab0a877e8e96548605dedbde9190a7ae1e80bbcc1c9af03ab14"
+dependencies = [
+ "gltf-derive",
+ "serde",
+ "serde_derive",
+ "serde_json",
 ]
 
 [[package]]
@@ -3357,6 +3399,115 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphite-company"
+version = "0.1.1"
+dependencies = [
+ "async-channel",
+ "bincode",
+ "embed-resource",
+ "gpui-fast-platform",
+ "gpui-kit",
+ "graphite-company-model",
+ "graphite-mindmap-model",
+ "graphite-notes",
+ "image",
+ "log",
+ "pg-agent-canvas-host",
+ "pg-agent-core",
+ "pg-canvas-ui",
+ "pg-config",
+ "pg-employee",
+ "pg-error",
+ "pg-history",
+ "pg-interaction",
+ "pg-log",
+ "pg-model",
+ "pg-plugin-host",
+ "pg-shortcuts",
+ "pg-storage",
+ "pg-updater",
+ "pg-wasm",
+ "pg-workflow",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-render",
+ "resvg",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+ "uuid",
+]
+
+[[package]]
+name = "graphite-company-model"
+version = "0.1.1"
+dependencies = [
+ "graphite-notes",
+ "pg-error",
+ "pg-model",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "graphite-mindmap"
+version = "0.1.1"
+dependencies = [
+ "async-channel",
+ "bincode",
+ "embed-resource",
+ "gpui-fast-platform",
+ "gpui-kit",
+ "graphite-mindmap-model",
+ "graphite-notes",
+ "image",
+ "log",
+ "pg-agent-canvas-host",
+ "pg-agent-core",
+ "pg-canvas-ui",
+ "pg-config",
+ "pg-error",
+ "pg-history",
+ "pg-interaction",
+ "pg-log",
+ "pg-model",
+ "pg-plugin-host",
+ "pg-shortcuts",
+ "pg-storage",
+ "pg-updater",
+ "pg-wasm",
+ "pg-workflow",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-render",
+ "resvg",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "graphite-mindmap-model"
+version = "0.1.1"
+dependencies = [
+ "pg-interaction",
+ "pg-model",
+]
+
+[[package]]
+name = "graphite-notes"
+version = "0.1.1"
+dependencies = [
+ "pg-error",
+ "pg-model",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3858,6 +4009,12 @@ dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
 ]
+
+[[package]]
+name = "inflections"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
 name = "inotify"
@@ -5385,12 +5542,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-agent-canvas-host"
+version = "0.1.1"
+dependencies = [
+ "log",
+ "pg-agent-core",
+ "pg-error",
+ "pg-model",
+ "pg-tool-api",
+ "serde_json",
+]
+
+[[package]]
 name = "pg-agent-core"
 version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
- "pg-model",
+ "pg-tool-api",
  "serde",
  "serde_json",
  "tempfile",
@@ -5407,9 +5576,12 @@ dependencies = [
  "embed-resource",
  "gpui-fast-platform",
  "gpui-kit",
+ "graphite-notes",
  "image",
  "log",
+ "pg-agent-canvas-host",
  "pg-agent-core",
+ "pg-canvas-ui",
  "pg-config",
  "pg-error",
  "pg-history",
@@ -5438,12 +5610,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-canvas-ui"
+version = "0.1.1"
+dependencies = [
+ "gpui-kit",
+ "log",
+ "pg-interaction",
+ "pg-model",
+ "serde_json",
+]
+
+[[package]]
 name = "pg-config"
 version = "0.1.1"
 dependencies = [
  "pg-error",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pg-employee"
+version = "0.1.1"
+dependencies = [
+ "glam",
+ "gltf",
+ "graphite-company-model",
+ "image",
+ "pg-config",
+ "pg-model",
+ "pg-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml 0.8.23",
+ "unicode-casefold",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -5535,6 +5739,14 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "pg-tool-api"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8022,6 +8234,12 @@ name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
+
+[[package]]
+name = "unicode-casefold"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f66b1c8f8caa2ab31dc6d3f35386f16efdab89668f93411e565ac368908e8f"
 
 [[package]]
 name = "unicode-id"

@@ -64,7 +64,8 @@ pub trait StructuredError: std::error::Error + Send + Sync + AsAny {
 | `pg-model` | `Conflict` / `ValidationError` / `EngineError` / `ClipboardError` / `CompositeError` / `GroupError` | `CommandRejected` / `PermissionDenied` / `InvalidArgument` / `ProjectCorrupted` / `ProjectVersionUnsupported` / `RequiredInput` / `UnknownNode` |
 | `pg-storage` | 公共 API 直接返回 `AppResult`（`crates/pg-storage/src/error.rs` 集中映射） | `StorageIoError` / `ProjectNotFound` / `ProjectCorrupted` / `ProjectVersionUnsupported` / `StaleData` / `InvalidArgument` |
 | `pg-config` | `ConfigStore` 返回 `AppResult`，保留 `source` 与 `path` 字段 | `ConfigParseFailed` / `ConfigReadFailed` / `ConfigWriteFailed` |
-| `pg-agent-core` | `AgentError` / `PortError` | `AgentHttpError` / `AgentStreamError` / `InvalidCredential` / `CommandRejected` / `InvalidArgument` / `Internal` |
+| `pg-app` 画布端口 | [`PortError`](../apps/graphite-editor/src/workspace/agent/port.rs) | 端口关闭时返回 `CommandRejected`，提交拒绝时保留引擎错误码 |
+| `pg-agent-core` | `AgentError` | `AgentHttpError` / `AgentStreamError` / `InvalidCredential` / `CommandRejected` / `InvalidArgument` / `Internal` |
 | `pg-shortcuts` | `KeyParseError` / `ShortcutError` | `InvalidShortcut` / `InvalidArgument` / `ConfigParseFailed` |
 | `pg-updater` | `TransportError` / `VerifyError` / `CacheError` | `UpdateFailed` |
 | `pg-wasm` | 公共 API 返回 `AppResult` | `PluginLoadFailed` |
@@ -76,7 +77,7 @@ pub trait StructuredError: std::error::Error + Send + Sync + AsAny {
 
 ### 3.3 UI 投影：`UiError`
 
-定义于 `crates/pg-app/src/ui_error.rs`。UI 状态只保存轻量、可克隆的投影，不保存 `AppError` 的技术消息或 source 链：
+定义于 `apps/graphite-editor/src/ui_error.rs`。UI 状态只保存轻量、可克隆的投影，不保存 `AppError` 的技术消息或 source 链：
 
 ```rust
 pub(crate) struct UiError {
@@ -94,8 +95,8 @@ pub(crate) struct UiError {
 
 ### 3.4 本地化
 
-- 11 个语言文件（`crates/pg-app/assets/i18n/*.toml`）均包含 27 个 `error_<code_snake_lower>` 文案键
-- `crates/pg-app/src/i18n/keys.rs` 的 `keys!` 宏是唯一键清单，测试强制所有语言文件键集完全一致且非空
+- 11 个语言文件（`apps/graphite-editor/assets/i18n/*.toml`）均包含 27 个 `error_<code_snake_lower>` 文案键
+- `apps/graphite-editor/src/i18n/keys.rs` 的 `keys!` 宏是唯一键清单，测试强制所有语言文件键集完全一致且非空
 - `i18n::error_message(ErrorCode)` 穷尽匹配全部错误码，测试 `every_error_code_has_a_localized_message` 遍历 `Language::ALL × ErrorCode::ALL` 校验
 - 错误码新增或改名时，编译器与上述测试会同时迫使补齐文案
 
@@ -105,7 +106,8 @@ pub(crate) struct UiError {
 pg-model      Conflict / EngineError / ValidationError / CompositeError / GroupError
 pg-storage    AppResult（error.rs 集中映射 IO / SQLite / 版本 / 损坏）
 pg-config     AppResult（保留 source + path）
-pg-agent-core AgentError / PortError（StructuredError）
+pg-agent-core AgentError（StructuredError）
+pg-app        PortError（StructuredError）
 pg-updater    TransportError / VerifyError / CacheError（StructuredError）
                   ↓ 跨公共边界 From<NativeError>
               AppError（code + severity + message + fields + source + context）

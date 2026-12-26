@@ -7,6 +7,10 @@
 
 use std::{collections::BTreeMap, fmt};
 
+mod diagnostic;
+
+pub use diagnostic::is_diagnostic_field;
+
 /// Result alias used by every fallible public API across the workspace.
 pub type AppResult<T> = Result<T, AppError>;
 

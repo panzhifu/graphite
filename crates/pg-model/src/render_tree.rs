@@ -210,9 +210,19 @@ fn descriptor_for(
         hidden: !document.is_node_visible(id),
         locked: node.flags.contains(NodeFlags::LOCKED),
         attributes: view_attrs,
+        content: plugins.view_content(node),
         components: document.components().components_for_node(id),
     };
-    plugins.render(&view)
+    plugins.render(&view).or_else(|| {
+        (!plugins.recognizes_kind(node.kind)).then_some(RenderDescriptor::Rect {
+            corner_radius: 4,
+            fill: Some(crate::Color::rgba(128, 128, 128, 32)),
+            stroke: Some(crate::Stroke {
+                color: crate::Color::rgba(128, 128, 128, 180),
+                width: 1,
+            }),
+        })
+    })
 }
 
 #[cfg(test)]

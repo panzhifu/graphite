@@ -197,9 +197,10 @@ impl Edge {
 impl ResolvedCommand {
     pub(crate) fn touches_wiring(&self) -> bool {
         match self {
-            Self::ConnectPorts { .. } | Self::ReconnectPorts { .. } | Self::RemoveEdge { .. } => {
-                true
-            }
+            Self::AddEdge { .. }
+            | Self::ConnectPorts { .. }
+            | Self::ReconnectPorts { .. }
+            | Self::RemoveEdge { .. } => true,
             Self::SetAttribute {
                 value: AttrValue::Ports(_) | AttrValue::PortPair(_),
                 ..
@@ -239,6 +240,7 @@ fn invalid(reason: &str) -> Conflict {
 
 impl Document {
     pub(crate) fn check_wiring(&self, cmd: &ResolvedCommand) -> Result<(), Conflict> {
+        self.check_edge_rules(cmd)?;
         match cmd {
             ResolvedCommand::ConnectPorts { id, connection, .. }
             | ResolvedCommand::ReconnectPorts { id, connection } => {
@@ -382,10 +384,6 @@ impl Document {
         c: &Connection,
         revision: Revision,
     ) -> Result<InverseOp, Conflict> {
-        let kind = create.or_else(|| self.edges.get(id).map(|edge| edge.kind));
-        if kind == Some(crate::mindmap::BRANCH) {
-            return Err(invalid("mind map branches do not use ports"));
-        }
         self.check_endpoints(id, create.is_some(), c)?;
 
         let inverse = if let Some(kind) = create {
