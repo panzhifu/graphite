@@ -18,6 +18,7 @@ members = [
     "crates/pg-workflow",
     "crates/pg-canvas-ui",
     "crates/pg-voice",
+    "crates/pg-developer",
     "apps/graphite-notes",
     "apps/graphite-editor",
     "apps/graphite-mindmap",

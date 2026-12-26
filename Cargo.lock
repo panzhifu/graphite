@@ -5632,6 +5632,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-developer"
+version = "0.1.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "pg-employee"
 version = "0.1.1"
 dependencies = [
