@@ -11,7 +11,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        scroll::ScrollableElement,
         v_flex,
     },
     div,
@@ -22,6 +21,7 @@ use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, AgentStreamEvent, CancellationToken, ContextBudget,
     ModelProviderConfig, NoTools, Session, SessionId,
 };
+use pg_canvas_ui::scroll::floating_scrollbar;
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
 
 const VOICE_CREDENTIAL_KEY: &str = "graphite://voice/cloud";
@@ -213,7 +213,7 @@ impl EmployeeView {
         input.update(cx, |input, cx| input.set_value("", window, cx));
         let ai = self.config.ai.clone();
         let provider = ai.provider.clone();
-        let needs_key = provider != pg_config::AI_PROVIDER_OLLAMA;
+        let needs_key = pg_config::ai_requires_api_key(&provider, &ai.base_url);
         let credential_key = ai_credential_key(&provider);
         let credential_task = cx.read_credentials(&credential_key);
         self.chat.error = None;
@@ -367,13 +367,7 @@ impl EmployeeView {
     pub(super) fn chat_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.chat.target.as_ref()?;
         let theme = cx.theme();
-        let mut scroll = div()
-            .id("employee-chat-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.chat.scroll)
-            .p_3();
+        let mut scroll = v_flex().w_full().p_3();
         if self.chat.messages.is_empty() {
             scroll = scroll.child(
                 div()
@@ -415,13 +409,30 @@ impl EmployeeView {
                     ),
             );
         }
+        let scroll_area = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                div()
+                    .id("employee-chat-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.chat.scroll)
+                    .child(scroll),
+            )
+            .child(floating_scrollbar(&self.chat.scroll, cx));
         let mut panel = v_flex()
             .id("employee-chat-panel")
             .size_full()
+            .overflow_hidden()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.border)
+            .shadow_sm()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .border_r_1()
-            .border_color(theme.border)
             .child(
                 h_flex()
                     .w_full()
@@ -433,15 +444,24 @@ impl EmployeeView {
                     .items_center()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("与 {} 对话", target.name)),
                     )
                     .when(self.chat.streaming, |row| {
-                        row.child(div().text_xs().text_color(theme.primary).child("回复中…"))
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.primary)
+                                .child("回复中…"),
+                        )
                     }),
             )
-            .child(scroll.vertical_scrollbar(&self.chat.scroll));
+            .child(scroll_area);
         if let Some(error) = &self.chat.error {
             panel = panel.child(
                 div()

@@ -10,6 +10,6 @@ pub use model::{
     AI_PROVIDER_OPENROUTER, AI_PROVIDER_QWEN, AI_PROVIDER_ZAI, AiConfig, AppConfig,
     AppearanceConfig, CONFIG_VERSION, EditorConfig, LogConfig, PluginConfig, RecentProjectRef,
     ShortcutsConfig, SyncConfig, UpdateConfig, VOICE_PROVIDER_CLOUD, VOICE_PROVIDER_LOCAL,
-    VoiceConfig,
+    VoiceConfig, ai_requires_api_key,
 };
 pub use store::{ConfigStore, FileConfigStore, update};

@@ -1,3 +1,5 @@
+use pg_canvas_ui::scroll::floating_scrollbar;
+
 use super::{Change, Form, Management, ManagementEvent, Organization, Save};
 use gpui_kit::{
     App, Context, ElementId, Entity, FontWeight, SharedString, TestSupportExt, Window,
@@ -5,7 +7,6 @@ use gpui_kit::{
     component::{
         ActiveTheme, Icon, Sizable, h_flex,
         input::{Escape, Input, InputState},
-        scroll::ScrollableElement,
         v_flex,
     },
     div,
@@ -414,10 +415,12 @@ impl Render for Management {
                     this.back(c)
                 }
             }))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .border_l_1()
-            .border_color(theme.border)
             .text_size(px(13.))
             .line_height(px(20.))
             .child(header);
@@ -441,15 +444,19 @@ impl Render for Management {
         }
         root.child(
             div()
-                .id("org-scroll")
                 .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .child(body)
-                .vertical_scrollbar(&self.scroll),
+                .child(
+                    div()
+                        .id("org-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(body),
+                )
+                .child(floating_scrollbar(&self.scroll, cx)),
         )
         .test_support()
     }

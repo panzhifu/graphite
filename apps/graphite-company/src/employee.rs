@@ -17,7 +17,7 @@ use gpui_kit::{
     ObjectFit, Pixels, Point, RenderImage, StyledImage, Task, Window,
     assets::IconName,
     canvas,
-    component::{ActiveTheme, Icon, TitleBar, h_flex, input::InputState, v_flex},
+    component::{ActiveTheme, Icon, h_flex, input::InputState, v_flex},
     div, img,
     prelude::*,
     px,
@@ -356,50 +356,6 @@ impl EmployeeView {
             )
     }
 
-    fn title_bar(&self, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        TitleBar::new()
-            .h(px(BAR))
-            .flex_shrink_0()
-            .pl(px(18.))
-            .bg(theme.background)
-            .border_color(theme.border)
-            .text_color(theme.foreground)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .h_full()
-                    .gap(px(9.))
-                    .child(img(self.logo.clone()).size(px(22.)))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child("Graphite"),
-                    )
-                    .when(self.pilot.is_some(), |bar| {
-                        bar.child(
-                            h_flex()
-                                .ml(px(4.))
-                                .gap_2()
-                                .text_size(px(12.))
-                                .text_color(theme.muted_foreground)
-                                .child(
-                                    div()
-                                        .text_color(theme.foreground)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .rounded(px(6.))
-                                        .px_2()
-                                        .py_1()
-                                        .bg(theme.info.alpha(0.14))
-                                        .child("公司工作台"),
-                                )
-                                .child("本机管理 · 未启用身份验证"),
-                        )
-                    }),
-            )
-    }
-
     fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         v_flex()
@@ -581,11 +537,16 @@ fn notice_dimensions(spot: Spot) -> (f32, f32) {
 impl Render for EmployeeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
+        let window_w = size.width.as_f32();
+        let narrow = window_w < 1100.;
         let drawer = self.pilot.as_ref().and_then(pilot::Pilot::drawer);
         let width = if self.panel.is_some() {
-            (size.width.as_f32() * 0.39).clamp(420., 520.)
+            (window_w * 0.38).clamp(
+                if narrow { 300. } else { 420. },
+                if narrow { 420. } else { 520. },
+            )
         } else if drawer.is_some() {
-            (size.width.as_f32() * 0.36).clamp(366., 456.)
+            (window_w * 0.32).clamp(if narrow { 280. } else { 320. }, 420.)
         } else {
             0.
         };
@@ -593,8 +554,12 @@ impl Render for EmployeeView {
         let chat_active = self.chat.active();
         #[cfg(not(feature = "agent"))]
         let chat_active = false;
-        let chat_width = if chat_active { 340. } else { 0. };
-        let w = (size.width.as_f32() - RAIL - width - chat_width).max(1.);
+        let chat_width = if chat_active {
+            (window_w * 0.29).clamp(240., 340.)
+        } else {
+            0.
+        };
+        let w = (window_w - RAIL - width - chat_width).max(1.);
         let h = (size.height.as_f32() - BAR).max(1.);
         if self.viewport != (w, h) {
             self.viewport = (w, h);
@@ -670,11 +635,11 @@ impl Render for EmployeeView {
         }
         #[cfg(feature = "agent")]
         if let Some(composer) = self.chat_composer(cx) {
-            let composer_width = 520_f32.min((w - 32.).max(260.));
+            let composer_width = 520_f32.min((w - 16.).max(180.));
             content = content.child(
                 div()
                     .absolute()
-                    .left(px((w - composer_width) * 0.5))
+                    .left(px(((w - composer_width) * 0.5).max(8.)))
                     .bottom(px(18.))
                     .w(px(composer_width))
                     .child(composer),
@@ -748,7 +713,15 @@ impl Render for EmployeeView {
                     .min_h_0()
                     .child(self.navigation(cx))
                     .when_some(chat_panel, |row, panel| {
-                        row.child(div().h_full().w(px(340.)).flex_shrink_0().child(panel))
+                        row.child(
+                            div()
+                                .h_full()
+                                .w(px(chat_width))
+                                .flex_shrink_0()
+                                .py(px(10.))
+                                .pl(px(10.))
+                                .child(panel),
+                        )
                     })
                     .child(content)
                     .when_some(self.panel.as_ref(), |row, panel| {
@@ -757,11 +730,21 @@ impl Render for EmployeeView {
                                 .h_full()
                                 .w(px(width))
                                 .flex_shrink_0()
+                                .py(px(10.))
+                                .pr(px(10.))
                                 .child(panel.clone()),
                         )
                     })
                     .when_some(drawer, |row, drawer| {
-                        row.child(div().h_full().w(px(width)).flex_shrink_0().child(drawer))
+                        row.child(
+                            div()
+                                .h_full()
+                                .w(px(width))
+                                .flex_shrink_0()
+                                .py(px(10.))
+                                .pr(px(10.))
+                                .child(drawer),
+                        )
                     }),
             );
         if let Some(overlay) = settings_overlay {

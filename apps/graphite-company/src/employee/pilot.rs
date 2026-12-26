@@ -159,6 +159,7 @@ pub(super) struct Drawer {
     confirmation: Option<Confirmation>,
     busy: bool,
     notice: Option<Result<String, String>>,
+    compact: bool,
     focus: FocusHandle,
 }
 
@@ -198,6 +199,7 @@ impl Drawer {
             confirmation: None,
             busy: false,
             notice: None,
+            compact: false,
             focus: cx.focus_handle(),
         };
         drawer.request(Action::Read, cx);

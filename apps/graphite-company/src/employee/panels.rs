@@ -1,13 +1,13 @@
 use super::{
-    EmployeeView,
+    BAR, EmployeeView,
     organization::{Management, ManagementEvent},
     store::EmployeeStore as _,
 };
 use gpui_kit::{
-    Context, IntoElement, TestSupportExt, Window,
+    App, Context, FontWeight, IntoElement, TestSupportExt, Window,
     assets::IconName,
-    component::{ActiveTheme, Icon, h_flex},
-    div,
+    component::{ActiveTheme, Icon, TitleBar, h_flex},
+    div, img,
     prelude::*,
     px,
 };
@@ -128,6 +128,64 @@ impl EmployeeView {
 }
 
 impl EmployeeView {
+    pub(super) fn title_bar(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        TitleBar::new()
+            .h(px(BAR))
+            .flex_shrink_0()
+            .pl(px(18.))
+            .bg(theme.background)
+            .border_color(theme.border)
+            .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap(px(9.))
+                    .overflow_hidden()
+                    .child(img(self.logo.clone()).size(px(22.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(15.))
+                            .child("Graphite"),
+                    )
+                    .when(self.pilot.is_some(), |bar| {
+                        bar.child(
+                            h_flex()
+                                .ml(px(4.))
+                                .min_w_0()
+                                .gap_2()
+                                .text_size(px(12.))
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_color(theme.foreground)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .rounded(px(6.))
+                                        .px_2()
+                                        .py_1()
+                                        .bg(theme.info.alpha(0.14))
+                                        .child("公司工作台"),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child("本机管理 · 未启用身份验证"),
+                                ),
+                        )
+                    }),
+            )
+    }
+}
+
+impl EmployeeView {
     pub(super) fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let hover = theme.muted;
@@ -152,10 +210,14 @@ impl EmployeeView {
                     }
                 }))
         };
+        #[cfg(feature = "agent")]
+        let bottom = if self.chat.active() { 96. } else { 18. };
+        #[cfg(not(feature = "agent"))]
+        let bottom = 18.;
         h_flex()
             .id("zoom-controls")
             .absolute()
-            .bottom(px(18.))
+            .bottom(px(bottom))
             .right(px(20.))
             .occlude()
             .rounded(px(10.))

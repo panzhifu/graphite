@@ -51,9 +51,12 @@ fn state(memory: &Memory) -> String {
 impl Drawer {
     pub(super) fn memories(&self, data: &Snapshot, cx: &Context<Self>) -> impl IntoElement {
         let mut section = v_flex().w_full().gap(px(10.)).child(
-            h_flex().justify_between().child(heading("工作记忆")).when(
-                self.edit.is_none(),
-                |row| {
+            h_flex()
+                .w_full()
+                .gap_2()
+                .justify_between()
+                .child(heading("工作记忆"))
+                .when(self.edit.is_none(), |row| {
                     row.child(self.button(
                         "add-memory",
                         "＋ 录入记忆",
@@ -61,8 +64,7 @@ impl Drawer {
                         cx,
                         Self::start_memory,
                     ))
-                },
-            ),
+                }),
         );
         if let Some(Edit::Memory(form)) = &self.edit {
             section = section.child(self.memory_form(form, cx));

@@ -497,11 +497,12 @@ impl EmployeeView {
         let key_field = self.ai_api_key.clone();
         let save_key_weak = weak.clone();
         let delete_key_weak = weak.clone();
-        let needs_key = self.config.ai.provider != AI_PROVIDER_OLLAMA;
+        let needs_key =
+            pg_config::ai_requires_api_key(&self.config.ai.provider, &self.config.ai.base_url);
         let hint = if needs_key {
             ui.ai_key_hint
         } else {
-            "Ollama 不需要 API Key。"
+            "当前为本机服务或 Ollama，不需要 API Key。"
         };
         let api_key = SettingItem::render(move |_, _, _| {
             let key = key_field.clone();

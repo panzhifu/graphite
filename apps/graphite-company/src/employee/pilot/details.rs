@@ -29,6 +29,8 @@ impl Drawer {
             .gap(px(10.))
             .child(
                 h_flex()
+                    .w_full()
+                    .gap_2()
                     .justify_between()
                     .child(heading(if profile.status == "试用" {
                         "试用档案"
@@ -157,9 +159,12 @@ impl Drawer {
 
     pub(super) fn tags(&self, data: &Snapshot, cx: &Context<Self>) -> impl IntoElement {
         let mut section = v_flex().w_full().gap_3().child(
-            h_flex().justify_between().child(heading("员工标签")).when(
-                self.edit.is_none(),
-                |row| {
+            h_flex()
+                .w_full()
+                .gap_2()
+                .justify_between()
+                .child(heading("员工标签"))
+                .when(self.edit.is_none(), |row| {
                     row.child(self.button(
                         "add-tag",
                         "＋ 添加标签",
@@ -201,8 +206,7 @@ impl Drawer {
                             d.edit(Edit::Tag(form), w, c);
                         },
                     ))
-                },
-            ),
+                }),
         );
         if let Some(Edit::Tag(form)) = &self.edit {
             section = section.child(self.tag_form(form, data, cx));

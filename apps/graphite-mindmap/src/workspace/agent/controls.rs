@@ -202,7 +202,7 @@ impl Workspace {
                 }
             }));
         let provider = self.config.ai.provider.clone();
-        let needs_key = provider != pg_config::AI_PROVIDER_OLLAMA;
+        let needs_key = pg_config::ai_requires_api_key(&provider, &self.config.ai.base_url);
         v_flex().absolute().top(px(48.)).right_2().w(px(420.)).occlude()
             .bg(cx.theme().background).border_1().border_color(cx.theme().border)
             .rounded_lg().shadow_lg().p_3().gap_3().text_sm()
@@ -211,8 +211,13 @@ impl Workspace {
             .child(format!("密钥保存在系统凭据管理器。联网发送时，当前联网会话及审批通过的工具结果会发给 {provider}，可能产生费用。"))
             .child("会话明文保存在本机，按画布和模式分开。")
             .when(needs_key, |v| v.child(Input::new(key)))
-            .child(h_flex().gap_2().child(save).child(use_saved))
-            .child(h_flex().gap_2().child(delete).child(back))
+            .when(needs_key, |v| v.child(h_flex().gap_2().child(save).child(use_saved)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(needs_key, |row| row.child(delete))
+                    .child(back),
+            )
             .into_any_element()
     }
 
@@ -220,7 +225,7 @@ impl Workspace {
         let Some(panel) = &mut self.agent else { return };
         panel.settings = None;
         let provider = self.config.ai.provider.clone();
-        let needs_key = provider != pg_config::AI_PROVIDER_OLLAMA;
+        let needs_key = pg_config::ai_requires_api_key(&provider, &self.config.ai.base_url);
         panel.config = Some(ModelProviderConfig {
             provider,
             api: self.config.ai.api.clone(),
