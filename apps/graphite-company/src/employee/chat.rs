@@ -7,8 +7,8 @@ mod approval;
 use super::EmployeeView;
 use crate::company_workbench::company_tools::CompanyRuntime;
 use approval::{
-    ChatApproval, ChatEvent, ChatTarget, ChatTool, PendingApproval, error_message, system_prompt,
-    truncate_chars,
+    ChatApproval, ChatEvent, ChatMessage, ChatTarget, ChatTool, PendingApproval, Role,
+    VOICE_CREDENTIAL_KEY, ai_credential_key, error_message, system_prompt, truncate_chars,
 };
 use gpui_kit::{
     AnyElement, Context, Entity, Focusable as _, FontWeight, IntoElement, ParentElement,
@@ -18,6 +18,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        text::TextView,
         v_flex,
     },
     div,
@@ -30,27 +31,6 @@ use pg_agent_core::{
 };
 use pg_canvas_ui::scroll::floating_scrollbar;
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
-
-const VOICE_CREDENTIAL_KEY: &str = "graphite://voice/cloud";
-
-fn ai_credential_key(provider: &str) -> String {
-    match provider {
-        pg_config::AI_PROVIDER_DEEPSEEK => "graphite://agent/deepseek".into(),
-        other => format!("graphite://agent/{other}"),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
-    User,
-    Assistant,
-}
-
-struct ChatMessage {
-    role: Role,
-    text: String,
-    reasoning: String,
-}
 
 pub(super) struct ChatState {
     target: Option<ChatTarget>,
@@ -532,7 +512,7 @@ impl EmployeeView {
                     .child(format!("向「{}」发送消息开始对话。", target.name)),
             );
         }
-        for message in &self.chat.messages {
+        for (index, message) in self.chat.messages.iter().enumerate() {
             let (label, color) = match message.role {
                 Role::User => ("你", theme.primary),
                 Role::Assistant => (target.name.as_str(), theme.success),
@@ -563,10 +543,29 @@ impl EmployeeView {
                 } else {
                     message.text.clone()
                 };
-                v_flex()
-                    .text_size(px(13.))
-                    .text_color(theme.foreground)
-                    .child(text)
+                if message.role == Role::Assistant && !message.text.is_empty() {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .text_color(theme.foreground)
+                        .child(
+                            TextView::markdown(
+                                gpui_kit::ElementId::named_usize("employee-chat-md", index),
+                                text,
+                            )
+                            .selectable(true)
+                            .scrollable(false)
+                            .w_full()
+                            .text_size(px(13.))
+                            .text_color(theme.foreground),
+                        )
+                } else {
+                    v_flex()
+                        .text_size(px(13.))
+                        .text_color(theme.foreground)
+                        .child(text)
+                }
             };
             scroll = scroll.child(
                 v_flex()
@@ -582,6 +581,8 @@ impl EmployeeView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .rounded(px(8.))
                             .bg(theme.muted.alpha(0.42))
                             .p_2()

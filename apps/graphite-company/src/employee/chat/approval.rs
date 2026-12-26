@@ -7,6 +7,27 @@ use std::sync::{
 };
 use std::time::Duration;
 
+pub(super) const VOICE_CREDENTIAL_KEY: &str = "graphite://voice/cloud";
+
+pub(super) fn ai_credential_key(provider: &str) -> String {
+    match provider {
+        pg_config::AI_PROVIDER_DEEPSEEK => "graphite://agent/deepseek".into(),
+        other => format!("graphite://agent/{other}"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    User,
+    Assistant,
+}
+
+pub(super) struct ChatMessage {
+    pub(super) role: Role,
+    pub(super) text: String,
+    pub(super) reasoning: String,
+}
+
 #[derive(Clone)]
 pub(super) struct ChatTarget {
     pub(super) id: String,
