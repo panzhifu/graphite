@@ -1,0 +1,10 @@
+[package]
+name = "pg-tool-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-tool-api.workspace = true
+pg-agent-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

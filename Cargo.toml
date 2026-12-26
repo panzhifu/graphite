@@ -13,6 +13,7 @@ members = [
     "crates/pg-log",
     "crates/pg-config",
     "crates/pg-tool-api",
+    "crates/pg-tool-runtime",
     "crates/pg-agent-core",
     "crates/pg-agent-canvas-host",
     "crates/pg-workflow",

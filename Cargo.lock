@@ -6042,6 +6042,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-tool-runtime"
+version = "0.1.1"
+dependencies = [
+ "pg-agent-core",
+ "pg-tool-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pg-updater"
 version = "0.1.1"
 dependencies = [

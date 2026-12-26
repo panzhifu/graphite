@@ -138,9 +138,10 @@
 
 ### 阶段 2：新增 `crates/pg-tool-runtime`
 
-- [ ] 新建 crate 并加入 workspace/Cargo.lock；`pg-tool-api` 保持无 UI/无 agent-loop 依赖
-- [ ] 实现 `Tool` trait（spec/output/capability/risk/execute，执行上下文含取消、身份、作用域）
-- [ ] 实现 `ToolRegistry<C>`：注册/disposer、唯一名、scoped layers、restrict(allow/deny)、条件激活/when、step resolve
+- [x] 新建 crate 并加入 workspace/Cargo.lock；`pg-tool-api` 保持无 UI/无 agent-loop 依赖
+- [x] 实现基础 `Tool<C>` trait 与 `ToolCall`（spec/capability/output/execute，携带 session/call/取消）
+- [x] 实现 `ToolRegistry<C, A>` 基础核心：注册/唯一名/authorizer 可见性与参数级检查/discover/allows/execute/取消检查/能力与输出查询
+- [ ] 补全注册 disposer、scoped layers、restrict(allow/deny)、条件激活/when、step resolve
 - [ ] 实现统一执行管线（pre / approval / guard / around / body / post / finalize / result）
 - [ ] 实现结构化错误/拒绝/未知工具/超时/取消结果
 - [ ] 实现输出 schema 校验与 `render` 投影；模型 schema 只暴露 name/description/parameters
@@ -209,6 +210,11 @@
   ```
 - [ ] 若改 `pg-employee` 数据库/目录接口，补 `pg-employee` 定向测试
 - [ ] 提交前检查工作区 diff，记录提交号与测试结果
+
+## 3.1 进度记录
+
+- 2026-12-26：完成阶段 1 基础契约（`208070d`）：`ToolCapability`、`ToolContent`、`ToolOutputSpec`、`ToolErrorInfo`、`ToolFailure`、`ToolDecision`、`ToolGuardDenial`；清理未引用的 `permission_types.rs`。
+- 2026-12-26：开始阶段 2（本提交）：新增 `crates/pg-tool-runtime`，实现泛型 context 的基础 `Tool<C>` / `ToolRegistry<C, A>` 注册、唯一名、authorizer、discover/allows/execute、取消检查与能力/输出查询，并补充单测。
 
 ## 4. 待确认问题（开始编码前）
 
