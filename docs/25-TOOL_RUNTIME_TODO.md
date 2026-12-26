@@ -1,0 +1,216 @@
+# [DOC-079] 工具注册统一与公司权限 TODO
+
+> 状态：进行中（尚未开始代码修改，等待最后范围确认）  
+> 更新日期：2026-12-26  
+> 仓库：`/home/noke/Code/graphite`，分支 `main`，本 TODO 写入前 HEAD 为 `d511a94`  
+> 相关文档：[DOC-041 Agent 核心](09-AGENT_CORE.md)、[DOC-042 应用工具](adr/0006-application-tools.md)、[DOC-073 工具隔离](21-PHASE2_TOOL_ISOLATION.md)、[DOC-078 Agent Skills](24-AGENT_SKILLS.md)、[DOC-063 公司工作台设计](12-AGENT_COMPANY_WORKBENCH.md)
+
+## 1. 接手先读
+
+1. `AGENTS.md`（测试/工具规则，禁止默认使用 Computer Use）
+2. `docs/09-AGENT_CORE.md`（现有 AgentLoop、ToolDispatcher、工具边界）
+3. `docs/21-PHASE2_TOOL_ISOLATION.md`（现有工具目录与画布宿主拆分）
+4. `docs/24-AGENT_SKILLS.md`（Skill 规范与 Claude Code 最佳实践摘要）
+5. 当前实现入口：
+   - `crates/pg-tool-api/`
+   - `crates/pg-agent-core/src/tool.rs`、`loop_engine.rs`
+   - `crates/pg-agent-canvas-host/src/`（`Tool`、`ToolRegistry`、`HostTools`、`canvas_tools`、`plugin_tools`）
+   - `apps/graphite-editor/src/workspace/agent/runtime.rs`
+   - `apps/graphite-mindmap/src/workspace/agent/runtime.rs`
+   - `apps/graphite-company/src/workspace/agent/runtime.rs`
+   - `apps/graphite-company/src/employee/chat.rs`（总智能体对话，目前仍是 `NoTools` + `max_steps=1`）
+   - `apps/graphite-company/src/company_workbench/`、`apps/graphite-company/pg-employee/`
+
+## 2. 已确认的决策
+
+### 2.1 多 Agent 与员工
+
+- 公司应用：**一个员工 = 一个长期 Agent**，有 GH 工号、部门、权限、会话、任务、3D 形象。
+- **不开放子代理（subagent）**：任务只派给员工；不把核心库的 `spawn_agent / list_agents / send_message / wait_agent / interrupt_agent` 临时子代理工具暴露给公司 profile。
+- 核心库的多 Agent 代码保留给编辑器/导图等开发型 Agent；公司应用后续需要时再以显式受限能力开放（默认关闭，不能递归创建，无独立工号，不能发公司消息/改公司数据，需审计）。
+- 员工之间、部门之间需要交流：后续做持久化员工消息总线，参考 Claude Code cross-session messaging；消息是数据，不授予权限，不能替用户批准操作，接收方权限仍然生效。
+- 消息策略采用 **A（组织关系限制）**：
+  - 总智能体 ↔ 任意员工允许；
+  - 部门总管 ↔ 本部门员工、其他部门总管允许；
+  - 员工 ↔ 同部门员工、直属上下级允许；
+  - 跨部门员工 ↔ 员工默认需要授权。
+  - 消息总线 UI/协作流光在后续阶段实现，本轮不先做。
+
+### 2.2 底层工具注册统一
+
+- 底层采用 dsh-style 完整统一方向：
+  - 唯一 `ToolRegistry` / `ToolService`；
+  - 工具定义声明输入 schema、输出 schema + render、risk、capability、取消、超时/并发元数据、presentation；
+  - 作用域分层（global / App / Agent profile）、`restrict(allow/deny)`、条件激活 `when`、step 级 `resolve()`；
+  - 注册返回 disposer，支持动态卸载/插件/MCP 工具更新；
+  - 统一管线：pre-execute（可见性/参数授权/allow-deny-ask/审批/guard）→ around wrapper（超时/取消/指标）→ tool body（协作式取消）→ post-execute（替换/阻止/附加上下文）→ finalize → result 观察事件；
+  - 结构化工具错误/拒绝/未知工具/超时成为正常工具结果回给模型，对话继续；只有取消/致命错误结束回合。
+- 分层方案：
+  - `pg-tool-api`：只保留纯契约和类型；
+  - **新增 `pg-tool-runtime`**：唯一通用注册中心 + 权限/作用域 + 执行管线；
+  - `pg-agent-canvas-host`：只做画布适配（`CanvasPort`、画布工具、`HostTools`、画布工具注册），不再自己维护通用 registry；
+  - `pg-agent-core`：AgentLoop 继续只依赖 `ToolDispatcher`，由运行时提供适配器和 step 工具集。
+- **不做向后兼容层**：直接迁移所有调用方，删除旧的重复注册/授权表和旧 `pg-tool-api::runtime` 实现（操作幂等日志迁移到新运行时）。
+- 权限/审批分层：
+  - 工具层负责能力可见性、scope、参数级 allow/deny/guard；
+  - AgentLoop 保留 `PermissionPolicy + ApprovalResolver`；
+  - `ReadOnly` 自动；公司内部写操作默认自动；`Shell / Network / worktree 合并丢弃` 高风险需确认（总智能体对话需要补审批 UI 或队列）。
+- 公司应用统一一个 `CompanyToolRegistry`，按 profile 提供工具视图：
+  - `boss`（总智能体）
+  - `department_head`（部门总管）
+  - `employee`（员工）
+  - `workspace_agent`（编辑器工作区 Agent）
+  - 不包含 subagent 工具。
+
+### 2.3 部门等级、员工权限等级与授权
+
+- 组织结构只有三层（人类操作者不占员工节点）：
+  ```text
+  人类操作者（最高控制者）
+    └─ 总智能体（Boss，AI 根代理）
+         ├─ 部门总管
+         └─ 员工
+  ```
+- **部门等级**：按推荐方案，直接使用现有部门树层级（`parent_id` 派生一级/二级……），不额外存数字部门等级。
+- **部门总管**：在 `agent_company.db` 公司内部表里显式存 `supervisor_employee_id`，写入部门设置表，不写员工节点/画布节点。
+- **员工权限等级**：
+  - 数字等级先用 3 档：`L1 员工`、`L2 部门总管`、`L3 总智能体`，表结构允许以后扩展更高数字；
+  - 数字等级 = 默认权限套餐 / 界面展示；
+  - 实际校验单位为模块+动作能力（capability atom）：`company.task.read/create/assign/review/cancel`、`company.document.read/create/update/delete`、`company.avatar.edit_self/edit_other`、`company.member.read/manage`、`company.permission.grant/revoke`、`company.message.read/send/broadcast_department`、`developer.pi`、`developer.worktree`、`canvas.read/write`、`workflow.run` 等；
+  - 默认套餐建议：
+    - L1 员工：基础任务读/更新/提交、文档读/建/改、自己的形象、消息收发、只读画布；
+    - L2 部门总管：L1 + 任务创建/分派/审阅/取消、文档删除、本部门/下级部门成员查看、部门消息广播、本部门权限授予/收回；
+    - L3 总智能体：当前公司全部能力（后续按产品规划收窄为任务派发/组织协调等）。
+  - 上级可以给员工设置等级 + 在能力上增/减（explicit grant/revoke）；
+  - 授权规则：
+    - 人类操作者最高，可管理所有；
+    - 总智能体当前默认拥有全部公司能力，可管理所有下级；
+    - 部门总管可管理本部门及下级部门员工；
+    - 上级只能授予自己当前拥有的能力子集；
+    - 下级不能修改上级、同级、自己的权限；
+    - 上级回收能力时，下级依赖该链路的授权自动失效（级联）；
+    - 所有变更写审计。
+- **权限存储**：放在 `agent_company.db`，不放员工画布节点。计划新表：
+  - `company_permission_levels`（等级 → 默认能力套餐 JSON）
+  - `company_employee_levels`（员工工号 → 等级）
+  - `company_permission_grants`（员工能力授予/撤销，含 granted_by）
+  - `company_department_settings`（部门 id → `supervisor_employee_id`）
+  - `company_permission_audit`（审计）
+- 管理入口：
+  - 人类操作者：公司工作台组织/权限界面；
+  - 总智能体：通过受 `company.permission.*` 能力保护的工具管理下属权限；
+  - 尚未确认：阶段 5 是否同时做最小管理 UI，还是先只做数据库/服务/工具/测试。
+
+### 2.4 其他已确认
+
+- 总智能体当前默认拥有公司全部能力；后续会收窄（不再做编码等基础工作，只负责下发任务等）。
+- 不做兼容旧数据/旧 API；可直接升级格式与删除旧代码。
+- 之前已完成且不在本 TODO 范围的改动：
+  - `0ae2b31 feat(employee): add avatar replace command`
+  - GH-0001 总智能体形象已替换为红绒金冠版（运行工作台可见）；
+  - `d511a94 docs: add Agent Skills standard and Graphite integration guide`（DOC-078）。
+- 之前讨论但**本轮暂不实现**：
+  - Sculta/Claykit/mmcad 等 3D 建模引擎接入与头像 PBR 管线升级；
+  - 总智能体修改自身 3D 形象的工具；
+  - 任务系统、文档系统接入及公司工作台新面板；
+  - 通用 Markdown 渲染组件（`pg-canvas-ui::markdown`）与对话 Markdown 渲染；
+  - 完整员工消息总线、协作通道流光动画、权限管理 UI 全量版本。
+
+## 3. 实施阶段清单
+
+> 状态标记：`[ ]` 未开始；`[x]` 已完成。每阶段完成后按 `AGENTS.md` 运行定向测试、clippy、fmt、行数检查并记录结果。
+
+### 阶段 1：`pg-tool-api` 纯契约整理
+
+- [ ] 保留/完善 `ToolSpec`、`ToolRisk`、新增 `ToolCapability`（模块.动作能力 ID）
+- [ ] 增加结构化输出契约（JSON schema、render、presentation 元数据）
+- [ ] 增加结构化 `ToolError` / `ToolExecutionResult` / 策略决策（Allow/Deny/Ask）/ guard 类型
+- [ ] 保留操作幂等类型（OperationKind/Receipt 等）
+- [ ] 移除旧 `runtime` 实现（`ToolRuntime`、journal、dispatch），迁移到阶段 2
+- [ ] 检查 `pg-tool-api` tests/examples 并迁移或删除旧用例
+
+### 阶段 2：新增 `crates/pg-tool-runtime`
+
+- [ ] 新建 crate 并加入 workspace/Cargo.lock；`pg-tool-api` 保持无 UI/无 agent-loop 依赖
+- [ ] 实现 `Tool` trait（spec/output/capability/risk/execute，执行上下文含取消、身份、作用域）
+- [ ] 实现 `ToolRegistry<C>`：注册/disposer、唯一名、scoped layers、restrict(allow/deny)、条件激活/when、step resolve
+- [ ] 实现统一执行管线（pre / approval / guard / around / body / post / finalize / result）
+- [ ] 实现结构化错误/拒绝/未知工具/超时/取消结果
+- [ ] 实现输出 schema 校验与 `render` 投影；模型 schema 只暴露 name/description/parameters
+- [ ] 提供 `AgentLoop` 的 step 工具集适配器（`ToolDispatcher`）
+- [ ] 单测覆盖：重名、作用域覆盖、restrict、条件、disposer、管线、取消、结构化错误、输出 render
+
+### 阶段 3：迁移 `pg-agent-canvas-host`
+
+- [ ] 删除其通用 `ToolRegistry` 重复封装与旧运行时依赖
+- [ ] 保留 `CanvasPort`、画布 `ToolContext`、`HostTools` 画布适配器
+- [ ] 画布工具/插件工具/移动操作注册到新 `pg-tool-runtime`
+- [ ] 移动操作 `move_node` 幂等日志与审批语义迁移
+- [ ] 迁移 `pg-agent-canvas-host` 全部测试与 `tests/policy.rs`、`tests/movement.rs`
+
+### 阶段 4：迁移三个应用与工作流
+
+- [ ] `apps/graphite-editor/src/workspace/agent/runtime.rs`：改为新运行时注册构建，删除重复 authorizer match/base_tools
+- [ ] `apps/graphite-mindmap/src/workspace/agent/runtime.rs`：同上
+- [ ] `apps/graphite-company/src/workspace/agent/runtime.rs`：同上，保留 native 工具 `developer.pi`、`developer.worktree`
+- [ ] 三端 `workflow_executors.rs` / `workflow_tools.rs` 共用新运行时，不再各自构造旧 registry
+- [ ] 现有工具逐个迁移：canvas.*、plugin.*、workflow.*、developer.*、协作工具（仅编辑器/导图保留）
+- [ ] 公司应用 profile 不注册 `spawn_agent / list_agents / send_message / wait_agent / interrupt_agent`
+- [ ] 删除旧重复文件/分支，更新所有相关测试
+
+### 阶段 5：公司 `CompanyToolRegistry` + 分级权限
+
+- [ ] 新建公司工具注册模块（建议 `apps/graphite-company/src/tools/` 或 `company_tools.rs`，按职责拆分，单文件不超过 800 行）
+- [ ] 定义 profile：`boss`、`department_head`、`employee`、`workspace_agent`
+- [ ] 在 `agent_company.db` 建表/初始化：
+  - `company_permission_levels`
+  - `company_employee_levels`
+  - `company_permission_grants`
+  - `company_department_settings`
+  - `company_permission_audit`
+- [ ] 种子 L1/L2/L3 默认能力套餐；能力常量集中在纯逻辑模块（防止字符串散落）
+- [ ] 实现权限服务：读取等级/有效能力、授予/撤销、级联失效、部门总管判定、审计；支持测试用临时目录
+- [ ] 实现 `company.permission` 等管理工具（`list/set_level/grant/revoke/set_supervisor`，按能力与层级校验）
+- [ ] 工具运行时按 profile + 有效能力 + 风险审批过滤/拒绝；工具声明 required capability
+- [ ] 人类操作者最高权限入口与总智能体默认全能力（后续可收窄）接入
+- [ ] 待确认：最小权限管理 UI（员工档案/组织管理）是否本轮加入
+
+### 阶段 6：接入总智能体对话
+
+- [ ] `apps/graphite-company/src/employee/chat.rs`：`NoTools` → 统一运行时解析的 `boss` profile dispatcher
+- [ ] `max_steps` 使用 `config.ai.max_steps`（默认 8，至少 2）
+- [ ] 增加工具生命周期事件（ToolCall/ToolResult/失败/拒绝）到 `ChatEvent` 和对话 UI
+- [ ] 取消工具执行；高风险工具审批提示（Shell/Network/merge/discard；公司写操作默认自动）
+- [ ] 失败/拒绝以结构化结果回模型继续对话；系统提示词保持简短，Skill 元数据懒加载
+- [ ] 验证总智能体能调用公司/权限工具，且无法调用 subagent 工具
+
+### 阶段 7：文档与验证
+
+- [ ] 更新 `docs/09-AGENT_CORE.md` 工具运行时/管线
+- [ ] 更新 `docs/21-PHASE2_TOOL_ISOLATION.md`、`docs/24-AGENT_SKILLS.md`、`docs/00-DOCUMENT_INDEX.md`
+- [ ] 新增/更新 ADR 记录工具运行时与公司权限设计
+- [ ] 运行：
+  ```bash
+  cargo fmt --all -- --check
+  python -I scripts/check_file_lines.py
+  cargo clippy --locked --workspace --all-targets -- -D warnings
+  cargo test --locked --package pg-tool-api --package pg-tool-runtime --package pg-agent-core --package pg-agent-canvas-host
+  cargo test --locked --package graphite-company --package pg-app --package graphite-mindmap
+  ```
+- [ ] 若改 `pg-employee` 数据库/目录接口，补 `pg-employee` 定向测试
+- [ ] 提交前检查工作区 diff，记录提交号与测试结果
+
+## 4. 待确认问题（开始编码前）
+
+1. 本轮范围：一次完成阶段 1–6，还是先做阶段 1–4（底层统一+应用迁移）停下来审阅，再做 5–6？
+2. 阶段 5 权限管理 UI：本轮做最小 UI，还是先只做数据库、服务、工具和测试？
+3. 总智能体默认全能力：已确认（当前全部能力，后续收窄）。
+
+## 5. 关键风险与注意
+
+- 单文件不得超过 800 行；新运行时/工具模块按职责拆分。
+- 不保留兼容层，但迁移要覆盖所有调用者和测试，避免半迁移状态。
+- 权限校验必须在工具运行时实时执行，不能缓存在启动时的静态集合中。
+- 子代理工具不要在迁移过程中误注册到公司 profile。
+- 消息总线、Skill、MCP、插件工具都不能扩大权限；权限来源只能是公司权限表和 profile。
+- 高风险操作审批必须由宿主确定性执行，不能仅写在提示词里。

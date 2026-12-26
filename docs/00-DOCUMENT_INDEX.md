@@ -56,6 +56,7 @@
 | DOC-041 | `docs/09-AGENT_CORE.md` | Agent 核心 | 已实现 + 设计中 |
 | DOC-042 | `docs/adr/0006-application-tools.md` | 工具的统一注册与调用 | 设计中 |
 | DOC-078 | [`docs/24-AGENT_SKILLS.md`](24-AGENT_SKILLS.md) | Agent Skills 标准与 Graphite 接入规范 | 项目规范 + 设计中 |
+| DOC-079 | [`docs/25-TOOL_RUNTIME_TODO.md`](25-TOOL_RUNTIME_TODO.md) | 工具注册统一与公司权限 TODO | 进行中 |
 | DOC-060 | `docs/15-WORKFLOW_RUNTIME.md` | 图工作流运行时 | 已实现 |
 
 ## 应用
