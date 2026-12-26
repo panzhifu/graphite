@@ -7,7 +7,8 @@ mod organization;
 mod panels;
 mod pilot;
 mod profile;
-mod project_panel;
+mod project_canvas;
+mod project_diff;
 mod render;
 mod settings;
 pub(crate) mod store;
@@ -31,7 +32,8 @@ use gpui_kit::{
     px,
 };
 use pg_employee::directory::Employee;
-use project_panel::ProjectPanel;
+use project_canvas::ProjectCanvas;
+use project_diff::ProjectDiffPanel;
 use std::{sync::Arc, time::Instant};
 use store::EmployeeStore as _;
 use task_panel::TaskPanel;
@@ -54,7 +56,8 @@ pub(crate) struct EmployeeView {
     panel: Option<Entity<organization::Management>>,
     task_panel: Option<Entity<TaskPanel>>,
     document_panel: Option<Entity<DocumentPanel>>,
-    project_panel: Option<Entity<ProjectPanel>>,
+    project_canvas: Option<Entity<ProjectCanvas>>,
+    project_diff: Option<Entity<ProjectDiffPanel>>,
     refresh_id: u64,
     pilot: Option<pilot::Pilot>,
     focus: FocusHandle,
@@ -101,7 +104,8 @@ impl EmployeeView {
             panel: None,
             task_panel: None,
             document_panel: None,
-            project_panel: None,
+            project_canvas: None,
+            project_diff: None,
             refresh_id: 0,
             pilot: Some(pilot::Pilot::default()),
             focus: cx.focus_handle(),
@@ -250,7 +254,8 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
-        self.project_panel = None;
+        self.project_canvas = None;
+        self.project_diff = None;
         #[cfg(feature = "agent")]
         self.close_chat(cx);
         self.refresh_id += 1;
@@ -305,7 +310,8 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
-        self.project_panel = None;
+        self.project_canvas = None;
+        self.project_diff = None;
         #[cfg(feature = "agent")]
         self.close_chat(cx);
         self.refresh_id += 1;

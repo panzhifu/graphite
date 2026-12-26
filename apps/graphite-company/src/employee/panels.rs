@@ -2,7 +2,8 @@ use super::{
     BAR, EmployeeView,
     document_panel::{DocumentPanel, DocumentPanelEvent},
     organization::{Management, ManagementEvent},
-    project_panel::{ProjectPanel, ProjectPanelEvent},
+    project_canvas::{ProjectCanvas, ProjectCanvasEvent},
+    project_diff::{ProjectDiffPanel, ProjectDiffPanelEvent},
     store::EmployeeStore as _,
     task_panel::{TaskPanel, TaskPanelEvent},
 };
@@ -56,25 +57,56 @@ impl EmployeeView {
         cx.notify();
     }
 
-    pub(super) fn open_projects_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset(cx);
-        self.scene.leave();
+    pub(super) fn open_projects_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.task_panel = None;
+        self.document_panel = None;
+        self.project_diff = None;
         self.focus.focus(window, cx);
-        let panel = cx.new(|cx| ProjectPanel::new(window, cx));
+        let canvas = cx.new(|cx| ProjectCanvas::new(window, cx));
+        cx.subscribe_in(
+            &canvas,
+            window,
+            |view, source, event: &ProjectCanvasEvent, window, cx| {
+                if view.project_canvas.as_ref() != Some(source) {
+                    return;
+                }
+                let ProjectCanvasEvent::Open(project) = event;
+                view.open_project_diff(project.clone(), window, cx);
+            },
+        )
+        .detach();
+        self.project_canvas = Some(canvas);
+        cx.notify();
+    }
+
+    fn open_project_diff(
+        &mut self,
+        project: pg_employee::directory::compat::Project,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.new(|cx| ProjectDiffPanel::new(project, window, cx));
         cx.subscribe_in(
             &panel,
             window,
-            |view, source, event: &ProjectPanelEvent, window, cx| {
-                if view.project_panel.as_ref() != Some(source) {
+            |view, source, event: &ProjectDiffPanelEvent, window, cx| {
+                if view.project_diff.as_ref() != Some(source) {
                     return;
                 }
-                if matches!(event, ProjectPanelEvent::Close) {
-                    view.close_side_panels(None, window, cx);
+                if matches!(event, ProjectDiffPanelEvent::Close) {
+                    view.close_project_diff(cx);
+                    view.focus.focus(window, cx);
                 }
             },
         )
         .detach();
-        self.project_panel = Some(panel);
+        self.project_diff = Some(panel);
+        cx.notify();
+    }
+
+    pub(super) fn close_project_diff(&mut self, cx: &mut Context<Self>) {
+        self.project_diff = None;
         cx.notify();
     }
 
@@ -111,7 +143,6 @@ impl EmployeeView {
     ) {
         self.panel = None;
         self.task_panel = None;
-        self.project_panel = None;
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| DocumentPanel::new_with_selection(window, selected, cx));
         cx.subscribe_in(
@@ -152,7 +183,6 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
-        self.project_panel = None;
         self.focus.focus(window, cx);
         if employee.is_some() {
             self.refresh_people(employee, window, cx);

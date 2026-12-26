@@ -8,15 +8,68 @@ use gpui_kit::{
 };
 use std::time::Instant;
 
+impl EmployeeView {
+    fn projects_root(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let window_w = window.viewport_size().width.as_f32();
+        let diff_open = self.project_diff.is_some();
+        let width = if diff_open {
+            (window_w * 0.62).clamp(520., 1040.)
+        } else {
+            0.
+        };
+        let canvas = self.project_canvas.clone();
+        let diff = self.project_diff.clone();
+        let root = v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && view.project_diff.is_some() {
+                    view.close_project_diff(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.title_bar(cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.navigation(cx))
+                    .when_some(canvas, |row, canvas| {
+                        row.child(div().flex_1().min_w_0().h_full().child(canvas))
+                    })
+                    .when_some(diff, |row, panel| {
+                        row.child(
+                            div()
+                                .h_full()
+                                .w(px(width))
+                                .flex_shrink_0()
+                                .py(px(10.))
+                                .pr(px(10.))
+                                .child(panel),
+                        )
+                    }),
+            );
+        root.into_any_element()
+    }
+}
+
 impl Render for EmployeeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.project_canvas.is_some() {
+            return self.projects_root(window, cx);
+        }
         let size = window.viewport_size();
         let window_w = size.width.as_f32();
         let narrow = window_w < 1100.;
-        let side_panel_open = self.panel.is_some()
-            || self.task_panel.is_some()
-            || self.document_panel.is_some()
-            || self.project_panel.is_some();
+        let side_panel_open =
+            self.panel.is_some() || self.task_panel.is_some() || self.document_panel.is_some();
         let drawer = if side_panel_open {
             None
         } else {
@@ -180,7 +233,6 @@ impl Render for EmployeeView {
                         if view.panel.is_some()
                             || view.task_panel.is_some()
                             || view.document_panel.is_some()
-                            || view.project_panel.is_some()
                         {
                             view.close_side_panels(None, window, cx);
                             cx.stop_propagation();
@@ -243,17 +295,6 @@ impl Render for EmployeeView {
                                 .child(panel.clone()),
                         )
                     })
-                    .when_some(self.project_panel.as_ref(), |row, panel| {
-                        row.child(
-                            div()
-                                .h_full()
-                                .w(px(width))
-                                .flex_shrink_0()
-                                .py(px(10.))
-                                .pr(px(10.))
-                                .child(panel.clone()),
-                        )
-                    })
                     .when_some(drawer, |row, drawer| {
                         row.child(
                             div()
@@ -267,9 +308,9 @@ impl Render for EmployeeView {
                     }),
             );
         if let Some(overlay) = settings_overlay {
-            root.child(overlay)
+            root.child(overlay).into_any_element()
         } else {
-            root
+            root.into_any_element()
         }
     }
 }

@@ -10,6 +10,10 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod diff;
+
+pub use diff::{DiffFile, WorkingDiff};
+
 pub const BRANCH_PREFIX: &str = "company/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -730,5 +734,36 @@ mod tests {
         assert_eq!(files[0].path, "note.txt");
         assert_eq!(files[1].status, "??");
         assert_eq!(files[2].path, "newname.txt");
+    }
+
+    #[test]
+    fn working_diff_shows_modified_added_deleted_and_untracked_files() {
+        let (_dir, root, repo) = repo();
+        fs::write(root.join("removed.txt"), "remove\n").unwrap();
+        git(&root, &["add", "removed.txt"]);
+        git(&root, &["commit", "-m", "add removed"]);
+        fs::remove_file(root.join("removed.txt")).unwrap();
+        fs::write(root.join("note.txt"), "base\nchanged\n").unwrap();
+        fs::write(root.join("added.txt"), "added\n").unwrap();
+        git(&root, &["add", "added.txt"]);
+        fs::write(root.join("untracked.txt"), "line one\nline two\n").unwrap();
+        let diff = repo.working_diff().unwrap();
+        assert_eq!(diff.branch, "main");
+        assert_eq!(diff.files.len(), 4);
+        let file = |path: &str| {
+            diff.files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+        };
+        assert!(file("note.txt").status.contains('M'));
+        assert!(file("note.txt").patch.contains("+changed"));
+        assert!(file("note.txt").additions >= 1);
+        assert!(file("removed.txt").status.contains('D'));
+        assert!(file("removed.txt").patch.contains("-remove"));
+        assert!(file("added.txt").status.contains('A'));
+        assert!(file("untracked.txt").status == "??");
+        assert_eq!(file("untracked.txt").additions, 2);
+        assert!(file("untracked.txt").patch.contains("+line two"));
     }
 }
