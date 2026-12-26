@@ -14,6 +14,7 @@ pub mod company_tools;
 pub mod document_adapter;
 pub mod document_tool;
 pub mod host;
+pub mod knowledge;
 pub mod ledger;
 pub mod member_tool;
 pub mod model;

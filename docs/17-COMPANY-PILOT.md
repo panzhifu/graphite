@@ -72,6 +72,7 @@ cargo run --locked --package pg-employee -- company org
 - **权限过滤**：L1 员工可查询任务/文档并更新自己负责的任务、编辑文档；L2 部门总管额外可创建/分派/审阅/取消任务、删除文档；L3 总智能体继承全部能力；所有公司 profile 不暴露子代理工具。
 - **主窗口入口**：公司工作台左侧导航栏提供“员工 / 任务 / 文档 / 设置”，其中“任务”打开右侧任务面板（读取 `agent_company.db` 任务账本，支持刷新），“文档”打开公司文档列表面板并预览 Markdown；左上角提供“组织管理”入口。任务不在画布上：任务数据在 SQLite 任务账本，画布只承载员工总览和公司文档节点。
 - **Skill 文档**：员工档案中的技能使用稳定 slug（如 `rust-best-practices`）并映射到 `company_documents.graphite` 中的 Markdown 文档，映射表为 `agent_company.db` 的 `company_skill_documents(skill_id, document_id)`。员工悬停档案卡和右侧档案抽屉中的技能名称可点击，只切换右侧卡片为文档面板并选中对应 Skill 文档，不改变员工画布、员工选中状态、对话或档案抽屉状态（关闭文档面板后仍回到原员工状态）；旧技能首次点击或招聘/更新员工时自动创建占位文档，已有文档不会被覆盖。
+- **员工长期记忆接入**：新增 `company_workbench/knowledge.rs` 的 `EmployeeKnowledgeStore`，按员工 scope（`employee:<工号>`）把员工总览中**已核实（verified）、未归档项目、未 superseded** 的记忆包装为 `pg_agent_core::KnowledgeStore`；对话构造 AgentLoop 时通过 `with_knowledge` 注入为“Reference data（untrusted，不授予权限）”，pending/归档/其他员工记忆不会进入上下文。当前 Store 为只读：Agent 对话不能直接改写员工记忆，仍需在员工档案/CLI 中写入并核实。
 - **自身形象视觉输入**：与员工/总智能体对话时，若该员工有固定 GLB 形象，应用会将其正面渲染为 512×512 PNG，通过 `AgentLoop::with_turn_images` 附加到本轮用户消息发给支持图像输入的多模态模型（`Message::UserWithImages`；OpenAI-compatible/DeepSeek、OpenAI Responses、Anthropic、Google 适配器已支持）。图片是临时请求上下文，不写入会话 JSONL。
 
 ## 审阅与分配权限（画布面板）

@@ -310,6 +310,10 @@ impl EmployeeView {
                         > {
                             let root = pg_config::FileConfigStore::default_directory();
                             let own_avatar = vision::own_avatar_images(&root, &target.id);
+                            let knowledge = crate::company_workbench::knowledge::knowledge_for_employee(
+                                &root,
+                                &target.id,
+                            );
                             let runtime = CompanyRuntime::open_at(&root, &target.id)
                                 .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
                             let dispatcher = runtime.into_dispatcher();
@@ -322,7 +326,8 @@ impl EmployeeView {
                                 .with_context_budget(budget)
                                 .with_permission(PermissionMode::Trust)
                                 .with_approval(Box::new(approval))
-                                .with_turn_images(own_avatar);
+                                .with_turn_images(own_avatar)
+                                .with_knowledge(knowledge);
                             let mut local = session;
                             let result = agent.run_turn_stream_with_cancel(
                                 &mut local,
