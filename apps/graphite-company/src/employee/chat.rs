@@ -7,8 +7,8 @@ mod approval;
 use super::EmployeeView;
 use crate::company_workbench::company_tools::CompanyRuntime;
 use approval::{
-    ChatApproval, ChatEvent, ChatMessage, ChatTarget, ChatTool, PendingApproval, Role,
-    VOICE_CREDENTIAL_KEY, ai_credential_key, error_message, system_prompt, truncate_chars,
+    ChatApproval, ChatEvent, ChatMessage, ChatTarget, PendingApproval, Role, VOICE_CREDENTIAL_KEY,
+    ai_credential_key, error_message, system_prompt, truncate_chars,
 };
 use gpui_kit::{
     AnyElement, Context, Entity, Focusable as _, FontWeight, IntoElement, ParentElement,
@@ -44,7 +44,6 @@ pub(super) struct ChatState {
     session: Session,
     generation: u64,
     scroll: ScrollHandle,
-    tools: Vec<ChatTool>,
     approval: Option<PendingApproval>,
 }
 
@@ -62,7 +61,6 @@ impl Default for ChatState {
             session: Session::new(SessionId::generate()),
             generation: 0,
             scroll: ScrollHandle::new(),
-            tools: Vec::new(),
             approval: None,
         }
     }
@@ -282,22 +280,6 @@ impl EmployeeView {
                                         AgentStreamEvent::ReasoningDelta(delta) => {
                                             let _ = tx.send_blocking(ChatEvent::Reasoning(delta));
                                         }
-                                        AgentStreamEvent::ToolCall { name, arguments } => {
-                                            let arguments =
-                                                serde_json::to_string_pretty(&arguments)
-                                                    .unwrap_or_else(|_| "{}".into());
-                                            let _ = tx.send_blocking(ChatEvent::ToolCall {
-                                                name,
-                                                arguments,
-                                            });
-                                        }
-                                        AgentStreamEvent::ToolResult { name, ok, output } => {
-                                            let _ = tx.send_blocking(ChatEvent::ToolResult {
-                                                name,
-                                                ok,
-                                                output,
-                                            });
-                                        }
                                         _ => {}
                                     }
                                     Ok(())
@@ -383,43 +365,6 @@ impl EmployeeView {
                     .find(|message| message.role == Role::Assistant)
                 {
                     message.reasoning.push_str(&delta);
-                }
-                self.chat.scroll.scroll_to_bottom();
-                cx.notify();
-            }
-            ChatEvent::ToolCall { name, arguments } => {
-                if self.chat.cancel.is_cancelled() {
-                    return;
-                }
-                self.chat.tools.push(ChatTool {
-                    name,
-                    arguments,
-                    ok: None,
-                    output: String::new(),
-                });
-                self.chat.scroll.scroll_to_bottom();
-                cx.notify();
-            }
-            ChatEvent::ToolResult { name, ok, output } => {
-                if self.chat.cancel.is_cancelled() {
-                    return;
-                }
-                if let Some(tool) = self
-                    .chat
-                    .tools
-                    .iter_mut()
-                    .rev()
-                    .find(|tool| tool.name == name && tool.ok.is_none())
-                {
-                    tool.ok = Some(ok);
-                    tool.output = output;
-                } else {
-                    self.chat.tools.push(ChatTool {
-                        name,
-                        arguments: String::new(),
-                        ok: Some(ok),
-                        output,
-                    });
                 }
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
@@ -589,47 +534,6 @@ impl EmployeeView {
                             .child(bubble),
                     ),
             );
-        }
-        if !self.chat.tools.is_empty() {
-            let mut tools = v_flex().w_full().gap_1().mb_2();
-            for tool in &self.chat.tools {
-                let (status, color) = match tool.ok {
-                    None => ("调用中", theme.muted_foreground),
-                    Some(true) => ("成功", theme.success),
-                    Some(false) => ("失败", theme.danger),
-                };
-                let summary = truncate_chars(tool.output.trim(), 240);
-                let args = truncate_chars(&tool.arguments, 160);
-                let mut block = v_flex().gap_1().child(
-                    div()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(format!("工具 · {} · {status}", tool.name)),
-                );
-                if !args.is_empty() {
-                    block = block.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground)
-                            .child(args),
-                    );
-                }
-                if !summary.is_empty() {
-                    block = block.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(if tool.ok == Some(false) {
-                                theme.danger
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(summary),
-                    );
-                }
-                tools = tools.child(block);
-            }
-            scroll = scroll.child(tools);
         }
         let scroll_area = div()
             .relative()

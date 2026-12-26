@@ -53,13 +53,6 @@ pub(super) fn error_message(error: &AgentError) -> String {
     format!("对话失败 · {error}")
 }
 
-pub(super) struct ChatTool {
-    pub(super) name: String,
-    pub(super) arguments: String,
-    pub(super) ok: Option<bool>,
-    pub(super) output: String,
-}
-
 pub(super) struct PendingApproval {
     #[allow(dead_code)]
     pub(super) id: u64,
@@ -71,15 +64,6 @@ pub(super) struct PendingApproval {
 pub(super) enum ChatEvent {
     Delta(String),
     Reasoning(String),
-    ToolCall {
-        name: String,
-        arguments: String,
-    },
-    ToolResult {
-        name: String,
-        ok: bool,
-        output: String,
-    },
     Approval {
         id: u64,
         tool: String,
