@@ -83,7 +83,7 @@ pub use id::{
     ProjectId, Revision, TransactionId,
 };
 pub use migration::{Migration, MigrationFn, MigrationRegistry};
-pub use node::{Arena, Edge, EdgeFlags, Node, NodeContent, NodeFlags, SizeAdjust};
+pub use node::{Arena, Edge, EdgeFlags, Node, NodeContent, NodeFlags, NodeTag, SizeAdjust};
 pub use node_type::{NodeOperationDescriptor, NodeOperationRegistry, NodeTypeDescriptor};
 pub use operation::{
     MOVE_NODE, MoveNodeError, MoveNodeOutcome, MoveNodePlan, MoveNodeRequest, plan_move_node,

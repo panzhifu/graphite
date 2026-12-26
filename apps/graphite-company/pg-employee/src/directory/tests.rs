@@ -10,25 +10,20 @@ use super::*;
 use crate::directory::edit::EmployeeEdit;
 
 mod directory_api;
-mod migrate;
 mod queries;
 
 struct Fixture {
     _temp: TempDir,
     config: PathBuf,
-    home: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let config = temp.path().join("配置");
-        let home = temp.path().join("Home");
-        fs::create_dir_all(home.join("organization")).unwrap();
         Self {
             _temp: temp,
             config,
-            home,
         }
     }
 
@@ -565,13 +560,9 @@ fn tag_expected_checks_only_the_selected_dictionary_entry() {
             None,
         )
         .unwrap();
-    let node = directory
-        .snapshot()
-        .unwrap()
-        .employee(&id("GH-0002"))
-        .unwrap()
-        .clone();
-    assert_eq!(node.tags[0].name, "Rust 新名");
+    let snapshot = directory.snapshot().unwrap();
+    let node = snapshot.employee(&id("GH-0002")).unwrap();
+    assert_eq!(snapshot.tags_of(&node.employee_id)[0].name, "Rust 新名");
 }
 
 fn rewrite_node_payload(
@@ -647,4 +638,33 @@ fn damaged_or_newer_payloads_are_reported_without_rewriting() {
     fs::write(&canvas, b"not a canvas").unwrap();
     assert!(directory.snapshot().is_err());
     assert_eq!(fs::read(&canvas).unwrap(), b"not a canvas");
+}
+
+#[test]
+fn employee_tags_are_stored_on_the_unified_node() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    directory
+        .add_employee(&id("GH-0001"), EmploymentStatus::Trial, None, &edit("甲"))
+        .unwrap();
+    directory
+        .assign_tag(
+            &id("GH-0001"),
+            graphite_company_model::EmployeeTagKind::Identity,
+            "重点培养",
+            "公司标签",
+            None,
+        )
+        .unwrap();
+    let loaded = store::load_loaded(&directory).unwrap();
+    let parsed = store::parse_document(&loaded.doc).unwrap();
+    let binding = parsed.employee_bindings.get(&id("GH-0001")).unwrap();
+    let node = loaded.doc.nodes().get(binding.node_id).unwrap();
+    assert_eq!(node.tags.len(), 1);
+    assert_eq!(node.tags[0].name, "重点培养");
+    assert!(!node.content.data.is_empty());
+    let snapshot = directory.snapshot().unwrap();
+    let tag = &snapshot.tags_of(&id("GH-0001"))[0];
+    assert_eq!(tag.name, "重点培养");
+    assert_eq!(tag.kind, graphite_company_model::EmployeeTagKind::Identity);
 }

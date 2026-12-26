@@ -106,6 +106,12 @@ impl Document {
                     self.refresh_bounds(*id);
                 }
             }
+            InverseOp::SetNodeTags { id, old } => {
+                if let Some(node) = self.nodes.get_mut(*id) {
+                    node.tags.clone_from(old);
+                    self.bump_version(*id);
+                }
+            }
             InverseOp::SetAttribute { target, key, old } => match target {
                 crate::AttributeTarget::Node(id) => {
                     if let Some(node) = self.nodes.get_mut(*id) {

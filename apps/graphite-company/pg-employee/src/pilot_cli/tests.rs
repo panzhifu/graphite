@@ -1,65 +1,64 @@
 use super::*;
 use serde_json::{Value, json};
-use std::fs;
 use tempfile::TempDir;
 
-mod migrate;
 mod v2;
 
 const A: &str = "GH-9001";
 const B: &str = "GH-9002";
-const TEAM: &str = r#"
-[[roles]]
-id = "testing"
-department = "测试甲部"
-title = "试验方向"
-
-[[roles]]
-id = "testing-other"
-department = "测试乙部"
-title = "另一方向"
-
-[[employees]]
-id = "GH-9001"
-name = "测试甲"
-skills = ["skill-id", "other-id"]
-
-[[employees]]
-id = "GH-9002"
-name = "Beta"
-skills = []
-
-[[appointments]]
-employee_id = "GH-9001"
-role = "testing"
-reports_to = "King"
-status = "trial"
-start_date = 2020-01-01
-
-[[appointments]]
-employee_id = "GH-9002"
-role = "testing-other"
-reports_to = "King"
-status = "trial"
-start_date = 2020-01-01
-"#;
-
 struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let org = root.path().join("home/organization");
-        fs::create_dir_all(&org).unwrap();
-        fs::write(org.join("team.toml"), TEAM).unwrap();
+        let config = root.path().join("config");
+        let directory = pg_employee::directory::EmployeeDirectory::open_at(&config).unwrap();
+        directory.set_root_name("King").unwrap();
+        let dept_a = directory.add_department("测试甲部", None).unwrap();
+        directory.add_role("testing", "试验方向", dept_a).unwrap();
+        let dept_b = directory.add_department("测试乙部", None).unwrap();
+        directory
+            .add_role("testing-other", "另一方向", dept_b)
+            .unwrap();
+        let edit = |name: &str, direction: &str, role: &str, skills: Vec<&str>| {
+            pg_employee::directory::EmployeeEdit {
+                name: name.to_owned(),
+                direction: direction.to_owned(),
+                acting: None,
+                manager_id: None,
+                role_ids: vec![role.to_owned()],
+                skills: skills.into_iter().map(str::to_owned).collect(),
+            }
+        };
+        let employee_a = graphite_company_model::EmployeeId::parse(A).unwrap();
+        directory
+            .add_employee(
+                &employee_a,
+                graphite_company_model::EmploymentStatus::Trial,
+                None,
+                &edit(
+                    "测试甲",
+                    "试验方向",
+                    "testing",
+                    vec!["skill-id", "other-id"],
+                ),
+            )
+            .unwrap();
+        let employee_b = graphite_company_model::EmployeeId::parse(B).unwrap();
+        directory
+            .add_employee(
+                &employee_b,
+                graphite_company_model::EmploymentStatus::Trial,
+                None,
+                &edit("Beta", "另一方向", "testing-other", vec![]),
+            )
+            .unwrap();
         Self(root)
     }
 
     fn call(&self, args: &[&str]) -> Result<Reply, String> {
         let root = self.0.path();
-        dispatch(args, || {
-            DirectoryCompany::open_at_with_home(&root.join("config"), &root.join("home"))
-        })
+        dispatch(args, || DirectoryCompany::open_at(&root.join("config")))
     }
 
     fn json(&self, args: &[&str]) -> Value {
@@ -124,7 +123,7 @@ fn help_bad_syntax_and_unconfirmed_deletes_never_open_the_database() {
 fn profile_changes_persist_across_opens_and_use_the_shared_dictionary() {
     let db = Sandbox::new();
     let status = db.json(&["--json", "status"]);
-    assert_eq!(status["mode"], "pilot");
+    assert_eq!(status["mode"], "company");
     assert_eq!(status["authentication"], false);
     assert_eq!(status["employees"], 2);
     assert_eq!(status["departments"], 2);
@@ -132,11 +131,7 @@ fn profile_changes_persist_across_opens_and_use_the_shared_dictionary() {
     assert_eq!(db.json(&["profiles", "测试"])[0]["employee_id"], A);
     assert_eq!(db.json(&["profile", "beta"])["employee_id"], B);
     let mut person = lookup(
-        &DirectoryCompany::open_at_with_home(
-            &db.0.path().join("config"),
-            &db.0.path().join("home"),
-        )
-        .unwrap(),
+        &DirectoryCompany::open_at(&db.0.path().join("config")).unwrap(),
         A,
         false,
     )
@@ -189,10 +184,6 @@ fn profile_changes_persist_across_opens_and_use_the_shared_dictionary() {
             .unwrap()
             .iter()
             .any(|t| t["id"] == tag["id"] && t["evidence"].is_null())
-    );
-    assert_eq!(
-        fs::read_to_string(db.0.path().join("home/organization/team.toml")).unwrap(),
-        TEAM
     );
 }
 

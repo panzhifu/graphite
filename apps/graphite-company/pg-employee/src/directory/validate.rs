@@ -5,7 +5,19 @@ use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
 use super::DirectoryError;
-use crate::roster::team::{slug, text};
+
+pub(crate) fn text(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+}
+
+pub(crate) fn slug(value: &str) -> bool {
+    value.split('-').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
 
 pub(crate) fn field(value: &str, label: &str, limit: usize) -> Result<(), String> {
     if !text(value) || value.chars().count() > limit {

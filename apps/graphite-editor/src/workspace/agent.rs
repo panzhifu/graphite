@@ -133,7 +133,12 @@ impl Workspace {
             }
             self.canvas_focus_handle(cx).focus(window, cx);
         } else {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("例如：新建 项目计划"));
+            use pg_config::ConfigStore as _;
+            if let Ok(config) = pg_config::FileConfigStore::with_default_directory().load() {
+                self.config.ai = config.ai;
+            }
+            let ai = self.config.ai.clone();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入消息…"));
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.send_agent(window, cx);
@@ -173,7 +178,13 @@ impl Workspace {
                 scroll: ScrollHandle::new(),
                 session: Session::new(SessionId::generate()),
                 history: vec![],
-                config: None,
+                config: Some(ModelProviderConfig {
+                    provider: ai.provider.clone(),
+                    api: ai.api.clone(),
+                    api_key: None,
+                    base_url: ai.base_url.clone(),
+                    model: ai.model.clone(),
+                }),
                 settings: None,
                 delegate: false,
                 streaming: false,
@@ -648,7 +659,7 @@ impl Workspace {
                         .child(if let Some(config) = &panel.config {
                             format!("Agent · {}", config.provider)
                         } else {
-                            "Agent · 本地离线".into()
+                            "Agent · 未配置".into()
                         })
                         .child(
                             Button::new("close-agent")
@@ -695,7 +706,7 @@ impl Workspace {
                         } else if let Some(config) = &panel.config {
                             format!("本会话与批准的工具结果将发送至 {}", config.provider)
                         } else {
-                            "查询 · 新建 文字 · 撤销 · canvas.工具名 JSON".to_string()
+                            "请先在「API 设置」中配置模型服务".to_string()
                         }),
                 )
                 .child(

@@ -10,7 +10,7 @@ impl Panel {
                     self.config
                         .as_ref()
                         .map(|config| config.provider.clone())
-                        .unwrap_or_else(|| "offline".into()),
+                        .unwrap_or_else(|| "unconfigured".into()),
                 ),
         )
     }
@@ -178,7 +178,7 @@ impl Workspace {
 
     pub(super) fn agent_settings(
         &self,
-        panel: &Panel,
+        _panel: &Panel,
         key: &Entity<InputState>,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -192,9 +192,6 @@ impl Workspace {
         let delete = Button::new("agent-delete")
             .label("删除密钥")
             .on_click(cx.listener(|w, _, window, cx| w.agent_key(KeyAction::Delete, window, cx)));
-        let offline = Button::new("agent-offline")
-            .label("切回离线")
-            .on_click(cx.listener(|w, _, window, cx| w.agent_mode(None, window, cx)));
         let back = Button::new("agent-back")
             .label("返回")
             .on_click(cx.listener(|w, _, window, cx| {
@@ -215,7 +212,7 @@ impl Workspace {
             .child("会话明文保存在本机，按画布和模式分开。")
             .when(needs_key, |v| v.child(Input::new(key)))
             .child(h_flex().gap_2().child(save).child(use_saved))
-            .child(h_flex().gap_2().child(delete).when(panel.config.is_some(),|v|v.child(offline)).child(back))
+            .child(h_flex().gap_2().child(delete).child(back))
             .into_any_element()
     }
 
@@ -224,16 +221,13 @@ impl Workspace {
         panel.settings = None;
         let provider = self.config.ai.provider.clone();
         let needs_key = provider != pg_config::AI_PROVIDER_OLLAMA;
-        panel.config = if provider == "offline" {
-            None
-        } else {
-            Some(ModelProviderConfig {
-                provider,
-                api_key: if needs_key { key } else { None },
-                base_url: self.config.ai.base_url.clone(),
-                model: self.config.ai.model.clone(),
-            })
-        };
+        panel.config = Some(ModelProviderConfig {
+            provider,
+            api: self.config.ai.api.clone(),
+            api_key: if needs_key { key } else { None },
+            base_url: self.config.ai.base_url.clone(),
+            model: self.config.ai.model.clone(),
+        });
         self.restore_agent(None, window, cx);
     }
 

@@ -36,6 +36,7 @@
 | Argus | <https://github.com/Ray-lea/Argus> | GPUI Kit 应用实践：多语言 i18n、主题切换、更新机制（DOC-023 的对齐来源） |
 | Magpie | <https://github.com/Blinue/Magpie> | Windows GUI 自动更新：签名清单、后台下载、helper 等待退出后替换并重启 |
 | project-graph | <https://github.com/graphif/project-graph> | 节点图思维工具（Pixi.js 无限画布）：节点生长交互、扩展系统、`.prg` 文件格式，思维导图产品的直接参考 |
+| DeepSeek Harness | <https://github.com/deepseek-ai/deepseek-harness> | Agent harness：一切皆插件的架构、任务循环、工具协议、上下文与权限模型参考。本机已有源码副本：`/home/noke/Code/folio/reference/dsh`（提交 `e8f7b93a`，0.2.2-rc.2） |
 
 克隆命令（本地缺失时执行）：
 
@@ -45,6 +46,8 @@ git clone https://github.com/Ray-lea/Argus reference/Argus
 git clone https://github.com/Blinue/Magpie reference/Magpie
 git clone https://github.com/graphif/project-graph reference/project-graph
 ```
+
+本机另有相关原型源码副本：`/home/noke/src/dsh-superagent`（<https://github.com/deepseek-ai/dsh-superagent-prototype>），用于参考 DeepSeek Harness 上的上层 Agent 组织方式。
 
 ### 清单维护规则
 

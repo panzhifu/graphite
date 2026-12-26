@@ -35,6 +35,8 @@ pub struct ClipboardNode {
     pub size_adjust: crate::SizeAdjust,
     #[serde(default)]
     pub content: crate::NodeContent,
+    #[serde(default)]
+    pub tags: Vec<crate::NodeTag>,
     pub attributes: Attributes,
     pub components: Vec<ClipboardComponent>,
     /// `None` means no text buffer; `Some("")` means an empty buffer.
@@ -322,6 +324,7 @@ fn collect_preorder(
         flags: node.flags.bits(),
         size_adjust: node.size_adjust,
         content: node.content.clone(),
+        tags: node.tags.clone(),
         attributes: node.attributes.clone(),
         components,
         text,
@@ -442,6 +445,15 @@ fn build_paste(
                     id: new_id,
                     content: node.content.clone(),
                     expected_version: 0,
+                },
+                sequence,
+            );
+        }
+        if !node.tags.is_empty() {
+            push(
+                ResolvedCommand::SetNodeTags {
+                    id: new_id,
+                    tags: node.tags.clone(),
                 },
                 sequence,
             );
@@ -699,6 +711,48 @@ mod tests {
         let new_parent = plan.new_root_ids[0];
         assert_eq!(target.nodes().get(new_parent).unwrap().children.len(), 1);
         assert_eq!(target.nodes().len(), 4);
+    }
+
+    #[test]
+    fn copy_paste_preserves_node_tags() {
+        let (mut document, parent, _, _) = doc_with_nodes();
+        let actor = ActorId::from_u128(1);
+        let tag = crate::NodeTag::new("重要", "需要优先处理");
+        let tx = TransactionId::new();
+        let command = Command::new(
+            EventId::new(),
+            tx,
+            actor,
+            Revision::new(3, actor),
+            vec![],
+            ResolvedCommand::SetNodeTags {
+                id: parent,
+                tags: vec![tag.clone()],
+            },
+        );
+        document
+            .commit(crate::Transaction::new(tx, actor, vec![command]))
+            .unwrap();
+        let payload = copy_graph(&document, &[parent]).unwrap();
+        assert_eq!(payload.nodes[0].tags, vec![tag.clone()]);
+        let params = PasteParams {
+            target_center: Point2D::from_f64(100.0, 100.0),
+            actor,
+            transaction: TransactionId::new(),
+        };
+        let plan = paste_commands(&payload, &document, &params, &mut 0).unwrap();
+        let mut target = document.clone();
+        target
+            .commit(crate::Transaction::new(
+                params.transaction,
+                params.actor,
+                plan.commands,
+            ))
+            .unwrap();
+        assert_eq!(
+            target.nodes().get(plan.new_root_ids[0]).unwrap().tags,
+            vec![tag]
+        );
     }
 
     #[test]

@@ -50,6 +50,7 @@ impl Document {
             ResolvedCommand::RemoveNode { id }
             | ResolvedCommand::ResizeNode { id, .. }
             | ResolvedCommand::SetNodeContent { id, .. }
+            | ResolvedCommand::SetNodeTags { id, .. }
             | ResolvedCommand::SetTransform { id, .. }
             | ResolvedCommand::SetNodeFlag { id, .. }
             | ResolvedCommand::SetParent { id, .. }
@@ -301,6 +302,25 @@ impl Document {
                 self.bump_version(*id);
                 self.refresh_bounds(*id);
                 Ok(InverseOp::SetNodeContent { id: *id, old })
+            }
+            ResolvedCommand::SetNodeTags { id, tags } => {
+                if tags.iter().any(|tag| tag.name.trim().is_empty()) {
+                    return Err(Conflict::Invalid {
+                        reason: "empty node tag name".into(),
+                    });
+                }
+                let mut names = std::collections::BTreeSet::new();
+                if tags.iter().any(|tag| !names.insert(tag.name.as_str())) {
+                    return Err(Conflict::Invalid {
+                        reason: "duplicate node tag name".into(),
+                    });
+                }
+                let node = self.nodes.get_mut(*id).ok_or_else(|| Conflict::Invalid {
+                    reason: "missing node".into(),
+                })?;
+                let old = std::mem::replace(&mut node.tags, tags.clone());
+                self.bump_version(*id);
+                Ok(InverseOp::SetNodeTags { id: *id, old })
             }
             ResolvedCommand::SetAttribute { target, key, value } => {
                 self.validate_port_attribute(target, key, Some(value))?;

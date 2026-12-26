@@ -62,6 +62,26 @@ impl NodeContent {
     }
 }
 
+/// Generic label attached to a node. Applications may use `attributes` for
+/// their own tag metadata without extending the kernel model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeTag {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub attributes: Attributes,
+}
+
+impl NodeTag {
+    pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            attributes: Attributes::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub kind: crate::KindId,
@@ -73,6 +93,8 @@ pub struct Node {
     pub revision: Revision,
     pub size_adjust: SizeAdjust,
     pub content: NodeContent,
+    #[serde(default)]
+    pub tags: Vec<NodeTag>,
 }
 
 impl Node {
@@ -87,6 +109,7 @@ impl Node {
             revision,
             size_adjust: SizeAdjust::default(),
             content: NodeContent::default(),
+            tags: Vec::new(),
         }
     }
 }
@@ -192,5 +215,134 @@ impl<T> Arena<T> {
 
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Action, ActorId, Attributes, Command, CommandEngine, Decision, Document, DocumentId,
+        EventId, KindId, NodeId, Policy, Principal, PrincipalKind, ResolvedCommand, Revision,
+        Transaction, TransactionId, Transform2D,
+    };
+
+    fn editor_engine() -> (CommandEngine, ActorId) {
+        let mut document = Document::new(DocumentId::new());
+        let actor = ActorId::from_u128(1);
+        document.register_principal(Principal::new(actor, PrincipalKind::User));
+        document.policies_mut().add(Policy {
+            id: "allow".into(),
+            effect: Decision::Allow,
+            resource: Attributes::new(),
+            actor: Attributes::new(),
+            actions: vec![Action::Read, Action::Create, Action::Write, Action::Delete],
+        });
+        let mut engine = CommandEngine::new(document);
+        engine.set_local_actor(actor);
+        (engine, actor)
+    }
+
+    fn command(
+        actor: ActorId,
+        revision: u64,
+        payload: ResolvedCommand,
+    ) -> (TransactionId, Vec<Command>) {
+        let tx = TransactionId::new();
+        let command = Command::new(
+            EventId::new(),
+            tx,
+            actor,
+            Revision::new(revision, actor),
+            vec![],
+            payload,
+        );
+        (tx, vec![command])
+    }
+
+    #[test]
+    fn node_tags_commit_undo_redo_and_snapshot_round_trip() {
+        let (mut engine, actor) = editor_engine();
+        let id = NodeId::from_u128(7);
+        let (tx, commands) = command(
+            actor,
+            1,
+            ResolvedCommand::AddNode {
+                id,
+                kind: KindId::from_u128(1),
+                parent: None,
+                position: 0,
+                transform: Transform2D::identity(),
+            },
+        );
+        engine
+            .submit(Transaction::new(tx, actor, commands))
+            .unwrap();
+
+        let mut tag = NodeTag::new("重要", "需要优先处理");
+        tag.attributes.insert("priority", crate::AttrValue::Int(1));
+        let (tx, commands) = command(
+            actor,
+            2,
+            ResolvedCommand::SetNodeTags {
+                id,
+                tags: vec![tag.clone()],
+            },
+        );
+        engine
+            .submit(Transaction::new(tx, actor, commands))
+            .unwrap();
+        assert_eq!(
+            engine.document().nodes().get(id).unwrap().tags,
+            vec![tag.clone()]
+        );
+
+        let bytes = engine.document().to_bytes().unwrap();
+        let restored = Document::from_bytes(&bytes).unwrap();
+        assert_eq!(restored.nodes().get(id).unwrap().tags, vec![tag.clone()]);
+
+        engine.undo().unwrap();
+        assert!(engine.document().nodes().get(id).unwrap().tags.is_empty());
+        engine.redo().unwrap();
+        assert_eq!(engine.document().nodes().get(id).unwrap().tags, vec![tag]);
+    }
+
+    #[test]
+    fn node_tags_reject_empty_and_duplicate_names() {
+        let (mut engine, actor) = editor_engine();
+        let id = NodeId::from_u128(8);
+        let (tx, commands) = command(
+            actor,
+            1,
+            ResolvedCommand::AddNode {
+                id,
+                kind: KindId::from_u128(1),
+                parent: None,
+                position: 0,
+                transform: Transform2D::identity(),
+            },
+        );
+        engine
+            .submit(Transaction::new(tx, actor, commands))
+            .unwrap();
+        for (revision, tags) in [
+            (2, vec![NodeTag::new("  ", "empty name")]),
+            (
+                3,
+                vec![
+                    NodeTag::new("重复", "first"),
+                    NodeTag::new("重复", "second"),
+                ],
+            ),
+        ] {
+            let (tx, commands) =
+                command(actor, revision, ResolvedCommand::SetNodeTags { id, tags });
+            assert!(
+                engine
+                    .submit(Transaction::new(tx, actor, commands))
+                    .is_err()
+            );
+        }
+        assert!(engine.document().nodes().get(id).unwrap().tags.is_empty());
     }
 }

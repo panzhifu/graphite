@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use pg_model::AssetRef;
 
 /// Current schema version of an [`EmployeeNode`] payload.
-pub const EMPLOYEE_NODE_VERSION: u32 = 1;
+pub const EMPLOYEE_NODE_VERSION: u32 = 2;
 
 /// Current schema version of an [`EmployeeRef`] payload.
 pub const EMPLOYEE_REF_VERSION: u32 = 1;
@@ -230,7 +230,7 @@ pub struct EmployeeMemory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmployeeReview {
-    /// File name under `organization/reviews`
+    /// Original review source file name
     /// (`<employee_id>-<task sha256>.json`).
     pub source_file: String,
     /// Original review JSON text.
@@ -258,7 +258,6 @@ pub struct EmployeeNode {
     pub schema_version: u32,
     pub employee_id: EmployeeId,
     pub profile: EmployeeProfile,
-    pub tags: Vec<EmployeeTag>,
     pub memories: Vec<EmployeeMemory>,
     pub reviews: Vec<EmployeeReview>,
     /// Fixed avatar GLB asset, when the employee has one.

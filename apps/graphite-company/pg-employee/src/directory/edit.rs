@@ -7,8 +7,8 @@ mod staff;
 mod tags;
 
 use graphite_company_model::CompanyContent;
-use graphite_company_model::{CompanyMeta, EmployeeId, EmployeeNode, EmployeeProfile};
-use pg_model::{AssetRef, CommandEngine};
+use graphite_company_model::{CompanyMeta, EmployeeId, EmployeeNode, EmployeeProfile, EmployeeTag};
+use pg_model::{AssetRef, CommandEngine, ReadSet, ResolvedCommand};
 use serde::{Deserialize, Serialize};
 
 use super::store::{self, ACTOR_ID, LoadedDirectory, ParsedDirectory};
@@ -85,6 +85,40 @@ impl EditSession {
         self.parsed.snapshot.employee(id)
     }
 
+    pub(crate) fn tags(&self, id: &EmployeeId) -> &[EmployeeTag] {
+        self.parsed.snapshot.tags_of(id)
+    }
+
+    pub(crate) fn set_employee_tags(
+        &mut self,
+        id: &EmployeeId,
+        tags: Vec<EmployeeTag>,
+    ) -> Result<NodeBinding, DirectoryError> {
+        let binding = self
+            .binding(id)
+            .ok_or_else(|| DirectoryError::NotFound(format!("找不到员工节点 {id}")))?;
+        let expected = self.engine.version_of(binding.node_id);
+        let encoded = super::tag_nodes::encode(&tags);
+        store::submit_commands(
+            &mut self.engine,
+            vec![ReadSet::Node {
+                id: binding.node_id,
+                version: expected,
+            }],
+            vec![ResolvedCommand::SetNodeTags {
+                id: binding.node_id,
+                tags: encoded,
+            }],
+        )?;
+        let binding = NodeBinding {
+            node_id: binding.node_id,
+            version: self.engine.version_of(binding.node_id),
+        };
+        self.parsed.employee_bindings.insert(id.clone(), binding);
+        self.parsed.snapshot.employee_tags.insert(id.clone(), tags);
+        Ok(binding)
+    }
+
     pub(crate) fn binding(&self, id: &EmployeeId) -> Option<NodeBinding> {
         self.parsed.employee_bindings.get(id).copied()
     }
@@ -147,6 +181,10 @@ impl EditSession {
             }
             let binding = store::add_content(&mut self.engine, value)?;
             self.parsed.employee_bindings.insert(id.clone(), binding);
+            self.parsed
+                .snapshot
+                .employee_tags
+                .insert(id.clone(), Vec::new());
             let position = self
                 .parsed
                 .snapshot
@@ -170,6 +208,7 @@ impl EditSession {
         let expected = expected_version.unwrap_or_else(|| self.engine.version_of(binding.node_id));
         store::remove_node(&mut self.engine, binding.node_id, expected)?;
         self.parsed.employee_bindings.remove(id);
+        self.parsed.snapshot.employee_tags.remove(id);
         if let Ok(index) = self
             .parsed
             .snapshot

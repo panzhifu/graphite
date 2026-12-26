@@ -125,6 +125,11 @@ pub enum ResolvedCommand {
         content: crate::NodeContent,
         expected_version: u64,
     },
+    /// Replace the node's generic tag list.
+    SetNodeTags {
+        id: NodeId,
+        tags: Vec<crate::NodeTag>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

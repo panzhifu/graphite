@@ -12,10 +12,11 @@ use pg_agent_canvas_host::{
 };
 use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, AgentStreamEvent, CancellationToken, Collaboration,
-    CollaborationEvent, ContextBudget, LocalSubAgentSpawner, MockModelAdapter, ModelAdapter,
-    ModelProviderConfig, ModelResponse, PermissionMode, ScopeId, Session, SessionEvent,
-    SubAgentRequest, ToolSpec, TurnEndReason,
+    CollaborationEvent, ContextBudget, LocalSubAgentSpawner, ModelAdapter, ModelProviderConfig,
+    PermissionMode, ScopeId, Session, SessionEvent, SubAgentRequest, ToolSpec, TurnEndReason,
 };
+#[cfg(test)]
+use pg_agent_core::{MockModelAdapter, ModelResponse};
 use pg_model::{
     Action, ActorId, AgentToolDescriptor, AttrValue, Conflict, Document, EngineError, Point2D,
     Principal, PrincipalKind, ResolvedCommand, Revision, Transaction,
@@ -24,6 +25,7 @@ use pg_model::{
 use pg_workflow::WorkflowHost;
 #[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 use serde_json::json;
 use std::sync::{Arc, mpsc};
 
@@ -273,6 +275,7 @@ fn member_tools(
     HostTools::read_only(tools, snapshot, actor)
 }
 
+#[cfg(test)]
 fn response(input: &str, center: Point2D, tools: &ToolRegistry) -> AgentResult<ModelResponse> {
     let (name, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
     let args = args.trim();
@@ -340,7 +343,7 @@ impl Default for Turn {
 }
 
 pub(super) fn session_provider(config: Option<&ModelProviderConfig>) -> &str {
-    config.map_or("offline", |config| config.provider.as_str())
+    config.map_or("unconfigured", |config| config.provider.as_str())
 }
 
 fn permission_mode(value: &str) -> PermissionMode {
@@ -409,13 +412,22 @@ impl Turn {
         let model: Arc<dyn ModelAdapter> = if let Some(config) = self.config {
             connect(config)?
         } else {
-            let model = MockModelAdapter::new();
-            model.push_response(response(&input, center, &tools)?);
-            model.push_response(ModelResponse {
-                actions: vec![],
-                usage: None,
-            });
-            Arc::new(model)
+            #[cfg(test)]
+            {
+                let model = MockModelAdapter::new();
+                model.push_response(response(&input, center, &tools)?);
+                model.push_response(ModelResponse {
+                    actions: vec![],
+                    usage: None,
+                });
+                Arc::new(model)
+            }
+            #[cfg(not(test))]
+            {
+                return Err(AgentError::InvalidArguments(
+                    "请先在 API 设置中配置模型".into(),
+                ));
+            }
         };
         #[cfg(feature = "workflow")]
         if let Some(services) = &self.workflow_services {

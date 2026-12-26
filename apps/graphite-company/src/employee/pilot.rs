@@ -171,11 +171,6 @@ fn text(input: &Entity<InputState>, cx: &App) -> String {
 }
 
 impl Drawer {
-    #[cfg(test)]
-    pub(super) fn memory_rows(&self) -> &[Memory] {
-        self.data.as_ref().unwrap().memories.as_deref().unwrap()
-    }
-
     fn new(
         person: Employee,
         owner: WeakEntity<EmployeeView>,

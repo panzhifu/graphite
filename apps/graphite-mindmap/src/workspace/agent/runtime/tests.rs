@@ -348,6 +348,7 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = ModelProviderConfig {
         provider: pg_config::AI_PROVIDER_DEEPSEEK.into(),
+        api: "openai-completions".into(),
         api_key: Some("local-test-only".into()),
         base_url: format!("http://{}", listener.local_addr().unwrap()),
         model: "deepseek-v4-flash".into(),

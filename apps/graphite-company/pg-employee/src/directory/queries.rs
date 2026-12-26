@@ -1,9 +1,10 @@
 use graphite_company_model::{
-    EmployeeId, EmployeeNode, EmployeeTagKind, EmploymentStatus, MemoryStatus, TagTargetType,
+    EmployeeId, EmployeeNode, EmploymentStatus, MemoryStatus, TagTargetType,
 };
 use serde::Serialize;
 
 use super::store;
+use super::tag_nodes::kind_code;
 use super::validate::{field, keywords, parse_target_type, tag_key, target_type_str};
 use super::{DirectoryError, DirectorySnapshot, EmployeeDirectory};
 
@@ -99,15 +100,6 @@ pub struct DirectoryContext {
     pub memories: Vec<DirectoryContextMemory>,
 }
 
-fn kind_code(kind: EmployeeTagKind) -> &'static str {
-    match kind {
-        EmployeeTagKind::Identity => "identity",
-        EmployeeTagKind::Direction => "direction",
-        EmployeeTagKind::Verified => "verified",
-        EmployeeTagKind::Topic => "topic",
-    }
-}
-
 fn status_label(status: EmploymentStatus) -> Option<&'static str> {
     match status {
         EmploymentStatus::Trial => Some("试用"),
@@ -116,8 +108,9 @@ fn status_label(status: EmploymentStatus) -> Option<&'static str> {
     }
 }
 
-fn tag_of(node: &EmployeeNode) -> Vec<DirectoryTag> {
-    node.tags
+fn tag_of(snapshot: &DirectorySnapshot, node: &EmployeeNode) -> Vec<DirectoryTag> {
+    snapshot
+        .tags_of(&node.employee_id)
         .iter()
         .map(|tag| DirectoryTag {
             id: tag.tag_id,
@@ -167,7 +160,7 @@ fn candidate(snapshot: &DirectorySnapshot, node: &EmployeeNode) -> Option<Direct
         department: node.profile.department.as_ref().map(|d| d.name.clone()),
         acting: node.profile.acting.clone(),
         skills: node.profile.skills.clone(),
-        tags: tag_of(node),
+        tags: tag_of(snapshot, node),
     })
 }
 
@@ -222,7 +215,13 @@ fn tag_names(snapshot: &DirectorySnapshot, ty: &str, id: &str) -> Vec<String> {
         "employee" => snapshot
             .visible_employees()
             .find(|node| node.employee_id.as_str() == id)
-            .map(|node| node.tags.iter().map(|tag| tag_key(&tag.name)).collect())
+            .map(|node| {
+                snapshot
+                    .tags_of(&node.employee_id)
+                    .iter()
+                    .map(|tag| tag_key(&tag.name))
+                    .collect()
+            })
             .unwrap_or_default(),
         "project" | "document" => {
             let wanted = if ty == "project" {
@@ -323,7 +322,8 @@ impl EmployeeDirectory {
         let mut result = Vec::new();
         for node in snapshot.visible_employees() {
             let matched = terms.iter().all(|term| {
-                node.tags
+                snapshot
+                    .tags_of(&node.employee_id)
                     .iter()
                     .any(|tag| tag_key(&tag.name).contains(term))
             });
@@ -355,7 +355,7 @@ impl EmployeeDirectory {
                 .visible_employees()
                 .find(|node| node.employee_id == *id)
                 .ok_or_else(|| DirectoryError::NotFound(format!("试用库中没有在职员工 {id}")))?;
-            return Ok(tag_of(node));
+            return Ok(tag_of(&snapshot, node));
         }
         let mut tags: Vec<_> = snapshot
             .meta
@@ -411,7 +411,7 @@ impl EmployeeDirectory {
                     .ok_or_else(|| {
                         DirectoryError::NotFound(format!("试用库中没有在职员工 {id}"))
                     })?;
-                Ok(tag_of(node))
+                Ok(tag_of(&snapshot, node))
             }
             "project" | "document" => {
                 let kind = parse_target_type(target_type)
@@ -460,7 +460,11 @@ impl EmployeeDirectory {
         let snapshot = store::load_parsed(self)?.snapshot;
         let mut uses = Vec::new();
         for node in &snapshot.employees {
-            for tag in node.tags.iter().filter(|tag| tag.tag_id == id) {
+            for tag in snapshot
+                .tags_of(&node.employee_id)
+                .iter()
+                .filter(|tag| tag.tag_id == id)
+            {
                 uses.push(DirectoryTagUse {
                     target: DirectoryTagTarget {
                         target_type: "employee".into(),
@@ -592,8 +596,8 @@ impl EmployeeDirectory {
                 std::cmp::Reverse(memory.id),
             )
         });
-        let tags = node
-            .tags
+        let tags = snapshot
+            .tags_of(&node.employee_id)
             .iter()
             .take(8)
             .map(|tag| DirectoryContextTag {

@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::tag_nodes;
 use graphite_company_model::{
     CONTENT_VERSION, CompanyContent, CompanyMeta, ContentError, DISPLAY_CARD, EMPLOYEE_REF_VERSION,
     EmployeeId, EmployeeNode, EmployeeRef,
@@ -16,11 +17,11 @@ use pg_model::{
 use pg_storage::SqliteProjectStore;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
+use super::fs::{check_dir, local_metadata, local_root};
 use super::{
     AGENT_DIR, DirectoryError, DirectorySnapshot, EmployeeDirectory, KEY_CANVAS, KEY_FOLDER,
     KEY_PROJECT, NodeBinding, OVERVIEW_CANVAS, OVERVIEW_NAME,
 };
-use crate::roster;
 
 pub(crate) const ACTOR_ID: ActorId = ActorId::from_u128(1);
 const FOLDER_POINTER: &str = "agent-company/overview";
@@ -37,10 +38,10 @@ pub(crate) struct ParsedDirectory {
 }
 
 pub(crate) fn ensure_agent_dir(config_root: &Path) -> Result<PathBuf, DirectoryError> {
-    if !roster::local_root(config_root) {
+    if !local_root(config_root) {
         return Err(DirectoryError::Invalid("配置目录须为本地目录".into()));
     }
-    match roster::local_metadata(config_root) {
+    match local_metadata(config_root) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             return Err(DirectoryError::Invalid(format!(
@@ -55,7 +56,7 @@ pub(crate) fn ensure_agent_dir(config_root: &Path) -> Result<PathBuf, DirectoryE
         Err(error) => return Err(DirectoryError::Io(format!("无法访问配置目录，{error}"))),
     }
     let agent = config_root.join(AGENT_DIR);
-    match roster::local_metadata(&agent) {
+    match local_metadata(&agent) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             return Err(DirectoryError::Invalid(format!(
@@ -66,8 +67,7 @@ pub(crate) fn ensure_agent_dir(config_root: &Path) -> Result<PathBuf, DirectoryE
         Err(error) if error.kind() == ErrorKind::NotFound => {
             fs::create_dir(&agent)
                 .map_err(|e| DirectoryError::Io(format!("无法创建公司目录，{e}")))?;
-            roster::check_dir(&agent)
-                .map_err(|e| DirectoryError::Io(format!("公司目录无效，{e}")))?;
+            check_dir(&agent).map_err(|e| DirectoryError::Io(format!("公司目录无效，{e}")))?;
         }
         Err(error) => return Err(DirectoryError::Io(format!("无法访问公司目录，{error}"))),
     }
@@ -75,7 +75,7 @@ pub(crate) fn ensure_agent_dir(config_root: &Path) -> Result<PathBuf, DirectoryE
 }
 
 pub(crate) fn open_pointer_db(path: &Path) -> Result<Connection, DirectoryError> {
-    match roster::local_metadata(path) {
+    match local_metadata(path) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => {
             return Err(DirectoryError::Corrupt(format!(
@@ -144,7 +144,7 @@ pub(crate) fn recover_existing_overview(
     conn: &Connection,
     overview_dir: &Path,
 ) -> Result<(ProjectId, DocumentId), DirectoryError> {
-    roster::check_dir(overview_dir)
+    check_dir(overview_dir)
         .map_err(|e| DirectoryError::Corrupt(format!("总览工程目录无效，{e}")))?;
     let (_store, manifest) = SqliteProjectStore::open_folder(overview_dir)
         .map_err(|e| storage_error("无法打开已有总览工程", e))?;
@@ -432,7 +432,8 @@ pub(crate) fn save_changed_document(
 
 pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, DirectoryError> {
     let mut meta: Option<(CompanyMeta, NodeBinding)> = None;
-    let mut employees: BTreeMap<EmployeeId, (EmployeeNode, NodeBinding)> = BTreeMap::new();
+    let mut employees: BTreeMap<EmployeeId, (EmployeeNode, NodeBinding, Vec<pg_model::NodeTag>)> =
+        BTreeMap::new();
     let mut refs = Vec::new();
     for (key, node) in document.nodes().iter() {
         let node_id = NodeId::from_u128(*key);
@@ -451,7 +452,10 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             }
             CompanyContent::Employee(value) => {
                 let id = value.employee_id.clone();
-                if employees.insert(id.clone(), (*value, binding)).is_some() {
+                if employees
+                    .insert(id.clone(), (*value, binding, node.tags.clone()))
+                    .is_some()
+                {
                     return Err(DirectoryError::Corrupt(format!(
                         "总览画布包含重复的员工节点 {id}"
                     )));
@@ -468,7 +472,9 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
         meta.ok_or_else(|| DirectoryError::Corrupt("总览画布缺少公司元数据节点".into()))?;
     let mut employee_bindings = BTreeMap::new();
     let mut employee_list = Vec::with_capacity(employees.len());
-    for (id, (payload, binding)) in employees {
+    let mut employee_tags = BTreeMap::new();
+    for (id, (payload, binding, tags)) in employees {
+        employee_tags.insert(id.clone(), tag_nodes::decode(&meta.tag_dictionary, &tags));
         employee_bindings.insert(id, binding);
         employee_list.push(payload);
     }
@@ -478,6 +484,7 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             meta,
             employees: employee_list,
             refs,
+            employee_tags,
         },
         meta_binding,
         employee_bindings,

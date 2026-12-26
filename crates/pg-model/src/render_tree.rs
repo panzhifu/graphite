@@ -212,6 +212,7 @@ fn descriptor_for(
         attributes: view_attrs,
         content: plugins.view_content(node),
         components: document.components().components_for_node(id),
+        tags: node.tags.clone(),
     };
     plugins.render(&view).or_else(|| {
         (!plugins.recognizes_kind(node.kind)).then_some(RenderDescriptor::Rect {

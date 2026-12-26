@@ -338,7 +338,7 @@ fn strict_index_versions_block_load_save_and_repair() {
     .unwrap();
     let path = root.path().join("sample/canvases/main.graphite");
     let bytes = fs::read(&path).unwrap();
-    for (binary, format) in [(4, 2), (4, 3), (5, 2), (6, 3), (5, 4)] {
+    for (binary, format) in [(4, 2), (4, 4), (5, 2), (5, 3), (6, 4)] {
         store
             .connection()
             .execute(

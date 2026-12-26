@@ -3,11 +3,11 @@
 //! 不接触目录存储细节。
 
 use pg_employee::{
+    directory::Employee,
     directory::compat::{
         Department, DirectoryCompany, Organization, Profile, RoleInfo, StaffEdit, Tag,
     },
     memory::Memory,
-    roster::Employee,
 };
 
 // 端口方法由界面与集成测试共同使用；非测试构建下未被界面直接调用的方法仍需保留。

@@ -37,7 +37,7 @@ pub struct DocumentSnapshot {
 }
 
 impl DocumentSnapshot {
-    pub const FORMAT_VERSION: u32 = 3;
+    pub const FORMAT_VERSION: u32 = 4;
 
     pub fn check_versions(binary: u32, snapshot: u32) -> AppResult<()> {
         if binary != BINARY_VERSION {
@@ -289,8 +289,8 @@ mod tests {
     fn strict_snapshot_requires_current_versions_and_complete_payload() {
         let mut snapshot = seeded_document().snapshot();
         let bytes = snapshot.to_binary().unwrap();
-        assert_eq!(&bytes[8..16], &[5, 0, 0, 0, 3, 0, 0, 0]);
-        for (binary, format) in [(4, 2), (4, 3), (5, 2), (6, 3), (5, 4)] {
+        assert_eq!(&bytes[8..16], &[5, 0, 0, 0, 4, 0, 0, 0]);
+        for (binary, format) in [(4, 2), (4, 4), (5, 2), (5, 3), (6, 4)] {
             let mut invalid = bytes.clone();
             invalid[8] = binary;
             invalid[12] = format;
@@ -305,7 +305,7 @@ mod tests {
                 ErrorCode::ProjectCorrupted
             );
         }
-        for version in [2, 4] {
+        for version in [2, 3, 5] {
             snapshot.format_version = version;
             assert!(snapshot.to_binary().is_err());
             assert!(snapshot.clone().into_document().is_err());

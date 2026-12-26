@@ -35,6 +35,8 @@
 | DOC-072 | `docs/20-PHASE1_MOVE_OPERATION.md` | 第一阶段迁移 TODO：移动操作收敛 | 第一阶段 |
 | DOC-073 | `docs/21-PHASE2_TOOL_ISOLATION.md` | 第二阶段 TODO：工具目录与宿主适配器拆分 | 第一阶段 |
 | DOC-074 | `docs/22-WORKSPACE_APPS.md` | 单工作区的三个独立应用与接入清单 | 第一阶段 |
+| DOC-075 | `docs/adr/0008-node-tags.md` | 节点通用标签 | 已实现 |
+| DOC-076 | `docs/adr/0009-company-overview-source.md` | 公司数据只来自员工总览 | 已实现 |
 
 ## API
 
@@ -59,7 +61,7 @@
 | 编号 | 文件 | 标题 | 状态 |
 | --- | --- | --- | --- |
 | DOC-061 | [`docs/16-EMPLOYEES.md`](16-EMPLOYEES.md) | 员工画布、形象与名册 | 已接入单工作区，完整回归待核对 |
-| DOC-062 | [`docs/17-COMPANY-PILOT.md`](17-COMPANY-PILOT.md) | 员工公司试用库 | 已接入单工作区，完整回归待核对 |
+| DOC-062 | [`docs/17-COMPANY-PILOT.md`](17-COMPANY-PILOT.md) | 公司工作台与员工总览 | 已实现 |
 | DOC-063 | [`docs/12-AGENT_COMPANY_WORKBENCH.md`](12-AGENT_COMPANY_WORKBENCH.md) | Agent 公司工作台技术设计 | 设计中 |
 | DOC-064 | [`docs/23-MINDMAP.md`](23-MINDMAP.md) | 思维导图 | 第一阶段 |
 

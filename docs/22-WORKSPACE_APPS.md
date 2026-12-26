@@ -28,7 +28,7 @@ cargo build --locked --package graphite-company
 
 ### Windows 本地交付
 
-统一工作区的本地交付目录为 `target/pilot-deliver/`。三个桌面入口分别为 `pg-app.exe`、`graphite-mindmap.exe` 和 `graphite-company.exe`。公司应用另提供[试用入口](17-COMPANY-PILOT.md#开始试用-已实现) `Graphite-Pilot.exe` 和命令行工具 `pg-employee.exe`。
+统一工作区的本地交付目录为 `target/pilot-deliver/`。三个桌面入口分别为 `pg-app.exe`、`graphite-mindmap.exe` 和 `graphite-company.exe`。公司应用另提供命令行工具 `pg-employee.exe`。
 
 切换工作树前，先将启动脚本和 Home 的员工查询路径指向新目录。在仓库根目录运行以下命令即可核对命令行入口，无需打开员工数据库。
 

@@ -10,7 +10,7 @@ fn wire_byte(byte: u8) -> bool {
 
 // Ordinary namespace separators retain the historical wire spelling. A leading
 // double underscore is disjoint from that grammar and marks escaped names.
-fn wire_name(local: &str) -> AgentResult<String> {
+pub(crate) fn wire_name(local: &str) -> AgentResult<String> {
     if local.len() > MAX_NAME
         || local
             .split('.')

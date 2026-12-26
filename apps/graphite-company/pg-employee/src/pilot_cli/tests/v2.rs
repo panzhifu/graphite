@@ -164,18 +164,13 @@ fn organization_edits_preserve_references_and_unspecified_fields() {
     assert_eq!(p["department"], "测试乙部");
     assert_eq!(p["reports_to"], "联合 试验室");
     assert_eq!(p["direction"], "");
-    assert_eq!(
-        fs::read_to_string(db.0.path().join("home/organization/team.toml")).unwrap(),
-        TEAM
-    );
 }
 
 #[test]
 fn stale_patch_does_not_overwrite_another_editors_changes() {
     let db = Sandbox::new();
     let root = db.0.path();
-    let company =
-        DirectoryCompany::open_at_with_home(&root.join("config"), &root.join("home")).unwrap();
+    let company = DirectoryCompany::open_at(&root.join("config")).unwrap();
     let current = company
         .organization()
         .unwrap()

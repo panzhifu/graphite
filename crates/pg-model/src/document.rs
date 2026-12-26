@@ -165,7 +165,11 @@ impl Document {
         let mut staged = (transaction.commands.len() > 1
             && transaction.commands.iter().any(|cmd| {
                 cmd.payload.touches_wiring()
-                    || matches!(cmd.payload, ResolvedCommand::SetNodeContent { .. })
+                    || matches!(
+                        cmd.payload,
+                        ResolvedCommand::SetNodeContent { .. }
+                            | ResolvedCommand::SetNodeTags { .. }
+                    )
             }))
         .then(|| self.clone());
         for (index, command) in transaction.commands.iter().enumerate() {

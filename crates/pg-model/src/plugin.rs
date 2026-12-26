@@ -117,6 +117,8 @@ pub struct NodeView {
     pub components: Vec<(ComponentSchema, Attributes)>,
     #[serde(default)]
     pub content: crate::NodeContent,
+    #[serde(default)]
+    pub tags: Vec<crate::NodeTag>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +397,7 @@ impl PluginRegistry {
                     attributes: view.attributes.clone(),
                     components: view.components.clone(),
                     content: Default::default(),
+                    tags: view.tags.clone(),
                 })
             };
             call(plugin.as_ref(), visible)
@@ -545,6 +548,7 @@ mod tests {
             attributes: Attributes::new(),
             content: Default::default(),
             components,
+            tags: Vec::new(),
         }
     }
 

@@ -3,9 +3,8 @@ mod organization;
 mod panels;
 mod pilot;
 mod profile;
+mod settings;
 pub(crate) mod store;
-#[cfg(test)]
-mod tests;
 
 use crate::{
     canvas_view,
@@ -17,12 +16,12 @@ use gpui_kit::{
     ObjectFit, Pixels, Point, RenderImage, StyledImage, Task, Window, WindowControlArea,
     assets::IconName,
     canvas,
-    component::{ActiveTheme, Icon, h_flex, v_flex},
+    component::{ActiveTheme, Icon, h_flex, input::InputState, v_flex},
     div, img,
     prelude::*,
     px,
 };
-use pg_employee::roster::{self, Employee};
+use pg_employee::directory::Employee;
 use std::{sync::Arc, time::Instant};
 use store::EmployeeStore as _;
 
@@ -30,20 +29,12 @@ const BAR: f32 = 40.;
 const RAIL: f32 = 76.;
 
 pub(crate) fn open(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
-    open_gallery(false, window, cx)
+    open_gallery(window, cx)
 }
 
-pub(crate) fn open_pilot(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
-    open_gallery(true, window, cx)
-}
-
-fn open_gallery(is_pilot: bool, window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
-    window.set_window_title(if is_pilot {
-        "Graphite · 公司试用库"
-    } else {
-        "Graphite"
-    });
-    let view = cx.new(|cx| EmployeeView::new(is_pilot, window, cx));
+fn open_gallery(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
+    window.set_window_title("Graphite · 公司工作台");
+    let view = cx.new(|cx| EmployeeView::new(window, cx));
     view.read(cx).focus.clone().focus(window, cx);
     view
 }
@@ -62,14 +53,36 @@ pub(crate) struct EmployeeView {
     viewport: (f32, f32),
     cache: frames::Cache,
     pressed: Option<usize>,
+    config: pg_config::AppConfig,
+    ai_model: Entity<InputState>,
+    ai_base_url: Entity<InputState>,
+    ai_api_key: Entity<InputState>,
+    settings_open: bool,
+    settings_error: Option<crate::ui_error::UiError>,
+    settings_info: Option<String>,
 }
 
 impl EmployeeView {
-    fn new(is_pilot: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        use pg_config::ConfigStore as _;
+        let config = pg_config::FileConfigStore::with_default_directory()
+            .load()
+            .unwrap_or_default();
+        let ai_model = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(config.ai.model.clone(), window, cx);
+            input
+        });
+        let ai_base_url = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(config.ai.base_url.clone(), window, cx);
+            input
+        });
+        let ai_api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
         let mut view = Self {
             panel: None,
             refresh_id: 0,
-            pilot: is_pilot.then(pilot::Pilot::default),
+            pilot: Some(pilot::Pilot::default()),
             focus: cx.focus_handle(),
             logo: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
@@ -83,6 +96,13 @@ impl EmployeeView {
             viewport: (0., 0.),
             cache: frames::Cache::default(),
             pressed: None,
+            config,
+            ai_model,
+            ai_base_url,
+            ai_api_key,
+            settings_open: false,
+            settings_error: None,
+            settings_info: None,
         };
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
@@ -103,24 +123,17 @@ impl EmployeeView {
         if self.loading.is_some() {
             return;
         }
-        let is_pilot = self.pilot.is_some();
         self.loading = Some(cx.spawn(async move |this, cx| {
             let data = cx
                 .background_executor()
                 .spawn(async move {
-                    if is_pilot {
-                        let company = store::DirectoryStore::open()?;
-                        Ok((company.employees()?, Some(company)))
-                    } else {
-                        roster::load().map(|people| (people, None))
-                    }
+                    let company = store::DirectoryStore::open()?;
+                    Ok((company.employees()?, company))
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 let data = data.map(|(people, company)| {
-                    if let Some(company) = company {
-                        view.pilot = Some(pilot::Pilot::connect(company, cx));
-                    }
+                    view.pilot = Some(pilot::Pilot::connect(company, cx));
                     people
                 });
                 view.loaded(data, cx);
@@ -133,9 +146,10 @@ impl EmployeeView {
         self.cache.clear(cx);
         self.loading = None;
         (self.employees, self.error) = match data {
-            Ok(people) if people.is_empty() && self.pilot.is_none() => {
-                (people, Some("名册中暂无在任员工，请检查任命记录。".into()))
-            }
+            Ok(people) if people.is_empty() && self.pilot.is_none() => (
+                people,
+                Some("暂无在任员工，可在组织管理中登记试用员工。".into()),
+            ),
             Ok(people) => (people, None),
             Err(error) => (Vec::new(), Some(error)),
         };
@@ -327,7 +341,7 @@ impl EmployeeView {
                                         .px_2()
                                         .py_1()
                                         .bg(cx.theme().info.alpha(0.14))
-                                        .child("公司试用库"),
+                                        .child("公司工作台"),
                                 )
                                 .child("本机管理 · 未启用身份验证"),
                         )
@@ -370,6 +384,30 @@ impl EmployeeView {
                         view.overview(cx);
                     })),
             )
+            .child(div().flex_1())
+            .child(
+                v_flex()
+                    .id("settings")
+                    .size(px(56.))
+                    .rounded(px(12.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.muted))
+                    .child(Icon::new(IconName::Settings).size(px(20.)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("设置"),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.focus.focus(window, cx);
+                        view.open_settings(window, cx);
+                    })),
+            )
+            .pb(px(14.))
     }
 
     fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -593,7 +631,7 @@ impl Render for EmployeeView {
             || self.employees.iter().any(|p| p.model_error.is_some());
         if self.employees.is_empty() {
             let notice = self.error.as_deref().unwrap_or(if self.loading.is_some() {
-                "正在读取员工名册…"
+                "正在读取员工总览…"
             } else {
                 "暂无在任员工，可在组织管理中登记试用员工。"
             });
@@ -616,11 +654,7 @@ impl Render for EmployeeView {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(if self.pilot.is_some() {
-                                    "请检查试用库目录的读写权限和首次导入的名册。"
-                                } else {
-                                    "请检查 Graphite Home 中的名册与任命记录。"
-                                }),
+                                .child("请检查公司总览目录的读写权限。"),
                         )
                     }),
             );
@@ -658,7 +692,9 @@ impl Render for EmployeeView {
                     })),
             );
         }
-        v_flex()
+        let settings_overlay = self.settings_open.then(|| self.settings_view(cx));
+        let root = v_flex()
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -666,6 +702,11 @@ impl Render for EmployeeView {
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
+                        if view.settings_open {
+                            view.close_settings(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         if view.pilot.is_some() {
                             view.focus.focus(window, cx);
                         }
@@ -699,6 +740,11 @@ impl Render for EmployeeView {
                     .when_some(drawer, |row, drawer| {
                         row.child(div().h_full().w(px(width)).flex_shrink_0().child(drawer))
                     }),
-            )
+            );
+        if let Some(overlay) = settings_overlay {
+            root.child(overlay)
+        } else {
+            root
+        }
     }
 }

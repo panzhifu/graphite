@@ -157,26 +157,3 @@ fn find_memories_recall_and_purge_keep_old_semantics() {
     directory.verify_memory(&id("GH-0001"), again).unwrap();
     assert_eq!(directory.purge_archived_project("项目二").unwrap(), 0);
 }
-
-#[test]
-fn ensure_migrated_is_idempotent_without_v2() {
-    let fixture = Fixture::new();
-    // 空 Home 的 organization 目录没有 team.toml 时首次迁移会失败且不写标记。
-    let directory = fixture.open();
-    let first = directory.ensure_migrated_with_home(Some(&fixture.home));
-    assert!(first.is_err(), "{first:?}");
-    fs::write(
-        fixture.home.join("organization/team.toml"),
-        "[[roles]]\nid = \"desktop-ui\"\ndepartment = \"工程研发部\"\ntitle = \"桌面界面工程师\"\n\n[[employees]]\nid = \"GH-0001\"\nname = \"甲\"\nskills = []\n\n[[appointments]]\nemployee_id = \"GH-0001\"\nrole = \"desktop-ui\"\nreports_to = \"King\"\nstatus = \"trial\"\nstart_date = 2020-01-01\n",
-    )
-    .unwrap();
-    let migrated = directory
-        .ensure_migrated_with_home(Some(&fixture.home))
-        .unwrap();
-    assert!(migrated.migrated);
-    let again = directory
-        .ensure_migrated_with_home(Some(&fixture.home))
-        .unwrap();
-    assert!(again.already_migrated);
-    assert_eq!(again.total, migrated.total);
-}

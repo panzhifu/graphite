@@ -1,10 +1,10 @@
 # [DOC-041] Agent Core 设计
 
-> [已实现] 核心 API、九个画布工具、原生插件工具自动注册、多 Provider、取消与任务状态、上下文压缩、可选工作流联动、pg-app 离线与联网面板。[设计中] Agent 模块可选，Graphite 统一管理工具注册与调用。
+> [已实现] 核心 API、九个画布工具、原生插件工具自动注册、多 Provider / 多协议（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini）、Magpie 集成插件、取消与任务状态、上下文压缩、可选工作流联动、pg-app 联网面板。[设计中] Agent 模块可选，Graphite 统一管理工具注册与调用。
 > 参考：官方 `deepseek-harness` 的核心分层  
 > 相关文档：[02-ARCHITECTURE.md](02-ARCHITECTURE.md)、[08-EXTENSIBILITY.md](08-EXTENSIBILITY.md)、[01-PLATFORM_DESIGN.md](01-PLATFORM_DESIGN.md)
 
-> **使用入口** 打开画布，点击顶栏右侧的 **Agent**。输入 `新建 项目计划` 后回车或点击「发送」，核对工具名和参数，再选择「允许本次调用」或「拒绝」。新节点位于视口中心，可通过画布撤销。面板也接受 `查询`、`撤销`、完整工具调用和 `workflow.*` 工作流工具。默认离线运行。选择「API 设置」可启用 DeepSeek / OpenAI-compatible / Ollama Provider，详见第 8 节。
+> **使用入口** 打开画布，点击顶栏右侧的 **Agent**。先在「设置 → AI」选择服务商和 API 协议，或使用 Magpie 的 Graphite Agent 插件写入模型配置。输入消息后回车或点击「发送」，核对工具名和参数，再选择「允许本次调用」或「拒绝」。新节点位于视口中心，可通过画布撤销。面板也接受完整工具调用和 `workflow.*` 工作流工具。详见第 4、8 节。
 
 ## 当前接入方式 [已实现]
 
@@ -140,13 +140,16 @@ pub trait ModelAdapter: Send + Sync {
 }
 ```
 
-提供 `MockModelAdapter`、`DeepSeekAdapter`、`OpenAiCompatibleAdapter`。`ModelProviderConfig` 根据稳定 provider 名构造 adapter：
+提供 `MockModelAdapter`、`DeepSeekAdapter`、`OpenAiCompatibleAdapter`、`OpenAiResponsesAdapter`、`AnthropicMessagesAdapter` 与 `GoogleGenerativeAiAdapter`。`ModelProviderConfig` 按 `api` 协议字段选择 adapter：
 
-| provider | adapter | 说明 |
+| api 协议 | adapter | 说明 |
 | --- | --- | --- |
-| `deepseek` | `DeepSeekAdapter` | DeepSeek 接口与思考关闭参数 |
-| `openai-compatible` | `OpenAiCompatibleAdapter` | 自部署或第三方 OpenAI-compatible 服务，API Key 可选 |
-| `ollama` | `OpenAiCompatibleAdapter` | 本地 Ollama OpenAI-compatible 端口，无 API Key |
+| `openai-completions` | `DeepSeekAdapter`（`provider=deepseek`）或 `OpenAiCompatibleAdapter` | DeepSeek、OpenAI 兼容网关及多数国产厂商的 Chat Completions 接口 |
+| `openai-responses` | `OpenAiResponsesAdapter` | OpenAI Responses API 及兼容网关 |
+| `anthropic-messages` | `AnthropicMessagesAdapter` | Anthropic Messages API |
+| `google-generative-ai` | `GoogleGenerativeAiAdapter` | Google Gemini generateContent API |
+
+配置预设覆盖 DeepSeek、OpenAI、Anthropic、Google Gemini、Kimi / Moonshot、GLM / Zhipu、通义千问、OpenRouter、通用 OpenAI 兼容和 Ollama。`magpie` 集成插件位于 `integrations/magpie-agent-graphite`，安装后 Magpie 会把本地网关地址、协议和所选模型写入 `~/.config/graphite/config.json`，Graphite 通过 `openai-compatible` 路由使用 Magpie 聚合的厂商与模型。
 
 所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。
 
@@ -217,11 +220,11 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 
 ## 8. 桌面面板 [已实现]
 
-1. 打开画布顶栏的「Agent」。每次打开默认离线，自动恢复本画布最近的离线会话。离线模式只解析固定指令。
+1. 打开画布顶栏的「Agent」。需要先在「设置 → AI」配置模型服务，或通过 Magpie 插件写入模型配置；未配置时发送会提示配置模型。打开面板会自动恢复本画布最近会话。
 2. 选择「API 设置」，输入当前 provider 的 API Key，点击「保存并联网」。以后可选择「使用已存密钥联网」。密钥按 provider 隔离存放在系统凭据管理器，DeepSeek 沿用旧 key，OpenAI-compatible 使用独立 key，Ollama 不需要密钥。模型、API 地址、provider、工具审批模式、最大步数在「设置 → AI」中统一配置。上下文预算使用 `config.json` 的 `ai.context_max_events / context_max_chars / context_keep_recent` 字段（旧配置自动使用默认值）。
 3. 联网模式按 provider 构造 adapter：DeepSeek、OpenAI-compatible、Ollama。发送消息时会提交压缩后的上下文、工具参数和结果、视口中心与工具定义，可能产生费用（本地 Ollama 除外）。工具执行前仍须审批，拒绝会将拒绝状态反馈给模型。每次写入成功后更新文档快照和审批版本。
 4. 点击「委派子 Agent」后发送一条任务。子 Agent 使用独立上下文和当前模式，沿用相同的工具审批与文档权限。父会话记录任务、工具结果和回复。委派只对下一条消息生效，同一时间执行一个任务，不递归委派。
-5. 点击「新会话」开始空白对话，用「更早」和「更新」切换已保存的会话。序号 1 是最近修改的会话。会话以明文 JSONL 存储在配置目录下的 `agent-sessions/<画布 ID>/<offline|provider>`，包括对话和工具返回的数据。删除密钥不会删除历史。重新打开面板后需明确选择联网才恢复联网历史。
+5. 点击「新会话」开始空白对话，用「更早」和「更新」切换已保存的会话。序号 1 是最近修改的会话。会话以明文 JSONL 存储在配置目录下的 `agent-sessions/<画布 ID>/<provider>`，包括对话和工具返回的数据。删除密钥不会删除历史。重新打开面板后恢复该 provider 最近会话。
 6. 任务状态为 `Idle / Running / WaitingApproval / Cancelling`。运行或等待审批时可点击「取消」：设置 `CancellationToken`、拒绝待审批调用，并阻止后续画布写入；若启用 `workflow` feature，还会取消当前工作流运行。切换画布、关闭面板或返回首页也会取消当前任务。HTTP 阻塞读取期间只能在 SSE 行间检查取消，最长受 adapter 超时限制。
 
 运行 `cargo test -p pg-agent-core -p pg-app` 验证。联网协议测试使用本机模拟 SSE 服务，不需要真实密钥。

@@ -9,10 +9,9 @@ use graphite_company_model::{
 use serde::Serialize;
 
 use super::queries::DirectoryCandidate;
-use super::{DirectoryError, EmployeeDirectory, EmployeeEdit};
+use super::{DirectoryError, Employee, EmployeeDirectory, EmployeeEdit};
 use crate::Model;
 use crate::memory::Memory;
-use crate::roster;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Department {
@@ -181,20 +180,11 @@ pub struct DirectoryCompany {
 impl DirectoryCompany {
     pub fn open() -> Result<Self, String> {
         let directory = EmployeeDirectory::open().map_err(err)?;
-        directory.ensure_migrated().map_err(err)?;
         Ok(Self { directory })
     }
 
     pub fn open_at(config_root: &Path) -> Result<Self, String> {
         let directory = EmployeeDirectory::open_at(config_root).map_err(err)?;
-        Ok(Self { directory })
-    }
-
-    pub fn open_at_with_home(config_root: &Path, home: &Path) -> Result<Self, String> {
-        let directory = EmployeeDirectory::open_at(config_root).map_err(err)?;
-        directory
-            .ensure_migrated_with_home(Some(home))
-            .map_err(err)?;
         Ok(Self { directory })
     }
 
@@ -225,7 +215,7 @@ impl DirectoryCompany {
             .map_err(err)
     }
 
-    pub fn employees(&self) -> Result<Vec<roster::Employee>, String> {
+    pub fn employees(&self) -> Result<Vec<Employee>, String> {
         let snapshot = self.directory.snapshot().map_err(err)?;
         let labels: std::collections::HashMap<String, String> = self
             .directory
@@ -246,7 +236,7 @@ impl DirectoryCompany {
                 Ok(model) => (Some(Arc::new(model)), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-            people.push(roster::Employee {
+            people.push(Employee {
                 department: node
                     .profile
                     .department

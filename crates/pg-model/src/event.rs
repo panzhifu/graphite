@@ -68,6 +68,10 @@ pub enum InverseOp {
         id: NodeId,
         old: crate::NodeContent,
     },
+    SetNodeTags {
+        id: NodeId,
+        old: Vec<crate::NodeTag>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

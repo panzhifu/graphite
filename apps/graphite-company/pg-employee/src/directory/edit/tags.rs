@@ -62,26 +62,23 @@ fn bind(
     evidence: Option<&str>,
 ) -> Result<(), DirectoryError> {
     require_visible(session, employee_id)?;
-    let mut node = session
-        .employee(employee_id)
-        .cloned()
-        .ok_or_else(|| DirectoryError::NotFound(format!("试用库中没有在职员工 {employee_id}")))?;
-    if node.tags.iter().any(|item| item.tag_id == tag.id) {
+    let mut tags = session.tags(employee_id).to_vec();
+    if tags.iter().any(|item| item.tag_id == tag.id) {
         return Err(DirectoryError::Duplicate(
             "该员工已关联此标签，变更用途或凭证前请先解除原关联".into(),
         ));
     }
     check_evidence(employee_id, kind, &tag.name_key, &tag.description, evidence)
         .map_err(DirectoryError::Invalid)?;
-    node.tags.push(EmployeeTag {
+    tags.push(EmployeeTag {
         tag_id: tag.id,
         name: tag.name.clone(),
         description: tag.description.clone(),
         kind,
         evidence: evidence.map(str::to_owned),
     });
-    node.tags.sort_by_key(|item| item.tag_id);
-    session.put_employee(node, None)?;
+    tags.sort_by_key(|item| item.tag_id);
+    session.set_employee_tags(employee_id, tags)?;
     Ok(())
 }
 
@@ -134,7 +131,8 @@ impl EmployeeDirectory {
             return Ok(());
         }
         if session.employees().iter().any(|node| {
-            node.tags
+            session
+                .tags(&node.employee_id)
                 .iter()
                 .any(|tag| tag.tag_id == id && tag.kind == EmployeeTagKind::Verified)
         }) {
@@ -156,20 +154,25 @@ impl EmployeeDirectory {
             tag.name_key = normalized;
             tag.description = description.to_owned();
         }
-        let mut changes = Vec::new();
-        for node in session.employees() {
-            if node.tags.iter().any(|tag| tag.tag_id == id) {
-                let mut node = node.clone();
-                for tag in node.tags.iter_mut().filter(|tag| tag.tag_id == id) {
-                    tag.name = display.clone();
-                    tag.description = description.to_owned();
-                }
-                changes.push(node);
-            }
-        }
+        let affected: Vec<EmployeeId> = session
+            .employees()
+            .iter()
+            .filter(|node| {
+                session
+                    .tags(&node.employee_id)
+                    .iter()
+                    .any(|tag| tag.tag_id == id)
+            })
+            .map(|node| node.employee_id.clone())
+            .collect();
         session.set_meta(meta)?;
-        for node in changes {
-            session.put_employee(node, None)?;
+        for employee_id in affected {
+            let mut tags = session.tags(&employee_id).to_vec();
+            for tag in tags.iter_mut().filter(|tag| tag.tag_id == id) {
+                tag.name = display.clone();
+                tag.description = description.to_owned();
+            }
+            session.set_employee_tags(&employee_id, tags)?;
         }
         session.commit(self)
     }
@@ -181,15 +184,16 @@ impl EmployeeDirectory {
                 "标签不存在或仍有关联，请核对并先解除关联".into(),
             ));
         }
-        let used = session
-            .employees()
-            .iter()
-            .any(|node| node.tags.iter().any(|tag| tag.tag_id == id))
-            || session
-                .meta()
-                .target_tags
+        let used = session.employees().iter().any(|node| {
+            session
+                .tags(&node.employee_id)
                 .iter()
-                .any(|link| link.tag_id == id);
+                .any(|tag| tag.tag_id == id)
+        }) || session
+            .meta()
+            .target_tags
+            .iter()
+            .any(|link| link.tag_id == id);
         if used {
             return Err(DirectoryError::Invalid(
                 "标签不存在或仍有关联，请核对并先解除关联".into(),
@@ -241,8 +245,9 @@ impl EmployeeDirectory {
         check_evidence(employee_id, kind, &tag.name_key, &tag.description, evidence)
             .map_err(DirectoryError::Invalid)?;
         if session
-            .employee(employee_id)
-            .is_some_and(|node| node.tags.iter().any(|item| item.tag_id == tag.id))
+            .tags(employee_id)
+            .iter()
+            .any(|item| item.tag_id == tag.id)
         {
             return Err(DirectoryError::Duplicate(
                 "该员工已关联此标签，变更用途或凭证前请先解除原关联".into(),
@@ -297,16 +302,16 @@ impl EmployeeDirectory {
         tag_id: i64,
     ) -> Result<(), DirectoryError> {
         let mut session = EditSession::begin(self)?;
-        let mut node = session
-            .employee(employee_id)
-            .cloned()
-            .ok_or_else(|| DirectoryError::NotFound("该对象未关联此标签".into()))?;
-        let before = node.tags.len();
-        node.tags.retain(|tag| tag.tag_id != tag_id);
-        if node.tags.len() == before {
+        if session.employee(employee_id).is_none() {
             return Err(DirectoryError::NotFound("该对象未关联此标签".into()));
         }
-        session.put_employee(node, None)?;
+        let mut tags = session.tags(employee_id).to_vec();
+        let before = tags.len();
+        tags.retain(|tag| tag.tag_id != tag_id);
+        if tags.len() == before {
+            return Err(DirectoryError::NotFound("该对象未关联此标签".into()));
+        }
+        session.set_employee_tags(employee_id, tags)?;
         session.commit(self)
     }
 

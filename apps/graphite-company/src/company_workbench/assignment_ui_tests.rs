@@ -20,37 +20,48 @@ impl AssignmentAuthority for Permission {
     }
 }
 
-fn fixture() -> (tempfile::TempDir, AppState, TaskId, Rc<Cell<bool>>) {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir(home.path().join("organization")).unwrap();
-    std::fs::write(
-        home.path().join("organization/team.toml"),
-        r#"
-[[roles]]
-id = "fixture"
-department = "Test"
-title = "Test"
-[[employees]]
-id = "GH-9901"
-name = "Synthetic"
-skills = []
-[[employees]]
-id = "GH-9902"
-name = "Inactive"
-skills = []
-[[appointments]]
-employee_id = "GH-9901"
-role = "fixture"
-status = "trial"
-start_date = 2020-01-01
-reports_to = "fixture"
-"#,
-    )
-    .unwrap();
+fn fixture() -> (
+    tempfile::TempDir,
+    AppState,
+    TaskId,
+    Rc<Cell<bool>>,
+    EmployeeDirectory,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let directory = EmployeeDirectory::open_at(&config).unwrap();
+    let active = pg_employee::directory::EmployeeEdit {
+        name: "Synthetic".into(),
+        direction: String::new(),
+        acting: None,
+        manager_id: None,
+        role_ids: Vec::new(),
+        skills: Vec::new(),
+    };
+    directory
+        .add_employee(
+            &graphite_company_model::EmployeeId::parse("GH-9901").unwrap(),
+            graphite_company_model::EmploymentStatus::Trial,
+            None,
+            &active,
+        )
+        .unwrap();
+    let inactive = pg_employee::directory::EmployeeEdit {
+        name: "Inactive".into(),
+        ..active
+    };
+    directory
+        .add_employee(
+            &graphite_company_model::EmployeeId::parse("GH-9902").unwrap(),
+            graphite_company_model::EmploymentStatus::Departed,
+            None,
+            &inactive,
+        )
+        .unwrap();
     let mut state = test_state();
     state.open_scratch_canvas();
-    let repository = SqliteTaskRepository::open(&home.path().join("test.sqlite")).unwrap();
-    let mut desk = Desk::new(repository, TomlRoster::default()).unwrap();
+    let repository = SqliteTaskRepository::open(&root.path().join("test.sqlite")).unwrap();
+    let mut desk = Desk::new(repository).unwrap();
     let id = desk
         .host
         .create_task(Task::new("Synthetic", None, None, vec![]).unwrap())
@@ -60,10 +71,10 @@ reports_to = "fixture"
     *state.company.desk.borrow_mut() = Some(desk);
     let permit = Rc::new(Cell::new(true));
     state.set_assignment_session(Some(AssignmentSession {
-        home: home.path().into(),
+        directory: directory.clone(),
         authority: Box::new(Permission(permit.clone())),
     }));
-    (home, state, id, permit)
+    (root, state, id, permit, directory)
 }
 
 fn assign(state: &mut AppState, id: TaskId, revision: u64, to: &str) -> AppResult<()> {
@@ -81,7 +92,7 @@ fn shown(state: &AppState) -> Task {
 
 #[test]
 fn live_canvas_and_shortcuts_share_one_cursor_across_tab_switches() {
-    let (_home, mut state, id, _) = fixture();
+    let (_home, mut state, id, _, _) = fixture();
     let tab = state.active_tab;
     state.dirty = false;
     let before = DocumentSnapshot::from_document(&state.engine);
@@ -114,7 +125,7 @@ fn live_canvas_and_shortcuts_share_one_cursor_across_tab_switches() {
 
 #[test]
 fn no_implicit_access_from_local_actor_or_roster_and_revocation_applies_on_replay() {
-    let (_home, mut state, id, permit) = fixture();
+    let (_home, mut state, id, permit, _) = fixture();
     for invalid in ["God", "GH-9902", "GH-9999"] {
         assert_eq!(
             assign(&mut state, id, 0, invalid).unwrap_err().code,
@@ -146,7 +157,7 @@ fn no_implicit_access_from_local_actor_or_roster_and_revocation_applies_on_repla
 
 #[test]
 fn conflict_refreshes_selected_row_and_preserves_history() {
-    let (home, mut state, id, _) = fixture();
+    let (home, mut state, id, _, _) = fixture();
     let mut other =
         TaskLedger::new(SqliteTaskRepository::open(&home.path().join("test.sqlite")).unwrap());
     assign(&mut state, id, 0, "GH-9901").unwrap();
@@ -175,7 +186,7 @@ fn conflict_refreshes_selected_row_and_preserves_history() {
 
 #[test]
 fn unassign_and_replay_recheck_current_appointment() {
-    let (home, mut state, id, _) = fixture();
+    let (_home, mut state, id, _, directory) = fixture();
     assign(&mut state, id, 0, "GH-9901").unwrap();
     let access = state.company.clone();
     {
@@ -190,16 +201,11 @@ fn unassign_and_replay_recheck_current_appointment() {
     assert!(state.replay_ui(false).unwrap());
     assert_eq!(shown(&state).revision(), 4);
     let cursor = state.engine.undo_manager().clone();
-    let roster = home.path().join("organization/team.toml");
-    let source = std::fs::read_to_string(&roster).unwrap();
-    std::fs::write(
-        &roster,
-        source.replace(
-            "status = \"trial\"",
-            "status = \"departed\"\nend_date = 2021-01-01",
-        ),
-    )
-    .unwrap();
+    let employee = graphite_company_model::EmployeeId::parse("GH-9901").unwrap();
+    let binding = directory.employee_binding(&employee).unwrap();
+    directory
+        .remove_employee(&employee, binding.version)
+        .unwrap();
     assert_eq!(
         state.replay_ui(true).unwrap_err().code,
         ErrorCode::PermissionDenied
@@ -211,7 +217,7 @@ fn unassign_and_replay_recheck_current_appointment() {
 
 #[test]
 fn stale_panel_revision_and_inactive_canvas_do_not_write() {
-    let (home, mut state, id, _) = fixture();
+    let (home, mut state, id, _, _) = fixture();
     state.show_welcome = true;
     assert_eq!(
         assign(&mut state, id, 0, "GH-9901").unwrap_err().code,

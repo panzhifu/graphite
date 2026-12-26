@@ -6,8 +6,21 @@ pub const CONFIG_VERSION: u32 = 1;
 
 /// Supported AI providers.
 pub const AI_PROVIDER_DEEPSEEK: &str = "deepseek";
+pub const AI_PROVIDER_OPENAI: &str = "openai";
 pub const AI_PROVIDER_OPENAI_COMPATIBLE: &str = "openai-compatible";
+pub const AI_PROVIDER_ANTHROPIC: &str = "anthropic";
+pub const AI_PROVIDER_GOOGLE: &str = "google";
+pub const AI_PROVIDER_MOONSHOT: &str = "moonshotai";
+pub const AI_PROVIDER_ZAI: &str = "zai";
+pub const AI_PROVIDER_QWEN: &str = "qwen";
+pub const AI_PROVIDER_OPENROUTER: &str = "openrouter";
 pub const AI_PROVIDER_OLLAMA: &str = "ollama";
+
+/// Supported wire protocols.
+pub const AI_API_OPENAI_COMPLETIONS: &str = "openai-completions";
+pub const AI_API_OPENAI_RESPONSES: &str = "openai-responses";
+pub const AI_API_ANTHROPIC_MESSAGES: &str = "anthropic-messages";
+pub const AI_API_GOOGLE_GENERATIVE_AI: &str = "google-generative-ai";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +54,8 @@ pub struct AppConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct AiConfig {
     pub provider: String,
+    #[serde(default = "default_ai_api")]
+    pub api: String,
     pub model: String,
     pub base_url: String,
     /// Stable id: `ask`, `trust`, `readonly`, `deny`, `yolo`.
@@ -52,6 +67,10 @@ pub struct AiConfig {
     pub context_max_chars: usize,
     #[serde(default = "default_context_keep_recent")]
     pub context_keep_recent: usize,
+}
+
+fn default_ai_api() -> String {
+    AI_API_OPENAI_COMPLETIONS.into()
 }
 
 fn default_context_max_events() -> usize {
@@ -76,27 +95,70 @@ impl AiConfig {
     /// Sensible defaults when switching to `provider`. Permission and step
     /// settings are preserved; only provider-specific fields are replaced.
     pub fn default_for_provider(provider: &str) -> Self {
-        let current = Self::default_values();
-        let (model, base_url) = match provider {
-            AI_PROVIDER_OPENAI_COMPATIBLE => ("gpt-4o-mini", "https://api.openai.com/v1"),
-            AI_PROVIDER_OLLAMA => ("llama3.1", "http://localhost:11434/v1"),
-            _ => (current.model.as_str(), current.base_url.as_str()),
+        let mut config = Self::default_values();
+        let (api, model, base_url) = match provider {
+            AI_PROVIDER_OPENAI => (
+                AI_API_OPENAI_COMPLETIONS,
+                "gpt-4o-mini",
+                "https://api.openai.com/v1",
+            ),
+            AI_PROVIDER_OPENAI_COMPATIBLE => (
+                AI_API_OPENAI_COMPLETIONS,
+                "gpt-4o-mini",
+                "https://api.openai.com/v1",
+            ),
+            AI_PROVIDER_ANTHROPIC => (
+                AI_API_ANTHROPIC_MESSAGES,
+                "claude-sonnet-4-5",
+                "https://api.anthropic.com",
+            ),
+            AI_PROVIDER_GOOGLE => (
+                AI_API_GOOGLE_GENERATIVE_AI,
+                "gemini-2.5-flash",
+                "https://generativelanguage.googleapis.com/v1beta",
+            ),
+            AI_PROVIDER_MOONSHOT => (
+                AI_API_OPENAI_COMPLETIONS,
+                "moonshot-v1-8k",
+                "https://api.moonshot.cn/v1",
+            ),
+            AI_PROVIDER_ZAI => (
+                AI_API_OPENAI_COMPLETIONS,
+                "glm-4-flash",
+                "https://open.bigmodel.cn/api/paas/v4",
+            ),
+            AI_PROVIDER_QWEN => (
+                AI_API_OPENAI_COMPLETIONS,
+                "qwen-plus",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            AI_PROVIDER_OPENROUTER => (
+                AI_API_OPENAI_COMPLETIONS,
+                "openai/gpt-4o-mini",
+                "https://openrouter.ai/api/v1",
+            ),
+            AI_PROVIDER_OLLAMA => (
+                AI_API_OPENAI_COMPLETIONS,
+                "llama3.1",
+                "http://localhost:11434/v1",
+            ),
+            _ => (
+                AI_API_OPENAI_COMPLETIONS,
+                "deepseek-v4-flash",
+                "https://api.deepseek.com",
+            ),
         };
-        Self {
-            provider: provider.to_owned(),
-            model: model.to_owned(),
-            base_url: base_url.to_owned(),
-            permission_mode: current.permission_mode,
-            max_steps: current.max_steps,
-            context_max_events: current.context_max_events,
-            context_max_chars: current.context_max_chars,
-            context_keep_recent: current.context_keep_recent,
-        }
+        config.provider = provider.to_owned();
+        config.api = api.to_owned();
+        config.model = model.to_owned();
+        config.base_url = base_url.to_owned();
+        config
     }
 
     fn default_values() -> Self {
         Self {
             provider: AI_PROVIDER_DEEPSEEK.into(),
+            api: AI_API_OPENAI_COMPLETIONS.into(),
             model: "deepseek-v4-flash".into(),
             base_url: "https://api.deepseek.com".into(),
             permission_mode: "ask".into(),
@@ -447,6 +509,7 @@ mod tests {
         assert_eq!(config.appearance.font_size, 14);
         assert_eq!(config.appearance.theme_variant, "Default");
         assert_eq!(config.ai.provider, "deepseek");
+        assert_eq!(config.ai.api, "openai-completions");
         assert_eq!(config.ai.model, "deepseek-v4-flash");
         assert_eq!(config.ai.permission_mode, "ask");
         assert_eq!(config.ai.max_steps, 8);
@@ -479,6 +542,7 @@ mod tests {
     fn provider_defaults_are_reasonable() {
         let openai = AiConfig::default_for_provider(AI_PROVIDER_OPENAI_COMPATIBLE);
         assert_eq!(openai.provider, AI_PROVIDER_OPENAI_COMPATIBLE);
+        assert_eq!(openai.api, AI_API_OPENAI_COMPLETIONS);
         assert_eq!(openai.base_url, "https://api.openai.com/v1");
         assert_eq!(openai.model, "gpt-4o-mini");
 
@@ -514,6 +578,7 @@ mod tests {
         assert_eq!(config.editor.autosave_interval_secs, 30);
         assert!(config.editor.autosave_enabled);
         assert_eq!(config.editor.collision_strategy, "push");
+        assert_eq!(config.ai.api, "openai-completions");
         assert_eq!(config.ai.base_url, "https://api.deepseek.com");
         assert_eq!(config.ai.context_max_events, 64);
         assert_eq!(config.ai.context_max_chars, 24_000);

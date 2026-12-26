@@ -4,9 +4,10 @@
 
 ## 员工画布 [已实现]
 
-从仓库根目录执行 `cargo build --locked --package graphite-company`。按[试用指南](17-COMPANY-PILOT.md)设置样例 `GRAPHITE_HOME` 和独立 `GRAPHITE_CONFIG_DIR` 后，执行 `cargo run --locked --package graphite-company` 进入员工画布。通用编辑器独立启动，使用 `cargo run --locked --package pg-app`。
+从仓库根目录执行 `cargo build --locked --package graphite-company`。执行 `cargo run --locked --package graphite-company` 进入公司工作台；首次打开会在配置目录创建空组织，可用 `GRAPHITE_CONFIG_DIR` 指定独立配置目录。通用编辑器独立启动，使用 `cargo run --locked --package pg-app`。
 
 - 用左键拖动空白处平移画布，滚轮围绕指针缩放，也可用画布上的加减按钮。
+- 在“组织管理”中维护部门、岗位和试用员工，并可在个人档案里维护标签与工作记忆。
 - 按住左键左右拖动员工形象，让该员工转身。
 - 悬停时只显示当前员工的一张档案卡。单击形象只放大并收起卡片。放大后移出形象再悬停，才会重新显示同一份档案。
 - 按 `Esc` 或单击空白处退出放大，返回放大前的视图。
@@ -42,7 +43,7 @@
 
 ```text
 cargo run --locked --package pg-employee -- preview <配方.json> <临时.png> [角度]
-cargo run --locked --package pg-employee -- create <配方.json> <Home根目录>
+cargo run --locked --package pg-employee -- create <配方.json> <配置目录>
 cargo run --locked --package pg-employee -- render <工号.glb> <临时.png> [角度]
 ```
 
@@ -54,12 +55,10 @@ cargo run --locked --package graphite-company -- --employee-avatar preview targe
 
 PNG 路径由调用者指定，父目录须已存在。预览与回读均输出 768 × 768 透明 PNG，角度为绕 Y 轴旋转的度数，默认 0。全部命令拒绝覆盖已有文件。每次试调请换一个临时 PNG 文件名。
 
-preview 和 create 都先将配方编译成 GLB 并在内存中回读校验。仅 create 会用 `roster::ensure_employee(home, id)` 查询指定 Home 的 `organization/team.toml` 核对在任工号，随后在 `organization/avatars/<工号>.glb` 原子创建。写入时先在同一目录暂存并同步完整内容，再以禁止覆盖的方式发布文件。模型一经创建即固定。员工页只读取资产，不读取配方或用姓名、岗位生成模型。
+preview 和 create 都先将配方编译成 GLB 并在内存中回读校验。create 打开指定配置目录下的员工总览，按配方中的工号找到员工节点，并把 GLB 写入该员工在总览画布中的固定形象素材（`AssetRef`）；已有形象时拒绝覆盖。员工页只读取总览画布里的素材资产，不读取配方或用姓名、岗位生成模型。
 
 ## 依赖和接口 [已实现]
 
-`graphite-company` 依赖无 GPUI 的 `pg-employee`。库入口 `pg_employee::avatar_cli` 接收子命令起的 OsString 序列。名册由 `roster::load()` 或 `roster::load_from(home)` 提供。每个在任工号只生成一份档案，`organization/reviews` 内通过校验的评审按员工和任务去重计数，目录缺失时为零。
-
-`GRAPHITE_HOME` 指向含 `organization/team.toml` 的本地根目录。显式指定无效时直接报错。未指定时，`roster::resolve_home()` 先从当前目录、再从程序目录逐级向上查找，每一级先检查该目录，再检查其 `Graphite-Home` 子目录。名册不可用时返回错误，个别模型缺失或损坏时保留员工信息并提供 `model_error`。
+`graphite-company` 依赖无 GPUI 的 `pg-employee`。库入口 `pg_employee::avatar_cli` 接收子命令起的 OsString 序列。员工档案来自配置目录下的总览画布；每个在任工号对应一个员工节点，员工节点里的 `avatar: Option<AssetRef>` 指向总览文档素材库中的固定形象 GLB。形象缺失或损坏只影响该员工的 `model_error`。
 
 `Model::from_glb(bytes, expected_id)` 校验身份并加载本工具的自包含 GLB 2.0，文件上限 16 MiB。根 extras 保存 schema_version、employee_id、title、intent、bounds（模型坐标最小值和最大值）。内嵌缓冲区含三角索引和交错排列的顶点数据，分别为位置 POSITION、外向单位法线 NORMAL、线性颜色 COLOR_0 和光泽 _GLOSS。模型加载只接受该版本布局，不解析外部 URI。只读接口 `title()`、`intent()` 返回文本，`render(side, yaw)` 的 yaw 单位为弧度，边长为 1 到 1024，返回透明直通 RGBA8，GPUI 端交换红蓝通道。

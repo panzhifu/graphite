@@ -72,8 +72,8 @@ pub(super) const HELP: &str = r#"Graphite 员工总览
   技能最多 8 个，仅列不超过 64 字节的完整 ID。摘要每条最多 160 字。
   省略号 … 表示内容已截短。请用 memory 123 或 memory '#123' 核对完整摘要和凭证。
 
-本地试用版没有身份鉴权，仅供授权的人事管理者使用。新目录从 GRAPHITE_HOME 名册初始化。
-日常读写 agent-company/overview 总览，不自动导入 v2。已有旧版总览须独立离线转换。
+本地版本没有身份鉴权，仅供授权的人事管理者使用。首次打开会创建空组织。
+日常读写 agent-company/overview 总览，不读取外部名册。
 可用 GRAPHITE_CONFIG_DIR 指定配置目录。
 
 帮助不会打开数据库。"#;

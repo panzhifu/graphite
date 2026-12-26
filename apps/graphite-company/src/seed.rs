@@ -239,6 +239,7 @@ mod tests {
             locked: false,
             attributes,
             components: vec![],
+            tags: Vec::new(),
             content: Default::default(),
         }
     }

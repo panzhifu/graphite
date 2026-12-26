@@ -1,25 +1,22 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
+use pg_employee::directory::EmployeeDirectory;
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_history::{BusinessRejection, HistoryDirection, HistoryError};
 use pg_model::{ActorId, DocumentId};
 
 use super::{
-    host::{CompanyWorkbenchHost, RosterReviewerAuthority},
+    host::{CompanyWorkbenchHost, NoReviewerAuthority},
     ledger::{TaskLedger, assignment::assignment_change},
     model::{EmployeeId, TaskId},
-    roster_adapter::{TomlRoster, roster_authority},
     sqlite_task_repository::SqliteTaskRepository,
     task::Task,
     workspace_canvas_engines::CachedWorkspaceCanvasEngines,
 };
 use crate::app_state::AppState;
 
-type Host = CompanyWorkbenchHost<
-    SqliteTaskRepository,
-    CachedWorkspaceCanvasEngines,
-    RosterReviewerAuthority<TomlRoster>,
->;
+type Host =
+    CompanyWorkbenchHost<SqliteTaskRepository, CachedWorkspaceCanvasEngines, NoReviewerAuthority>;
 
 pub(crate) trait AssignmentAuthority {
     fn permits(
@@ -33,7 +30,7 @@ pub(crate) trait AssignmentAuthority {
 }
 
 pub(crate) struct AssignmentSession {
-    pub(crate) home: PathBuf,
+    pub(crate) directory: EmployeeDirectory,
     pub(crate) authority: Box<dyn AssignmentAuthority>,
 }
 
@@ -48,7 +45,14 @@ impl AssignmentSession {
     ) -> bool {
         self.authority.permits(canvas, actor, direction, task, next)
             && next.is_none_or(|employee| {
-                pg_employee::roster::ensure_employee(&self.home, employee.as_str()).is_ok()
+                self.directory
+                    .snapshot()
+                    .map(|snapshot| {
+                        snapshot
+                            .visible_employees()
+                            .any(|node| node.employee_id.as_str() == employee.as_str())
+                    })
+                    .unwrap_or(false)
             })
     }
 }
@@ -66,11 +70,11 @@ pub(crate) struct Desk {
 }
 
 impl Desk {
-    pub(crate) fn new(repository: SqliteTaskRepository, roster: TomlRoster) -> AppResult<Self> {
+    pub(crate) fn new(repository: SqliteTaskRepository) -> AppResult<Self> {
         let host = CompanyWorkbenchHost::new(
             TaskLedger::new(repository),
             CachedWorkspaceCanvasEngines::new(),
-            roster_authority(roster),
+            NoReviewerAuthority,
         );
         let tasks = host.list_tasks()?;
         Ok(Self {

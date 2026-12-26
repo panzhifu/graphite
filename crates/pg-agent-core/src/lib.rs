@@ -1,14 +1,17 @@
 //! Core agent runtime inspired by DeepSeek Harness.
 
+mod anthropic;
 mod cancel;
 mod chat_wire;
 mod collaboration;
 mod context;
 mod deepseek;
 mod error;
+mod google;
 mod knowledge;
 mod loop_engine;
 mod openai_compatible;
+mod openai_responses;
 mod permission;
 mod provider;
 mod session;
@@ -17,6 +20,7 @@ mod streaming;
 mod subagent;
 mod tool;
 
+pub use anthropic::{AnthropicConfig, AnthropicMessagesAdapter};
 pub use cancel::CancellationToken;
 pub use collaboration::{
     AgentInfo, AgentMessage, AgentMessageKind, AgentStatus, Collaboration, CollaborationEvent,
@@ -26,6 +30,7 @@ pub use collaboration::{
 pub use context::{ContextBudget, compress_session};
 pub use deepseek::{DeepSeekAdapter, DeepSeekConfig};
 pub use error::{AgentError, AgentResult};
+pub use google::{GoogleGenerativeAiAdapter, GoogleGenerativeAiConfig};
 pub use knowledge::{
     Knowledge, KnowledgeAction, KnowledgeArchive, KnowledgeBudget, KnowledgeItem, KnowledgeKey,
     KnowledgeKind, KnowledgeStore,
@@ -35,6 +40,7 @@ pub use loop_engine::{
     TokenUsage, TurnEndReason,
 };
 pub use openai_compatible::{OpenAiCompatibleAdapter, OpenAiCompatibleConfig};
+pub use openai_responses::{OpenAiResponsesAdapter, OpenAiResponsesConfig};
 pub use permission::{
     AllowAllApproval, ApprovalRequest, ApprovalResolver, DenyAllApproval, PermissionDecision,
     PermissionMode, PermissionPolicy, ToolRisk,

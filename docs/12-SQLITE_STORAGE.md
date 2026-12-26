@@ -382,7 +382,7 @@ DB schema 版本与业务格式版本相互独立：
 | --- | --- |
 | `schema_meta.schema_version` | SQLite 表结构版本，从 1 开始 |
 | `ProjectManifest::format_version` | 项目清单格式版本，当前 1 |
-| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | 当前容器版本为 **5**，快照版本为 **3**。拒绝 4/2、未来版本和版本错配，SQLite 中的画布登记也要核对这两项 |
+| `BINARY_VERSION` / `DocumentSnapshot::FORMAT_VERSION` | 当前容器版本为 **5**，快照版本为 **4**。拒绝 5/3、4/2、未来版本和版本错配，SQLite 中的画布登记也要核对这两项 |
 | `Document.schema_version` | 组件 schema 版本 |
 
 应用级 `graphite.db` 和工程 `.graphite/project.db` 共用 [`open_and_migrate`](../crates/pg-storage/src/sqlite_schema.rs)。`user_version` 为 0 且主库没有任何对象时，程序在同一事务内建表并记录版本 1。已有库要求 `PRAGMA user_version` 和 `schema_meta.schema_version` 均为 1。非空无版本库、旧版本、未来版本和元数据版本不符的库均拒绝打开，不为其建表、更改日志模式或执行原地升级。

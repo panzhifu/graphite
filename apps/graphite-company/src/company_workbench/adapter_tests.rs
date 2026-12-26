@@ -8,10 +8,9 @@ use pg_model::{
     Principal, PrincipalKind,
 };
 
-use super::host::{CanvasEngines, CompanyWorkbenchHost, EngineMap, RosterReviewerAuthority};
-use super::ledger::{MemoryTaskRepository, TaskLedger, TaskRepository};
-use super::model::{DepartmentId, EmployeeId, ReviewOutcome, ReviewerAuthority, TaskStatus};
-use super::roster_adapter::{TomlRoster, departments, roster_authority, verify_reviewer};
+use super::host::{CanvasEngines, CompanyWorkbenchHost, EngineMap, NoReviewerAuthority};
+use super::ledger::{TaskLedger, TaskRepository};
+use super::model::{DepartmentId, EmployeeId, TaskStatus};
 use super::sqlite_task_repository::SqliteTaskRepository;
 use super::task::Task;
 use super::workspace_canvas_engines::{CachedWorkspaceCanvasEngines, from_app_state};
@@ -71,66 +70,6 @@ fn add_sample_node(engine: &mut CommandEngine, node: u128) {
             ],
         ))
         .unwrap();
-}
-
-fn roster_fixture() -> &'static str {
-    r#"
-[[roles]]
-id = "engineering"
-department = "工程研发部"
-title = "负责人"
-
-[[roles]]
-id = "task-system-dev"
-department = "工程研发部"
-title = "任务系统开发工程师"
-
-[[roles]]
-id = "org-development"
-department = "组织发展部"
-title = "技能管理专员"
-
-[[employees]]
-id = "GH-0001"
-name = "林知夏"
-kind = "AI"
-
-[[employees]]
-id = "GH-0002"
-name = "陈舟"
-kind = "AI"
-
-[[employees]]
-id = "GH-0003"
-name = "周启明"
-kind = "AI"
-
-[[employees]]
-id = "GH-0004"
-name = "沈书航"
-kind = "AI"
-
-[[appointments]]
-employee_id = "GH-0002"
-role = "engineering"
-status = "trial"
-
-[[appointments]]
-employee_id = "GH-0004"
-role = "task-system-dev"
-status = "trial"
-
-[[appointments]]
-employee_id = "GH-0001"
-role = "org-development"
-status = "active"
-
-[[appointments]]
-employee_id = "GH-0003"
-role = "engineering"
-status = "departed"
-end_date = 2026-01-01
-"#
 }
 
 fn demo_engine(canvas: u128) -> CommandEngine {
@@ -295,7 +234,7 @@ fn sqlite_repository_preserves_business_outcome_when_storage_fails() {
             engines.insert(engine);
             engines
         },
-        roster_authority(TomlRoster::from_toml(roster_fixture()).unwrap()),
+        NoReviewerAuthority,
     );
     host.start_task(id).unwrap();
     host.edit_document_markdown(doc_ref, "# 标题\n\n已编辑。\n", actor, None)
@@ -334,7 +273,6 @@ impl CanvasResolver for FailingResolver {
 fn sqlite_host_runs_full_task_flow_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workbench.db");
-    let roster = TomlRoster::from_toml(roster_fixture()).unwrap();
     let mut engines = EngineMap::new();
     engines.insert(demo_engine(9101));
     let reference = sample_reference(9101, 9);
@@ -344,7 +282,7 @@ fn sqlite_host_runs_full_task_flow_across_reopen() {
         let host = CompanyWorkbenchHost::new(
             TaskLedger::new(SqliteTaskRepository::open(&path).unwrap()),
             engines,
-            roster_authority(roster.clone()),
+            NoReviewerAuthority,
         );
         drop(host);
         // Build again with task inserted to exercise persistence.
@@ -354,7 +292,7 @@ fn sqlite_host_runs_full_task_flow_across_reopen() {
         let mut host = CompanyWorkbenchHost::new(
             TaskLedger::new(SqliteTaskRepository::open(&path).unwrap()),
             engines,
-            roster_authority(roster.clone()),
+            NoReviewerAuthority,
         );
         let task = Task::new(
             "sqlite flow",
@@ -374,125 +312,10 @@ fn sqlite_host_runs_full_task_flow_across_reopen() {
     let mut host = CompanyWorkbenchHost::new(
         TaskLedger::new(SqliteTaskRepository::open(&path).unwrap()),
         engines,
-        roster_authority(roster),
+        NoReviewerAuthority,
     );
     host.mark_ready(id).unwrap();
     assert_eq!(host.get_task(id).unwrap().status(), TaskStatus::Ready);
-}
-
-#[test]
-fn toml_roster_authorizes_only_active_or_trial_supervisors() {
-    let roster = TomlRoster::from_toml(roster_fixture()).unwrap();
-    assert!(roster.is_employee(&EmployeeId::new("GH-0004").unwrap()));
-    assert!(!roster.is_employee(&EmployeeId::new("GH-9999").unwrap()));
-    assert_eq!(departments(&roster).len(), 2);
-    let dept = DepartmentId::new("工程研发部").unwrap();
-    let other = DepartmentId::new("组织发展部").unwrap();
-
-    let authority = roster_authority(roster.clone());
-    let supervisor = EmployeeId::new("GH-0002").unwrap();
-    let auth = authority.authorize(&supervisor, Some(&dept)).unwrap();
-    assert_eq!(
-        auth.kind(),
-        super::model::ReviewerKind::DepartmentSupervisor
-    );
-    assert_eq!(auth.department_id(), Some(&dept));
-    assert_eq!(
-        authority
-            .authorize(&supervisor, Some(&other))
-            .unwrap_err()
-            .code,
-        ErrorCode::PermissionDenied
-    );
-    assert_eq!(
-        authority.authorize(&supervisor, None).unwrap_err().code,
-        ErrorCode::PermissionDenied
-    );
-
-    let god = EmployeeId::god();
-    assert_eq!(
-        authority.authorize(&god, None).unwrap().kind(),
-        super::model::ReviewerKind::God
-    );
-    assert_eq!(
-        authority
-            .authorize(&EmployeeId::new("GH-0004").unwrap(), Some(&dept))
-            .unwrap_err()
-            .code,
-        ErrorCode::PermissionDenied
-    );
-    assert_eq!(
-        authority
-            .authorize(&EmployeeId::new("GH-0003").unwrap(), Some(&dept))
-            .unwrap_err()
-            .code,
-        ErrorCode::PermissionDenied,
-        "departed appointment must not confer authority"
-    );
-    assert_eq!(
-        verify_reviewer(&roster, &EmployeeId::new("GH-9999").unwrap(), Some(&dept))
-            .unwrap_err()
-            .code,
-        ErrorCode::PermissionDenied
-    );
-    assert_eq!(
-        TomlRoster::from_toml("not valid toml = =")
-            .unwrap_err()
-            .code,
-        ErrorCode::InvalidFile
-    );
-}
-
-#[test]
-fn toml_roster_authority_drives_host_review_decision() {
-    let roster = TomlRoster::from_toml(roster_fixture()).unwrap();
-    let mut engines = EngineMap::new();
-    engines.insert(demo_engine(9201));
-    add_sample_node(engines.get_mut(DocumentId::from_u128(9201)).unwrap(), 9);
-    let mut host = CompanyWorkbenchHost::new(
-        TaskLedger::new(MemoryTaskRepository::new()),
-        engines,
-        RosterReviewerAuthority::new(roster),
-    );
-    let reference = sample_reference(9201, 9);
-    let task = Task::new(
-        "roster review",
-        Some(DepartmentId::new("工程研发部").unwrap()),
-        Some(EmployeeId::new("GH-0004").unwrap()),
-        vec![reference],
-    )
-    .unwrap();
-    let id = task.id();
-    host.create_task(task).unwrap();
-    host.mark_ready(id).unwrap();
-    host.start_task(id).unwrap();
-    host.edit_document_markdown(
-        reference,
-        "# 标题\n\n已编辑。\n",
-        pg_model::ActorId::from_u128(1),
-        None,
-    )
-    .unwrap();
-    host.propose_completion(id).unwrap();
-    assert_eq!(
-        host.apply_review(
-            id,
-            &EmployeeId::new("GH-0001").unwrap(),
-            ReviewOutcome::Accepted,
-            None
-        )
-        .unwrap_err()
-        .code,
-        ErrorCode::PermissionDenied
-    );
-    host.apply_review(
-        id,
-        &EmployeeId::new("GH-0002").unwrap(),
-        ReviewOutcome::Accepted,
-        None,
-    )
-    .unwrap();
-    assert_eq!(host.get_task(id).unwrap().status(), TaskStatus::Completed);
 }
 
 #[test]

@@ -1,15 +1,13 @@
 //! Employee node panel: renders the employee's fixed GLB avatar as a
 //! static rasterised portrait plus a name / employee-id summary line.
 //!
-//! The avatar bytes come from the node's `avatar` [`AssetRef`] (stored in the
-//! document asset store) and fall back to `<home>/organization/avatars/<id>.glb`.
-//! Rasterising a mesh is comparatively expensive, so each `(node, side, yaw)`
+//! The avatar bytes come from the node's `avatar` [`AssetRef`] stored in the
+//! document asset store. Rasterising a mesh is comparatively expensive, so each `(node, side, yaw)`
 //! result is cached as encoded PNG bytes and only re-rendered when the avatar
 //! identity changes. Decoding the PNG and uploading it to the GPU is handled by
 //! GPUI's own asset cache keyed on the byte hash.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use graphite_company_model::{CompanyContent, EmployeeNode};
@@ -21,8 +19,6 @@ use super::{Panel, Row};
 const SIDE: u32 = 512;
 /// Default yaw applied to every employee portrait, in degrees.
 const DEFAULT_YAW: f64 = 28.;
-/// File size ceiling for a fallback GLB loaded from disk (matches the encoder).
-const MAX_GLB_BYTES: u64 = 16 * 1024 * 1024;
 /// Upper bound on cached portraits; the roster is small so this is generous.
 const CACHE_CAP: usize = 256;
 
@@ -53,44 +49,14 @@ fn avatar_of(node: &Node) -> Option<AssetRef> {
     payload_of(node)?.avatar
 }
 
-/// Resolve the GLB bytes for an employee node. Prefers the document asset store
-/// (the fixed avatar written by the directory writer); falls back to
-/// `<home>/organization/avatars/<employee_id>.glb`.
+/// Resolve the GLB bytes for an employee node from the document asset store.
 fn glb_bytes(doc: &Document, node: &Node, summary: &Summary) -> Result<Vec<u8>, String> {
     if let Some(asset) = avatar_of(node)
         && let Some(bytes) = doc.assets().get_by_hash(&asset.hash)
     {
         return Ok(bytes.to_vec());
     }
-    let path = avatar_path(&summary.employee_id)?;
-    read_limited(&path, MAX_GLB_BYTES)
-}
-
-fn avatar_path(employee_id: &str) -> Result<PathBuf, String> {
-    let home = pg_employee::roster::resolve_home()?;
-    Ok(home
-        .join("organization")
-        .join("avatars")
-        .join(format!("{employee_id}.glb")))
-}
-
-fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let meta =
-        std::fs::metadata(path).map_err(|e| format!("无法读取形象 {}，{e}", path.display()))?;
-    if !meta.is_file() {
-        return Err(format!("形象 {} 不是普通文件", path.display()));
-    }
-    if meta.len() > limit {
-        return Err(format!("形象文件超过 {limit} 字节上限"));
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    std::fs::File::open(path)
-        .map_err(|e| format!("无法打开形象 {}，{e}", path.display()))?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("读取形象失败，{e}"))?;
-    Ok(bytes)
+    Err(format!("员工 {} 没有固定形象资产", summary.employee_id))
 }
 
 /// Rasterise `bytes` (a GLB) at `side` px and `yaw` degrees, returning encoded
@@ -136,8 +102,8 @@ pub(crate) fn portrait(doc: &Document, id: NodeId, node: &Node) -> Result<Vec<u8
         return Err("员工节点数据缺失".into());
     };
     let avatar = avatar_of(node)
-        .map(|a| a.hash)
-        .unwrap_or_else(|| format!("file:{}", summary.employee_id));
+        .map(|a| format!("tag:{}", a.hash))
+        .unwrap_or_else(|| "none".into());
     let key = CacheKey {
         node: id.get().as_u128(),
         avatar,
@@ -213,7 +179,7 @@ mod tests {
 
     fn employee_json(name: &str, id: &str) -> String {
         format!(
-            r#"{{"schema_version":1,"employee_id":"{id}","profile":{{"name":"{name}","status":"active","direction":"","role_ids":[],"skills":[],"appointments":[]}},"tags":[],"memories":[],"reviews":[]}}"#
+            r#"{{"schema_version":2,"employee_id":"{id}","profile":{{"name":"{name}","status":"active","direction":"","role_ids":[],"skills":[],"appointments":[]}},"memories":[],"reviews":[]}}"#
         )
     }
 
@@ -247,23 +213,5 @@ mod tests {
     #[test]
     fn rasterise_rejects_garbage_without_panic() {
         assert!(rasterise(b"not a glb at all", "GH-0000", SIDE, DEFAULT_YAW).is_err());
-    }
-
-    /// Renders a real GLB when one is available on disk; skipped otherwise so
-    /// the test stays hermetic on machines without the roster assets.
-    #[test]
-    fn rasterise_real_glb_when_available() {
-        let Some(path) = std::env::var_os("GRAPHITE_HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join("organization/avatars/GH-0000.glb"))
-            .filter(|p| p.is_file())
-        else {
-            return;
-        };
-        let Ok(bytes) = std::fs::read(&path) else {
-            return;
-        };
-        let png = rasterise(&bytes, "GH-0000", 128, DEFAULT_YAW).expect("render");
-        assert!(png.starts_with(b"\x89PNG"));
     }
 }

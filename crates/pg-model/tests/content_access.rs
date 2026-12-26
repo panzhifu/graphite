@@ -98,6 +98,7 @@ fn only_host_granted_instance_and_kind_receive_content_and_validation_still_reje
             locked: false,
             attributes: Attributes::new(),
             components: vec![],
+            tags: Vec::new(),
             content: raw.clone(),
         };
         registry.render(&view);

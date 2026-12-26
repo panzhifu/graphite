@@ -111,7 +111,7 @@ fn dispatch(
         Command::Uses(id) => Reply::Uses(company.tag_uses(id)?),
         Command::Tagged(ty, tags) => Reply::Targets(company.find_tagged(&tags, ty)?),
         Command::Status => Reply::Status {
-            mode: "pilot",
+            mode: "company",
             schema_version: graphite_company_model::COMPANY_META_VERSION,
             authentication: false,
             database: company.path(),

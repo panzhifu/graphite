@@ -103,17 +103,6 @@ fn load_keymap(
     }
 }
 
-fn company_pilot(arg: Option<&std::ffi::OsStr>, executable: Option<&std::path::Path>) -> bool {
-    use std::ffi::OsStr;
-    if arg == Some(OsStr::new("--editor")) || arg == Some(OsStr::new("--employee-avatar")) {
-        return false;
-    }
-    arg == Some(OsStr::new("--company-pilot"))
-        || executable
-            .and_then(std::path::Path::file_name)
-            .is_some_and(|name| name.eq_ignore_ascii_case(OsStr::new("Graphite-Pilot.exe")))
-}
-
 fn startup_notice(config: bool, log: bool, db: bool) -> Option<String> {
     let ui = crate::i18n::ui();
     let warnings = [
@@ -156,24 +145,17 @@ fn main() {
         return;
     }
     let open_editor = mode.as_deref() == Some(std::ffi::OsStr::new("--editor"));
-    if company_pilot(mode.as_deref(), std::env::current_exe().ok().as_deref()) {
-        // ConfigStore::load writes defaults on first run. A pilot only needs the system theme.
-        launch(pg_config::AppConfig::default(), None, true, false, false);
-        return;
-    }
-
     let config_store = pg_config::FileConfigStore::with_default_directory();
     let (config, config_failed) = load_settings(&config_store);
     let log_failed = !start_logging(&config);
     let keymap = open_editor.then(|| load_keymap(&config_store, &config));
-    launch(config, keymap, false, config_failed, log_failed);
+    launch(config, keymap, config_failed, log_failed);
     pg_log::flush();
 }
 
 fn launch(
     config: pg_config::AppConfig,
     keymap: Option<pg_shortcuts::Keymap>,
-    pilot: bool,
     config_failed: bool,
     log_failed: bool,
 ) {
@@ -197,13 +179,10 @@ fn launch(
             theme::apply_theme(&theme_variant, mode, cx);
 
             let Some(keymap) = keymap else {
+                i18n::activate_with_plugins(language, &pg_model::PluginRegistry::new(), cx);
                 let mut options = window_options(cx);
                 options.window_min_size = Some(size(px(860.), px(540.)));
-                if pilot {
-                    gpui_kit::open_window(options, cx, employee::open_pilot).detach();
-                } else {
-                    gpui_kit::open_window(options, cx, employee::open).detach();
-                }
+                gpui_kit::open_window(options, cx, employee::open).detach();
                 return;
             };
             let catalog = std::sync::Arc::new(pg_plugin_host::PluginCatalog::new(
@@ -286,28 +265,6 @@ fn window_options(cx: &App) -> WindowOptions {
 #[cfg(test)]
 mod tests {
     use pg_shortcuts::{Chord, Keymap, actions, contexts};
-
-    #[test]
-    fn company_pilot_is_opt_in_and_editor_takes_precedence() {
-        use std::{ffi::OsStr, path::Path};
-        let normal = Some(Path::new("graphite-company.exe"));
-        let pilot = Some(Path::new("stage/Graphite-PILOT.exe"));
-        assert!(!super::company_pilot(None, normal));
-        assert!(super::company_pilot(
-            Some(OsStr::new("--company-pilot")),
-            normal
-        ));
-        assert!(super::company_pilot(None, pilot));
-        assert!(!super::company_pilot(Some(OsStr::new("--editor")), pilot));
-        assert!(!super::company_pilot(
-            Some(OsStr::new("--employee-avatar")),
-            pilot
-        ));
-        assert!(!super::company_pilot(
-            None,
-            Some(Path::new("Graphite-Pilot.exe.bak"))
-        ));
-    }
 
     #[test]
     fn saved_shortcuts_gain_find_without_overriding_existing_bindings_or_prefixes() {

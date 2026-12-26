@@ -5,31 +5,35 @@
 
 pub mod compat;
 mod edit;
-mod migrate;
+mod fs;
 mod queries;
 mod store;
+mod tag_nodes;
 #[cfg(test)]
 mod tests;
 mod validate;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::collections::BTreeMap;
+
 use graphite_company_model::{
-    CompanyMeta, EmployeeId, EmployeeNode, EmployeeRef, EmploymentStatus,
+    CompanyMeta, EmployeeId, EmployeeNode, EmployeeRef, EmployeeTag, EmploymentStatus,
 };
 use pg_model::{AssetRef, DocumentId, NodeId, ProjectId};
 use serde::Serialize;
 
 pub use edit::EmployeeEdit;
-pub use migrate::MigrationReport;
 pub use queries::{
     DirectoryCandidate, DirectoryContext, DirectoryContextMemory, DirectoryContextTag,
     DirectoryMemory, DirectoryTag, DirectoryTagTarget, DirectoryTagUse,
 };
 
-use crate::roster;
+use crate::Model;
+use fs::local_metadata;
 
 pub(crate) const AGENT_DIR: &str = "agent-company";
 pub(crate) const OVERVIEW_NAME: &str = "overview";
@@ -38,8 +42,7 @@ pub(crate) const POINTER_FILE: &str = "agent_company.db";
 pub(crate) const KEY_PROJECT: &str = "overview_project_id";
 pub(crate) const KEY_CANVAS: &str = "overview_canvas_id";
 pub(crate) const KEY_FOLDER: &str = "overview_folder";
-pub(crate) const KEY_MIGRATED_AT: &str = "legacy_v2_migrated_at";
-pub(crate) const KEY_MIGRATION_BACKUP: &str = "legacy_v2_backup";
+const PILOT_DIR: &str = "agent-company/pilot/v2";
 
 pub(crate) const DEFAULT_ROOT: &str = "公司";
 
@@ -101,6 +104,23 @@ impl fmt::Display for DirectoryError {
 
 impl std::error::Error for DirectoryError {}
 
+/// 员工画布使用的只读 DTO，由总览快照与固定形象资产整理而来。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Employee {
+    pub id: String,
+    pub name: String,
+    pub department: String,
+    pub title: String,
+    pub status: String,
+    pub reports_to: String,
+    pub start_date: String,
+    pub skills: Vec<String>,
+    pub reviews: usize,
+    #[serde(skip)]
+    pub model: Option<Arc<Model>>,
+    pub model_error: Option<String>,
+}
+
 /// 一致的总览画布快照。员工按 [`EmployeeId`] 升序保存；离任和未任命员工
 /// 仍保留在 `employees` 中，画布列表应使用 [`Self::canvas_employees`]。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -108,6 +128,8 @@ pub struct DirectorySnapshot {
     pub meta: CompanyMeta,
     pub employees: Vec<EmployeeNode>,
     pub refs: Vec<EmployeeRef>,
+    #[serde(skip)]
+    pub(crate) employee_tags: BTreeMap<EmployeeId, Vec<EmployeeTag>>,
 }
 
 impl DirectorySnapshot {
@@ -121,6 +143,10 @@ impl DirectorySnapshot {
     /// 所有仍在画布列表中的员工（试用或正式），按工号升序。
     pub fn canvas_employees(&self) -> Vec<EmployeeNode> {
         self.visible_employees().cloned().collect()
+    }
+
+    pub fn tags_of(&self, id: &EmployeeId) -> &[EmployeeTag] {
+        self.employee_tags.get(id).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub fn visible_employees(&self) -> impl Iterator<Item = &EmployeeNode> {
@@ -168,17 +194,14 @@ impl EmployeeDirectory {
         let agent_dir = store::ensure_agent_dir(&config_root)?;
         let pointer_path = agent_dir.join(POINTER_FILE);
         let overview_dir = agent_dir.join(OVERVIEW_NAME);
-        if !overview_dir
+        let fresh = !overview_dir
             .try_exists()
-            .map_err(|e| DirectoryError::Io(e.to_string()))?
-        {
-            migrate::require_fresh_config(&config_root)?;
+            .map_err(|e| DirectoryError::Io(e.to_string()))?;
+        if fresh {
+            reject_legacy_trial_dir(&config_root)?;
         }
         let conn = store::open_pointer_db(&pointer_path)?;
-        if store::pointer_get(&conn, KEY_MIGRATED_AT)?.is_none() {
-            migrate::require_fresh_config(&config_root)?;
-        }
-        let (project_id, canvas_id) = match roster::local_metadata(&overview_dir) {
+        let (project_id, canvas_id) = match local_metadata(&overview_dir) {
             Ok(meta) if meta.is_dir() => store::recover_existing_overview(&conn, &overview_dir)?,
             Ok(_) => {
                 return Err(DirectoryError::Corrupt(format!(
@@ -266,6 +289,19 @@ impl EmployeeDirectory {
             target_tags: Vec::new(),
             archived_projects: Vec::new(),
         }
+    }
+}
+
+fn reject_legacy_trial_dir(config_root: &Path) -> Result<(), DirectoryError> {
+    use std::io::ErrorKind;
+    match local_metadata(&config_root.join(PILOT_DIR)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(DirectoryError::Rejected(
+            "发现历史试用目录，已停止初始化。请改用独立配置目录".into(),
+        )),
+        Err(_) => Err(DirectoryError::Io(
+            "无法确认历史试用库状态，已停止初始化".into(),
+        )),
     }
 }
 

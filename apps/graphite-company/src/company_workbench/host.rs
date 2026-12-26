@@ -190,6 +190,23 @@ impl<R: RosterLookup> ReviewerAuthority for RosterReviewerAuthority<R> {
     }
 }
 
+/// Reviewer authority used until a dedicated review-permission feature exists.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoReviewerAuthority;
+
+impl ReviewerAuthority for NoReviewerAuthority {
+    fn authorize(
+        &self,
+        _reviewer_id: &EmployeeId,
+        _task_department: Option<&DepartmentId>,
+    ) -> AppResult<ReviewAuthorization> {
+        Err(AppError::new(
+            ErrorCode::PermissionDenied,
+            "审阅权限尚未配置",
+        ))
+    }
+}
+
 /// Composed workbench service used by UI/host code.
 ///
 /// Owns the ledger; borrows canvas engines and reviewer authority from

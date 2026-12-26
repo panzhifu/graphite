@@ -37,13 +37,6 @@ fn sample_node() -> EmployeeNode {
                 limits: Some("不代行负责人职责".into()),
             }],
         },
-        tags: vec![EmployeeTag {
-            tag_id: 1,
-            name: "图形".into(),
-            description: "图形方向".into(),
-            kind: EmployeeTagKind::Direction,
-            evidence: None,
-        }],
         memories: vec![EmployeeMemory {
             id: 9,
             project: "Graphite".into(),
@@ -157,14 +150,13 @@ fn employee_node_round_trips_through_json() {
     let decoded: EmployeeNode = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, node);
     let value: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["schema_version"], json!(1));
+    assert_eq!(value["schema_version"], json!(2));
     assert_eq!(value["employee_id"], json!("GH-0003"));
     assert_eq!(value["profile"]["status"], json!("trial"));
     assert_eq!(
         value["profile"]["appointments"][0]["status"],
         json!("trial")
     );
-    assert_eq!(value["tags"][0]["kind"], json!("direction"));
     assert_eq!(value["memories"][0]["status"], json!("superseded"));
     assert_eq!(value["avatar"]["mime"], json!("model/gltf-binary"));
 }
@@ -189,7 +181,6 @@ fn employee_node_optional_fields_may_be_omitted() {
         .as_object_mut()
         .unwrap()
         .remove("limits");
-    value["tags"][0].as_object_mut().unwrap().remove("evidence");
     value["memories"][0]["status"] = json!("pending");
     value["memories"][0]
         .as_object_mut()
@@ -211,7 +202,6 @@ fn employee_node_optional_fields_may_be_omitted() {
         AppointmentStatus::Active
     );
     assert_eq!(node.profile.appointments[0].end_date, None);
-    assert_eq!(node.tags[0].evidence, None);
     assert_eq!(node.memories[0].status, MemoryStatus::Pending);
     assert_eq!(node.memories[0].superseded_by, None);
     assert_eq!(node.reviews[0].skill, None);
@@ -267,13 +257,6 @@ fn missing_required_fields_are_rejected() {
         .unwrap()
         .remove("status");
     assert!(serde_json::from_value::<EmployeeNode>(no_status).is_err());
-
-    let mut no_tag_kind = node.clone();
-    no_tag_kind["tags"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("kind");
-    assert!(serde_json::from_value::<EmployeeNode>(no_tag_kind).is_err());
 
     let mut no_summary = node.clone();
     no_summary["memories"][0]

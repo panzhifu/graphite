@@ -117,11 +117,6 @@ fn value(input: &Entity<InputState>, cx: &App) -> String {
 }
 
 impl Management {
-    #[cfg(test)]
-    pub(super) fn error(&self) -> Option<&str> {
-        self.feedback.as_ref()?.as_ref().err().map(String::as_str)
-    }
-
     pub(super) fn new(store: DirectoryStore, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);

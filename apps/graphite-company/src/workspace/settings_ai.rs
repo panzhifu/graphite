@@ -16,7 +16,10 @@ use gpui_kit::{
     div,
 };
 use pg_config::{
-    AI_PROVIDER_DEEPSEEK, AI_PROVIDER_OLLAMA, AI_PROVIDER_OPENAI_COMPATIBLE, AiConfig,
+    AI_API_ANTHROPIC_MESSAGES, AI_API_GOOGLE_GENERATIVE_AI, AI_API_OPENAI_COMPLETIONS,
+    AI_API_OPENAI_RESPONSES, AI_PROVIDER_ANTHROPIC, AI_PROVIDER_DEEPSEEK, AI_PROVIDER_GOOGLE,
+    AI_PROVIDER_MOONSHOT, AI_PROVIDER_OLLAMA, AI_PROVIDER_OPENAI, AI_PROVIDER_OPENAI_COMPATIBLE,
+    AI_PROVIDER_OPENROUTER, AI_PROVIDER_QWEN, AI_PROVIDER_ZAI, AiConfig,
 };
 use pg_error::ErrorCode;
 use std::sync::{Arc, Mutex};
@@ -43,6 +46,13 @@ impl Workspace {
         let ui = ui();
         let providers = vec![
             (AI_PROVIDER_DEEPSEEK.into(), ui.ai_provider_deepseek.into()),
+            (AI_PROVIDER_OPENAI.into(), "OpenAI".into()),
+            (AI_PROVIDER_ANTHROPIC.into(), "Anthropic".into()),
+            (AI_PROVIDER_GOOGLE.into(), "Google Gemini".into()),
+            (AI_PROVIDER_MOONSHOT.into(), "Kimi / Moonshot".into()),
+            (AI_PROVIDER_ZAI.into(), "GLM / Zhipu".into()),
+            (AI_PROVIDER_QWEN.into(), "通义千问".into()),
+            (AI_PROVIDER_OPENROUTER.into(), "OpenRouter".into()),
             (
                 AI_PROVIDER_OPENAI_COMPATIBLE.into(),
                 ui.ai_provider_openai_compatible.into(),
@@ -106,6 +116,28 @@ impl Workspace {
                 .into_any_element()
         })
         .keywords([ui.ai_model, ui.ai_base_url, ui.ai_save_settings]);
+
+        let api = dropdown_item(
+            "API 协议",
+            weak,
+            |w| w.config.ai.api.clone().into(),
+            |w, value: SharedString| w.config.ai.api = value.to_string(),
+            vec![
+                (
+                    AI_API_OPENAI_COMPLETIONS.into(),
+                    "OpenAI Chat Completions".into(),
+                ),
+                (AI_API_OPENAI_RESPONSES.into(), "OpenAI Responses".into()),
+                (
+                    AI_API_ANTHROPIC_MESSAGES.into(),
+                    "Anthropic Messages".into(),
+                ),
+                (
+                    AI_API_GOOGLE_GENERATIVE_AI.into(),
+                    "Google Gemini API".into(),
+                ),
+            ],
+        );
 
         let permission = dropdown_item(
             ui.ai_permission,
@@ -178,7 +210,9 @@ impl Workspace {
         .keywords([ui.ai_api_key, ui.ai_save_key, ui.ai_delete_key]);
 
         SettingPage::new(ui.settings_ai).groups([
-            SettingGroup::new().title(ui.ai_provider).item(provider),
+            SettingGroup::new()
+                .title(ui.ai_provider)
+                .items([provider, api]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
             SettingGroup::new().items([permission, max_steps]),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),

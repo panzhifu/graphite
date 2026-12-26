@@ -1,18 +1,20 @@
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use tempfile::NamedTempFile;
 
-use crate::{Model, glb, roster, shape};
+use crate::directory::EmployeeDirectory;
+use crate::{Model, glb, shape};
+use graphite_company_model::EmployeeId;
 
 #[cfg(test)]
 mod tests;
 
-const USAGE: &str = "用法：preview <配方.json> <临时.png> [角度] | create <配方.json> <Home根目录> | render <工号.glb> <临时.png> [角度]";
+const USAGE: &str = "用法：preview <配方.json> <临时.png> [角度] | create <配方.json> <配置目录> | render <工号.glb> <临时.png> [角度]";
 const SIDE: u32 = 768;
 
 /// Receives the subcommand and arguments after --employee-avatar.
@@ -35,8 +37,23 @@ pub fn avatar_cli(args: impl IntoIterator<Item = OsString>) -> Result<(), String
     if command == "create" {
         let (model, bytes) = compile_recipe(source)?;
         let id = &model.metadata.employee_id;
-        let target = avatar_path(dest, id)?;
-        save_new(&target, &bytes)?;
+        let employee_id = EmployeeId::parse(id).map_err(|error| error.to_string())?;
+        let directory = EmployeeDirectory::open_at(dest).map_err(|error| error.to_string())?;
+        let binding = directory
+            .employee_binding(&employee_id)
+            .map_err(|error| error.to_string())?;
+        if directory
+            .snapshot()
+            .map_err(|error| error.to_string())?
+            .employee(&employee_id)
+            .and_then(|employee| employee.avatar.as_ref())
+            .is_some()
+        {
+            return Err("目标已存在，不能覆盖已有形象或预览".into());
+        }
+        directory
+            .set_employee_avatar(&employee_id, binding.version, &bytes)
+            .map_err(|error| error.to_string())?;
         println!("已固定 {id} 的形象《{}》", model.title());
         return Ok(());
     }
@@ -117,33 +134,6 @@ fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
         return Err(format!("输入超过 {limit} 字节"));
     }
     Ok(bytes)
-}
-
-fn avatar_path(home: &Path, id: &str) -> Result<PathBuf, String> {
-    let root = home
-        .canonicalize()
-        .map_err(|e| format!("无法打开 Home，{e}"))?;
-    let org = root.join("organization");
-    check_directory(&org)?;
-    roster::ensure_employee(&root, id)?;
-    let dir = org.join("avatars");
-    if let Err(e) = fs::create_dir(&dir)
-        && e.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(format!("无法创建形象目录，{e}"));
-    }
-    check_directory(&dir)?;
-    Ok(dir.join(format!("{id}.glb")))
-}
-
-fn check_directory(path: &Path) -> Result<(), String> {
-    let metadata = path
-        .symlink_metadata()
-        .map_err(|e| format!("无法读取员工目录，{e}"))?;
-    if !metadata.is_dir() || path.canonicalize().as_deref().ok() != Some(path) {
-        return Err("员工目录必须位于指定 Home 内且不能是链接".into());
-    }
-    Ok(())
 }
 
 fn save_new(path: &Path, bytes: &[u8]) -> Result<(), String> {

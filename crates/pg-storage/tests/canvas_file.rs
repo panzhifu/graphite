@@ -62,7 +62,7 @@ fn simultaneous_same_id_edits_have_one_winner() {
 fn invalid_snapshots(doc: &Document) -> Vec<Vec<u8>> {
     let bytes = doc.to_binary().unwrap();
     let mut inputs = vec![bytes[..bytes.len() - 1].to_vec()];
-    for (container, format) in [(4, 2), (4, 3), (5, 2), (6, 3), (5, 4)] {
+    for (container, format) in [(4, 2), (4, 4), (5, 2), (5, 3), (6, 4)] {
         let mut invalid = bytes.clone();
         invalid[8] = container;
         invalid[12] = format;

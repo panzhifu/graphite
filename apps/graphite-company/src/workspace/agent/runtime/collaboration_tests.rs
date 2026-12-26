@@ -49,6 +49,7 @@ fn online() -> Turn {
         mode: Mode::Collaborate,
         config: Some(ModelProviderConfig {
             provider: "ollama".into(),
+            api: "openai-completions".into(),
             api_key: None,
             base_url: String::new(),
             model: "script".into(),
@@ -322,6 +323,7 @@ fn plain_follow_up_rejects_moved_collaboration_before_connecting_or_writing() {
         let turn = Turn {
             config: provider.map(|name| ModelProviderConfig {
                 provider: name.into(),
+                api: "openai-completions".into(),
                 api_key: None,
                 base_url: String::new(),
                 model: "script".into(),

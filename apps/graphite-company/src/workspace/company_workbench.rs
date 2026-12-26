@@ -4,7 +4,6 @@ use crate::company_workbench::{
     assignment_ui::Desk,
     document_adapter::{DocumentWorkbenchService, default_document_transform},
     model::{EmployeeId, ReviewOutcome, TaskId, TaskStatus},
-    roster_adapter::TomlRoster,
     sqlite_task_repository::SqliteTaskRepository,
     task::Task,
 };
@@ -79,7 +78,7 @@ fn status(status: TaskStatus) -> &'static str {
 impl Panel {
     // Only the host may supply a verified session identity. Never infer it from
     // the task, the local canvas actor, or an editable reviewer field.
-    fn open(roster: TomlRoster) -> AppResult<Desk> {
+    fn open() -> AppResult<Desk> {
         let store = pg_config::FileConfigStore::with_default_directory();
         let dir = store
             .path()
@@ -89,10 +88,7 @@ impl Panel {
         std::fs::create_dir_all(&dir).map_err(|e| {
             AppError::new(ErrorCode::StorageIoError, "无法创建工作台目录").with_source(e)
         })?;
-        Desk::new(
-            SqliteTaskRepository::open(&dir.join("agent_company.db"))?,
-            roster,
-        )
+        Desk::new(SqliteTaskRepository::open(&dir.join("agent_company.db"))?)
     }
 
     fn new(
@@ -329,7 +325,7 @@ impl Workspace {
                     desk.refresh();
                     desk
                 }
-                None => match Panel::open(TomlRoster::default()) {
+                None => match Panel::open() {
                     Ok(desk) => slot.insert(desk),
                     Err(e) => {
                         self.error = Some(crate::ui_error::UiError::from(e));
