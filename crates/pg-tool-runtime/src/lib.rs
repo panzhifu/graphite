@@ -4,10 +4,12 @@
 //! identity `A`, so canvas, company, workflow and developer tools can share
 //! one registry without coupling the runtime to canvas types.
 
+mod dispatcher;
 mod policy;
 mod registry;
 mod tool;
 
+pub use dispatcher::StepDispatcher;
 pub use policy::{ResolvedToolSet, ToolRestriction};
 pub use registry::{AllowAllApproval, ToolApproval, ToolRegistry};
 pub use tool::{RegisterError, Registration, Tool, ToolCall};
