@@ -338,6 +338,7 @@ impl Workspace {
                     panel.streaming = true;
                 }
             }
+            Event::Stream(AgentStreamEvent::ReasoningDelta(_)) => {}
             Event::Stream(AgentStreamEvent::TurnEnd(_)) => (),
             Event::Stream(AgentStreamEvent::WorkflowEvent { run_id, event }) => {
                 #[cfg(feature = "workflow")]

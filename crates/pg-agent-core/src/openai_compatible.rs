@@ -183,6 +183,16 @@ impl OpenAiCompatibleAdapter {
             let Some(choice) = chunk.choices.first() else {
                 continue;
             };
+            if let Some(reasoning) = choice
+                .delta
+                .reasoning_content
+                .as_deref()
+                .or(choice.delta.reasoning.as_deref())
+                && !reasoning.is_empty()
+            {
+                on_event(ModelStreamEvent::ReasoningDelta(reasoning.to_owned()))?;
+                check_cancelled(cancellation)?;
+            }
             if let Some(content) = choice.delta.content.as_ref()
                 && !content.is_empty()
             {
@@ -335,6 +345,10 @@ struct OpenAiStreamChoice {
 struct OpenAiDelta {
     content: Option<String>,
     #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
     tool_calls: Option<Vec<OpenAiToolCallDelta>>,
 }
 
@@ -482,6 +496,33 @@ mod tests {
             })
         );
         assert!(matches!(events.last(), Some(ModelStreamEvent::Done(_))));
+    }
+
+    #[test]
+    fn streams_reasoning_without_adding_it_to_reply_text() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"一下\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"答\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut events = Vec::new();
+        let response = OpenAiCompatibleAdapter::parse_sse_stream(sse.as_bytes(), &mut |event| {
+            events.push(event);
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(response.actions, vec![ModelAction::Text("答".into())]);
+        assert_eq!(
+            events,
+            vec![
+                ModelStreamEvent::ReasoningDelta("想".into()),
+                ModelStreamEvent::ReasoningDelta("一下".into()),
+                ModelStreamEvent::TextDelta("答".into()),
+                ModelStreamEvent::Done(response.clone()),
+            ]
+        );
     }
 
     #[test]

@@ -156,7 +156,10 @@ impl Streams {
             }
             CollaborationEvent::Message(message) => lines.push(message_line(&message)),
             CollaborationEvent::Stream { agent, event } => {
-                if !matches!(event, AgentStreamEvent::TextDelta(_)) {
+                if !matches!(
+                    event,
+                    AgentStreamEvent::TextDelta(_) | AgentStreamEvent::ReasoningDelta(_)
+                ) {
                     self.0.remove(&agent);
                 }
                 match event {
@@ -176,7 +179,7 @@ impl Streams {
                     AgentStreamEvent::WorkflowEvent { run_id, event } => {
                         lines.push(format!("{} · 工作流 · {run_id} · {event}", label(&agent)));
                     }
-                    AgentStreamEvent::TurnEnd(_) => {}
+                    AgentStreamEvent::ReasoningDelta(_) | AgentStreamEvent::TurnEnd(_) => {}
                 }
             }
         }

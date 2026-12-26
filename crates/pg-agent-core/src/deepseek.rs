@@ -324,6 +324,12 @@ impl DeepSeekAdapter {
                 continue;
             };
 
+            if let Some(reasoning) = choice.delta.reasoning_content.as_ref()
+                && !reasoning.is_empty()
+            {
+                on_event(ModelStreamEvent::ReasoningDelta(reasoning.clone()))?;
+                check_cancelled(cancellation)?;
+            }
             if let Some(content) = choice.delta.content.as_ref()
                 && !content.is_empty()
             {
@@ -391,6 +397,8 @@ struct DeepSeekStreamChoice {
 #[derive(Debug, Deserialize)]
 struct DeepSeekDelta {
     content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<DeepSeekToolCallDelta>>,
 }

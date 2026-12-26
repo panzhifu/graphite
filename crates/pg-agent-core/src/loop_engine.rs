@@ -336,6 +336,9 @@ impl AgentLoop {
                         ModelStreamEvent::TextDelta(delta) => {
                             on_event(AgentStreamEvent::TextDelta(delta))?;
                         }
+                        ModelStreamEvent::ReasoningDelta(delta) => {
+                            on_event(AgentStreamEvent::ReasoningDelta(delta))?;
+                        }
                         ModelStreamEvent::ToolCallDelta(_) | ModelStreamEvent::Done(_) => {}
                     }
                     Ok(())

@@ -51,6 +51,7 @@ enum Role {
 struct ChatMessage {
     role: Role,
     text: String,
+    reasoning: String,
 }
 
 pub(super) struct ChatState {
@@ -63,6 +64,7 @@ pub(super) struct ChatState {
     task: Option<Task<()>>,
     error: Option<String>,
     session: Session,
+    generation: u64,
     scroll: ScrollHandle,
 }
 
@@ -78,6 +80,7 @@ impl Default for ChatState {
             task: None,
             error: None,
             session: Session::new(SessionId::generate()),
+            generation: 0,
             scroll: ScrollHandle::new(),
         }
     }
@@ -91,7 +94,9 @@ impl ChatState {
 
 enum ChatEvent {
     Delta(String),
+    Reasoning(String),
     Finished(Box<Session>, AgentResult<()>),
+    Failed(String),
 }
 
 fn system_prompt(target: &ChatTarget) -> String {
@@ -142,22 +147,25 @@ impl EmployeeView {
             }
         })
         .detach();
-        let voice = cx.new(|cx| VoiceInput::new(self.config.voice.clone(), None, cx));
-        let credential_task = cx.read_credentials(VOICE_CREDENTIAL_KEY);
-        let voice_for_key = voice.clone();
-        cx.spawn(async move |weak, cx| {
-            if let Ok(Some((_, bytes))) = credential_task.await {
-                let key = String::from_utf8_lossy(&bytes).into_owned();
-                let _ = weak.update(cx, |view, cx| {
-                    let config = view.config.voice.clone();
-                    voice_for_key.update(cx, |voice, cx| {
-                        voice.set_config(config, Some(key), cx);
-                        cx.notify();
+        let voice_config = self.config.voice.clone();
+        let voice = cx.new(|cx| VoiceInput::new(voice_config.clone(), None, cx));
+        if voice_config.provider == pg_config::VOICE_PROVIDER_CLOUD {
+            let credential_task = cx.read_credentials(VOICE_CREDENTIAL_KEY);
+            let voice_for_key = voice.clone();
+            cx.spawn(async move |weak, cx| {
+                if let Ok(Some((_, bytes))) = credential_task.await {
+                    let key = String::from_utf8_lossy(&bytes).into_owned();
+                    let _ = weak.update(cx, |view, cx| {
+                        let config = view.config.voice.clone();
+                        voice_for_key.update(cx, |voice, cx| {
+                            voice.set_config(config, Some(key), cx);
+                            cx.notify();
+                        });
                     });
-                });
-            }
-        })
-        .detach();
+                }
+            })
+            .detach();
+        }
         cx.subscribe_in(
             &voice,
             window,
@@ -215,17 +223,21 @@ impl EmployeeView {
         let provider = ai.provider.clone();
         let needs_key = pg_config::ai_requires_api_key(&provider, &ai.base_url);
         let credential_key = ai_credential_key(&provider);
-        let credential_task = cx.read_credentials(&credential_key);
+        let credential_task = needs_key.then(|| cx.read_credentials(&credential_key));
         self.chat.error = None;
         self.chat.messages.push(ChatMessage {
             role: Role::User,
             text: text.clone(),
+            reasoning: String::new(),
         });
         self.chat.messages.push(ChatMessage {
             role: Role::Assistant,
             text: String::new(),
+            reasoning: String::new(),
         });
         self.chat.streaming = true;
+        self.chat.generation = self.chat.generation.wrapping_add(1);
+        let generation = self.chat.generation;
         self.chat.cancel = CancellationToken::default();
         let cancel = self.chat.cancel.clone();
         self.chat.scroll.scroll_to_bottom();
@@ -237,18 +249,22 @@ impl EmployeeView {
         );
         cx.notify();
         let task = cx.spawn(async move |weak, cx| {
-            let api_key = if needs_key {
+            let api_key = if let Some(credential_task) = credential_task {
                 match credential_task.await {
                     Ok(Some((_, bytes))) => Some(String::from_utf8_lossy(&bytes).into_owned()),
                     Ok(None) => {
                         let _ = weak.update(cx, |view, cx| {
-                            view.chat_failed("请先在设置 → AI 保存 API Key".into(), cx);
+                            if view.chat.generation == generation {
+                                view.chat_failed("请先在设置 → AI 保存 API Key".into(), cx);
+                            }
                         });
                         return;
                     }
                     Err(_) => {
                         let _ = weak.update(cx, |view, cx| {
-                            view.chat_failed("读取 API Key 失败".into(), cx);
+                            if view.chat.generation == generation {
+                                view.chat_failed("读取 API Key 失败".into(), cx);
+                            }
                         });
                         return;
                     }
@@ -267,7 +283,9 @@ impl EmployeeView {
                 Ok(adapter) => adapter,
                 Err(error) => {
                     let _ = weak.update(cx, |view, cx| {
-                        view.chat_failed(error_message(&error), cx);
+                        if view.chat.generation == generation {
+                            view.chat_failed(error_message(&error), cx);
+                        }
                     });
                     return;
                 }
@@ -275,39 +293,70 @@ impl EmployeeView {
             let agent = AgentLoop::new(adapter, NoTools, 1)
                 .with_system_prompt(system_prompt(&target))
                 .with_context_budget(budget);
-            let (tx, rx) = async_channel::bounded::<ChatEvent>(32);
+            let (tx, rx) = async_channel::unbounded::<ChatEvent>();
             let thread = std::thread::Builder::new()
                 .name("employee-chat".into())
                 .spawn(move || {
-                    let mut local = session;
-                    let result = agent.run_turn_stream_with_cancel(
-                        &mut local,
-                        text,
-                        &mut |event| {
-                            if let AgentStreamEvent::TextDelta(delta) = event {
-                                let _ = tx.send_blocking(ChatEvent::Delta(delta));
-                            }
-                            Ok(())
-                        },
-                        &cancel,
-                    );
-                    let _ =
-                        tx.send_blocking(ChatEvent::Finished(Box::new(local), result.map(|_| ())));
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut local = session;
+                        let result = agent.run_turn_stream_with_cancel(
+                            &mut local,
+                            text,
+                            &mut |event| {
+                                match event {
+                                    AgentStreamEvent::TextDelta(delta) => {
+                                        let _ = tx.send_blocking(ChatEvent::Delta(delta));
+                                    }
+                                    AgentStreamEvent::ReasoningDelta(delta) => {
+                                        let _ = tx.send_blocking(ChatEvent::Reasoning(delta));
+                                    }
+                                    _ => {}
+                                }
+                                Ok(())
+                            },
+                            &cancel,
+                        );
+                        (local, result)
+                    }));
+                    match outcome {
+                        Ok((local, result)) => {
+                            let _ = tx.send_blocking(ChatEvent::Finished(
+                                Box::new(local),
+                                result.map(|_| ()),
+                            ));
+                        }
+                        Err(_) => {
+                            let _ = tx.send_blocking(ChatEvent::Failed(
+                                "回复线程异常退出，请重试".into(),
+                            ));
+                        }
+                    }
                 });
             if thread.is_err() {
                 let _ = weak.update(cx, |view, cx| {
-                    view.chat_failed("无法启动对话线程".into(), cx);
+                    if view.chat.generation == generation {
+                        view.chat_failed("无法启动对话线程".into(), cx);
+                    }
                 });
                 return;
             }
             while let Ok(event) = rx.recv().await {
                 if weak
-                    .update(cx, |view, cx| view.handle_chat_event(event, cx))
+                    .update(cx, |view, cx| {
+                        if view.chat.generation == generation {
+                            view.handle_chat_event(event, cx);
+                        }
+                    })
                     .is_err()
                 {
                     break;
                 }
             }
+            let _ = weak.update(cx, |view, cx| {
+                if view.chat.generation == generation && view.chat.streaming {
+                    view.chat_failed("回复意外中断，请重试".into(), cx);
+                }
+            });
         });
         self.chat.task = Some(task);
     }
@@ -315,6 +364,9 @@ impl EmployeeView {
     fn handle_chat_event(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
         match event {
             ChatEvent::Delta(delta) => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
                 if let Some(message) = self
                     .chat
                     .messages
@@ -327,9 +379,29 @@ impl EmployeeView {
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
             }
+            ChatEvent::Reasoning(delta) => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                if let Some(message) = self
+                    .chat
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|message| message.role == Role::Assistant)
+                {
+                    message.reasoning.push_str(&delta);
+                }
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
             ChatEvent::Finished(session, result) => {
                 self.chat.session = *session;
                 self.chat.streaming = false;
+                if self.chat.cancel.is_cancelled() {
+                    cx.notify();
+                    return;
+                }
                 if let Err(error) = result {
                     self.chat_failed(error_message(&error), cx);
                     return;
@@ -341,6 +413,11 @@ impl EmployeeView {
                 }
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
+            }
+            ChatEvent::Failed(message) => {
+                if !self.chat.cancel.is_cancelled() {
+                    self.chat_failed(message, cx);
+                }
             }
         }
     }
@@ -381,10 +458,36 @@ impl EmployeeView {
                 Role::User => ("你", theme.primary),
                 Role::Assistant => (target.name.as_str(), theme.success),
             };
-            let text = if message.text.is_empty() && self.chat.streaming {
-                "正在回复…".to_owned()
+            let thinking = message.role == Role::Assistant
+                && self.chat.streaming
+                && message.text.trim().is_empty()
+                && !message.reasoning.trim().is_empty();
+            let bubble = if thinking {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child("思考中…"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(message.reasoning.clone()),
+                    )
             } else {
-                message.text.clone()
+                let text = if message.text.is_empty() && self.chat.streaming {
+                    "正在回复…".to_owned()
+                } else {
+                    message.text.clone()
+                };
+                v_flex()
+                    .text_size(px(13.))
+                    .text_color(theme.foreground)
+                    .child(text)
             };
             scroll = scroll.child(
                 v_flex()
@@ -403,9 +506,7 @@ impl EmployeeView {
                             .rounded(px(8.))
                             .bg(theme.muted.alpha(0.42))
                             .p_2()
-                            .text_size(px(13.))
-                            .text_color(theme.foreground)
-                            .child(text),
+                            .child(bubble),
                     ),
             );
         }
@@ -423,6 +524,12 @@ impl EmployeeView {
                     .child(scroll),
             )
             .child(floating_scrollbar(&self.chat.scroll, cx));
+        let thinking = self.chat.streaming
+            && self.chat.messages.last().is_some_and(|message| {
+                message.role == Role::Assistant
+                    && message.text.trim().is_empty()
+                    && !message.reasoning.trim().is_empty()
+            });
         let mut panel = v_flex()
             .id("employee-chat-panel")
             .size_full()
@@ -457,7 +564,11 @@ impl EmployeeView {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(theme.primary)
-                                .child("回复中…"),
+                                .child(if thinking {
+                                    "思考中…"
+                                } else {
+                                    "回复中…"
+                                }),
                         )
                     }),
             )

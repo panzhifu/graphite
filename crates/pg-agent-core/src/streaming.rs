@@ -10,6 +10,7 @@ pub struct ToolCallDelta {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelStreamEvent {
     TextDelta(String),
+    ReasoningDelta(String),
     ToolCallDelta(ToolCallDelta),
     Done(ModelResponse),
 }
@@ -17,6 +18,7 @@ pub enum ModelStreamEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentStreamEvent {
     TextDelta(String),
+    ReasoningDelta(String),
     ToolCall {
         name: String,
         arguments: serde_json::Value,
