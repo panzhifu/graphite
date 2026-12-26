@@ -57,7 +57,7 @@ cargo run --locked --package pg-employee -- company org
 
 ## 智能体对话面板
 
-点击员工形象放大后，左侧显示与该员工的对话结果区域，员工形象下方显示消息输入框和语音输入按钮，右侧仍为该员工的档案抽屉。对话使用 `config.json` 中当前的 AI 服务商配置和系统凭据管理器中的 API Key；本地地址与 Ollama 不读取 API Key。对话历史目前仅在本次运行内保留，切换员工后重新开始。模型输出的思考流（`reasoning_content` / `reasoning`）显示为“思考中…”，正式回复到达后替换为正文；后台线程异常退出、通道中断或请求失败都会结束“回复中”状态并显示错误，取消后可直接重新发送。
+点击员工形象放大后，左侧显示与该员工的对话结果区域，员工形象下方显示消息输入框和语音输入按钮，右侧仍为该员工的档案抽屉。对话使用 `config.json` 中当前的 AI 服务商配置和系统凭据管理器中的 API Key；本地地址与 Ollama 不读取 API Key。对话历史按员工持久化到配置目录 `agent-company/employee-sessions/<工号>/<session-id>.jsonl`（JSONL 会话日志）：重新打开员工对话自动恢复该员工最近一次会话，关闭面板或重启软件不丢历史；点击对话标题栏“新会话”可开始新会话，旧会话文件保留。重新进入时从 `SessionEvent` 重建用户/助手消息，工具调用与结果继续隐藏。模型输出的思考流（`reasoning_content` / `reasoning`）显示为“思考中…”，正式回复到达后替换为正文；后台线程异常退出、通道中断或请求失败都会结束“回复中”状态并显示错误，取消后可直接重新发送。
 
 对话通过 `CompanyRuntime` 按员工有效权限等级选择 `boss` / `department_head` / `employee` profile，使用统一工具运行时执行 `company.*` 工具；总智能体（`GH-0001`）首次运行自动初始化为 L3。工具调用与结果不在对话界面展示（仅高风险操作显示“允许/拒绝”确认条）；Shell/Network 与 worktree merge/discard 需要确认，公司内部写操作自动执行。工具失败或拒绝作为结构化结果返回模型继续对话；`developer.pi` 支持取消信号。
 

@@ -70,7 +70,7 @@ pub(super) enum ChatEvent {
         arguments: String,
         reply: mpsc::Sender<bool>,
     },
-    Finished(Box<Session>, AgentResult<()>),
+    Finished(Box<Session>, AgentResult<()>, Option<String>),
     Failed(String),
 }
 

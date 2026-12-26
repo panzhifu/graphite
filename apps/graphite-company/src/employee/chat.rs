@@ -3,6 +3,7 @@
 //! shared component.
 
 mod approval;
+mod session;
 
 use super::EmployeeView;
 use crate::company_workbench::company_tools::CompanyRuntime;
@@ -74,6 +75,48 @@ impl ChatState {
 }
 
 impl EmployeeView {
+    fn restore_chat_session(&mut self, employee_id: &str) {
+        match session::load_latest(employee_id) {
+            Ok(Some(loaded)) => {
+                self.chat.messages = session::messages(&loaded);
+                self.chat.session = loaded;
+            }
+            Ok(None) => {
+                let fresh = Session::new(SessionId::generate());
+                if let Err(error) = session::save(employee_id, &fresh) {
+                    self.chat.error = Some(format!("创建会话失败 · {error}"));
+                }
+                self.chat.session = fresh;
+            }
+            Err(error) => {
+                self.chat.error = Some(format!("读取历史会话失败 · {error}"));
+                self.chat.session = Session::new(SessionId::generate());
+            }
+        }
+    }
+
+    fn new_chat_session(&mut self, cx: &mut Context<Self>) {
+        if self.chat.streaming {
+            return;
+        }
+        let Some(target) = self.chat.target.clone() else {
+            return;
+        };
+        let fresh = Session::new(SessionId::generate());
+        if let Err(error) = session::save(&target.id, &fresh) {
+            self.chat.error = Some(format!("创建新会话失败 · {error}"));
+            return;
+        }
+        self.chat.session = fresh;
+        self.chat.messages.clear();
+        self.chat.error = None;
+        self.chat.approval = None;
+        self.chat.generation = self.chat.generation.wrapping_add(1);
+        cx.notify();
+    }
+}
+
+impl EmployeeView {
     pub(super) fn open_chat(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(person) = self.employees.get(index).cloned() else {
             return;
@@ -96,6 +139,7 @@ impl EmployeeView {
         }
         self.chat.cancel.cancel();
         self.chat = ChatState::default();
+        self.restore_chat_session(&target.id);
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("给「{}」发消息…", person.name))
         });
@@ -152,6 +196,7 @@ impl EmployeeView {
         self.chat.target = Some(target);
         self.chat.input = Some(input.clone());
         self.chat.voice = Some(voice);
+        self.chat.scroll.scroll_to_bottom();
         input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -254,8 +299,14 @@ impl EmployeeView {
             let thread = std::thread::Builder::new()
                 .name("employee-chat".into())
                 .spawn(move || {
+                    let mut optimistic = session.clone();
+                    optimistic.append(SessionEvent::User { text: text.clone() });
+                    let _ = session::save(&target.id, &optimistic);
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                        || -> Result<(Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>), String> {
+                        || -> Result<
+                            (Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>, Option<String>),
+                            String,
+                        > {
                             let root = pg_config::FileConfigStore::default_directory();
                             let runtime = CompanyRuntime::open_at(&root, &target.id)
                                 .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
@@ -287,14 +338,16 @@ impl EmployeeView {
                                 },
                                 &cancel,
                             );
-                            Ok((local, result))
+                            let save_error = session::save(&target.id, &local).err();
+                            Ok((local, result, save_error))
                         },
                     ));
                     match outcome {
-                        Ok(Ok((local, result))) => {
+                        Ok(Ok((local, result, save_error))) => {
                             let _ = tx.send_blocking(ChatEvent::Finished(
                                 Box::new(local),
                                 result.map(|_| ()),
+                                save_error,
                             ));
                         }
                         Ok(Err(message)) => {
@@ -388,7 +441,7 @@ impl EmployeeView {
                 });
                 cx.notify();
             }
-            ChatEvent::Finished(session, result) => {
+            ChatEvent::Finished(session, result, save_error) => {
                 let members_changed = session.events().any(|event| {
                     matches!(
                         event,
@@ -403,6 +456,9 @@ impl EmployeeView {
                     self.load(cx);
                 }
                 if self.chat.cancel.is_cancelled() {
+                    if let Some(error) = save_error {
+                        self.chat.error = Some(format!("会话保存失败 · {error}"));
+                    }
                     cx.notify();
                     return;
                 }
@@ -414,6 +470,9 @@ impl EmployeeView {
                     && last.text.trim().is_empty()
                 {
                     last.text = "（没有回复内容）".into();
+                }
+                if let Some(error) = save_error {
+                    self.chat.error = Some(format!("会话保存失败 · {error}"));
                 }
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
@@ -605,6 +664,14 @@ impl EmployeeView {
                                 } else {
                                     "回复中…"
                                 }),
+                        )
+                    })
+                    .when(!self.chat.streaming, |row| {
+                        row.child(
+                            Button::new("chat-new-session")
+                                .small()
+                                .label("新会话")
+                                .on_click(cx.listener(|view, _, _, cx| view.new_chat_session(cx))),
                         )
                     }),
             )
