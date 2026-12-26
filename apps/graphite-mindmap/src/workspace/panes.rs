@@ -37,7 +37,14 @@ impl Workspace {
                 if let Some(i) = s.tab_for(other.engine.document().id)
                     && i != s.active_tab
                 {
-                    let title = s.tabs[i].title.clone();
+                    let current = &s.tabs[i];
+                    if current.document.state_version() == other.engine.document().state_version()
+                        && current.title == other.document_title
+                        && current.dirty == other.dirty
+                    {
+                        continue;
+                    }
+                    let title = current.title.clone();
                     s.tabs[i] = CanvasTabSnapshot::from_state(other);
                     s.tabs[i].title = title;
                 }
@@ -53,8 +60,13 @@ impl Workspace {
             pane.state.update(cx, |other, cx| {
                 let s = self.state.read(cx);
                 if let Some(i) = s.tab_for(other.engine.document().id) {
-                    other.dirty = s.tab_dirty(i);
-                    other.document_title.clone_from(&s.tabs[i].title);
+                    let dirty = s.tab_dirty(i);
+                    let title = &s.tabs[i].title;
+                    if other.dirty == dirty && other.document_title == *title {
+                        return;
+                    }
+                    other.dirty = dirty;
+                    other.document_title.clone_from(title);
                     cx.notify();
                 }
             });
@@ -62,13 +74,18 @@ impl Workspace {
     }
 
     pub(super) fn present_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let active = state.active_tab;
-        let tabs = state.tabs.clone();
-        let mut keep = vec![CanvasPane {
+        let (active, tabs) = {
+            let state = self.state.read(cx);
+            (state.active_tab, state.tabs.clone())
+        };
+
+        let mut keep = Vec::with_capacity(tabs.len().max(1));
+        keep.push(CanvasPane {
             state: self.state.clone(),
             canvas: self.canvas.clone(),
-        }];
+        });
+        let mut structure_changed = false;
+        let mut visual_changed = false;
         for (i, tab) in tabs.into_iter().enumerate() {
             if i == active {
                 continue;
@@ -76,17 +93,35 @@ impl Workspace {
             if let Some(pane) = self.panes.iter().find(|p| {
                 p.state != self.state && p.state.read(cx).engine.document().id == tab.document.id
             }) {
-                pane.state.update(cx, |other, cx| {
-                    tab.restore_into(other);
-                    other.sync_active();
-                    cx.notify();
-                });
+                let current = pane.state.read(cx);
+                let same_document =
+                    current.engine.document().state_version() == tab.document.state_version();
+                let same_header = current.document_title == tab.title && current.dirty == tab.dirty;
+                if !same_document || !same_header {
+                    if same_document {
+                        let title = tab.title.clone();
+                        let dirty = tab.dirty;
+                        pane.state.update(cx, |other, cx| {
+                            other.document_title = title;
+                            other.dirty = dirty;
+                            cx.notify();
+                        });
+                    } else {
+                        pane.state.update(cx, |other, cx| {
+                            tab.restore_into(other);
+                            other.sync_active();
+                            cx.notify();
+                        });
+                    }
+                    visual_changed = true;
+                }
                 keep.push(CanvasPane {
                     state: pane.state.clone(),
                     canvas: pane.canvas.clone(),
                 });
                 continue;
             }
+            structure_changed = true;
             let source = self.state.read(cx);
             let mut other = source.fork_for_pane(source.actor);
             other.tabs = vec![tab.clone()];
@@ -108,16 +143,23 @@ impl Workspace {
         }
         let old = std::mem::replace(&mut self.panes, keep);
         self.focused_pane = 0;
-        self.area.update(cx, |area, cx| {
-            for pane in old {
-                if !self.panes.iter().any(|p| p.state == pane.state) {
-                    area.remove_panel(pane.canvas, window, cx);
-                }
+        let mut removed = false;
+        for pane in old {
+            if !self.panes.iter().any(|p| p.state == pane.state) {
+                self.area
+                    .update(cx, |area, cx| area.remove_panel(pane.canvas, window, cx));
+                removed = true;
             }
-            area.select_panel(PanelId::from(self.canvas.entity_id()), window, cx);
-        });
-        self.focus_body(window, cx);
-        cx.notify();
+        }
+        if structure_changed {
+            self.area.update(cx, |area, cx| {
+                area.select_panel(PanelId::from(self.canvas.entity_id()), window, cx);
+            });
+            self.focus_body(window, cx);
+        }
+        if structure_changed || removed || visual_changed {
+            cx.notify();
+        }
     }
 
     pub(super) fn focus_pane(&mut self, index: usize, cx: &mut Context<Self>) {

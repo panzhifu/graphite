@@ -60,7 +60,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.nav_focus.focus(window, cx);
-        self.sync_all_panes(cx);
+        if open {
+            self.sync_all_panes(cx);
+        }
         self.error = self
             .state
             .update(cx, |s, ctx| -> AppResult<()> {
