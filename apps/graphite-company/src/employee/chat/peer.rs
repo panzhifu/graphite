@@ -12,7 +12,6 @@ use crate::company_workbench::message_bus::{MAX_AUTO_DEPTH, PeerDelivery, PeerTu
 use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, ApprovalResolver, CancellationToken, ContextBudget,
     ModelProviderConfig, PeerMessageInput, PermissionMode, Session, SessionEvent, SessionId,
-    TurnEndReason,
 };
 use pg_employee::directory::compat::DirectoryCompany;
 
@@ -71,7 +70,6 @@ pub(crate) struct WorkerDeliveryService {
     root: PathBuf,
     model_config: ModelProviderConfig,
     model_label: String,
-    max_steps: usize,
     budget: ContextBudget,
     context_window: usize,
     cancel: CancellationToken,
@@ -85,7 +83,6 @@ impl WorkerDeliveryService {
         root: PathBuf,
         model_config: ModelProviderConfig,
         model_label: String,
-        max_steps: usize,
         budget: ContextBudget,
         context_window: usize,
         cancel: CancellationToken,
@@ -96,7 +93,6 @@ impl WorkerDeliveryService {
             root,
             model_config,
             model_label,
-            max_steps,
             budget,
             context_window,
             cancel,
@@ -154,7 +150,7 @@ impl PeerDelivery for WorkerDeliveryService {
             );
             prompt.push_str(&instructions);
         }
-        let agent = AgentLoop::new(adapter, dispatcher, self.max_steps)
+        let agent = AgentLoop::new(adapter, dispatcher)
             .with_system_prompt(prompt)
             .with_context_budget(self.budget)
             .with_context_window(self.context_window)
@@ -177,7 +173,7 @@ impl PeerDelivery for WorkerDeliveryService {
         );
         let save_error = session::save_at(root, &target.id, &session).err();
         match result {
-            Ok(reason) => {
+            Ok(_) => {
                 if let Some(error) = save_error {
                     return Err(format!("保存接收方会话失败：{error}"));
                 }
@@ -193,14 +189,7 @@ impl PeerDelivery for WorkerDeliveryService {
                     .last()
                     .unwrap_or_default();
                 if reply.is_empty() {
-                    if reason == TurnEndReason::MaxSteps {
-                        Err(format!(
-                            "接收方回合达到最大步数上限（{} 步）",
-                            self.max_steps
-                        ))
-                    } else {
-                        Err("接收方没有生成回复".into())
-                    }
+                    Err("接收方没有生成回复".into())
                 } else {
                     Ok(reply)
                 }

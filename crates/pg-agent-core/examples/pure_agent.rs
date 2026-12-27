@@ -14,7 +14,7 @@ impl ModelAdapter for Offline {
     }
 }
 fn main() -> AgentResult<()> {
-    let agent = AgentLoop::without_tools(Box::new(Offline), 2);
+    let agent = AgentLoop::without_tools(Box::new(Offline));
     let mut session = Session::new(SessionId::generate());
     agent.run_turn(&mut session, "hello")?;
     for event in session.events() {

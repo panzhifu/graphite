@@ -28,7 +28,6 @@ pub(super) struct WorkerConfig {
     root: PathBuf,
     model_config: ModelProviderConfig,
     model_label: String,
-    max_steps: usize,
     budget: ContextBudget,
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
 }
@@ -137,7 +136,6 @@ fn process_job(
         config.root.clone(),
         config.model_config.clone(),
         config.model_label.clone(),
-        config.max_steps,
         config.budget,
         context_window,
         CancellationToken::default(),
@@ -287,7 +285,6 @@ impl EmployeeView {
                 model: ai.model.clone(),
             },
             model_label: ai.model,
-            max_steps: ai.max_steps.max(2),
             budget,
             mcp: self.mcp.clone(),
         });

@@ -49,7 +49,7 @@ fn loop_executes_tool_then_finishes() {
     model.push_response(ModelResponse::tool_call("echo", json!({"text": "hi"})));
     model.push_response(ModelResponse::text("done"));
 
-    let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher, 4);
+    let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher).with_step_limit(Some(4));
     let mut session = Session::new(SessionId::new("s1"));
     let reason = loop_engine.run_turn(&mut session, "say hi").unwrap();
 
@@ -84,7 +84,7 @@ impl ModelAdapter for RecordingAdapter {
 fn no_tools_reaches_model_as_empty_list() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
     let adapter = RecordingAdapter { seen: seen.clone() };
-    let loop_engine = AgentLoop::new(Box::new(adapter), EmptyDispatcher, 1);
+    let loop_engine = AgentLoop::new(Box::new(adapter), EmptyDispatcher).with_step_limit(Some(1));
 
     let mut session = Session::new(SessionId::new("s-no-tools"));
     loop_engine.run_turn(&mut session, "hello").unwrap();
@@ -111,7 +111,7 @@ impl ModelAdapter for CancelOnCallAdapter {
 fn cancelled_before_start_appends_turn_end() {
     let model = MockModelAdapter::new();
     model.push_response(ModelResponse::text("unused"));
-    let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
+    let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher).with_step_limit(Some(4));
     let mut session = Session::new(SessionId::new("s1"));
     let token = CancellationToken::default();
     token.cancel();
@@ -133,7 +133,7 @@ fn cancelled_after_model_call_appends_turn_end() {
     let model = CancelOnCallAdapter {
         token: token.clone(),
     };
-    let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
+    let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher).with_step_limit(Some(4));
     let mut session = Session::new(SessionId::new("s1"));
 
     let error = loop_engine
@@ -167,7 +167,8 @@ impl ModelAdapter for UsageAdapter {
 
 #[test]
 fn usage_samples_are_recorded_when_context_window_is_configured() {
-    let engine = AgentLoop::new(Box::new(UsageAdapter), EchoDispatcher, 1)
+    let engine = AgentLoop::new(Box::new(UsageAdapter), EchoDispatcher)
+        .with_step_limit(Some(1))
         .with_context_window(8_000)
         .with_model_label("demo-model")
         .with_system_prompt("system prompt")
@@ -213,7 +214,7 @@ fn usage_samples_are_recorded_when_context_window_is_configured() {
 
 #[test]
 fn usage_samples_stay_disabled_without_a_context_window() {
-    let engine = AgentLoop::new(Box::new(UsageAdapter), EchoDispatcher, 1);
+    let engine = AgentLoop::new(Box::new(UsageAdapter), EchoDispatcher).with_step_limit(Some(1));
     let mut session = Session::new(SessionId::new("usage-off"));
     engine.run_turn(&mut session, "hello").unwrap();
     assert!(
@@ -229,8 +230,8 @@ fn peer_message_turn_records_untrusted_data_without_user_event() {
     let engine = AgentLoop::new(
         Box::new(RecordingAdapter { seen: seen.clone() }),
         EmptyDispatcher,
-        1,
     )
+    .with_step_limit(Some(1))
     .with_system_prompt("system");
     let mut session = Session::new(SessionId::new("peer"));
     engine
@@ -265,13 +266,36 @@ fn peer_message_turn_records_untrusted_data_without_user_event() {
 }
 
 #[test]
-fn loop_stops_at_max_steps() {
+fn turn_runs_without_a_built_in_step_limit() {
+    let model = MockModelAdapter::new();
+    for _ in 0..40 {
+        model.push_response(ModelResponse::tool_call("echo", json!({"text": "again"})));
+    }
+    model.push_response(ModelResponse::text("done"));
+
+    let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher);
+    assert_eq!(loop_engine.step_limit(), None);
+    let mut session = Session::new(SessionId::new("unbounded"));
+    let reason = loop_engine.run_turn(&mut session, "long task").unwrap();
+
+    assert_eq!(reason, TurnEndReason::Completed);
+    assert_eq!(
+        session
+            .events()
+            .filter(|event| matches!(event, SessionEvent::ToolCall { .. }))
+            .count(),
+        40
+    );
+}
+
+#[test]
+fn loop_stops_at_explicit_step_limit() {
     let model = MockModelAdapter::new();
     for _ in 0..3 {
         model.push_response(ModelResponse::tool_call("echo", json!({"text": "again"})));
     }
 
-    let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher, 2);
+    let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher).with_step_limit(Some(2));
     let mut session = Session::new(SessionId::new("s1"));
     let reason = loop_engine.run_turn(&mut session, "loop").unwrap();
 

@@ -138,15 +138,17 @@ fn root_keeps_write_access_children_cannot_write_undo_or_call_plugins() {
         })
     });
     let count = writes.clone();
-    let agent = AgentLoop::from_shared(model, tools, 6).with_collaboration(
-        Collaboration::new("scope", "test", move |info| {
-            Box::new(Probe {
-                host: Host::new(&info.path),
-                writes: count.clone(),
+    let agent = AgentLoop::from_shared(model, tools)
+        .with_step_limit(Some(6))
+        .with_collaboration(
+            Collaboration::new("scope", "test", move |info| {
+                Box::new(Probe {
+                    host: Host::new(&info.path),
+                    writes: count.clone(),
+                })
             })
-        })
-        .with_child_access(|_, _| true),
-    );
+            .with_child_access(|_, _| true),
+        );
     execute(&agent);
     assert_eq!(writes.load(Ordering::SeqCst), 1);
 }

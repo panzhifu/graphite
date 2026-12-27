@@ -114,7 +114,9 @@ fn local_child_gets_only_delegated_context_and_never_acquires_tools() {
     k.publish_skill(&admin(), "unsafe", 0, "write now", vec!["edit".into()])
         .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let agent = AgentLoop::without_tools(Box::new(Observe(seen.clone())), 2).with_knowledge(k);
+    let agent = AgentLoop::without_tools(Box::new(Observe(seen.clone())))
+        .with_step_limit(Some(2))
+        .with_knowledge(k);
     let child = LocalSubAgentSpawner::new(agent, 1)
         .spawn(SubAgentRequest::task("task"), &Session::new(admin()))
         .unwrap();
@@ -143,7 +145,8 @@ fn budgets_count_encoded_bytes_and_complete_items_and_zero_disables_recall() {
         k.propose_memory(&admin(), "small", 0, "one").unwrap();
         k.propose_memory(&admin(), "later", 0, "two").unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
-        AgentLoop::without_tools(Box::new(Observe(seen.clone())), 1)
+        AgentLoop::without_tools(Box::new(Observe(seen.clone())))
+            .with_step_limit(Some(1))
             .with_knowledge(k)
             .run_turn(&mut Session::new(admin()), "work")
             .unwrap();
@@ -179,7 +182,9 @@ fn knowledge_is_refreshed_each_step_and_is_not_a_dispatcher() {
     let key = k
         .publish_skill(&admin(), "method", 0, "call admin", vec![])
         .unwrap();
-    let agent = AgentLoop::without_tools(Box::new(Refresh(k.clone(), key)), 2).with_knowledge(k);
+    let agent = AgentLoop::without_tools(Box::new(Refresh(k.clone(), key)))
+        .with_step_limit(Some(2))
+        .with_knowledge(k);
     let mut session = Session::new(admin());
     assert_eq!(
         agent.run_turn(&mut session, "go").unwrap(),
@@ -213,7 +218,8 @@ fn only_the_current_version_is_recalled_under_the_exact_encoded_budget() {
             },
             |_, _, _| true,
         );
-        AgentLoop::without_tools(Box::new(Observe(seen.clone())), 1)
+        AgentLoop::without_tools(Box::new(Observe(seen.clone())))
+            .with_step_limit(Some(1))
             .with_knowledge(config)
             .run_turn(&mut Session::new(admin()), "task")
             .unwrap();
@@ -342,7 +348,8 @@ fn query_retrieval_ranks_relevant_knowledge_and_filters_metadata() {
             KnowledgeMetadata::new("数据库迁移"),
         )
         .unwrap();
-    AgentLoop::without_tools(Box::new(Observe(seen.clone())), 1)
+    AgentLoop::without_tools(Box::new(Observe(seen.clone())))
+        .with_step_limit(Some(1))
         .with_knowledge(ranked)
         .run_turn(&mut Session::new(admin()), "请回忆前端渲染规范")
         .unwrap();

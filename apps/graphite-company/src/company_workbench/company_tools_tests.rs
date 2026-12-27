@@ -251,7 +251,8 @@ fn agent_loop_runs_boss_permission_tool_and_denies_employee_tool_calls() {
         json!({"action":"list_levels"}),
     ));
     adapter.push_response(ModelResponse::text("完成"));
-    let agent = AgentLoop::new(Box::new(adapter), runtime.into_dispatcher(), 4)
+    let agent = AgentLoop::new(Box::new(adapter), runtime.into_dispatcher())
+        .with_step_limit(Some(4))
         .with_permission(PermissionMode::Trust);
     let mut session = Session::new(SessionId::generate());
     agent.run_turn(&mut session, "查看权限等级").unwrap();
@@ -268,7 +269,8 @@ fn agent_loop_runs_boss_permission_tool_and_denies_employee_tool_calls() {
         json!({"action":"list_levels"}),
     ));
     adapter.push_response(ModelResponse::text("完成"));
-    let agent = AgentLoop::new(Box::new(adapter), employee.into_dispatcher(), 4)
+    let agent = AgentLoop::new(Box::new(adapter), employee.into_dispatcher())
+        .with_step_limit(Some(4))
         .with_permission(PermissionMode::Trust);
     let mut session = Session::new(SessionId::generate());
     let _ = agent.run_turn(&mut session, "尝试提权");

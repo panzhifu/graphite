@@ -119,7 +119,6 @@ pub struct AiConfig {
     pub base_url: String,
     /// Stable id: `ask`, `trust`, `readonly`, `deny`, `yolo`.
     pub permission_mode: String,
-    pub max_steps: usize,
     #[serde(default = "default_context_max_events")]
     pub context_max_events: usize,
     #[serde(default = "default_context_max_chars")]
@@ -127,9 +126,6 @@ pub struct AiConfig {
     #[serde(default = "default_context_keep_recent")]
     pub context_keep_recent: usize,
 }
-
-pub const DEFAULT_AI_MAX_STEPS: usize = 32;
-pub const MIN_AI_MAX_STEPS: usize = 16;
 
 fn default_ai_api() -> String {
     AI_API_OPENAI_COMPLETIONS.into()
@@ -224,19 +220,9 @@ impl AiConfig {
             model: "deepseek-v4-flash".into(),
             base_url: "https://api.deepseek.com".into(),
             permission_mode: "ask".into(),
-            max_steps: DEFAULT_AI_MAX_STEPS,
             context_max_events: default_context_max_events(),
             context_max_chars: default_context_max_chars(),
             context_keep_recent: default_context_keep_recent(),
-        }
-    }
-
-    /// Old builds defaulted to 8 steps, which is far too low for one agentic
-    /// turn that reads files and calls tools. Low legacy values normalize to
-    /// the new default; explicit values >= the floor are preserved.
-    pub fn normalize(&mut self) {
-        if self.max_steps < MIN_AI_MAX_STEPS {
-            self.max_steps = DEFAULT_AI_MAX_STEPS;
         }
     }
 }
@@ -552,11 +538,6 @@ impl Default for WorkspacePreferences {
 }
 
 impl AppConfig {
-    pub fn normalize(&mut self) {
-        self.ai.normalize();
-        self.update.normalize();
-    }
-
     pub fn remember(&mut self, mut entry: RecentProjectRef) {
         if let Some(old) = self.recent_projects.iter().find(|p| p.path == entry.path) {
             entry.favorite = old.favorite;
@@ -589,7 +570,6 @@ mod tests {
         assert_eq!(config.ai.api, "openai-completions");
         assert_eq!(config.ai.model, "deepseek-v4-flash");
         assert_eq!(config.ai.permission_mode, "ask");
-        assert_eq!(config.ai.max_steps, 32);
         assert_eq!(config.ai.context_max_events, 64);
         assert_eq!(config.ai.context_max_chars, 24_000);
         assert_eq!(config.ai.context_keep_recent, 12);
@@ -657,16 +637,16 @@ mod tests {
 
         let custom = AiConfig {
             permission_mode: "yolo".into(),
-            max_steps: 64,
+            context_max_events: 128,
             ..AiConfig::default()
         };
         let switched = AiConfig {
             permission_mode: custom.permission_mode.clone(),
-            max_steps: custom.max_steps,
+            context_max_events: custom.context_max_events,
             ..AiConfig::default_for_provider(AI_PROVIDER_OLLAMA)
         };
         assert_eq!(switched.permission_mode, "yolo");
-        assert_eq!(switched.max_steps, 64);
+        assert_eq!(switched.context_max_events, 128);
     }
 
     #[test]
@@ -685,18 +665,6 @@ mod tests {
         assert_eq!(config.ai.context_max_chars, 24_000);
         assert_eq!(config.ai.context_keep_recent, 12);
         assert_eq!(config.version, CONFIG_VERSION);
-    }
-
-    #[test]
-    fn low_legacy_max_steps_is_raised_to_new_default() {
-        let mut config: AppConfig =
-            serde_json::from_str(r#"{"version":1,"ai":{"max_steps":8}}"#).unwrap();
-        config.normalize();
-        assert_eq!(config.ai.max_steps, 32);
-        let mut explicit = AppConfig::default();
-        explicit.ai.max_steps = 16;
-        explicit.normalize();
-        assert_eq!(explicit.ai.max_steps, 16);
     }
 
     #[test]

@@ -544,8 +544,7 @@ write recovery/<project>/<canvas>.graphite (原子写 + sync_all)
     "provider": "deepseek",
     "model": "deepseek-v4-flash",
     "base_url": "https://api.deepseek.com",
-    "permission_mode": "ask",
-    "max_steps": 8
+    "permission_mode": "ask"
   },
   "plugins": {
     "outline": {

@@ -500,21 +500,6 @@ impl EmployeeView {
                 ("yolo".into(), ui.ai_permission_yolo.into()),
             ],
         );
-        let max_steps = dropdown_item(
-            ui.ai_max_steps,
-            weak,
-            |view| view.config.ai.max_steps.to_string().into(),
-            |view, value, cx| {
-                view.config.ai.max_steps = value.parse().unwrap_or(pg_config::DEFAULT_AI_MAX_STEPS);
-                view.apply_settings(cx);
-            },
-            vec![
-                ("16".into(), "16".into()),
-                ("32".into(), "32".into()),
-                ("64".into(), "64".into()),
-                ("128".into(), "128".into()),
-            ],
-        );
         let model_field = self.ai_model.clone();
         let base_url_field = self.ai_base_url.clone();
         let save_weak = weak.clone();
@@ -615,7 +600,7 @@ impl EmployeeView {
                 .title(ui.ai_provider)
                 .items([provider, api]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
-            SettingGroup::new().items([permission, max_steps]),
+            SettingGroup::new().item(permission),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),
         ])
     }

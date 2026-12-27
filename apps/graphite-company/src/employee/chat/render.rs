@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled,
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Sizable as _,
+        ActiveTheme, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Textarea,
@@ -128,31 +128,6 @@ impl EmployeeView {
                     }),
             )
             .child(scroll_area);
-        if let Some(notice) = &self.chat.notice {
-            panel = panel.child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .items_start()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .bg(theme.warning.alpha(0.08))
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(13.))
-                            .text_color(theme.warning),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.warning)
-                            .child(notice.clone()),
-                    ),
-            );
-        }
         if let Some(error) = &self.chat.error {
             panel = panel.child(
                 div()

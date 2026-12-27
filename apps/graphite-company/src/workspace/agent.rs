@@ -309,7 +309,6 @@ impl Workspace {
             config: panel.config.clone(),
             mode: std::mem::take(&mut panel.mode),
             permission_mode: self.config.ai.permission_mode.clone(),
-            max_steps: self.config.ai.max_steps,
             context_max_events: self.config.ai.context_max_events,
             context_max_chars: self.config.ai.context_max_chars,
             context_keep_recent: self.config.ai.context_keep_recent,

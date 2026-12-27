@@ -128,7 +128,6 @@ impl EmployeeView {
         self.chat.messages.clear();
         self.chat.history.clear();
         self.chat.error = None;
-        self.chat.notice = None;
         self.chat.approval = None;
         self.chat.context_open = false;
         self.chat.messages_open = false;

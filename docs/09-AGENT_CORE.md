@@ -191,16 +191,16 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 
 ```rust
 pub struct AgentLoop {
-    model: Box<dyn ModelAdapter>,
-    tools: Box<dyn ToolDispatcher>,
-    max_steps: usize,
+    model: Arc<dyn ModelAdapter>,
+    tools: Arc<dyn ToolDispatcher>,
+    step_limit: Option<usize>, // 默认 None：无内置步数上限（对齐 dsh）
     system_prompt: String,
     permission: PermissionPolicy,
-    approval: Option<Box<dyn ApprovalResolver>>,
+    approval: Option<Arc<dyn ApprovalResolver>>,
 }
 ```
 
-流程：写入 Session → 按 `ContextBudget` 压缩为请求消息 → 模型返回文本或 ToolCall → 执行工具并写回 `ToolResult` → 循环直到无工具调用或达到 `max_steps` → `TurnEnd`。
+流程：写入 Session → 按 `ContextBudget` 压缩为请求消息 → 模型返回文本或 ToolCall → 执行工具并写回 `ToolResult` → 循环直到模型不再发起工具调用、取消或错误 → `TurnEnd`。与 dsh 核心循环一致，普通对话/AI 面板不设内置步数上限；仅协作子代理等有界嵌入场景可通过 `with_step_limit(Some(n))` 显式选择步数上限。`ai.max_steps` 配置项和设置页「最大步数」已删除（旧配置读取时忽略该字段）。
 
 上下文压缩只投影到 `ModelRequest`，不修改 append-only Session；最近若干事件优先保留，较早事件折叠为确定性摘要，长工具结果会被截断。
 
@@ -255,7 +255,7 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 ## 8. 桌面面板 [已实现]
 
 1. 打开画布顶栏的「Agent」。需要先在「设置 → AI」配置模型服务，或通过 Magpie 插件写入模型配置；未配置时发送会提示配置模型。打开面板会自动恢复本画布最近会话。
-2. 选择「API 设置」，输入当前 provider 的 API Key，点击「保存并联网」。以后可选择「使用已存密钥联网」。密钥按 provider 隔离存放在系统凭据管理器，DeepSeek 沿用旧 key，OpenAI-compatible 使用独立 key，Ollama 不需要密钥。模型、API 地址、provider、工具审批模式、最大步数在「设置 → AI」中统一配置。上下文预算使用 `config.json` 的 `ai.context_max_events / context_max_chars / context_keep_recent` 字段（旧配置自动使用默认值）。
+2. 选择「API 设置」，输入当前 provider 的 API Key，点击「保存并联网」。以后可选择「使用已存密钥联网」。密钥按 provider 隔离存放在系统凭据管理器，DeepSeek 沿用旧 key，OpenAI-compatible 使用独立 key，Ollama 不需要密钥。模型、API 地址、provider、工具审批模式在「设置 → AI」中统一配置（无内置步数上限）。上下文预算使用 `config.json` 的 `ai.context_max_events / context_max_chars / context_keep_recent` 字段（旧配置自动使用默认值）。
 3. 联网模式按 provider 构造 adapter：DeepSeek、OpenAI-compatible、Ollama。发送消息时会提交压缩后的上下文、工具参数和结果、视口中心与工具定义，可能产生费用（本地 Ollama 除外）。工具执行前仍须审批，拒绝会将拒绝状态反馈给模型。每次写入成功后更新文档快照和审批版本。
 4. 点击「委派子 Agent」后发送一条任务。子 Agent 使用独立上下文和当前模式，沿用相同的工具审批与文档权限。父会话记录任务、工具结果和回复。委派只对下一条消息生效，同一时间执行一个任务，不递归委派。
 5. 点击「新会话」开始空白对话，用「更早」和「更新」切换已保存的会话。序号 1 是最近修改的会话。会话以明文 JSONL 存储在配置目录下的 `agent-sessions/<画布 ID>/<provider>`，包括对话和工具返回的数据。删除密钥不会删除历史。重新打开面板后恢复该 provider 最近会话。

@@ -327,11 +327,9 @@ fn collaboration_requires_registration_policy_and_an_active_supervisor() {
     let adapter = MockModelAdapter::new();
     adapter.push_response(ModelResponse::tool_call("list_agents", json!({})));
     adapter.push_response(ModelResponse::text("done"));
-    let agent = AgentLoop::new(Box::new(adapter), host, 3).with_collaboration(Collaboration::new(
-        "fixture",
-        "mock",
-        |_| Box::new(NoTools),
-    ));
+    let agent = AgentLoop::new(Box::new(adapter), host)
+        .with_step_limit(Some(3))
+        .with_collaboration(Collaboration::new("fixture", "mock", |_| Box::new(NoTools)));
     let mut session = Session::new(SessionId::generate());
     agent.run_turn(&mut session, "list").unwrap();
     assert!(session.events().any(

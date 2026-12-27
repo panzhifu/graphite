@@ -82,13 +82,26 @@ impl FileConfigStore {
             .with_source(error)
             .with_field("path", path.display().to_string())
         })?;
-        let mut config: AppConfig = serde_json::from_str(text).map_err(|error| {
+        let mut value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
+            AppError::new(ErrorCode::ConfigParseFailed, "failed to parse config file")
+                .with_source(error)
+                .with_field("path", path.display().to_string())
+        })?;
+        // Older builds persisted `ai.max_steps`; the dsh-style loop has no
+        // built-in step budget so drop the retired key on read.
+        if let Some(ai) = value
+            .get_mut("ai")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            ai.remove("max_steps");
+        }
+        let mut config: AppConfig = serde_json::from_value(value).map_err(|error| {
             AppError::new(ErrorCode::ConfigParseFailed, "failed to parse config file")
                 .with_source(error)
                 .with_field("path", path.display().to_string())
         })?;
         Self::check_version(config.version)?;
-        config.normalize();
+        config.update.normalize();
         Ok(config)
     }
 
@@ -177,7 +190,7 @@ where
 {
     let mut config = store.load()?;
     change(&mut config);
-    config.normalize();
+    config.update.normalize();
     store.save(&config)?;
     Ok(config)
 }
@@ -230,6 +243,31 @@ mod tests {
         assert!(!updated.update.auto_download);
         assert!(!updated.update.auto_install);
         assert!(updated.update.auto_check);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_max_steps_key_is_dropped_on_load() {
+        let root = std::env::temp_dir().join(format!(
+            "graphite-config-legacy-max-steps-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"version":1,"appearance":{"theme":"light"},"ai":{"model":"custom","max_steps":8}}"#,
+        )
+        .unwrap();
+        let store = FileConfigStore::new(&root);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.appearance.theme, "light");
+        assert_eq!(loaded.ai.model, "custom");
+        let bytes = std::fs::read_to_string(store.path()).unwrap();
+        store.save(&loaded).unwrap();
+        let saved = std::fs::read_to_string(store.path()).unwrap();
+        assert!(bytes.contains("max_steps"));
+        assert!(!saved.contains("max_steps"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -308,7 +308,7 @@ mod tests {
         company.verify_memory("GH-0002", other).unwrap();
 
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let agent = AgentLoop::without_tools(Box::new(Capture(seen.clone())), 2)
+        let agent = AgentLoop::without_tools(Box::new(Capture(seen.clone())))
             .with_knowledge(knowledge_for_employee(dir.path(), "GH-0001"));
         agent
             .run_turn(&mut Session::new(SessionId::new("chat-1")), "回忆一下")
@@ -456,7 +456,7 @@ mod tests {
         let mut session = Session::new(SessionId::new("chat-rank"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let agent =
-            AgentLoop::without_tools(Box::new(Capture(seen.clone())), 1).with_knowledge(knowledge);
+            AgentLoop::without_tools(Box::new(Capture(seen.clone()))).with_knowledge(knowledge);
         agent
             .run_turn(&mut session, "请回忆前端渲染的做法")
             .unwrap();

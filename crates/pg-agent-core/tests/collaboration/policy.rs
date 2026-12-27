@@ -12,7 +12,9 @@ fn configuration_alone_neither_advertises_nor_executes_collaboration() {
         assert!(result(req, "permission denied", false));
         Ok(ModelResponse::text("done"))
     });
-    let agent = AgentLoop::from_shared(model, NoTools, 2).with_collaboration(config());
+    let agent = AgentLoop::from_shared(model, NoTools)
+        .with_step_limit(Some(2))
+        .with_collaboration(config());
     let root = execute(&agent);
     assert_eq!(root.agents().len(), 1);
 }
@@ -96,7 +98,8 @@ fn revoked_grant_is_rechecked_after_approval() {
         assert!(result(req, "permission denied", false));
         Ok(ModelResponse::text("done"))
     });
-    let agent = AgentLoop::from_shared(model, Revocable(Host::new("lead"), active.clone()), 2)
+    let agent = AgentLoop::from_shared(model, Revocable(Host::new("lead"), active.clone()))
+        .with_step_limit(Some(2))
         .with_collaboration(config())
         .with_permission(PermissionMode::Default)
         .with_approval(Box::new(Revoke(active.clone())));

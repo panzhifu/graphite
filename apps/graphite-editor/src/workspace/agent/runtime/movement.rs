@@ -389,7 +389,7 @@ fn agent_retries_same_session_call_five_times_without_second_prompt() {
     model.push_response(ModelResponse::tool_call(MOVE_NODE, args(&s)));
     model.push_response(ModelResponse::text("done"));
     let worker = std::thread::spawn(move || {
-        let agent = AgentLoop::new(Box::new(model), Retry(Dispatcher(run.clone())), 3);
+        let agent = AgentLoop::new(Box::new(model), Retry(Dispatcher(run.clone())));
         let mut session = Session::new(SessionId::generate());
         agent
             .run_turn_stream_with_cancel(&mut session, "move", &mut |_| Ok(()), &run.cancel)

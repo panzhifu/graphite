@@ -139,7 +139,10 @@ pub enum TurnEndReason {
 pub struct AgentLoop {
     model: Arc<dyn ModelAdapter>,
     tools: Arc<dyn ToolDispatcher>,
-    max_steps: usize,
+    /// Optional explicit safety cap for embedded harnesses such as
+    /// collaboration members. `None` (the default) mirrors dsh: a turn keeps
+    /// running until the model stops calling tools, cancellation, or an error.
+    step_limit: Option<usize>,
     system_prompt: String,
     permission: PermissionPolicy,
     approval: Option<Arc<dyn ApprovalResolver>>,
@@ -155,26 +158,18 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
-    pub fn new<D: ToolDispatcher + 'static>(
-        model: Box<dyn ModelAdapter>,
-        tools: D,
-        max_steps: usize,
-    ) -> Self {
-        Self::from_shared(Arc::from(model), tools, max_steps)
+    pub fn new<D: ToolDispatcher + 'static>(model: Box<dyn ModelAdapter>, tools: D) -> Self {
+        Self::from_shared(Arc::from(model), tools)
     }
 
-    pub fn from_shared(
-        model: Arc<dyn ModelAdapter>,
-        tools: impl ToolDispatcher + 'static,
-        max_steps: usize,
-    ) -> Self {
+    pub fn from_shared(model: Arc<dyn ModelAdapter>, tools: impl ToolDispatcher + 'static) -> Self {
         Self {
             model,
             tools: Arc::new(tools),
             member: None,
             collaboration: None,
             approval_timeout: Duration::from_secs(300),
-            max_steps: max_steps.max(1),
+            step_limit: None,
             system_prompt: "You are a helpful assistant.".into(),
             permission: PermissionPolicy::new(PermissionMode::Yolo),
             approval: None,
@@ -187,8 +182,16 @@ impl AgentLoop {
         }
     }
 
-    pub fn without_tools(model: Box<dyn ModelAdapter>, max_steps: usize) -> Self {
-        Self::new(model, NoTools, max_steps)
+    pub fn without_tools(model: Box<dyn ModelAdapter>) -> Self {
+        Self::new(model, NoTools)
+    }
+
+    /// Opt into an explicit step cap. Normal agent turns have no built-in
+    /// limit (matching dsh); this is only for bounded embedded harnesses such
+    /// as collaboration workers.
+    pub fn with_step_limit(mut self, limit: Option<usize>) -> Self {
+        self.step_limit = limit.map(|limit| limit.max(1));
+        self
     }
 
     pub fn with_approval_timeout(mut self, timeout: Duration) -> Self {
@@ -253,8 +256,8 @@ impl AgentLoop {
         self
     }
 
-    pub fn max_steps(&self) -> usize {
-        self.max_steps
+    pub fn step_limit(&self) -> Option<usize> {
+        self.step_limit
     }
 
     pub fn model_name(&self) -> &str {
@@ -350,7 +353,7 @@ impl AgentLoop {
         }
         let mut child = self.clone();
         child.collaboration = None;
-        child.max_steps = self.max_steps.min(32);
+        child.step_limit = self.step_limit.map(|limit| limit.min(32));
         let supervisor = Supervisor::start(session, config.clone(), child, cancellation)?;
         let result =
             self.clone()
@@ -399,7 +402,11 @@ impl AgentLoop {
                 });
             }
         }
-        for step in 0..self.max_steps {
+        let mut step = 0usize;
+        loop {
+            if self.step_limit.is_some_and(|limit| step >= limit) {
+                return Ok(TurnEndReason::MaxSteps);
+            }
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
@@ -441,16 +448,18 @@ impl AgentLoop {
                 cancellation,
             )?;
             if used_tool {
+                step += 1;
                 continue;
             }
-            if let Some(member) = &self.member
-                && !member.settled(step + 1 < self.max_steps)?
-            {
-                continue;
+            if let Some(member) = &self.member {
+                let more_steps = self.step_limit.is_none_or(|limit| step + 1 < limit);
+                if !member.settled(more_steps)? {
+                    step += 1;
+                    continue;
+                }
             }
             return Ok(TurnEndReason::Completed);
         }
-        Ok(TurnEndReason::MaxSteps)
     }
 
     // The lead's end marker follows supervision, including any input that

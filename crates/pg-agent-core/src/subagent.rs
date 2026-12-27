@@ -15,7 +15,6 @@ pub struct SubAgentRequest {
     pub prompt: String,
     pub kind: SubAgentKind,
     pub system_prompt: Option<String>,
-    pub max_steps: usize,
 }
 
 impl SubAgentRequest {
@@ -24,7 +23,6 @@ impl SubAgentRequest {
             prompt: prompt.into(),
             kind: SubAgentKind::Task,
             system_prompt: None,
-            max_steps: 0,
         }
     }
 
@@ -33,7 +31,6 @@ impl SubAgentRequest {
             prompt: prompt.into(),
             kind: SubAgentKind::Side,
             system_prompt: None,
-            max_steps: 0,
         }
     }
 }
@@ -98,15 +95,6 @@ impl LocalSubAgentSpawner {
             });
         }
 
-        // `max_steps` is a request-time cap; the current AgentLoop max is fixed at construction,
-        // so respect it by rejecting requests that need more steps than the loop allows.
-        if request.max_steps > 0 && request.max_steps < self.loop_engine.max_steps() {
-            // Keep behavior predictable: callers can build a dedicated loop with the desired cap.
-            return Err(AgentError::InvalidEvent(
-                "subagent max_steps must be greater than or equal to loop max_steps".into(),
-            ));
-        }
-
         let reason = match callback {
             Some(callback) => {
                 self.loop_engine
@@ -158,7 +146,7 @@ mod tests {
     fn spawns_subagent_with_parent_link() {
         let model = MockModelAdapter::new();
         model.push_response(ModelResponse::text("child done"));
-        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher);
         let spawner = LocalSubAgentSpawner::new(loop_engine, 2);
 
         let parent = Session::new(SessionId::new("parent"));
@@ -178,7 +166,7 @@ mod tests {
     #[test]
     fn enforces_depth_limit() {
         let model = MockModelAdapter::new();
-        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher, 4);
+        let loop_engine = AgentLoop::new(Box::new(model), EmptyDispatcher);
         let spawner = LocalSubAgentSpawner::new(loop_engine, 1);
 
         let parent = Session::with_parent(SessionId::new("child"), SessionId::new("parent"), 1);

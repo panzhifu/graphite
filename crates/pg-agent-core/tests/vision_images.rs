@@ -30,12 +30,9 @@ impl ModelAdapter for RecordingAdapter {
 #[test]
 fn turn_images_attach_to_latest_user_message_and_stay_out_of_session() {
     let seen = Arc::new(Mutex::new(None));
-    let engine = AgentLoop::new(
-        Box::new(RecordingAdapter { seen: seen.clone() }),
-        NoTools,
-        2,
-    )
-    .with_turn_images(vec![ModelImage::new("image/png", "AAAA")]);
+    let engine = AgentLoop::new(Box::new(RecordingAdapter { seen: seen.clone() }), NoTools)
+        .with_step_limit(Some(2))
+        .with_turn_images(vec![ModelImage::new("image/png", "AAAA")]);
     let mut session = Session::new(SessionId::new("vision"));
     engine.run_turn(&mut session, "look at yourself").unwrap();
     let request = seen.lock().unwrap().clone().unwrap();
@@ -56,13 +53,10 @@ fn turn_images_attach_to_latest_user_message_and_stay_out_of_session() {
 #[test]
 fn input_images_are_persisted_and_combined_with_turn_images() {
     let seen = Arc::new(Mutex::new(None));
-    let engine = AgentLoop::new(
-        Box::new(RecordingAdapter { seen: seen.clone() }),
-        NoTools,
-        2,
-    )
-    .with_input_images(vec![ModelImage::new("image/png", "USER")])
-    .with_turn_images(vec![ModelImage::new("image/png", "SELF")]);
+    let engine = AgentLoop::new(Box::new(RecordingAdapter { seen: seen.clone() }), NoTools)
+        .with_step_limit(Some(2))
+        .with_input_images(vec![ModelImage::new("image/png", "USER")])
+        .with_turn_images(vec![ModelImage::new("image/png", "SELF")]);
     let mut session = Session::new(SessionId::new("vision-input"));
     engine.run_turn(&mut session, "look at this").unwrap();
     let request = seen.lock().unwrap().clone().unwrap();

@@ -295,7 +295,9 @@ fn exhausted_parent_cancels_active_descendant_and_lead_can_finish() {
             _ => panic!(),
         })
     });
-    let agent = AgentLoop::from_shared(model, Host::new("lead"), 4).with_collaboration(config());
+    let agent = AgentLoop::from_shared(model, Host::new("lead"))
+        .with_step_limit(Some(4))
+        .with_collaboration(config());
     let session = execute(&agent);
     assert!(stopped.load(Ordering::SeqCst));
     assert!(
@@ -320,7 +322,9 @@ fn exhausted_lead_keeps_mail_not_yet_projected_to_model() {
             ModelResponse::text("last delivery")
         })
     });
-    let agent = AgentLoop::from_shared(model, Host::new("lead"), 1).with_collaboration(config());
+    let agent = AgentLoop::from_shared(model, Host::new("lead"))
+        .with_step_limit(Some(1))
+        .with_collaboration(config());
     let mut root = Session::new(SessionId::generate());
     assert_eq!(run(&agent, &mut root).unwrap(), TurnEndReason::MaxSteps);
     let saved = Session::from_jsonl(&root.to_jsonl().unwrap()).unwrap();
@@ -349,7 +353,9 @@ fn final_text_step_does_not_block_on_a_descendant_when_no_budget_remains() {
             _ => panic!(),
         })
     });
-    let agent = AgentLoop::from_shared(model, Host::new("lead"), 2).with_collaboration(config());
+    let agent = AgentLoop::from_shared(model, Host::new("lead"))
+        .with_step_limit(Some(2))
+        .with_collaboration(config());
     let mut root = Session::new(SessionId::generate());
     assert_eq!(run(&agent, &mut root).unwrap(), TurnEndReason::MaxSteps);
     assert!(stopped.load(Ordering::SeqCst));
@@ -382,7 +388,8 @@ fn non_collaborating_loop_calls_the_original_resolver() {
     let called = Arc::new(AtomicBool::default());
     model.push_response(ModelResponse::tool_call("list_agents", json!({})));
     model.push_response(ModelResponse::text("done"));
-    let agent = AgentLoop::new(Box::new(model), Host::new("lead"), 2)
+    let agent = AgentLoop::new(Box::new(model), Host::new("lead"))
+        .with_step_limit(Some(2))
         .with_permission(PermissionMode::Default)
         .with_approval(Box::new(Legacy(called.clone())));
     let mut root = Session::new(SessionId::generate());

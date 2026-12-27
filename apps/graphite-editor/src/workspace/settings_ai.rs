@@ -153,21 +153,6 @@ impl Workspace {
             ],
         );
 
-        let max_steps = dropdown_item(
-            ui.ai_max_steps,
-            weak,
-            |w| w.config.ai.max_steps.to_string().into(),
-            |w, value: SharedString| {
-                w.config.ai.max_steps = value.parse().unwrap_or(pg_config::DEFAULT_AI_MAX_STEPS)
-            },
-            vec![
-                ("16".into(), "16".into()),
-                ("32".into(), "32".into()),
-                ("64".into(), "64".into()),
-                ("128".into(), "128".into()),
-            ],
-        );
-
         let key_field = self.ai_api_key.clone();
         let save_key_weak = weak.clone();
         let delete_key_weak = weak.clone();
@@ -217,7 +202,7 @@ impl Workspace {
                 .title(ui.ai_provider)
                 .items([provider, api]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
-            SettingGroup::new().items([permission, max_steps]),
+            SettingGroup::new().item(permission),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),
         ])
     }

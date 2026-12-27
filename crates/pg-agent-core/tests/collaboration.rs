@@ -120,7 +120,9 @@ fn config() -> Collaboration {
     Collaboration::new("scope", "test", |info| Box::new(Host::new(&info.path)))
 }
 fn engine(model: Arc<dyn ModelAdapter>) -> AgentLoop {
-    AgentLoop::from_shared(model, Host::new("lead"), 12).with_collaboration(config())
+    AgentLoop::from_shared(model, Host::new("lead"))
+        .with_step_limit(Some(12))
+        .with_collaboration(config())
 }
 fn run(agent: &AgentLoop, session: &mut Session) -> AgentResult<TurnEndReason> {
     agent.run_turn(session, "work")

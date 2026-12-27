@@ -492,7 +492,8 @@ fn destructive_memory_tool_waits_for_approval_in_agent_loop() {
         json!({"employee_id":"GH-0003","memory_id":memory}),
     ));
     adapter.push_response(ModelResponse::text("完成"));
-    let agent = AgentLoop::new(Box::new(adapter), dispatcher, 4)
+    let agent = AgentLoop::new(Box::new(adapter), dispatcher)
+        .with_step_limit(Some(4))
         .with_permission(PermissionMode::Trust)
         .with_approval(Box::new(DenyAllApproval));
     let mut session = Session::new(SessionId::new("memory-approval"));

@@ -413,8 +413,8 @@ fn agent_loop_reuses_the_session_and_call_and_requires_prior_target_version() {
             host,
             retries: retries.clone(),
         },
-        3,
-    );
+    )
+    .with_step_limit(Some(3));
     let mut session = Session::new(SessionId::new("sample"));
     agent.run_turn(&mut session, "move").unwrap();
     let id = session

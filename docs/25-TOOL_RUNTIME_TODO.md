@@ -196,7 +196,7 @@
 ### 阶段 6：接入总智能体对话
 
 - [x] `apps/graphite-company/src/employee/chat.rs`：`NoTools` → `CompanyRuntime` + `CompanyDispatcher`（按等级解析 boss/department_head/employee profile）
-- [x] `max_steps` 使用 `config.ai.max_steps.max(2)`（默认 8）
+- [x] ~~`max_steps` 使用 `config.ai.max_steps.max(2)`（默认 8）~~ → 已对齐 dsh：删除内置步数上限与配置项，循环直到模型停止调用工具/取消/错误
 - [x] 增加工具生命周期事件 `AgentStreamEvent::ToolResult` 与 `ChatEvent::ToolCall/ToolResult` 到对话 UI 工具日志
 - [x] 取消工具执行；高风险工具审批 UI（Shell/Network 与 worktree merge/discard 需按钮确认；公司写操作自动；`ChatApproval` + `PendingApproval` 队列）
 - [x] 失败/拒绝以结构化结果回模型继续对话；系统提示词保持简短（Skill 正文运行时加载随 DOC-078 后续接入，当前仅列出员工技能元数据）
@@ -291,3 +291,9 @@
 - 工具：`developer.file.list`、`developer.file.read`、`developer.code.search`、`developer.workspace.diff`（只读，路径 jail、跳过 .git/target/node_modules 等构建目录）；
   `developer.file.edit`、`developer.file.write`（仅允许 linked worktree 内的原子写，禁止直接写项目根仓库，自动写权限审计）。
 - 工作区必须解析到已注册 active 项目根路径或该仓库的 linked worktree；写入/编辑工具拒绝项目根。
+
+### 2026-12-27：AgentLoop 对齐 dsh 核心循环
+
+- 移除 `AgentLoop` 内置 `max_steps` 字段/构造参数；普通回合无限步循环，直到无工具调用、取消或错误（与 dsh `while (true)` turn/step 一致）。
+- 仅保留显式 `with_step_limit(Some(n))` 供协作成员等有界嵌入场景/测试使用；主应用对话、员工后台消息、画布助手均不设步数上限。
+- 删除 `pg-config` 的 `ai.max_steps` 与三个应用设置页的「最大步数」；旧配置读取时丢弃该字段。
