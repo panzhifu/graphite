@@ -248,13 +248,13 @@ impl CompanyRuntime {
     /// The boss (GH-0001) is bootstrapped to L3 when no explicit level exists
     /// yet, matching "总智能体默认拥有公司全部能力".
     pub fn open_at(config_root: &Path, employee_id: &str) -> Result<Self, String> {
-        Self::open_at_with_delivery(config_root, employee_id, None)
+        Self::open_at_with_message_depth(config_root, employee_id, 0)
     }
 
-    pub fn open_at_with_delivery(
+    pub fn open_at_with_message_depth(
         config_root: &Path,
         employee_id: &str,
-        peer_delivery: Option<super::message_bus::SharedPeerDelivery>,
+        message_depth: u8,
     ) -> Result<Self, String> {
         let data_dir = config_root.join("agent-company");
         std::fs::create_dir_all(&data_dir)
@@ -299,7 +299,7 @@ impl CompanyRuntime {
             permissions,
             org,
             workspace: super::workspace_store::CompanyWorkspace::new(config_root),
-            peer_delivery,
+            message_depth,
         };
         let registry = Arc::new(CompanyToolRegistry::new());
         Ok(Self {

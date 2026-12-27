@@ -11,27 +11,27 @@ use pg_tool_api::{ToolCapability, ToolOutputSpec};
 use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Map, Value, json};
 
-use super::message_bus::{
-    MAX_BODY_CHARS, MessageBus, PeerTurnRequest, authorize_direct_message, validate_body,
-};
+use super::message_bus::{MAX_AUTO_DEPTH, MessageBus, authorize_direct_message, validate_body};
 use super::permission_tool::CompanyPermissionContext;
-use super::permissions::capabilities;
+use super::permissions::{DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageOp {
     Query,
     Send,
     Retry,
+    Broadcast,
 }
 
 impl MessageOp {
-    pub const ALL: [Self; 3] = [Self::Query, Self::Send, Self::Retry];
+    pub const ALL: [Self; 4] = [Self::Query, Self::Send, Self::Retry, Self::Broadcast];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Query => "company.message.query",
             Self::Send => "company.message.send",
             Self::Retry => "company.message.retry",
+            Self::Broadcast => "company.message.broadcast",
         }
     }
 
@@ -39,13 +39,14 @@ impl MessageOp {
         match self {
             Self::Query => capabilities::MESSAGE_READ,
             Self::Send | Self::Retry => capabilities::MESSAGE_SEND,
+            Self::Broadcast => capabilities::MESSAGE_BROADCAST_DEPARTMENT,
         }
     }
 
     fn risk(self) -> ToolRisk {
         match self {
             Self::Query => ToolRisk::ReadOnly,
-            Self::Send | Self::Retry => ToolRisk::Write,
+            Self::Send | Self::Retry | Self::Broadcast => ToolRisk::Write,
         }
     }
 
@@ -55,10 +56,13 @@ impl MessageOp {
                 "Query persisted company employee messages: inbox, sent, or one thread. Returns sender/recipient profiles, bodies, delivery status, errors and timestamps."
             }
             Self::Send => {
-                "Send a persistent direct message to another active employee by employee id, display number, or exact name. The recipient agent runs one turn using its own permissions and its final reply is returned to you. Cross-department messages require company.message.cross_department. A running recipient is not interrupted; the delivery is recorded as failed and can be retried."
+                "Queue a persistent direct message to another active employee by employee id, display number, or exact name. The background worker delivers it in order when the recipient is idle and stores the recipient's final reply in the same thread. Cross-department messages require company.message.cross_department. Use company.message.query to read replies later."
             }
             Self::Retry => {
-                "Retry a failed delivery of a message you previously sent. Only the original sender may retry; the recipient must still be active and allowed by the message policy."
+                "Requeue a failed delivery of a message you previously sent. Only the original sender may retry; the recipient must still be active and allowed by the message policy."
+            }
+            Self::Broadcast => {
+                "Queue one department broadcast to every active employee in a department and its sub-departments (excluding the sender). Requires company.message.broadcast_department; department heads may broadcast to their own department subtree, while the boss may choose any department. Each recipient gets an independent queued delivery and reply in the same thread."
             }
         }
     }
@@ -90,6 +94,15 @@ impl MessageOp {
                     "message_id": {"type": "integer", "minimum": 1}
                 },
                 "required": ["message_id"],
+                "additionalProperties": false
+            }),
+            Self::Broadcast => json!({
+                "type": "object",
+                "properties": {
+                    "department": {"type": "string", "description": "Department name; optional for department heads (defaults to own department), required for the boss."},
+                    "body": {"type": "string", "description": "Broadcast body (1-8000 characters)."}
+                },
+                "required": ["body"],
                 "additionalProperties": false
             }),
         }
@@ -146,6 +159,7 @@ impl Tool<CompanyPermissionContext> for MessageTool {
             MessageOp::Query => query(ctx, object)?,
             MessageOp::Send => send(ctx, object)?,
             MessageOp::Retry => retry(ctx, object)?,
+            MessageOp::Broadcast => broadcast(ctx, object)?,
         };
         serde_json::to_string(&value)
             .map_err(|error| invalid(&format!("serialize result: {error}")))
@@ -215,6 +229,9 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
 fn send(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
     check_keys(object, &["to", "body"])?;
     require_keys(object, &["to", "body"])?;
+    if ctx.message_depth >= MAX_AUTO_DEPTH {
+        return Err(invalid("消息自动嵌套深度超过上限（最多 2 层）"));
+    }
     let to = required_str(object, "to")?;
     let body = validate_body(required_str(object, "body")?).map_err(tool_error)?;
     let company = open_company(ctx)?;
@@ -229,7 +246,7 @@ fn send(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Agen
         .map_err(tool_error)?;
     let mut bus = open_bus(ctx)?;
     let created = bus
-        .create_direct(&ctx.actor, &recipient_id, &body)
+        .create_direct(&ctx.actor, &recipient_id, &body, ctx.message_depth)
         .map_err(tool_error)?;
     audit(
         ctx,
@@ -241,7 +258,7 @@ fn send(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Agen
         ),
     );
     let roster = roster(&company)?;
-    deliver_created(ctx, &mut bus, created, &body, &roster)
+    Ok(queued_json(&created, &roster))
 }
 
 fn retry(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
@@ -257,6 +274,9 @@ fn retry(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Age
     let retry = bus
         .retry_candidate(message_id, &ctx.actor)
         .map_err(tool_error)?;
+    if retry.depth >= MAX_AUTO_DEPTH {
+        return Err(invalid("消息自动嵌套深度超过上限，不能重试"));
+    }
     company
         .profile(&retry.recipient_employee_id, false)
         .map_err(|error| {
@@ -284,95 +304,156 @@ fn retry(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Age
     let created = super::message_bus::SentMessage {
         message_id: retry.message_id,
         thread_id: retry.thread_id,
-        recipient_employee_id: retry.recipient_employee_id.clone(),
+        recipient_employee_id: retry.recipient_employee_id,
     };
-    deliver_created(ctx, &mut bus, created, &retry.body, &roster)
+    Ok(queued_json(&created, &roster))
 }
 
-fn deliver_created(
+fn broadcast(
     ctx: &mut CompanyPermissionContext,
-    bus: &mut MessageBus,
-    created: super::message_bus::SentMessage,
-    body: &str,
-    roster: &HashMap<String, EmployeeInfo>,
+    object: &Map<String, Value>,
 ) -> AgentResult<Value> {
-    let sender_name = roster
-        .get(&ctx.actor)
-        .map(|info| info.name.clone())
-        .unwrap_or_else(|| ctx.actor.clone());
-    let recipient_name = roster
-        .get(&created.recipient_employee_id)
-        .map(|info| info.name.clone())
-        .unwrap_or_else(|| created.recipient_employee_id.clone());
-    let request = PeerTurnRequest {
-        message_id: created.message_id,
-        thread_id: created.thread_id,
-        sender_employee_id: ctx.actor.clone(),
-        sender_name,
-        recipient_employee_id: created.recipient_employee_id.clone(),
-        recipient_name,
-        body: body.to_owned(),
+    check_keys(object, &["department", "body"])?;
+    require_keys(object, &["body"])?;
+    if ctx.message_depth >= MAX_AUTO_DEPTH {
+        return Err(invalid("消息自动嵌套深度超过上限（最多 2 层）"));
+    }
+    let body = validate_body(required_str(object, "body")?).map_err(tool_error)?;
+    let company = open_company(ctx)?;
+    let snapshot = company.directory().snapshot().map_err(|error| {
+        tool_error(AppError::new(
+            pg_error::ErrorCode::StorageIoError,
+            error.to_string(),
+        ))
+    })?;
+    let actor_node = snapshot
+        .employees
+        .iter()
+        .find(|node| node.employee_id.as_str() == ctx.actor)
+        .ok_or_else(|| invalid("发送方不是在职员工"))?;
+    let actor_department = actor_node
+        .profile
+        .department
+        .as_ref()
+        .map(|dept| (dept.id, dept.name.clone()));
+    let target = match optional_str(object, "department")? {
+        Some(name) => snapshot
+            .meta
+            .departments
+            .iter()
+            .find(|dept| dept.name == name)
+            .map(|dept| (dept.id, dept.name.clone()))
+            .ok_or_else(|| invalid("部门不存在"))?,
+        None => actor_department
+            .clone()
+            .ok_or_else(|| invalid("发送方没有所属部门，请指定 department"))?,
     };
-    bus.mark_processing(created.message_id, &created.recipient_employee_id)
-        .map_err(tool_error)?;
-    let Some(delivery) = ctx.peer_delivery.clone() else {
-        let error = "消息投递服务不可用（当前环境没有员工 Agent 运行器）";
-        bus.mark_failed(created.message_id, &created.recipient_employee_id, error)
-            .map_err(tool_error)?;
-        return Ok(failed_json(&created, roster, error));
-    };
-    match delivery.deliver(request) {
-        Ok(reply) => {
-            let reply: String = reply.trim().chars().take(MAX_BODY_CHARS).collect();
-            if reply.is_empty() {
-                let error = "接收方返回了空回复";
-                bus.mark_failed(created.message_id, &created.recipient_employee_id, error)
-                    .map_err(tool_error)?;
-                return Ok(failed_json(&created, roster, error));
-            }
-            let reply_id = bus
-                .complete_reply(created.message_id, &created.recipient_employee_id, &reply)
-                .map_err(tool_error)?;
-            if let Err(error) = ctx.permissions.record_audit(
-                &created.recipient_employee_id,
-                &ctx.actor,
-                "message.reply",
-                Some(capabilities::MESSAGE_SEND),
-                Some(&format!("thread={} reply={}", created.thread_id, reply_id)),
-            ) {
-                log::warn!(target: "company.message", "message reply audit failed: {error}");
-            }
-            Ok(json!({
-                "thread_id": created.thread_id,
-                "message_id": created.message_id,
-                "recipient": employee_json(roster, &created.recipient_employee_id),
-                "status": "replied",
-                "reply": {
-                    "message_id": reply_id,
-                    "sender": employee_json(roster, &created.recipient_employee_id),
-                    "body": reply,
-                }
-            }))
-        }
-        Err(error) => {
-            bus.mark_failed(created.message_id, &created.recipient_employee_id, &error)
-                .map_err(tool_error)?;
-            Ok(failed_json(&created, roster, &error))
+    let level = ctx
+        .permissions
+        .employee_level(&ctx.actor)
+        .map_err(tool_error)?
+        .unwrap_or(DEFAULT_LEVEL);
+    if level < LEVEL_BOSS {
+        let Some((actor_dept, _)) = actor_department else {
+            return Err(tool_error(AppError::new(
+                pg_error::ErrorCode::PermissionDenied,
+                "只有总智能体或部门总管可以发起部门广播",
+            )));
+        };
+        if !department_in_subtree(&snapshot, target.0, actor_dept) {
+            return Err(tool_error(AppError::new(
+                pg_error::ErrorCode::PermissionDenied,
+                "部门总管只能向本部门及下级部门广播",
+            )));
         }
     }
+    let recipients: Vec<String> = snapshot
+        .visible_employees()
+        .filter(|node| {
+            node.employee_id.as_str() != ctx.actor
+                && node
+                    .profile
+                    .department
+                    .as_ref()
+                    .is_some_and(|dept| department_in_subtree(&snapshot, dept.id, target.0))
+        })
+        .map(|node| node.employee_id.to_string())
+        .collect();
+    if recipients.is_empty() {
+        return Err(invalid("该部门及下级部门没有其他在职员工"));
+    }
+    let recipients_with_depth: Vec<(String, u8)> = recipients
+        .iter()
+        .cloned()
+        .map(|id| (id, ctx.message_depth))
+        .collect();
+    let mut bus = open_bus(ctx)?;
+    let (message_id, thread_id, ids) = bus
+        .create_many(&ctx.actor, &recipients_with_depth, &body)
+        .map_err(tool_error)?;
+    let target_label = format!("department:{}", target.0);
+    if let Err(error) = ctx.permissions.record_audit(
+        &ctx.actor,
+        &target_label,
+        "message.broadcast",
+        Some(capabilities::MESSAGE_BROADCAST_DEPARTMENT),
+        Some(&format!(
+            "thread={} message={} department={} recipients={}",
+            thread_id,
+            message_id,
+            target.1,
+            ids.len()
+        )),
+    ) {
+        log::warn!(target: "company.message", "broadcast audit failed: {error}");
+    }
+    let roster = roster(&company)?;
+    Ok(json!({
+        "thread_id": thread_id,
+        "message_id": message_id,
+        "status": "queued",
+        "department": {"id": target.0, "name": target.1},
+        "recipient_count": ids.len(),
+        "recipients": ids.iter().map(|id| employee_json(&roster, id)).collect::<Vec<_>>(),
+        "message": "部门广播已进入后台投递队列；每位收件人的回复写入同一线程后可用 company.message.query 查看。"
+    }))
 }
 
-fn failed_json(
+fn department_in_subtree(
+    snapshot: &pg_employee::directory::DirectorySnapshot,
+    department_id: i64,
+    ancestor_id: i64,
+) -> bool {
+    let mut current = Some(department_id);
+    let mut steps = 0;
+    while let Some(id) = current {
+        if id == ancestor_id {
+            return true;
+        }
+        steps += 1;
+        if steps > snapshot.meta.departments.len() {
+            break;
+        }
+        current = snapshot
+            .meta
+            .departments
+            .iter()
+            .find(|dept| dept.id == id)
+            .and_then(|dept| dept.parent_id);
+    }
+    false
+}
+
+fn queued_json(
     created: &super::message_bus::SentMessage,
     roster: &HashMap<String, EmployeeInfo>,
-    error: &str,
 ) -> Value {
     json!({
         "thread_id": created.thread_id,
         "message_id": created.message_id,
         "recipient": employee_json(roster, &created.recipient_employee_id),
-        "status": "failed",
-        "error": error,
+        "status": "queued",
+        "message": "消息已进入后台投递队列；回复写入同一线程后可用 company.message.query 查看。"
     })
 }
 

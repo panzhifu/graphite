@@ -1,19 +1,14 @@
-//! Host-side recipient turn execution for the persistent employee message bus.
+//! Host-side recipient turn execution for the background employee message worker.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::approval::{
-    ChatEvent, ChatTarget, auto_permitted, request_human_approval, system_prompt,
-};
+use super::approval::{ChatTarget, auto_permitted, system_prompt};
 use super::session;
 use super::vision;
 use crate::company_workbench::company_tools::CompanyRuntime;
-use crate::company_workbench::message_bus::{
-    MAX_AUTO_APPROVALS, MAX_AUTO_DELIVERIES, MAX_AUTO_DEPTH, PeerDelivery, PeerTurnRequest,
-};
+use crate::company_workbench::message_bus::{MAX_AUTO_DEPTH, PeerDelivery, PeerTurnRequest};
 use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, ApprovalResolver, CancellationToken, ContextBudget,
     ModelProviderConfig, PeerMessageInput, PermissionMode, Session, SessionEvent, SessionId,
@@ -44,6 +39,13 @@ impl BusyRegistry {
             employee_id: employee_id.to_owned(),
         })
     }
+
+    pub(crate) fn is_busy(&self, employee_id: &str) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(employee_id)
+    }
 }
 
 impl Drop for BusyGuard {
@@ -56,100 +58,57 @@ impl Drop for BusyGuard {
     }
 }
 
-struct PeerInner {
+struct AutoDenyApproval;
+
+impl ApprovalResolver for AutoDenyApproval {
+    fn approve(&self, tool: &str, arguments: &serde_json::Value) -> AgentResult<bool> {
+        Ok(auto_permitted(tool, arguments))
+    }
+}
+
+pub(crate) struct WorkerDeliveryService {
     root: PathBuf,
     model_config: ModelProviderConfig,
     model_label: String,
     max_steps: usize,
     budget: ContextBudget,
     context_window: usize,
-    events: async_channel::Sender<ChatEvent>,
     cancel: CancellationToken,
     busy: BusyRegistry,
-    deliveries: AtomicUsize,
 }
 
-#[derive(Clone)]
-pub(super) struct PeerDeliveryService {
-    inner: Arc<PeerInner>,
-    depth: u8,
-}
-
-impl PeerDeliveryService {
+impl WorkerDeliveryService {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(
+    pub(crate) fn new(
         root: PathBuf,
         model_config: ModelProviderConfig,
         model_label: String,
         max_steps: usize,
         budget: ContextBudget,
         context_window: usize,
-        events: async_channel::Sender<ChatEvent>,
         cancel: CancellationToken,
         busy: BusyRegistry,
     ) -> Self {
         Self {
-            inner: Arc::new(PeerInner {
-                root,
-                model_config,
-                model_label,
-                max_steps,
-                budget,
-                context_window,
-                events,
-                cancel,
-                busy,
-                deliveries: AtomicUsize::new(0),
-            }),
-            depth: 0,
+            root,
+            model_config,
+            model_label,
+            max_steps,
+            budget,
+            context_window,
+            cancel,
+            busy,
         }
     }
 }
 
-struct PeerApproval {
-    events: async_channel::Sender<ChatEvent>,
-    cancel: CancellationToken,
-    agent: Option<String>,
-    remaining: Mutex<usize>,
-}
-
-impl ApprovalResolver for PeerApproval {
-    fn approve(&self, tool: &str, arguments: &serde_json::Value) -> AgentResult<bool> {
-        if auto_permitted(tool, arguments) {
-            return Ok(true);
-        }
-        {
-            let mut remaining = self
-                .remaining
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if *remaining == 0 {
-                return Ok(false);
-            }
-            *remaining -= 1;
-        }
-        request_human_approval(
-            &self.events,
-            &self.cancel,
-            self.agent.as_deref(),
-            tool,
-            arguments,
-        )
-    }
-}
-
-impl PeerDelivery for PeerDeliveryService {
+impl PeerDelivery for WorkerDeliveryService {
     fn deliver(&self, request: PeerTurnRequest) -> Result<String, String> {
-        if self.depth >= MAX_AUTO_DEPTH {
+        if request.depth >= MAX_AUTO_DEPTH {
             return Err("消息自动嵌套深度超过上限（最多 2 层）".into());
         }
-        if self.inner.deliveries.fetch_add(1, Ordering::SeqCst) >= MAX_AUTO_DELIVERIES {
-            return Err(format!(
-                "单次顶层回合的自动消息投递次数超过上限（最多 {MAX_AUTO_DELIVERIES} 次）"
-            ));
-        }
-        let _busy = self.inner.busy.try_enter(&request.recipient_employee_id)?;
-        let root = &self.inner.root;
+        let _busy = self.busy.try_enter(&request.recipient_employee_id)?;
+        let root = &self.root;
         let company = DirectoryCompany::open_at(root).map_err(|error| error.to_string())?;
         let profile = company
             .profile(&request.recipient_employee_id, false)
@@ -168,38 +127,27 @@ impl PeerDelivery for PeerDeliveryService {
             None => Session::new(SessionId::generate()),
         };
         let adapter = self
-            .inner
             .model_config
             .clone()
             .into_adapter()
             .map_err(|error| error.to_string())?;
-        let nested = Arc::new(PeerDeliveryService {
-            inner: self.inner.clone(),
-            depth: self.depth + 1,
-        });
-        let runtime = CompanyRuntime::open_at_with_delivery(
+        let runtime = CompanyRuntime::open_at_with_message_depth(
             root,
             &request.recipient_employee_id,
-            Some(nested),
+            request.depth.saturating_add(1),
         )
         .map_err(|error| format!("初始化接收方工具失败：{error}"))?;
         let dispatcher = runtime.into_dispatcher();
-        let approval = PeerApproval {
-            events: self.inner.events.clone(),
-            cancel: self.inner.cancel.clone(),
-            agent: Some(target.name.clone()),
-            remaining: Mutex::new(MAX_AUTO_APPROVALS),
-        };
         let own_avatar = vision::own_avatar_images(root, &target.id);
         let knowledge =
             crate::company_workbench::knowledge::knowledge_for_employee(root, &target.id);
-        let agent = AgentLoop::new(adapter, dispatcher, self.inner.max_steps)
+        let agent = AgentLoop::new(adapter, dispatcher, self.max_steps)
             .with_system_prompt(system_prompt(&target))
-            .with_context_budget(self.inner.budget)
-            .with_context_window(self.inner.context_window)
-            .with_model_label(self.inner.model_label.clone())
+            .with_context_budget(self.budget)
+            .with_context_window(self.context_window)
+            .with_model_label(self.model_label.clone())
             .with_permission(PermissionMode::Trust)
-            .with_approval(Box::new(approval))
+            .with_approval(Box::new(AutoDenyApproval))
             .with_turn_images(own_avatar)
             .with_knowledge(knowledge);
         let before = session.len();
@@ -212,7 +160,7 @@ impl PeerDelivery for PeerDeliveryService {
                 body: request.body.clone(),
             },
             &mut |_| Ok(()),
-            &self.inner.cancel,
+            &self.cancel,
         );
         let save_error = session::save_at(root, &target.id, &session).err();
         match result {
@@ -259,38 +207,17 @@ mod tests {
     }
 
     #[test]
-    fn peer_approval_allows_only_one_human_prompt_per_auto_turn() {
-        let (tx, rx) = async_channel::unbounded();
-        let approval = PeerApproval {
-            events: tx,
-            cancel: CancellationToken::default(),
-            agent: Some("小蓝总".into()),
-            remaining: Mutex::new(MAX_AUTO_APPROVALS),
-        };
+    fn background_approval_only_auto_permits_safe_worktree_reads() {
+        let approval = AutoDenyApproval;
         assert!(
             approval
-                .approve("developer.worktree", &json!({"action": "create"}))
+                .approve("developer.worktree", &json!({"action": "list"}))
                 .unwrap()
         );
-        std::thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                approval
-                    .approve("developer.pi", &json!({"task": "run"}))
-                    .unwrap()
-            });
-            let event = rx.recv_blocking().unwrap();
-            match event {
-                ChatEvent::Approval {
-                    agent, tool, reply, ..
-                } => {
-                    assert_eq!(agent.as_deref(), Some("小蓝总"));
-                    assert_eq!(tool, "developer.pi");
-                    reply.send(true).unwrap();
-                }
-                _ => panic!("unexpected event"),
-            }
-            assert!(handle.join().unwrap());
-        });
-        assert!(!approval.approve("developer.pi", &json!({})).unwrap());
+        assert!(
+            !approval
+                .approve("developer.pi", &json!({"task": "run"}))
+                .unwrap()
+        );
     }
 }

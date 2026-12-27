@@ -157,7 +157,7 @@ fn dispatcher_executes_permission_tool_as_boss_and_rejects_mismatched_actor() {
         permissions,
         org,
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        peer_delivery: None,
+        message_depth: 0,
     };
     let token = CancellationToken::default();
     let call = ToolCall::new("s", "c", &token);
@@ -297,7 +297,7 @@ fn execution_rechecks_live_capabilities_after_revocation() {
         permissions,
         org,
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        peer_delivery: None,
+        message_depth: 0,
     };
     ctx.permissions
         .set_override(

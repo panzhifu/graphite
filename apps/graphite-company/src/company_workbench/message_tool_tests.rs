@@ -1,31 +1,12 @@
 use super::*;
 use crate::company_workbench::company_tools::CompanyRuntime;
-use crate::company_workbench::message_bus::PeerDelivery;
 use crate::company_workbench::permission_policy::PermissionAccess;
+use crate::company_workbench::permissions::LEVEL_DEPARTMENT_HEAD;
 use pg_employee::directory::EmployeeDirectory;
 use pg_employee::directory::compat::{DirectoryCompany, StaffEdit};
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-struct MockDelivery {
-    replies: Mutex<VecDeque<Result<String, String>>>,
-    seen: Mutex<Vec<PeerTurnRequest>>,
-}
-
-impl PeerDelivery for MockDelivery {
-    fn deliver(&self, request: PeerTurnRequest) -> Result<String, String> {
-        self.seen.lock().unwrap().push(request);
-        self.replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| Ok("已收到".into()))
-    }
-}
-
-fn setup(
-    delivery: Arc<MockDelivery>,
-) -> (
+fn setup() -> (
     tempfile::TempDir,
     Arc<crate::company_workbench::company_tools::CompanyToolRegistry>,
     CompanyPermissionContext,
@@ -55,8 +36,7 @@ fn setup(
         })
         .unwrap();
     drop(company);
-    let runtime =
-        CompanyRuntime::open_at_with_delivery(dir.path(), "GH-0002", Some(delivery)).unwrap();
+    let runtime = CompanyRuntime::open_at(dir.path(), "GH-0002").unwrap();
     let CompanyRuntime {
         profile: _,
         access: _,
@@ -82,12 +62,8 @@ fn call(
 }
 
 #[test]
-fn send_delivers_synchronously_and_query_returns_thread() {
-    let delivery = Arc::new(MockDelivery {
-        replies: Mutex::new(VecDeque::from([Ok("目前没有新任务".into())])),
-        seen: Mutex::new(Vec::new()),
-    });
-    let (_dir, registry, mut ctx, employee) = setup(delivery.clone());
+fn send_queues_message_and_query_returns_thread() {
+    let (_dir, registry, mut ctx, employee) = setup();
     let sent = call(
         registry.runtime(),
         &employee,
@@ -96,14 +72,27 @@ fn send_delivers_synchronously_and_query_returns_thread() {
         json!({"to":"小蓝总","body":"最近有什么任务？"}),
     )
     .unwrap();
-    assert_eq!(sent["status"], "replied");
-    assert_eq!(sent["reply"]["body"], "目前没有新任务");
+    assert_eq!(sent["status"], "queued");
     let thread_id = sent["thread_id"].as_i64().unwrap();
-    let seen = delivery.seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].recipient_employee_id, "GH-0001");
-    assert_eq!(seen[0].sender_name, "林知夏");
-    drop(seen);
+    let message_id = sent["message_id"].as_i64().unwrap();
+
+    let queued = call(
+        registry.runtime(),
+        &employee,
+        &mut ctx,
+        "company.message.query",
+        json!({"scope":"thread","thread_id":thread_id}),
+    )
+    .unwrap();
+    assert_eq!(queued["count"], 1);
+    assert_eq!(queued["messages"][0]["deliveries"][0]["status"], "queued");
+
+    let db_path = ctx.workspace.database_path().unwrap();
+    let mut bus = crate::company_workbench::message_bus::MessageBus::open(&db_path).unwrap();
+    assert_eq!(bus.queued_deliveries(10).unwrap().len(), 1);
+    bus.mark_processing(message_id, "GH-0001").unwrap();
+    bus.complete_reply(message_id, "GH-0001", "目前没有新任务")
+        .unwrap();
 
     let thread = call(
         registry.runtime(),
@@ -114,22 +103,15 @@ fn send_delivers_synchronously_and_query_returns_thread() {
     )
     .unwrap();
     assert_eq!(thread["count"], 2);
+    assert_eq!(thread["messages"][1]["body"], "目前没有新任务");
     let audit = ctx.permissions.audit(20).unwrap();
     assert!(audit.iter().any(|entry| entry.action == "message.send"));
-    assert!(audit.iter().any(|entry| entry.action == "message.reply"));
 }
 
 #[test]
-fn failed_delivery_is_persisted_and_sender_can_retry() {
-    let delivery = Arc::new(MockDelivery {
-        replies: Mutex::new(VecDeque::from([
-            Err("接收方正在处理其他回合，请稍后重试".into()),
-            Ok("处理完了".into()),
-        ])),
-        seen: Mutex::new(Vec::new()),
-    });
-    let (_dir, registry, mut ctx, employee) = setup(delivery);
-    let failed = call(
+fn failed_delivery_can_be_requeued_by_sender() {
+    let (dir, registry, mut ctx, employee) = setup();
+    let sent = call(
         registry.runtime(),
         &employee,
         &mut ctx,
@@ -137,9 +119,25 @@ fn failed_delivery_is_persisted_and_sender_can_retry() {
         json!({"to":"GH-0001","body":"在吗"}),
     )
     .unwrap();
-    assert_eq!(failed["status"], "failed");
-    assert!(failed["error"].as_str().unwrap().contains("稍后重试"));
-    let message_id = failed["message_id"].as_i64().unwrap();
+    let message_id = sent["message_id"].as_i64().unwrap();
+    let db_path = dir.path().join("agent-company/agent_company.db");
+    let bus = crate::company_workbench::message_bus::MessageBus::open(&db_path).unwrap();
+    bus.mark_processing(message_id, "GH-0001").unwrap();
+    bus.mark_failed(message_id, "GH-0001", "模型调用失败")
+        .unwrap();
+    let boss = PermissionAccess::for_employee(&ctx.permissions, "GH-0001").unwrap();
+    ctx.actor = "GH-0001".into();
+    assert!(
+        call(
+            registry.runtime(),
+            &boss,
+            &mut ctx,
+            "company.message.retry",
+            json!({"message_id":message_id}),
+        )
+        .is_err()
+    );
+    ctx.actor = "GH-0002".into();
     let retried = call(
         registry.runtime(),
         &employee,
@@ -148,26 +146,17 @@ fn failed_delivery_is_persisted_and_sender_can_retry() {
         json!({"message_id":message_id}),
     )
     .unwrap();
-    assert_eq!(retried["status"], "replied");
-    assert_eq!(retried["reply"]["body"], "处理完了");
-    let inbox = call(
-        registry.runtime(),
-        &employee,
-        &mut ctx,
-        "company.message.query",
-        json!({"scope":"inbox","status":"delivered"}),
-    )
-    .unwrap();
-    assert_eq!(inbox["count"], 1);
+    assert_eq!(retried["status"], "queued");
+    let queued = crate::company_workbench::message_bus::MessageBus::open(&db_path)
+        .unwrap()
+        .queued_deliveries(10)
+        .unwrap();
+    assert_eq!(queued.len(), 1);
 }
 
 #[test]
 fn self_message_is_rejected() {
-    let delivery = Arc::new(MockDelivery {
-        replies: Mutex::new(VecDeque::new()),
-        seen: Mutex::new(Vec::new()),
-    });
-    let (_dir, registry, mut ctx, employee) = setup(delivery);
+    let (_dir, registry, mut ctx, employee) = setup();
     let result = call(
         registry.runtime(),
         &employee,
@@ -176,4 +165,105 @@ fn self_message_is_rejected() {
         json!({"to":"GH-0002","body":"hi"}),
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn department_broadcast_targets_subtree_and_checks_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let _directory = EmployeeDirectory::open_at(dir.path()).unwrap();
+    let company = DirectoryCompany::open_at(dir.path()).unwrap();
+    for (name, manager) in [
+        ("总智能体", None),
+        ("研发总管", Some("GH-0001")),
+        ("前端员工", Some("GH-0002")),
+        ("市场员工", Some("GH-0001")),
+    ] {
+        company
+            .add_trial(&StaffEdit {
+                name: name.into(),
+                direction: "员工".into(),
+                acting: None,
+                manager_id: manager.map(str::to_owned),
+                role_ids: Vec::new(),
+                skills: Vec::new(),
+            })
+            .unwrap();
+    }
+    let rd = company.add_department("研发", None).unwrap();
+    company.add_department("前端", Some(rd)).unwrap();
+    company.add_department("市场", None).unwrap();
+    company.set_department("GH-0002", Some("研发")).unwrap();
+    company.set_department("GH-0003", Some("前端")).unwrap();
+    company.set_department("GH-0004", Some("市场")).unwrap();
+    drop(company);
+
+    let runtime = CompanyRuntime::open_at(dir.path(), "GH-0001").unwrap();
+    let CompanyRuntime {
+        profile: _,
+        access: _,
+        context,
+        registry,
+        level: _,
+    } = runtime;
+    let mut ctx = context;
+    let boss = PermissionAccess::for_employee(&ctx.permissions, "GH-0001").unwrap();
+    let broadcast = call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.message.broadcast",
+        json!({"department":"研发","body":"请同步本周进展"}),
+    )
+    .unwrap();
+    assert_eq!(broadcast["status"], "queued");
+    assert_eq!(broadcast["recipient_count"], 2);
+    let thread_id = broadcast["thread_id"].as_i64().unwrap();
+    let thread = call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.message.query",
+        json!({"scope":"thread","thread_id":thread_id}),
+    )
+    .unwrap();
+    let deliveries = thread["messages"][0]["deliveries"].as_array().unwrap();
+    let mut recipients: Vec<&str> = deliveries
+        .iter()
+        .map(|delivery| delivery["recipient"]["employee_id"].as_str().unwrap())
+        .collect();
+    recipients.sort();
+    assert_eq!(recipients, vec!["GH-0002", "GH-0003"]);
+    let audit = ctx.permissions.audit(20).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "message.broadcast")
+    );
+
+    ctx.permissions
+        .set_employee_level("operator", "GH-0002", LEVEL_DEPARTMENT_HEAD)
+        .unwrap();
+    let head_runtime = CompanyRuntime::open_at(dir.path(), "GH-0002").unwrap();
+    let head =
+        PermissionAccess::for_employee(&head_runtime.context.permissions, "GH-0002").unwrap();
+    let mut head_ctx = head_runtime.context;
+    let own = call(
+        registry.runtime(),
+        &head,
+        &mut head_ctx,
+        "company.message.broadcast",
+        json!({"body":"研发通知"}),
+    )
+    .unwrap();
+    assert_eq!(own["recipient_count"], 1);
+    assert!(
+        call(
+            registry.runtime(),
+            &head,
+            &mut head_ctx,
+            "company.message.broadcast",
+            json!({"department":"市场","body":"越权"}),
+        )
+        .is_err()
+    );
 }

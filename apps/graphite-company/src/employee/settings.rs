@@ -147,6 +147,7 @@ impl EmployeeView {
         self.config.ai.model = model;
         self.config.ai.base_url = base_url;
         self.apply_settings(cx);
+        self.configure_message_worker(cx);
         self.settings_info = Some("AI 配置已保存".into());
         cx.notify();
     }
@@ -167,6 +168,7 @@ impl EmployeeView {
                 let _ = weak.update(cx, |view, cx| {
                     view.settings_error = None;
                     view.settings_info = Some("API Key 已保存到系统凭据管理器".into());
+                    view.configure_message_worker(cx);
                     cx.notify();
                 });
             }
@@ -191,6 +193,7 @@ impl EmployeeView {
                 let _ = weak.update(cx, |view, cx| {
                     view.settings_error = None;
                     view.settings_info = Some("API Key 已删除".into());
+                    view.configure_message_worker(cx);
                     cx.notify();
                 });
             }
@@ -451,6 +454,7 @@ impl EmployeeView {
             |view, value, cx| {
                 view.config.ai = AiConfig::default_for_provider(&value);
                 view.apply_settings(cx);
+                view.configure_message_worker(cx);
             },
             providers,
         );

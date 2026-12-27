@@ -24,7 +24,8 @@ pub struct CompanyPermissionContext {
     pub permissions: CompanyPermissions,
     pub org: OrganizationPolicy,
     pub workspace: CompanyWorkspace,
-    pub peer_delivery: Option<super::message_bus::SharedPeerDelivery>,
+    /// 0 for interactive employee chat; each background delivery increments it.
+    pub message_depth: u8,
 }
 
 pub struct CompanyPermissionTool;
@@ -336,7 +337,7 @@ mod tests {
             permissions,
             org,
             workspace: CompanyWorkspace::default(),
-            peer_delivery: None,
+            message_depth: 0,
         };
         let output = call(
             &registry,
@@ -379,7 +380,7 @@ mod tests {
             permissions,
             org,
             workspace: CompanyWorkspace::default(),
-            peer_delivery: None,
+            message_depth: 0,
         };
         let output = call(&registry, &boss, &mut ctx, json!({"action": "list_levels"})).unwrap();
         let value: Value = serde_json::from_str(&output).unwrap();

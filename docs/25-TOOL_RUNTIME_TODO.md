@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：员工消息总线改为后台异步 worker 并新增部门广播：`company.message.send/retry` 改为先入队 `queued` 立即返回，`employee/message_worker.rs` 后台线程按 FIFO 处理投递、跳过忙员工、自动拒绝后台需审批的高风险工具并记录回复；`company.message.broadcast` 支持部门总管本部门/下级部门与总智能体任意部门广播，按收件人生成独立投递与回复；`company_message_deliveries` 增加 depth 列维持嵌套深度 2；删除同步送达与每顶层回合 8 次投递限制；补充工具/队列/广播测试与文档。
 - 2026-12-27：实现第一版持久化员工消息总线：`company_workbench/message_bus.rs`（`company_messages`/`company_message_deliveries` 表、线程回复、失败重试、策略 A、审计；`company_workbench/message_tool.rs` 注册 `company.message.send/query/retry`）；`CompanyPermissionContext.peer_delivery` 注入宿主投递器，`employee/chat/peer.rs` 实现同步接收方回合、`BusyRegistry` 忙时拒绝、嵌套深度 2、审批路由与每自动回合 1 次审批上限；`pg-agent-core` 新增 `SessionEvent::PeerMessage` 与 `run_peer_message_stream_with_cancel`，接收方聊天界面显示带发送者标签的同事消息；员工对话标题栏新增「消息」线程面板；第一版仅 1:1，部门广播与后台 worker 留后续。
 - 2026-12-27：上下文窗口自动读取并缓存：`ContextWindowCache` 按 provider/api/base_url/model 缓存解析结果（含“未声明”结果，查询失败不缓存），每个模型路由每次应用运行只请求 `/models` 一次，切换模型才重新查询；删除 `AiConfig` 旧 `context_window` 兼容字段并确认本机配置已无该键；补充缓存测试与文档。
 - 2026-12-27：上下文窗口改为自动读取配置模型元数据：`pg-agent-core` 新增 `model_info.rs`（`resolve_model_context_window` 按协议查询 `/models` 并解析 `context_window`/`context_length`/`max_input_tokens`/`inputTokenLimit` 等字段，支持 OpenAI 兼容/Magpie、OpenAI Responses、Anthropic、Google；未声明或失败回退 128000），公司对话按模型路由在应用进程内缓存窗口查询结果；移除设置页 `ai.context_window` 手动输入与配置字段（不保留旧配置兼容层）；补充核心/配置测试与文档。

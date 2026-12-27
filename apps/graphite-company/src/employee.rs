@@ -2,6 +2,8 @@
 mod chat;
 mod document_panel;
 mod frames;
+#[cfg(feature = "agent")]
+mod message_worker;
 mod navigation;
 mod organization;
 mod panels;
@@ -85,6 +87,8 @@ pub(crate) struct EmployeeView {
     context_windows: chat::ContextWindowCache,
     #[cfg(feature = "agent")]
     chat_busy: chat::BusyRegistry,
+    #[cfg(feature = "agent")]
+    message_worker: message_worker::MessageWorker,
 }
 
 impl EmployeeView {
@@ -104,6 +108,13 @@ impl EmployeeView {
             input
         });
         let ai_api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        #[cfg(feature = "agent")]
+        let context_windows = chat::ContextWindowCache::default();
+        #[cfg(feature = "agent")]
+        let chat_busy = chat::BusyRegistry::default();
+        #[cfg(feature = "agent")]
+        let message_worker =
+            message_worker::MessageWorker::new(chat_busy.clone(), context_windows.clone());
         let mut view = Self {
             panel: None,
             task_panel: None,
@@ -137,9 +148,11 @@ impl EmployeeView {
             #[cfg(feature = "agent")]
             chat: chat::ChatState::default(),
             #[cfg(feature = "agent")]
-            context_windows: chat::ContextWindowCache::default(),
+            context_windows,
             #[cfg(feature = "agent")]
-            chat_busy: chat::BusyRegistry::default(),
+            chat_busy,
+            #[cfg(feature = "agent")]
+            message_worker,
         };
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
@@ -152,6 +165,8 @@ impl EmployeeView {
             cx.drop_image(view.shadow.clone(), None);
         })
         .detach();
+        #[cfg(feature = "agent")]
+        view.configure_message_worker(cx);
         view.load(cx);
         view
     }

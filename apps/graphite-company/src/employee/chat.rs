@@ -28,14 +28,12 @@ use gpui_kit::{
 };
 use history::InputHistory;
 use images::ChatImage;
-pub(crate) use peer::BusyRegistry;
-use peer::PeerDeliveryService;
+pub(crate) use peer::{BusyRegistry, WorkerDeliveryService};
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
     PermissionMode, Session, SessionEvent, SessionId,
 };
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent};
-use std::sync::Arc;
 
 pub(super) struct ChatState {
     target: Option<ChatTarget>,
@@ -351,28 +349,13 @@ impl EmployeeView {
                         > {
                             let root = pg_config::FileConfigStore::default_directory();
                             let context_window = context_windows.resolve(&lookup_config);
-                            let peer_delivery = PeerDeliveryService::new(
-                                root.clone(),
-                                lookup_config.clone(),
-                                model_label.clone(),
-                                max_steps,
-                                budget,
-                                context_window,
-                                tx.clone(),
-                                cancel.clone(),
-                                busy.clone(),
-                            );
                             let own_avatar = vision::own_avatar_images(&root, &target.id);
                             let knowledge = crate::company_workbench::knowledge::knowledge_for_employee(
                                 &root,
                                 &target.id,
                             );
-                            let runtime = CompanyRuntime::open_at_with_delivery(
-                                &root,
-                                &target.id,
-                                Some(Arc::new(peer_delivery)),
-                            )
-                            .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
+                            let runtime = CompanyRuntime::open_at(&root, &target.id)
+                                .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
                             let dispatcher = runtime.into_dispatcher();
                             let approval = ChatApproval {
                                 events: tx.clone(),

@@ -28,7 +28,7 @@ fn cache_key(config: &ModelProviderConfig) -> String {
 }
 
 impl ContextWindowCache {
-    pub(super) fn resolve(&self, config: &ModelProviderConfig) -> usize {
+    pub(crate) fn resolve(&self, config: &ModelProviderConfig) -> usize {
         self.resolve_with(config, resolve_model_context_window)
     }
 

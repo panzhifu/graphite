@@ -42,7 +42,7 @@ fn org() -> OrganizationPolicy {
 fn stores_messages_deliveries_and_thread_replies() {
     let mut bus = MessageBus::in_memory().unwrap();
     let created = bus
-        .create_direct("GH-0003", "GH-0001", "最近有什么任务？")
+        .create_direct("GH-0003", "GH-0001", "最近有什么任务？", 0)
         .unwrap();
     assert_eq!(created.thread_id, created.message_id);
     bus.mark_processing(created.message_id, "GH-0001").unwrap();
@@ -70,7 +70,7 @@ fn stores_messages_deliveries_and_thread_replies() {
 #[test]
 fn failed_delivery_retry_resets_only_the_sender_delivery() {
     let mut bus = MessageBus::in_memory().unwrap();
-    let created = bus.create_direct("GH-0003", "GH-0001", "你好").unwrap();
+    let created = bus.create_direct("GH-0003", "GH-0001", "你好", 0).unwrap();
     bus.mark_processing(created.message_id, "GH-0001").unwrap();
     bus.mark_failed(created.message_id, "GH-0001", "接收方正在处理其他回合")
         .unwrap();
@@ -119,4 +119,17 @@ fn policy_a_enforces_org_relationships_and_cross_department_grant() {
         )
         .unwrap();
     assert!(authorize_direct_message(&permissions, &org, "GH-0003", "GH-0004").is_ok());
+}
+
+#[test]
+fn queued_deliveries_are_listed_fifo_with_depth() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    let first = bus.create_direct("GH-0003", "GH-0001", "one", 0).unwrap();
+    let second = bus.create_direct("GH-0003", "GH-0001", "two", 1).unwrap();
+    let jobs = bus.queued_deliveries(10).unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].message_id, first.message_id);
+    assert_eq!(jobs[0].depth, 0);
+    assert_eq!(jobs[1].message_id, second.message_id);
+    assert_eq!(jobs[1].depth, 1);
 }

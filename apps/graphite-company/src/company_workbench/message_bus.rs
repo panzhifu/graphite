@@ -19,8 +19,6 @@ use crate::company_workbench::sqlite::error::sqlite;
 
 pub const MAX_BODY_CHARS: usize = 8_000;
 pub const MAX_AUTO_DEPTH: u8 = 2;
-pub const MAX_AUTO_APPROVALS: usize = 1;
-pub const MAX_AUTO_DELIVERIES: usize = 8;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS company_messages (
@@ -39,6 +37,7 @@ CREATE TABLE IF NOT EXISTS company_message_deliveries (
     created_at INTEGER NOT NULL,
     delivered_at INTEGER,
     completed_at INTEGER,
+    depth INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (message_id, recipient_employee_id)
 );
 CREATE INDEX IF NOT EXISTS idx_company_message_deliveries_recipient
@@ -82,6 +81,17 @@ pub struct RetryMessage {
     pub sender_employee_id: String,
     pub recipient_employee_id: String,
     pub body: String,
+    pub depth: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedDelivery {
+    pub message_id: i64,
+    pub thread_id: i64,
+    pub sender_employee_id: String,
+    pub recipient_employee_id: String,
+    pub body: String,
+    pub depth: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +103,7 @@ pub struct PeerTurnRequest {
     pub recipient_employee_id: String,
     pub recipient_name: String,
     pub body: String,
+    pub depth: u8,
 }
 
 pub trait PeerDelivery: Send + Sync {
@@ -234,6 +245,12 @@ impl MessageBus {
         connection
             .execute_batch(SCHEMA)
             .map_err(|error| sqlite("initializing message bus schema", error))?;
+        // Existing databases created before async depth support: add the
+        // column once; an already-present column returns a harmless error.
+        let _ = connection.execute(
+            "ALTER TABLE company_message_deliveries ADD COLUMN depth INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self { connection })
     }
 
@@ -242,7 +259,30 @@ impl MessageBus {
         sender_employee_id: &str,
         recipient_employee_id: &str,
         body: &str,
+        depth: u8,
     ) -> AppResult<SentMessage> {
+        self.create_many(
+            sender_employee_id,
+            &[(recipient_employee_id.to_owned(), depth)],
+            body,
+        )
+        .map(|(message_id, thread_id, _)| SentMessage {
+            message_id,
+            thread_id,
+            recipient_employee_id: recipient_employee_id.to_owned(),
+        })
+    }
+
+    /// Create one message row with one queued delivery per recipient.
+    pub fn create_many(
+        &mut self,
+        sender_employee_id: &str,
+        recipients: &[(String, u8)],
+        body: &str,
+    ) -> AppResult<(i64, i64, Vec<String>)> {
+        if recipients.is_empty() {
+            return Err(invalid("至少需要一个收件人"));
+        }
         let body = validate_body(body)?;
         let created = now();
         let tx = self
@@ -261,20 +301,67 @@ impl MessageBus {
             params![message_id],
         )
         .map_err(|error| sqlite("setting message thread", error))?;
-        tx.execute(
-            "INSERT INTO company_message_deliveries
-                (message_id, recipient_employee_id, status, error, created_at)
-             VALUES (?1, ?2, 'queued', NULL, ?3)",
-            params![message_id, recipient_employee_id, created],
-        )
-        .map_err(|error| sqlite("inserting message delivery", error))?;
+        for (recipient, depth) in recipients {
+            tx.execute(
+                "INSERT INTO company_message_deliveries
+                    (message_id, recipient_employee_id, status, error, created_at, depth)
+                 VALUES (?1, ?2, 'queued', NULL, ?3, ?4)",
+                params![message_id, recipient, created, i64::from(*depth)],
+            )
+            .map_err(|error| sqlite("inserting message delivery", error))?;
+        }
         tx.commit()
             .map_err(|error| sqlite("committing message insert", error))?;
-        Ok(SentMessage {
+        Ok((
             message_id,
-            thread_id: message_id,
-            recipient_employee_id: recipient_employee_id.to_owned(),
-        })
+            message_id,
+            recipients.iter().map(|(id, _)| id.clone()).collect(),
+        ))
+    }
+
+    pub fn queued_deliveries(&self, limit: usize) -> AppResult<Vec<QueuedDelivery>> {
+        let limit = i64::try_from(limit.clamp(1, 256)).unwrap_or(256);
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT m.id, m.thread_id, m.sender_employee_id, d.recipient_employee_id,
+                        m.body, d.depth
+                 FROM company_message_deliveries d
+                 JOIN company_messages m ON m.id = d.message_id
+                 WHERE d.status = 'queued'
+                 ORDER BY m.id ASC, d.recipient_employee_id ASC
+                 LIMIT ?1",
+            )
+            .map_err(|error| sqlite("preparing queued deliveries", error))?;
+        let rows = statement
+            .query_map(params![limit], |row| {
+                Ok(QueuedDelivery {
+                    message_id: row.get(0)?,
+                    thread_id: row.get(1)?,
+                    sender_employee_id: row.get(2)?,
+                    recipient_employee_id: row.get(3)?,
+                    body: row.get(4)?,
+                    depth: row.get::<_, i64>(5)?.clamp(0, 255) as u8,
+                })
+            })
+            .map_err(|error| sqlite("querying queued deliveries", error))?;
+        let mut deliveries = Vec::new();
+        for row in rows {
+            deliveries.push(row.map_err(|error| sqlite("reading queued delivery", error))?);
+        }
+        Ok(deliveries)
+    }
+
+    pub fn requeue_processing(&self, message_id: i64, recipient: &str) -> AppResult<()> {
+        self.connection
+            .execute(
+                "UPDATE company_message_deliveries
+                 SET status = 'queued', error = NULL, delivered_at = NULL, completed_at = NULL
+                 WHERE message_id = ?1 AND recipient_employee_id = ?2 AND status = 'processing'",
+                params![message_id, recipient],
+            )
+            .map_err(|error| sqlite("requeuing processing delivery", error))?;
+        Ok(())
     }
 
     pub fn mark_processing(&self, message_id: i64, recipient: &str) -> AppResult<()> {
@@ -383,17 +470,17 @@ impl MessageBus {
         if sender != actor {
             return Err(denied("只能重试自己发送的消息"));
         }
-        let recipient: Option<String> = self
+        let recipient: Option<(String, i64)> = self
             .connection
             .query_row(
-                "SELECT recipient_employee_id FROM company_message_deliveries
+                "SELECT recipient_employee_id, depth FROM company_message_deliveries
                  WHERE message_id = ?1 AND status = 'failed' ORDER BY recipient_employee_id LIMIT 1",
                 params![message_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|error| sqlite("reading failed delivery", error))?;
-        let Some(recipient) = recipient else {
+        let Some((recipient, depth)) = recipient else {
             return Err(invalid("只能重试已失败的投递"));
         };
         Ok(RetryMessage {
@@ -402,6 +489,7 @@ impl MessageBus {
             sender_employee_id: sender,
             recipient_employee_id: recipient,
             body,
+            depth: depth.clamp(0, 255) as u8,
         })
     }
 
