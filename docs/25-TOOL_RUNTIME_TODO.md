@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：上下文窗口改为自动读取配置模型元数据：`pg-agent-core` 新增 `model_info.rs`（`resolve_model_context_window` 按协议查询 `/models` 并解析 `context_window`/`context_length`/`max_input_tokens`/`inputTokenLimit` 等字段，支持 OpenAI 兼容/Magpie、OpenAI Responses、Anthropic、Google；未声明或失败回退 128000），公司对话每轮在后台线程解析窗口；移除设置页 `ai.context_window` 手动输入与配置字段（旧配置键兼容读取后丢弃）；补充核心/配置测试与文档。
 - 2026-12-27：新增上下文用量指示并移除添加图片按钮：`pg-agent-core` 新增 `token_meter.rs`（`ContextSnapshot`/`context_snapshot`/`ContextBreakdown`，最近 provider usage 锚点 + 表面启发式增量、系统/工具/消息构成、本地裁剪预算字符统计），`SessionEvent::Usage` 持久化每次带窗口配置的模型 usage 与构成；OpenAI 兼容/DeepSeek 流式请求附带 `stream_options.include_usage`；`pg-config` 新增 `ai.context_window`（默认 128000，最小 1024）并在公司设置页可编辑；员工对话输入框下方显示非流式上下文圆环百分比，点击展开明细面板（悬浮于输入框上方，Esc 关闭），流式期间隐藏；`chat.rs` 拆分出 `chat/render.rs` 与 `chat/context_meter.rs`；输入框移除「添加图片」图标按钮，图片通过 `Ctrl+V` 直接粘贴；补充核心/应用测试与文档。
 - 2026-12-27：优化员工档案修改工具：`EmployeeDirectory::update_profile` / `DirectoryCompany::update_profile` 将 staff、部门、展示编号合并为一次 `EditSession` 原子更新（含 expected 冲突校验）；`company.member.update` 新增 `display_number` 字段与唯一性/格式校验，新增层级授权（只能改更低等级的直属下属/本部门员工，禁止改自己，operator 例外），拆分 `company.member.update` 能力给 L2/L3；员工档案抽屉增加展示编号编辑并走同一服务写入 `member.update` 审计；补充层级/展示编号/原子更新测试与文档。
 - 2026-12-27：新增员工展示编号与图片输入：`EmployeeProfile.display_number`（旧数据缺省回退原工号，无迁移）；`add_trial` 为在职员工保留展示编号、回收已辞退员工展示编号而内部 `employee_id` 始终唯一；UI/组织管理/档案显示展示编号。员工对话输入框支持选择图片/粘贴剪贴板图片（最多 4 张、1600px PNG 转换、缩略图删除）；`SessionEvent::UserWithImages` + `AgentLoop::with_input_images` 持久化用户图片并与自身形象合并发送；`chat/messages.rs` 用户气泡显示图片；补充核心/应用/目录测试。

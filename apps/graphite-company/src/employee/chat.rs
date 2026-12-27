@@ -227,7 +227,6 @@ impl EmployeeView {
             .collect();
         let ai = self.config.ai.clone();
         let max_steps = ai.max_steps.max(2);
-        let context_window = ai.context_window.max(pg_config::MIN_CONTEXT_WINDOW);
         let model_label = ai.model.clone();
         self.chat.context_open = false;
         let provider = ai.provider.clone();
@@ -291,6 +290,7 @@ impl EmployeeView {
                 base_url: ai.base_url,
                 model: ai.model,
             };
+            let lookup_config = config.clone();
             let adapter = match config.into_adapter() {
                 Ok(adapter) => adapter,
                 Err(error) => {
@@ -324,6 +324,30 @@ impl EmployeeView {
                             (Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>, Option<String>),
                             String,
                         > {
+                            let context_window = match pg_agent_core::resolve_model_context_window(
+                                &lookup_config,
+                            ) {
+                                Ok(Some(window)) => {
+                                    window.max(pg_agent_core::MIN_CONTEXT_WINDOW)
+                                }
+                                Ok(None) => {
+                                    log::warn!(
+                                        target: "employee.chat",
+                                        "model {} declared no context window; using default {}",
+                                        lookup_config.model,
+                                        pg_agent_core::DEFAULT_CONTEXT_WINDOW
+                                    );
+                                    pg_agent_core::DEFAULT_CONTEXT_WINDOW
+                                }
+                                Err(error) => {
+                                    log::warn!(
+                                        target: "employee.chat",
+                                        "failed to resolve context window for {}: {error}",
+                                        lookup_config.model
+                                    );
+                                    pg_agent_core::DEFAULT_CONTEXT_WINDOW
+                                }
+                            };
                             let root = pg_config::FileConfigStore::default_directory();
                             let own_avatar = vision::own_avatar_images(&root, &target.id);
                             let knowledge = crate::company_workbench::knowledge::knowledge_for_employee(

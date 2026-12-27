@@ -107,8 +107,6 @@ impl Default for VoiceConfig {
     }
 }
 
-pub const MIN_CONTEXT_WINDOW: usize = 1_024;
-
 /// Non-secret AI provider settings. API keys are stored in the system
 /// credential manager, never in `config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,8 +117,10 @@ pub struct AiConfig {
     pub api: String,
     pub model: String,
     pub base_url: String,
-    #[serde(default = "default_context_window")]
-    pub context_window: usize,
+    /// Legacy manual context-window setting. Context windows now come from
+    /// provider model metadata; accept the old key on load and drop it on save.
+    #[serde(default, rename = "context_window", skip_serializing)]
+    legacy_context_window: Option<usize>,
     /// Stable id: `ask`, `trust`, `readonly`, `deny`, `yolo`.
     pub permission_mode: String,
     pub max_steps: usize,
@@ -134,10 +134,6 @@ pub struct AiConfig {
 
 fn default_ai_api() -> String {
     AI_API_OPENAI_COMPLETIONS.into()
-}
-
-fn default_context_window() -> usize {
-    128_000
 }
 
 fn default_context_max_events() -> usize {
@@ -228,7 +224,7 @@ impl AiConfig {
             api: AI_API_OPENAI_COMPLETIONS.into(),
             model: "deepseek-v4-flash".into(),
             base_url: "https://api.deepseek.com".into(),
-            context_window: default_context_window(),
+            legacy_context_window: None,
             permission_mode: "ask".into(),
             max_steps: 8,
             context_max_events: default_context_max_events(),
@@ -580,7 +576,6 @@ mod tests {
         assert_eq!(config.ai.provider, "deepseek");
         assert_eq!(config.ai.api, "openai-completions");
         assert_eq!(config.ai.model, "deepseek-v4-flash");
-        assert_eq!(config.ai.context_window, 128_000);
         assert_eq!(config.ai.permission_mode, "ask");
         assert_eq!(config.ai.max_steps, 8);
         assert_eq!(config.ai.context_max_events, 64);
@@ -674,11 +669,21 @@ mod tests {
         assert_eq!(config.editor.collision_strategy, "push");
         assert_eq!(config.ai.api, "openai-completions");
         assert_eq!(config.ai.base_url, "https://api.deepseek.com");
-        assert_eq!(config.ai.context_window, 128_000);
         assert_eq!(config.ai.context_max_events, 64);
         assert_eq!(config.ai.context_max_chars, 24_000);
         assert_eq!(config.ai.context_keep_recent, 12);
         assert_eq!(config.version, CONFIG_VERSION);
+    }
+
+    #[test]
+    fn legacy_context_window_key_is_ignored_and_not_persisted() {
+        let config: AppConfig = serde_json::from_str(
+            r#"{"version":1,"ai":{"provider":"openai-compatible","model":"m","context_window":64000}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.ai.model, "m");
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(!saved.contains("context_window"));
     }
 
     #[test]

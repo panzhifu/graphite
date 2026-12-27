@@ -2,7 +2,7 @@
 //!
 //! Follows DeepSeek Harness's meter: provider usage anchors the numerator,
 //! surface deltas after the sampled request are estimated, and the model
-//! window is configured in `ai.context_window`.
+//! window is read from the configured model's provider metadata.
 
 use super::super::EmployeeView;
 use gpui_kit::{

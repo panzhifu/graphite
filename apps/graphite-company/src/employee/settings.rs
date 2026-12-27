@@ -84,9 +84,6 @@ impl EmployeeView {
         self.ai_base_url.update(cx, |input, cx| {
             input.set_value(self.config.ai.base_url.clone(), window, cx)
         });
-        self.ai_context_window.update(cx, |input, cx| {
-            input.set_value(self.config.ai.context_window.to_string(), window, cx)
-        });
         self.settings_error = None;
         self.settings_info = None;
         self.reload_permission_summary();
@@ -147,24 +144,8 @@ impl EmployeeView {
             cx.notify();
             return;
         }
-        let context_window = match self
-            .ai_context_window
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<usize>()
-        {
-            Ok(value) if value >= pg_config::MIN_CONTEXT_WINDOW => value,
-            _ => {
-                self.settings_error = Some(UiError::local(ErrorCode::InvalidArgument));
-                self.settings_info = None;
-                cx.notify();
-                return;
-            }
-        };
         self.config.ai.model = model;
         self.config.ai.base_url = base_url;
-        self.config.ai.context_window = context_window;
         self.apply_settings(cx);
         self.settings_info = Some("AI 配置已保存".into());
         cx.notify();
@@ -530,37 +511,30 @@ impl EmployeeView {
         );
         let model_field = self.ai_model.clone();
         let base_url_field = self.ai_base_url.clone();
-        let context_window_field = self.ai_context_window.clone();
         let save_weak = weak.clone();
         let last_synced = Arc::new(Mutex::new((
             self.config.ai.model.clone(),
             self.config.ai.base_url.clone(),
-            self.config.ai.context_window.to_string(),
         )));
         let endpoint = SettingItem::render(move |_, window, cx| {
             let model = model_field.clone();
             let base_url = base_url_field.clone();
-            let context_window = context_window_field.clone();
             let values = save_weak.read_with(cx, |view, _| {
                 (
                     view.config.ai.model.clone(),
                     view.config.ai.base_url.clone(),
-                    view.config.ai.context_window.to_string(),
                 )
             });
-            if let Ok((cfg_model, cfg_base, cfg_window)) = values {
+            if let Ok((cfg_model, cfg_base)) = values {
                 let mut last = last_synced.lock().unwrap();
-                if (cfg_model.clone(), cfg_base.clone(), cfg_window.clone()) != *last {
+                if (cfg_model.clone(), cfg_base.clone()) != *last {
                     model.update(cx, |input, cx| {
                         input.set_value(cfg_model.clone(), window, cx)
                     });
                     base_url.update(cx, |input, cx| {
                         input.set_value(cfg_base.clone(), window, cx)
                     });
-                    context_window.update(cx, |input, cx| {
-                        input.set_value(cfg_window.clone(), window, cx)
-                    });
-                    *last = (cfg_model, cfg_base, cfg_window);
+                    *last = (cfg_model, cfg_base);
                 }
             }
             div()
@@ -571,8 +545,6 @@ impl EmployeeView {
                 .child(Input::new(&model))
                 .child(div().text_sm().child(ui.ai_base_url))
                 .child(Input::new(&base_url))
-                .child(div().text_sm().child("上下文窗口（tokens）"))
-                .child(Input::new(&context_window))
                 .child(
                     Button::new("ai-save-settings")
                         .primary()

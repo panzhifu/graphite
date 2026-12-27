@@ -10,6 +10,7 @@ mod error;
 mod google;
 mod knowledge;
 mod loop_engine;
+mod model_info;
 mod openai_compatible;
 mod openai_responses;
 mod permission;
@@ -42,6 +43,7 @@ pub use loop_engine::{
     AgentLoop, Message, MockModelAdapter, ModelAction, ModelAdapter, ModelRequest, ModelResponse,
     TokenUsage, TurnEndReason,
 };
+pub use model_info::{DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, resolve_model_context_window};
 pub use openai_compatible::{OpenAiCompatibleAdapter, OpenAiCompatibleConfig};
 pub use openai_responses::{OpenAiResponsesAdapter, OpenAiResponsesConfig};
 pub use permission::{
