@@ -194,10 +194,12 @@ impl EmployeeView {
             },
         )
         .detach();
+        let target_id = target.id.clone();
         self.chat.target = Some(target);
         self.chat.input = Some(input.clone());
         self.chat.voice = Some(voice);
         self.chat.scroll.scroll_to_bottom();
+        self.mark_employee_messages_read(&target_id, cx);
         input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }

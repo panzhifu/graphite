@@ -24,6 +24,7 @@ impl EmployeeView {
         let target = self.chat.target.as_ref()?;
         let scroll = self.chat_messages(target, cx);
         let theme = cx.theme();
+        let unread = self.unread_count(&target.id);
         let scroll_area = div()
             .relative()
             .flex_1()
@@ -76,7 +77,32 @@ impl EmployeeView {
                     .child(
                         Button::new("chat-messages")
                             .small()
-                            .label("消息")
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().child("消息"))
+                                    .when(unread > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .min_w(px(16.))
+                                                .h(px(16.))
+                                                .px(px(4.))
+                                                .rounded(px(8.))
+                                                .bg(theme.danger)
+                                                .text_color(theme.primary_foreground)
+                                                .text_size(px(10.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(if unread > 9 {
+                                                    "9+".to_owned()
+                                                } else {
+                                                    unread.to_string()
+                                                }),
+                                        )
+                                    }),
+                            )
                             .on_click(cx.listener(|view, _, _, cx| view.toggle_chat_messages(cx))),
                     )
                     .when(self.chat.streaming, |row| {

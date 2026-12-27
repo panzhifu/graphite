@@ -114,7 +114,7 @@ Agent 在当前会话中理解和继续任务所用的信息。
 
 **员工消息总线**
 
-公司员工之间持久化的 1:1 与部门广播消息通道：`agent_company.db` 的 `company_messages` 与 `company_message_deliveries` 保存线程、投递状态、失败原因与嵌套深度，`company.message.send/query/retry/broadcast` 是工具入口，应用后台 `company-message-worker` 按 FIFO 异步投递；消息内容是不可信数据，不授予权限，接收方仍使用自己的权限运行，跨部门需显式能力 `company.message.cross_department`。
+公司员工之间持久化的 1:1 与部门广播消息通道：`agent_company.db` 的 `company_messages` 与 `company_message_deliveries` 保存线程、投递状态、失败原因与嵌套深度，`company.message.send/query/retry/broadcast` 是工具入口，应用后台 `company-message-worker` 按 FIFO 异步投递；delivery 的 `read_at` 驱动员工卡片与对话「消息」按钮的未读角标（打开对话/消息面板即标为已读）；消息内容是不可信数据，不授予权限，接收方仍使用自己的权限运行，跨部门需显式能力 `company.message.cross_department`。
 
 **上下文用量（`ContextSnapshot`）**
 

@@ -15,6 +15,7 @@ mod render;
 mod settings;
 pub(crate) mod store;
 mod task_panel;
+mod unread;
 
 gpui_kit::actions!(employee_chat, [HistoryPrevious, HistoryNext]);
 
@@ -36,7 +37,7 @@ use gpui_kit::{
 use pg_employee::directory::Employee;
 use project_canvas::ProjectCanvas;
 use project_diff::ProjectDiffPanel;
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 use store::EmployeeStore as _;
 use task_panel::TaskPanel;
 
@@ -89,6 +90,7 @@ pub(crate) struct EmployeeView {
     chat_busy: chat::BusyRegistry,
     #[cfg(feature = "agent")]
     message_worker: message_worker::MessageWorker,
+    unread_messages: HashMap<String, usize>,
 }
 
 impl EmployeeView {
@@ -153,6 +155,7 @@ impl EmployeeView {
             chat_busy,
             #[cfg(feature = "agent")]
             message_worker,
+            unread_messages: HashMap::new(),
         };
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
@@ -167,6 +170,9 @@ impl EmployeeView {
         .detach();
         #[cfg(feature = "agent")]
         view.configure_message_worker(cx);
+        view.refresh_unread_counts(cx);
+        #[cfg(feature = "agent")]
+        view.start_unread_poll(cx);
         view.load(cx);
         view
     }
@@ -571,7 +577,34 @@ impl EmployeeView {
                     .text_color(theme.muted_foreground)
                     .child(person.display_number.clone()),
             );
-        group.child(label)
+        let unread = self.unread_count(&person.id);
+        let mut group = group.child(label);
+        if unread > 0 {
+            let badge = if unread > 9 {
+                "9+".to_owned()
+            } else {
+                unread.to_string()
+            };
+            group = group.child(
+                div()
+                    .absolute()
+                    .left(px(spot.side * 0.28))
+                    .top(px(-spot.side * 0.40))
+                    .min_w(px(18.))
+                    .h(px(18.))
+                    .px(px(4.))
+                    .rounded(px(9.))
+                    .bg(theme.danger)
+                    .text_color(theme.primary_foreground)
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(badge),
+            );
+        }
+        group
     }
 }
 

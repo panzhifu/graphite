@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS company_message_deliveries (
     delivered_at INTEGER,
     completed_at INTEGER,
     depth INTEGER NOT NULL DEFAULT 0,
+    read_at INTEGER,
     PRIMARY KEY (message_id, recipient_employee_id)
 );
 CREATE INDEX IF NOT EXISTS idx_company_message_deliveries_recipient
@@ -251,6 +252,10 @@ impl MessageBus {
             "ALTER TABLE company_message_deliveries ADD COLUMN depth INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = connection.execute(
+            "ALTER TABLE company_message_deliveries ADD COLUMN read_at INTEGER",
+            [],
+        );
         Ok(Self { connection })
     }
 
@@ -362,6 +367,46 @@ impl MessageBus {
             )
             .map_err(|error| sqlite("requeuing processing delivery", error))?;
         Ok(())
+    }
+
+    pub fn unread_counts(&self) -> AppResult<std::collections::HashMap<String, usize>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT recipient_employee_id, COUNT(*)
+                 FROM company_message_deliveries
+                 WHERE read_at IS NULL
+                   AND status IN ('processing', 'replied', 'delivered')
+                 GROUP BY recipient_employee_id",
+            )
+            .map_err(|error| sqlite("preparing unread counts", error))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|error| sqlite("querying unread counts", error))?;
+        let mut counts = std::collections::HashMap::new();
+        for row in rows {
+            let (employee_id, count) =
+                row.map_err(|error| sqlite("reading unread count", error))?;
+            counts.insert(employee_id, usize::try_from(count).unwrap_or(0));
+        }
+        Ok(counts)
+    }
+
+    pub fn mark_read(&self, employee_id: &str) -> AppResult<usize> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE company_message_deliveries
+                 SET read_at = ?1
+                 WHERE recipient_employee_id = ?2
+                   AND read_at IS NULL
+                   AND status != 'queued'",
+                params![now(), employee_id],
+            )
+            .map_err(|error| sqlite("marking messages read", error))?;
+        Ok(changed)
     }
 
     pub fn mark_processing(&self, message_id: i64, recipient: &str) -> AppResult<()> {

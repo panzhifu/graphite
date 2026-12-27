@@ -133,3 +133,21 @@ fn queued_deliveries_are_listed_fifo_with_depth() {
     assert_eq!(jobs[1].message_id, second.message_id);
     assert_eq!(jobs[1].depth, 1);
 }
+
+#[test]
+fn unread_counts_track_delivered_and_reply_messages_until_read() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    let created = bus
+        .create_direct("GH-0003", "GH-0001", "最近有什么任务？", 0)
+        .unwrap();
+    assert!(bus.unread_counts().unwrap().is_empty());
+    bus.mark_processing(created.message_id, "GH-0001").unwrap();
+    assert_eq!(bus.unread_counts().unwrap().get("GH-0001"), Some(&1));
+    assert_eq!(bus.mark_read("GH-0001").unwrap(), 1);
+    assert_eq!(bus.unread_counts().unwrap().get("GH-0001"), None);
+    bus.complete_reply(created.message_id, "GH-0001", "目前没有新任务")
+        .unwrap();
+    assert_eq!(bus.unread_counts().unwrap().get("GH-0003"), Some(&1));
+    bus.mark_read("GH-0003").unwrap();
+    assert!(bus.unread_counts().unwrap().is_empty());
+}

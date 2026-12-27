@@ -32,12 +32,39 @@ impl EmployeeView {
                 self.chat.messages_open = true;
                 self.chat.messages_scroll = gpui_kit::ScrollHandle::new();
                 self.chat.error = None;
+                let target_id = target.id.clone();
+                self.mark_employee_messages_read(&target_id, cx);
             }
             Err(error) => {
                 self.chat.error = Some(format!("读取消息失败 · {error}"));
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_message_panel_if_open(&mut self, cx: &mut Context<Self>) {
+        if !self.chat.messages_open {
+            return;
+        }
+        let Some(target) = self.chat.target.as_ref() else {
+            return;
+        };
+        let employee_id = target.id.clone();
+        let Ok(entries) = load_employee_messages(&employee_id) else {
+            return;
+        };
+        if entries != self.chat.message_entries {
+            self.chat.message_entries = entries;
+            let root = pg_config::FileConfigStore::default_directory();
+            let path = root.join("agent-company/agent_company.db");
+            if path.exists()
+                && let Ok(bus) = MessageBus::open(&path)
+            {
+                let _ = bus.mark_read(&employee_id);
+            }
+            self.refresh_unread_counts(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn chat_message_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
