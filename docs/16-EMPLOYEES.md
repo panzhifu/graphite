@@ -13,13 +13,13 @@
 - 悬停时只显示当前员工的一张档案卡。单击形象只放大并收起卡片。放大后移出形象再悬停，才会重新显示同一份档案。
 - 按 `Esc` 或单击空白处退出放大，返回放大前的视图。
 
-## 配方 v1 [已实现]
+## 配方 v2 与标准 PBR GLB [已实现]
 
 员工在本地用 UTF-8 JSON 设计形象。X 向右、Y 向上、Z 指向观众，正面为 0°。建议主体半径约 1，先预览正面和侧面。下例只演示语法，创建时填入本人在任工号、中文形象名和意愿。
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "employee_id": "GH-9999",
   "title": "云朵",
   "intent": "我希望像一朵轻盈的云。",
@@ -34,7 +34,7 @@
 ```
 
 - 必填顶层字段见上。工号为 GH- 加四位 ASCII 数字。形象名和意愿须为非空单行文本，分别限 64、512 字符。配方最多 1 MiB，含 1 到 128 个部件。
-- 每个部件必填 `kind` 和 sRGB `color`（#RRGGBB）。可选 `gloss` 为 0 到 1，默认 0.35。可选 `center` 和 `rotation` 默认 [0,0,0]，先绕局部原点依次按固定 X、Y、Z 轴右手旋转（度），再平移到 center。
+- 每个部件必填 `kind` 和 sRGB `color`（#RRGGBB）。可选 `name`、`metallic`（0~1，默认 0）、`roughness`（0~1，默认 `1 - gloss`）和 `gloss`（0~1，默认 0.35）。材质导出为标准 glTF 2.0 PBR metallic-roughness 材质（sRGB 转线性 baseColorFactor）。可选 `center` 和 `rotation` 默认 [0,0,0]，先绕局部原点依次按固定 X、Y、Z 轴右手旋转（度），再平移到 center。
 - `ellipsoid` 椭球、`box` 圆角方体和 `prism` 棱柱必填 `radii` [半宽,半高,半深]。box 的 `exponent` 范围 0.2 到 1，默认 0.5，越小越方。prism 沿 Z 拉伸，`sides` 为 3 到 12，默认 6，首个顶点朝上。
 - `tube` 用 `points` 给出 2 到 64 个局部 [x,y,z,半径]，相邻点不可重合，沿曲线变径并以半球封口。避免急折或弯曲半径小于管径。
 - `wing` 用 `sections` 给出 2 到 64 个局部 [x,中心y,中心z,半高,半深]，x 严格递增。椭圆截面间平滑过渡，端部的圆帽沿 X 向外延伸半高与半深中的较小值。左右翼都按 x 从小到大排列。
@@ -57,10 +57,10 @@ cargo run --locked --package graphite-company -- --employee-avatar preview targe
 
 PNG 路径由调用者指定，父目录须已存在。预览与回读均输出 768 × 768 透明 PNG，角度为绕 Y 轴旋转的度数，默认 0。全部命令拒绝覆盖已有文件。每次试调请换一个临时 PNG 文件名。
 
-preview、create 和 replace 都先将配方编译成 GLB 并在内存中回读校验。create / replace 打开指定配置目录下的员工总览，按配方中的工号找到员工节点，并把 GLB 写入该员工在总览画布中的固定形象素材（`AssetRef`）；create 已有形象时拒绝覆盖，replace 显式替换已有形象。员工页只读取总览画布里的素材资产，不读取配方或用姓名、岗位生成模型。
+preview、create 和 replace 都先将配方编译成标准 glTF 2.0 / GLB（PBR 材质，节点/网格/图元/accessor 符合标准，员工元数据存于 scene extras）并在内存中回读校验。旧自定义 GLB v1 不再兼容；`Model::render` 使用 `pg-modeler` 的 CPU PBR 渲染器（GGX 高光、metallic/roughness、4x 旋转采样与遮挡阴影）。create / replace 打开指定配置目录下的员工总览，按配方中的工号找到员工节点，并把 GLB 写入该员工在总览画布中的固定形象素材（`AssetRef`）；create 已有形象时拒绝覆盖，replace 显式替换已有形象。员工页只读取总览画布里的素材资产，不读取配方或用姓名、岗位生成模型。
 
 ## 依赖和接口 [已实现]
 
 `graphite-company` 依赖无 GPUI 的 `pg-employee`。库入口 `pg_employee::avatar_cli` 接收子命令起的 OsString 序列。员工档案来自配置目录下的总览画布；每个在任工号对应一个员工节点，员工节点里的 `avatar: Option<AssetRef>` 指向总览文档素材库中的固定形象 GLB。形象缺失或损坏只影响该员工的 `model_error`。
 
-`Model::from_glb(bytes, expected_id)` 校验身份并加载本工具的自包含 GLB 2.0，文件上限 16 MiB。根 extras 保存 schema_version、employee_id、title、intent、bounds（模型坐标最小值和最大值）。内嵌缓冲区含三角索引和交错排列的顶点数据，分别为位置 POSITION、外向单位法线 NORMAL、线性颜色 COLOR_0 和光泽 _GLOSS。模型加载只接受该版本布局，不解析外部 URI。只读接口 `title()`、`intent()` 返回文本，`render(side, yaw)` 的 yaw 单位为弧度，边长为 1 到 1024，返回透明直通 RGBA8，GPUI 端交换红蓝通道。
+`Model::from_glb(bytes, expected_id)` 校验身份并加载本工具的自包含 GLB 2.0，文件上限 16 MiB。根 extras 保存 schema_version、employee_id、title、intent、bounds（模型坐标最小值和最大值）。内嵌缓冲区含三角索引和交错排列的顶点数据，分别为位置 POSITION、外向单位法线 NORMAL、线性颜色 COLOR_0 和光泽 _GLOSS。模型加载只接受该版本布局，不解析外部 URI。只读接口 `title()`、`intent()`、`scene()` 返回模型数据，`render(side, yaw)` 的 yaw 单位为弧度，边长为 1 到 1536，返回透明直通 RGBA8，GPUI 端交换红蓝通道。

@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 pg-config.workspace = true
 pg-model.workspace = true
+pg-modeler.workspace = true
 graphite-company-model.workspace = true
 pg-storage.workspace = true
 rusqlite.workspace = true
@@ -13,7 +14,6 @@ sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam = "0.29.3"
-gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extras"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
 unicode-casefold = "0.2"

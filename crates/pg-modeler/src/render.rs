@@ -1,55 +1,86 @@
 use glam::{Mat3, Vec2, Vec3, Vec4};
 
-use crate::Mesh;
+use crate::{MAX_SIDE, Scene};
 
 mod occlusion;
 use occlusion::Occlusion;
 
-const MAX_SIDE: u32 = 1_536;
 const TILT: f32 = 10.0_f32.to_radians();
 const EMPTY: u32 = u32::MAX;
 
-pub(crate) fn render(mesh: &Mesh, side: u32, yaw: f32) -> Result<Vec<u8>, String> {
+#[derive(Debug, Clone)]
+struct RawVertex {
+    position: Vec3,
+    normal: Vec3,
+    albedo: Vec3,
+    metallic: f32,
+    roughness: f32,
+}
+
+pub(super) fn render(scene: &Scene, side: u32, yaw: f32) -> Result<Vec<u8>, String> {
     if !(1..=MAX_SIDE).contains(&side) {
-        return Err(format!("头像边长应在 1 到 {MAX_SIDE} 像素之间"));
+        return Err(format!("图像边长应在 1 到 {MAX_SIDE} 像素之间"));
     }
     if !yaw.is_finite() {
-        return Err("头像旋转角度无效".into());
+        return Err("旋转角度无效".into());
     }
-    if mesh.triangles.is_empty() || mesh.triangles.len() >= EMPTY as usize {
-        return Err("头像三角形数量无效".into());
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for part in &scene.parts {
+        let base = vertices.len() as u32;
+        let albedo = Vec3::new(
+            part.material.base_color[0],
+            part.material.base_color[1],
+            part.material.base_color[2],
+        );
+        for vertex in &part.mesh.vertices {
+            vertices.push(RawVertex {
+                position: vertex.position,
+                normal: vertex.normal,
+                albedo,
+                metallic: part.material.metallic,
+                roughness: part.material.roughness,
+            });
+        }
+        triangles.extend(
+            part.mesh
+                .triangles
+                .iter()
+                .map(|tri| tri.map(|index| index + base)),
+        );
+    }
+    if triangles.is_empty() {
+        return Err("模型没有可渲染的三角形".into());
     }
     let side = side as usize;
-    let vertices = project(mesh, side, yaw)?;
+    let projected = project(&vertices, side, yaw)?;
     let mut frame = Frame::new(side);
-    // Bound work even for a mesh made of many overlapping, screen-sized faces.
     let mut budget = 96 * side * side + 2_000_000;
-    for (id, indices) in mesh.triangles.iter().enumerate() {
-        if indices
-            .iter()
-            .any(|&index| index as usize >= vertices.len())
-        {
-            return Err("头像三角形索引越界".into());
-        }
-        let positions = indices.map(|i| vertices[i as usize].position);
+    for (id, indices) in triangles.iter().enumerate() {
+        let positions = indices.map(|i| projected[i as usize].position);
         frame.rasterize(id as u32, positions, &mut budget)?;
     }
-    Ok(frame.resolve(&vertices, &mesh.triangles))
+    Ok(frame.resolve(&projected, &triangles))
 }
 
 struct ScreenVertex {
     position: Vec3,
     normal: Vec3,
     albedo: Vec3,
-    gloss: f32,
+    metallic: f32,
+    roughness: f32,
 }
 
-fn project(mesh: &Mesh, side: usize, yaw: f32) -> Result<Vec<ScreenVertex>, String> {
+fn project(mesh: &[RawVertex], side: usize, yaw: f32) -> Result<Vec<ScreenVertex>, String> {
     let mut low = Vec3::splat(f32::INFINITY);
     let mut high = Vec3::splat(f32::NEG_INFINITY);
-    for v in &mesh.vertices {
-        if !v.position.is_finite() || !v.normal.is_finite() || !(0.0..=1.0).contains(&v.gloss) {
-            return Err("头像顶点数据无效".into());
+    for v in mesh {
+        if !v.position.is_finite()
+            || !v.normal.is_finite()
+            || !(0.0..=1.0).contains(&v.metallic)
+            || !(0.0..=1.0).contains(&v.roughness)
+        {
+            return Err("模型顶点或材质数据无效".into());
         }
         low = low.min(v.position);
         high = high.max(v.position);
@@ -59,9 +90,7 @@ fn project(mesh: &Mesh, side: usize, yaw: f32) -> Result<Vec<ScreenVertex>, Stri
     let mut radius = 0.0_f32;
     let mut top = f32::NEG_INFINITY;
     let mut bottom = f32::INFINITY;
-    // Over a full turn each vertex sweeps a circle. Its projected vertical
-    // extrema depend on that circle's radius, not the widest part of the mesh.
-    for v in &mesh.vertices {
+    for v in mesh {
         let p = v.position - pivot;
         let r = (p.x * p.x + p.z * p.z).sqrt();
         radius = radius.max(r);
@@ -70,21 +99,12 @@ fn project(mesh: &Mesh, side: usize, yaw: f32) -> Result<Vec<ScreenVertex>, Stri
     }
     let span = (2.0 * radius).max(top - bottom);
     if !span.is_normal() || span <= 0.0 {
-        return Err("头像几何范围无效".into());
+        return Err("模型几何范围无效".into());
     }
     let scale = side as f32 * 0.92 / span;
     let center = side as f32 * 0.5;
     let rotation = Mat3::from_rotation_x(TILT) * Mat3::from_rotation_y(yaw);
-    let linear: [f32; 256] = std::array::from_fn(|i| {
-        let c = i as f32 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    });
     Ok(mesh
-        .vertices
         .iter()
         .map(|v| {
             let p = rotation * (v.position - pivot);
@@ -95,8 +115,9 @@ fn project(mesh: &Mesh, side: usize, yaw: f32) -> Result<Vec<ScreenVertex>, Stri
                     p.z * scale,
                 ),
                 normal: rotation * v.normal,
-                albedo: Vec3::from_array(v.color.map(|c| linear[c as usize])),
-                gloss: v.gloss,
+                albedo: v.albedo,
+                metallic: v.metallic,
+                roughness: v.roughness,
             }
         })
         .collect())
@@ -146,10 +167,7 @@ impl Frame {
         let x1 = (high.x.ceil() as usize).min(self.side);
         let y1 = (high.y.ceil() as usize).min(self.side);
         let work = x1.saturating_sub(x0) * y1.saturating_sub(y0);
-        *budget = budget.checked_sub(work).ok_or("头像三角形覆盖范围过大")?;
-
-        // Rotated four-sample grid. Test all samples in parallel, including
-        // back faces so thin two-sided fins remain visible at every yaw.
+        *budget = budget.checked_sub(work).ok_or("模型三角形覆盖范围过大")?;
         let offset_x = Vec4::new(0.375, 0.875, 0.125, 0.625);
         let offset_y = Vec4::new(0.125, 0.375, 0.625, 0.875);
         let inv = area.recip();
@@ -188,7 +206,6 @@ impl Frame {
             let mut remaining = *pixel;
             let mut color = Vec3::ZERO;
             let mut covered = 0;
-            // Shade once at the centroid of each visible face's samples.
             for i in 0..4 {
                 let mut hit = remaining[i];
                 if hit.face == EMPTY {
@@ -208,12 +225,12 @@ impl Frame {
                 let w = 1.0 - u - v;
                 let normal = (a.normal * w + b.normal * u + c.normal * v).normalize_or_zero();
                 let albedo = a.albedo * w + b.albedo * u + c.albedo * v;
-                let gloss = a.gloss * w + b.gloss * u + c.gloss * v;
-                color += lighting(normal, albedo, gloss) * weight;
+                let metallic = a.metallic * w + b.metallic * u + c.metallic * v;
+                let roughness = a.roughness * w + b.roughness * u + c.roughness * v;
+                color += shade(normal, albedo, metallic, roughness) * weight;
                 covered += count;
             }
             if covered > 0 {
-                // Transparent samples only affect coverage. RGB is straight alpha.
                 let visibility = occlusion.visibility(index % self.side, index / self.side);
                 let rgb = (color * (visibility / covered as f32)).to_array().map(srgb);
                 let start = index * 4;
@@ -225,18 +242,55 @@ impl Frame {
     }
 }
 
-fn lighting(n: Vec3, albedo: Vec3, gloss: f32) -> Vec3 {
-    let key = n.dot(Vec3::new(-0.48, 0.70, 0.53));
-    let fill = n.dot(Vec3::new(0.63, 0.24, 0.74)).max(0.0);
-    let sky = Vec3::new(0.335, 0.347, 0.39) + n.y * 0.085;
-    let diffuse = sky
-        + Vec3::new(0.81, 0.765, 0.70) * ((key + 0.24) / 1.24).max(0.0)
-        + Vec3::new(0.135, 0.155, 0.185) * fill;
-    let half = n.dot(Vec3::new(-0.274, 0.400, 0.875)).clamp(0.0, 1.0);
-    let broad = half.powi(16);
-    let specular = broad * (0.043 + 0.075 * gloss) + broad.powi(10) * gloss * gloss * 1.6;
-    let rim = (1.0 - n.z.abs()).powi(3) * (0.082 + n.y * 0.047);
-    albedo * diffuse + Vec3::new(0.84, 0.93, 1.0) * rim + specular
+fn shade(n: Vec3, albedo: Vec3, metallic: f32, roughness: f32) -> Vec3 {
+    let n = n.try_normalize().unwrap_or(Vec3::Z);
+    let view = Vec3::Z;
+    let metallic = metallic.clamp(0.0, 1.0);
+    let roughness = roughness.clamp(0.04, 1.0);
+    let f0 = Vec3::splat(0.04).lerp(albedo, metallic);
+    let diffuse_color = albedo * (1.0 - metallic);
+
+    let mut color = Vec3::ZERO;
+    for (direction, radiance) in [
+        (Vec3::new(-0.48, 0.70, 0.53), Vec3::new(2.25, 2.10, 1.92)),
+        (Vec3::new(0.63, 0.24, 0.74), Vec3::new(0.32, 0.36, 0.42)),
+    ] {
+        let light = direction.try_normalize().unwrap_or(Vec3::Y);
+        let n_dot_l = n.dot(light).max(0.0);
+        if n_dot_l <= 0.0 {
+            continue;
+        }
+        let half = (view + light).try_normalize().unwrap_or(n);
+        let n_dot_v = n.dot(view).max(0.001);
+        let n_dot_h = n.dot(half).max(0.0);
+        let h_dot_v = half.dot(view).max(0.0);
+        let alpha = roughness * roughness;
+        let alpha2 = alpha * alpha;
+        let denom = n_dot_h * n_dot_h * (alpha2 - 1.0) + 1.0;
+        let distribution = alpha2 / (std::f32::consts::PI * denom * denom);
+        let k = (roughness + 1.0).powi(2) / 8.0;
+        let geometry =
+            (n_dot_v / (n_dot_v * (1.0 - k) + k)) * (n_dot_l / (n_dot_l * (1.0 - k) + k));
+        let fresnel = fresnel_schlick(f0, h_dot_v);
+        let specular = fresnel * distribution * geometry / (4.0 * n_dot_v * n_dot_l).max(0.001);
+        let kd = (Vec3::ONE - fresnel) * (1.0 - metallic);
+        color += (kd * diffuse_color / std::f32::consts::PI + specular) * radiance * n_dot_l;
+    }
+
+    let sky = Vec3::new(0.24, 0.25, 0.29) + n.y * 0.06;
+    color += diffuse_color * sky;
+    let env_fresnel = fresnel_schlick_roughness(f0, n.dot(view).max(0.0), roughness);
+    color += env_fresnel * Vec3::new(0.16, 0.19, 0.24) * (1.0 - roughness * 0.55);
+    let rim = (1.0 - n.z.abs()).powi(3) * (0.05 + n.y * 0.025);
+    color + Vec3::new(0.84, 0.93, 1.0) * rim
+}
+
+fn fresnel_schlick(f0: Vec3, cos_theta: f32) -> Vec3 {
+    f0 + (Vec3::ONE - f0) * (1.0 - cos_theta).clamp(0.0, 1.0).powi(5)
+}
+
+fn fresnel_schlick_roughness(f0: Vec3, cos_theta: f32, roughness: f32) -> Vec3 {
+    f0 + (Vec3::splat((1.0 - roughness).max(f0.x)) - f0) * (1.0 - cos_theta).clamp(0.0, 1.0).powi(5)
 }
 
 fn srgb(linear: f32) -> u8 {
@@ -252,6 +306,3 @@ fn srgb(linear: f32) -> u8 {
     };
     (encoded * 255.0 + 0.5) as u8
 }
-
-#[cfg(test)]
-mod tests;

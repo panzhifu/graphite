@@ -96,6 +96,10 @@
 
 公司工作台为单个开发任务从仓库基线创建的独立 Git 分支与工作目录，改动经审核后由用户决定合并或丢弃。
 
+**MCP 客户端（`McpClient` / `McpToolBridge`）**
+
+Agent 核心连接外部 Model Context Protocol 服务器的 stdio 客户端：从 JSON 配置启动服务，完成初始化与工具发现，把远程工具以 `mcp.<server>.<raw>` 本地名（模型侧 `mcp__<server>__<raw>`）合并进工具调度，默认 Network 风险需审批；当前仅 stdio。
+
 **开发者后端（Developer Backend）**
 
 供 Graphite 调用、在指定工作区执行编码任务并返回进度与结果的外部程序（当前为 Pi，后续可替换为原生工具或其他后端）。

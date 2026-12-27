@@ -3,7 +3,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use glam::{Quat, Vec3};
 use serde::Deserialize;
 
-use crate::{Mesh, Model, Vertex, glb::Metadata};
+use crate::{Model, glb::Metadata};
+use pg_modeler::{Mesh, Part as ModelPart, PbrMaterial, Scene, Vertex};
 
 mod sweep;
 #[cfg(test)]
@@ -24,9 +25,15 @@ struct Recipe {
 
 #[derive(Deserialize)]
 struct Part {
+    #[serde(default)]
+    name: Option<String>,
     color: String,
     #[serde(default = "default_gloss")]
     gloss: f32,
+    #[serde(default)]
+    metallic: f32,
+    #[serde(default)]
+    roughness: Option<f32>,
     #[serde(default)]
     center: [f32; 3],
     #[serde(default)]
@@ -86,15 +93,35 @@ pub(super) fn build(bytes: &[u8]) -> Result<Model, String> {
         return Err("形象应有 1 到 128 个部件".into());
     }
 
-    let mut mesh = Mesh::default();
+    let mut parts = Vec::new();
+    let mut total_vertices = 0usize;
+    let mut total_triangles = 0usize;
     for (i, part) in recipe.parts.iter().enumerate() {
+        let mut mesh = Mesh::default();
         part.append(&mut mesh)
             .map_err(|e| format!("第 {} 个部件，{e}", i + 1))?;
-        if mesh.vertices.len() > MAX_VERTICES || mesh.triangles.len() > MAX_TRIANGLES {
+        total_vertices = total_vertices.saturating_add(mesh.vertices.len());
+        total_triangles = total_triangles.saturating_add(mesh.triangles.len());
+        if total_vertices > MAX_VERTICES || total_triangles > MAX_TRIANGLES {
             return Err("模型过于复杂，请减少部件或路径点".into());
         }
+        let material = part.material(i)?;
+        parts.push(ModelPart {
+            name: part
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("part-{}", i + 1)),
+            material,
+            mesh,
+        });
     }
-    Ok(Model { metadata, mesh })
+    let metadata_value = serde_json::to_value(&metadata).map_err(|error| error.to_string())?;
+    let scene = Scene {
+        parts,
+        extras: metadata_value,
+    };
+    scene.validate()?;
+    Ok(Model { metadata, scene })
 }
 
 fn check_center(center: [f32; 3]) -> Result<(), String> {
@@ -115,23 +142,34 @@ struct Surface<'a> {
     mesh: &'a mut Mesh,
     center: Vec3,
     rotation: Quat,
-    color: [u8; 3],
-    gloss: f32,
 }
 
 impl Part {
-    fn append(&self, mesh: &mut Mesh) -> Result<(), String> {
-        check_center(self.center)?;
+    fn material(&self, index: usize) -> Result<PbrMaterial, String> {
         if !(0.0..=1.0).contains(&self.gloss) {
             return Err("gloss 应在 0 到 1 之间".into());
         }
-        let rgb = self
-            .color
-            .strip_prefix('#')
-            .filter(|s| s.len() == 6 && s.bytes().all(|v| v.is_ascii_hexdigit()))
-            .and_then(|s| u32::from_str_radix(s, 16).ok())
-            .ok_or("颜色格式应为 #RRGGBB")?;
-        let [_, r, g, b] = rgb.to_be_bytes();
+        if !(0.0..=1.0).contains(&self.metallic) {
+            return Err("metallic 应在 0 到 1 之间".into());
+        }
+        let roughness = self.roughness.unwrap_or(1.0 - self.gloss);
+        if !(0.0..=1.0).contains(&roughness) {
+            return Err("roughness 应在 0 到 1 之间".into());
+        }
+        let material =
+            PbrMaterial::from_srgb(format!("{index}"), &self.color, self.metallic, roughness)
+                .map_err(|error| format!("第 {} 个部件，{error}", index + 1))?;
+        Ok(PbrMaterial {
+            name: self
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("part-{}", index + 1)),
+            ..material
+        })
+    }
+
+    fn append(&self, mesh: &mut Mesh) -> Result<(), String> {
+        check_center(self.center)?;
         if !self.rotation.iter().all(|x| x.is_finite()) {
             return Err("旋转角度无效".into());
         }
@@ -142,8 +180,6 @@ impl Part {
             rotation: Quat::from_rotation_z(z)
                 * Quat::from_rotation_y(y)
                 * Quat::from_rotation_x(x),
-            color: [r, g, b],
-            gloss: self.gloss,
         };
         match &self.shape {
             Shape::Ellipsoid { radii } => surface.ellipsoid(*radii, 1.0),
@@ -161,8 +197,6 @@ impl Surface<'_> {
         self.mesh.vertices.push(Vertex {
             position: self.center + self.rotation * position,
             normal: self.rotation * normal,
-            color: self.color,
-            gloss: self.gloss,
         });
         index
     }

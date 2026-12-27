@@ -14,7 +14,8 @@ fn every_surface_is_closed_with_outward_unit_normals() {
     let mut input = recipe();
     for part in recipe()["parts"].as_array().unwrap() {
         input["parts"] = json!([part]);
-        let mesh = build(input.to_string().as_bytes()).unwrap().mesh;
+        let model = build(input.to_string().as_bytes()).unwrap();
+        let mesh = &model.scene.parts[0].mesh;
         let mut edges = HashMap::new();
         let mut volume = 0.0;
         for indices in &mesh.triangles {
@@ -47,14 +48,17 @@ fn color_rotation_translation_and_roundness_are_applied() {
         "center":[1,2,3], "radii":[1,2,3], "rotation":[0,0,90], "gloss":1
     }]);
     let model = build(input.to_string().as_bytes()).unwrap();
-    let v = &model.mesh.vertices[0];
+    let part = &model.scene.parts[0];
+    let v = &part.mesh.vertices[0];
     assert!(v.position.abs_diff_eq(glam::Vec3::new(3.0, 2.0, 3.0), 1e-5));
     assert!(v.normal.abs_diff_eq(glam::Vec3::X, 1e-5));
-    assert_eq!(v.color, [3, 10, 255]);
-    assert_eq!(v.gloss, 1.0);
+    let expected = [3.0 / 255.0, 10.0 / 255.0, 255.0 / 255.0].map(pg_modeler::srgb_to_linear);
+    assert!((part.material.base_color[0] - expected[0]).abs() < 1e-5);
+    assert!((part.material.base_color[1] - expected[1]).abs() < 1e-5);
+    assert!((part.material.base_color[2] - expected[2]).abs() < 1e-5);
+    assert!((part.material.roughness - 0.0).abs() < 1e-5);
     assert!(
-        model
-            .mesh
+        part.mesh
             .vertices
             .iter()
             .any(|v| v.position.x > 2.7 && v.position.y > 2.8 && v.position.z > 5.4)
@@ -64,7 +68,7 @@ fn color_rotation_translation_and_roundness_are_applied() {
 #[test]
 fn reject_invalid_recipes_before_publication() {
     for (path, value) in [
-        ("/schema_version", json!(2)),
+        ("/schema_version", json!(1)),
         ("/employee_id", json!("GH-../x")),
         ("/employee_id", json!("GH-１２３４")),
         ("/title", json!(" ")),

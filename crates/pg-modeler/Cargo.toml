@@ -1,0 +1,11 @@
+[package]
+name = "pg-modeler"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glam = "0.29.3"
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"

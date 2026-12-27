@@ -21,6 +21,7 @@ members = [
     "crates/pg-voice",
     "crates/pg-developer",
     "crates/pg-worktree",
+    "crates/pg-modeler",
     "apps/graphite-notes",
     "apps/graphite-editor",
     "apps/graphite-mindmap",
@@ -47,6 +48,7 @@ pg-canvas-ui = { path = "crates/pg-canvas-ui" }
 pg-voice = { path = "crates/pg-voice" }
 pg-developer = { path = "crates/pg-developer" }
 pg-worktree = { path = "crates/pg-worktree" }
+pg-modeler = { path = "crates/pg-modeler" }
 pg-model = { path = "crates/pg-model" }
 pg-storage = { path = "crates/pg-storage" }
 pg-history = { path = "crates/pg-history" }

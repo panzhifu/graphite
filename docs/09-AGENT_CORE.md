@@ -82,6 +82,7 @@ crates/pg-agent-core/
 │   ├── context.rs        # 上下文预算与确定性摘要
 │   ├── token_meter.rs    # 上下文占用快照、启发式估算与 token 构成
 │   ├── model_info.rs     # 从服务商 /models 元数据解析模型上下文窗口
+│   ├── mcp.rs            # MCP stdio 客户端、工具发现/调用与 ToolDispatcher 桥接
 │   ├── deepseek.rs       # DeepSeek Chat Completions + SSE
 │   ├── openai_compatible.rs # OpenAI-compatible / Ollama Chat Completions + SSE
 │   ├── provider.rs       # provider 名到 ModelAdapter 的映射
@@ -177,6 +178,8 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 - **查询检索**：`KnowledgeQuery { text, tags, kind, include_unmatched, limit }` 与 `KnowledgeHit { item, score }`；`Knowledge::search` 按标题/标签/结构化属性/正文/来源做中英文词项与 CJK bigram 匹配并稳定排序。`AgentLoop` 构建请求时把最近一条用户消息文本传入 `Knowledge::context` 作为检索 query，预算内优先注入最相关的条目；无匹配时按存储顺序兜底。
 - **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘、越权读取与 `search` 召回；策略校验仍以 `SessionId` 为主。
 - 应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆与技能文档。
+
+**MCP 接入（`mcp.rs`）**：`McpConfig` / `McpServerConfig` 从 JSON 配置加载 stdio MCP 服务（命令、参数、环境变量、cwd、调用超时、默认风险）。`McpClient` 通过换行分隔 JSON-RPC 2.0 完成 `initialize`、`notifications/initialized`、分页 `tools/list` 和 `tools/call`，支持超时与流式 reader 线程，解析 text/image/resource/resource_link/structuredContent，`isError` 转为结构化工具失败。`McpToolBridge` 按稳定本地名 `mcp.<server>.<raw>` 注册工具（模型 wire 名为 `mcp__<server>__<raw>`），超长或非法字符加 8 位哈希，避免名称冲突；默认 `ToolRisk::Network` 需审批，可用 `risk` 覆盖。`McpToolDispatcher<D>` 包装宿主 dispatcher，将 MCP 工具与原生工具合并暴露，并把调用路由到对应服务器。当前仅 stdio 传输，暂不支持 Streamable HTTP、resources/prompts 与自动重连。
 
 **模型上下文窗口（`resolve_model_context_window`）**：`model_info.rs` 按协议构造 `/models` 列表请求（OpenAI 兼容/DeepSeek、OpenAI Responses、Anthropic、Google），解析配置模型对应条目的 `context_window` / `context_length` / `max_input_tokens` / `inputTokenLimit` 等容量字段；未声明或请求失败由调用方回退 `DEFAULT_CONTEXT_WINDOW`（128000）。`ai.context_window` 手动配置项已删除，不再读取或保存（不保留旧配置兼容层）。
 

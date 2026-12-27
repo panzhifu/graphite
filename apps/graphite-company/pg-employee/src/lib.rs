@@ -1,5 +1,3 @@
-use glam::Vec3;
-
 mod cli;
 #[cfg(test)]
 extern crate self as pg_employee;
@@ -7,7 +5,6 @@ pub mod directory;
 mod glb;
 pub mod memory;
 pub mod memory_audit;
-mod render;
 mod shape;
 
 #[cfg(test)]
@@ -24,24 +21,10 @@ fn sample_recipe() -> &'static str {
 
 pub use cli::avatar_cli;
 
-#[derive(Debug, Copy, Clone)]
-pub(crate) struct Vertex {
-    pub position: Vec3,
-    pub normal: Vec3,
-    pub color: [u8; 3],
-    pub gloss: f32,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Mesh {
-    pub vertices: Vec<Vertex>,
-    pub triangles: Vec<[u32; 3]>,
-}
-
 #[derive(Debug)]
 pub struct Model {
-    metadata: glb::Metadata,
-    mesh: Mesh,
+    pub(crate) metadata: glb::Metadata,
+    pub(crate) scene: pg_modeler::Scene,
 }
 
 impl Model {
@@ -57,8 +40,12 @@ impl Model {
         &self.metadata.intent
     }
 
+    pub fn scene(&self) -> &pg_modeler::Scene {
+        &self.scene
+    }
+
     /// Yaw is in radians. Pixels are straight-alpha RGBA8.
     pub fn render(&self, side: u32, yaw: f32) -> Result<Vec<u8>, String> {
-        render::render(&self.mesh, side, yaw)
+        self.scene.render(side, yaw)
     }
 }
