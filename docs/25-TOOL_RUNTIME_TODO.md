@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：员工档案工作记忆卡片摘要与证据改用 `TextView::markdown` 渲染（替换确认区原结论/替代结论预览同步支持 Markdown）；公司测试 389 项通过。
 - 2026-12-27：新增员工消息未读角标：`company_message_deliveries` 增加 `read_at`，MessageBus 提供 `unread_counts`/`mark_read`；员工卡片与对话「消息」按钮显示未读计数（9+ 封顶），打开对话或消息面板标为已读，800ms 轻量轮询刷新后台 worker 产生的新未读并自动刷新已打开消息面板；补充目录/配置/应用测试与文档。
 - 2026-12-27：员工消息总线改为后台异步 worker 并新增部门广播：`company.message.send/retry` 改为先入队 `queued` 立即返回，`employee/message_worker.rs` 后台线程按 FIFO 处理投递、跳过忙员工、自动拒绝后台需审批的高风险工具并记录回复；`company.message.broadcast` 支持部门总管本部门/下级部门与总智能体任意部门广播，按收件人生成独立投递与回复；`company_message_deliveries` 增加 depth 列维持嵌套深度 2；删除同步送达与每顶层回合 8 次投递限制；补充工具/队列/广播测试与文档。
 - 2026-12-27：实现第一版持久化员工消息总线：`company_workbench/message_bus.rs`（`company_messages`/`company_message_deliveries` 表、线程回复、失败重试、策略 A、审计；`company_workbench/message_tool.rs` 注册 `company.message.send/query/retry`）；`CompanyPermissionContext.peer_delivery` 注入宿主投递器，`employee/chat/peer.rs` 实现同步接收方回合、`BusyRegistry` 忙时拒绝、嵌套深度 2、审批路由与每自动回合 1 次审批上限；`pg-agent-core` 新增 `SessionEvent::PeerMessage` 与 `run_peer_message_stream_with_cancel`，接收方聊天界面显示带发送者标签的同事消息；员工对话标题栏新增「消息」线程面板；第一版仅 1:1，部门广播与后台 worker 留后续。

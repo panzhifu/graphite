@@ -3,8 +3,8 @@ use super::{
     controls::{Tone, detail, divider},
 };
 use gpui_kit::{
-    Context, FontWeight, Window,
-    component::{ActiveTheme, h_flex, v_flex},
+    Context, ElementId, FontWeight, Window,
+    component::{ActiveTheme, h_flex, text::TextView, v_flex},
     div,
     prelude::*,
     px,
@@ -110,8 +110,34 @@ impl Drawer {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{label} · #{}", m.id)),
             )
-            .child(div().child(m.summary.clone()))
-            .child(detail(format!("证据 · {}", m.evidence), cx))
+            .child(
+                TextView::markdown(
+                    ElementId::named_usize("memory-conclusion-summary", m.id as usize),
+                    m.summary.clone(),
+                )
+                .selectable(true)
+                .scrollable(false)
+                .w_full()
+                .text_size(px(13.))
+                .text_color(cx.theme().foreground),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(2.))
+                    .child(detail("证据", cx))
+                    .child(
+                        TextView::markdown(
+                            ElementId::named_usize("memory-conclusion-proof", m.id as usize),
+                            m.evidence.clone(),
+                        )
+                        .selectable(true)
+                        .scrollable(false)
+                        .w_full()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground),
+                    ),
+            )
     }
 
     fn choice(&self, m: &Memory, cx: &Context<Self>) -> impl IntoElement {

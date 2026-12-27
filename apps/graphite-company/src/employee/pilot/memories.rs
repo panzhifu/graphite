@@ -6,8 +6,8 @@ use super::{
     text,
 };
 use gpui_kit::{
-    Context, FontWeight, TestSupportExt, Window,
-    component::{ActiveTheme, h_flex, v_flex},
+    Context, ElementId, FontWeight, TestSupportExt, Window,
+    component::{ActiveTheme, h_flex, text::TextView, v_flex},
     div,
     prelude::*,
     px,
@@ -271,7 +271,18 @@ impl Drawer {
                 card.child(
                     div()
                         .id(("memory-summary", m.id as usize))
-                        .child(m.summary.clone())
+                        .w_full()
+                        .child(
+                            TextView::markdown(
+                                ElementId::named_usize("memory-summary-md", m.id as usize),
+                                m.summary.clone(),
+                            )
+                            .selectable(true)
+                            .scrollable(false)
+                            .w_full()
+                            .text_size(px(13.))
+                            .text_color(cx.theme().foreground),
+                        )
                         .test_support(),
                 )
             });
@@ -282,7 +293,24 @@ impl Drawer {
             card = card.child(
                 div()
                     .id(("memory-proof", m.id as usize))
-                    .child(detail(format!("证据 · {}", m.evidence), cx))
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(2.))
+                            .child(detail("证据", cx))
+                            .child(
+                                TextView::markdown(
+                                    ElementId::named_usize("memory-proof-md", m.id as usize),
+                                    m.evidence.clone(),
+                                )
+                                .selectable(true)
+                                .scrollable(false)
+                                .w_full()
+                                .text_size(px(12.))
+                                .text_color(cx.theme().muted_foreground),
+                            ),
+                    )
                     .test_support(),
             );
         }
