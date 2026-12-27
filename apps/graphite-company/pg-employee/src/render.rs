@@ -5,7 +5,7 @@ use crate::Mesh;
 mod occlusion;
 use occlusion::Occlusion;
 
-const MAX_SIDE: u32 = 1024;
+const MAX_SIDE: u32 = 1_536;
 const TILT: f32 = 10.0_f32.to_radians();
 const EMPTY: u32 = u32::MAX;
 

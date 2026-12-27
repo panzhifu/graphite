@@ -9,6 +9,7 @@ use std::{
 
 const MAX_JOBS: usize = 3;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SIDE: u32 = 1_536;
 const TURN: u16 = 180;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,13 +20,11 @@ struct Key {
 }
 
 impl Key {
-    fn new(spot: Spot, yaw: f32, dpr: f32, preview: bool) -> Self {
+    fn new(spot: Spot, yaw: f32, dpr: f32) -> Self {
         let angle = (yaw.to_degrees() * 0.5).round() as i32;
-        let side = if preview {
-            256
-        } else {
-            ((spot.side * dpr * 1.4).ceil().clamp(192., 1024.) as u32).next_multiple_of(64)
-        };
+        let side = ((spot.side * dpr * 1.25).ceil().clamp(192., MAX_SIDE as f32) as u32)
+            .next_multiple_of(64)
+            .min(MAX_SIDE);
         Self {
             index: spot.index,
             angle: angle.rem_euclid(i32::from(TURN)) as u16,
@@ -166,8 +165,7 @@ impl EmployeeView {
             let Some(model) = self.employees[index].model.as_ref() else {
                 continue;
             };
-            let preview = self.pressed == Some(index);
-            let mut key = Key::new(spot, self.scene.yaw(index), dpr, preview);
+            let mut key = Key::new(spot, self.scene.yaw(index), dpr);
             key.side = key.side.min(max_side);
             self.cache.wanted.push(key);
             if self.cache.errors.contains_key(&index)
@@ -177,9 +175,7 @@ impl EmployeeView {
                 continue;
             }
             if let Some(current) = self.cache.get(index)
-                && (self.scene.moving()
-                    || current.key == key
-                    || preview && current.key.angle == key.angle)
+                && (self.scene.moving() || current.key == key)
             {
                 continue;
             }
@@ -222,6 +218,18 @@ mod tests {
             vec![200, 70, 40, 255, 0, 0, 0, 0, 120, 0, 0, 23, 24, 0, 0, 24],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn rotation_keeps_full_display_resolution() {
+        let spot = Spot {
+            index: 0,
+            x: 0.,
+            y: 0.,
+            side: 600.,
+        };
+        let key = Key::new(spot, 0.5, 2.0);
+        assert_eq!(key.side, MAX_SIDE);
     }
 
     #[test]
