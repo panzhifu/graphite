@@ -22,7 +22,7 @@ use gpui_kit::{
         ActiveTheme, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, Textarea, TextareaState},
         v_flex,
     },
     div,
@@ -39,7 +39,7 @@ use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
 
 pub(super) struct ChatState {
     target: Option<ChatTarget>,
-    input: Option<Entity<InputState>>,
+    input: Option<Entity<TextareaState>>,
     voice: Option<Entity<VoiceInput>>,
     messages: Vec<ChatMessage>,
     streaming: bool,
@@ -127,7 +127,10 @@ impl EmployeeView {
         self.chat = ChatState::default();
         self.restore_chat_session(&target.id);
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("给「{}」发消息…", person.name))
+            TextareaState::new(window, cx)
+                .placeholder(format!("给「{}」发消息…", person.name))
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
         });
         cx.subscribe_in(
             &input,
@@ -661,7 +664,7 @@ impl EmployeeView {
             .occlude()
             .w_full()
             .gap_2()
-            .items_center()
+            .items_end()
             .p_2()
             .rounded_lg()
             .border_1()
@@ -672,8 +675,9 @@ impl EmployeeView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&input).appearance(false).suffix(voice.clone())),
-            );
+                    .child(Textarea::new(&input).appearance(false).w_full()),
+            )
+            .child(voice.clone());
         if self.chat.streaming {
             row = row.child(
                 Button::new("chat-cancel")

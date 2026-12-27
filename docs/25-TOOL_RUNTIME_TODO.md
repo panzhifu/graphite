@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：员工对话输入框改为自动增高的多行 `TextareaState`（1~8 行，Enter 发送、Shift+Enter 换行），长文本换行展示；语音按钮移出 suffix 放到输入行右侧底对齐；历史/语音/空输入行为保持。
 - 2026-12-27：修复重复点击左侧导航「任务」/「项目」/组织管理导致界面重置：`open_tasks_panel`、`open_projects_canvas`、`open_panel` 已打开时直接返回，导航点击不再抢焦点；`open_project_diff` 对同一项目已打开的 Diff 面板不重复创建/刷新。
 - 2026-12-27：员工对话界面气泡优化：用户消息右对齐气泡（主题色浅底+边框），助手消息左对齐气泡；消息渲染抽到 `employee/chat/messages.rs` 以控制文件行数；助手 Markdown/思考中/流式占位保持原行为。
 - 2026-12-27：项目节点独立画布与 Git Diff 查看：新增 `pg-worktree::WorktreeRepo::working_diff()`（解析 porcelain status，生成逐文件 patch/二进制标记/增删统计，包含 staged/unstaged/untracked，512KB 截断保护）与单测；公司工作台「项目」改为独立 `ProjectCanvas` 项目节点画布（员工画布切换保留员工状态，左侧导航员工/项目/任务/文档/设置），点击项目节点右侧打开 `ProjectDiffPanel`（左侧文件列表 + 右侧代码 diff 着色查看，支持刷新/关闭/Esc）；移除旧右侧项目列表面板与内嵌 diff 结构；文档更新。
