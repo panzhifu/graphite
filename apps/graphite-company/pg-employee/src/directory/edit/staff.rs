@@ -126,6 +126,7 @@ impl EmployeeDirectory {
             employee_id: employee_id.clone(),
             profile: EmployeeProfile {
                 name: edit.name.clone(),
+                display_number: employee_id.to_string(),
                 kind: None,
                 status,
                 direction: edit.direction.clone(),
@@ -217,6 +218,22 @@ impl EmployeeDirectory {
             .filter_map(|text| EmployeeId::parse(&text).ok())
             .find(|candidate| !used.contains(candidate))
             .ok_or_else(|| DirectoryError::Invalid("四位员工工号已用尽".into()))?;
+        let occupied_display: HashSet<String> = session
+            .employees()
+            .iter()
+            .filter(|node| is_canvas_visible(node.profile.status))
+            .map(|node| {
+                if node.profile.display_number.is_empty() {
+                    node.employee_id.to_string()
+                } else {
+                    node.profile.display_number.clone()
+                }
+            })
+            .collect();
+        let display_number = (1..=9999u32)
+            .map(|n| format!("GH-{n:04}"))
+            .find(|candidate| !occupied_display.contains(candidate))
+            .ok_or_else(|| DirectoryError::Invalid("展示编号已用尽".into()))?;
         validate_edit(&session, &employee_id, edit, None).map_err(DirectoryError::Invalid)?;
         ensure_skills(&mut session, &edit.skills)?;
         let node = EmployeeNode {
@@ -224,6 +241,7 @@ impl EmployeeDirectory {
             employee_id: employee_id.clone(),
             profile: EmployeeProfile {
                 name: edit.name.clone(),
+                display_number,
                 kind: None,
                 status: EmploymentStatus::Trial,
                 direction: edit.direction.clone(),

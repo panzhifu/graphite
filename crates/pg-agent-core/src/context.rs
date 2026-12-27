@@ -149,6 +149,10 @@ fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
         SessionEvent::User { text } => Some(Message::User {
             text: truncate_chars(text, limit),
         }),
+        SessionEvent::UserWithImages { text, images } => Some(Message::UserWithImages {
+            text: truncate_chars(text, limit),
+            images: images.clone(),
+        }),
         SessionEvent::Assistant { text } => Some(Message::Assistant {
             text: truncate_chars(text, limit),
         }),
@@ -193,6 +197,14 @@ fn summarize(events: &[&SessionEvent]) -> String {
             SessionEvent::User { text } => {
                 users += 1;
                 snippets.push(truncate_chars(text, 160));
+            }
+            SessionEvent::UserWithImages { text, images } => {
+                users += 1;
+                snippets.push(format!(
+                    "{}（{} 张图片）",
+                    truncate_chars(text, 160),
+                    images.len()
+                ));
             }
             SessionEvent::Assistant { text } => {
                 assistants += 1;

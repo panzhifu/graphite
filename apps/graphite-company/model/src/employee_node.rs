@@ -168,6 +168,11 @@ pub struct EmployeeAppointment {
 #[serde(deny_unknown_fields)]
 pub struct EmployeeProfile {
     pub name: String,
+    /// Human-facing employee number. It is separate from `employee_id` and may
+    /// be recycled from a departed employee; older nodes leave it empty and are
+    /// read as their `employee_id`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_number: String,
     /// Free-form kind text from `employees.kind` (for example `AI`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,

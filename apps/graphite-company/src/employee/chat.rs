@@ -4,6 +4,7 @@
 
 mod approval;
 mod history;
+mod images;
 mod messages;
 mod session;
 mod vision;
@@ -30,6 +31,7 @@ use gpui_kit::{
     px,
 };
 use history::InputHistory;
+use images::ChatImage;
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
     PermissionMode, Session, SessionEvent, SessionId,
@@ -51,6 +53,7 @@ pub(super) struct ChatState {
     scroll: ScrollHandle,
     approval: Option<PendingApproval>,
     history: InputHistory,
+    attachments: Vec<ChatImage>,
 }
 
 impl Default for ChatState {
@@ -69,6 +72,7 @@ impl Default for ChatState {
             scroll: ScrollHandle::new(),
             approval: None,
             history: InputHistory::default(),
+            attachments: Vec::new(),
         }
     }
 }
@@ -211,11 +215,23 @@ impl EmployeeView {
             return;
         };
         let text = input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
+        let attachments = std::mem::take(&mut self.chat.attachments);
+        if text.is_empty() && attachments.is_empty() {
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
-        self.chat.history.record(&text);
+        if !text.is_empty() {
+            self.chat.history.record(&text);
+        }
+        let request_text = if text.is_empty() {
+            "请查看这些图片。".to_owned()
+        } else {
+            text.clone()
+        };
+        let user_images: Vec<pg_agent_core::ModelImage> = attachments
+            .iter()
+            .map(|image| image.model.clone())
+            .collect();
         let ai = self.config.ai.clone();
         let max_steps = ai.max_steps.max(2);
         let provider = ai.provider.clone();
@@ -227,11 +243,13 @@ impl EmployeeView {
             role: Role::User,
             text: text.clone(),
             reasoning: String::new(),
+            images: attachments,
         });
         self.chat.messages.push(ChatMessage {
             role: Role::Assistant,
             text: String::new(),
             reasoning: String::new(),
+            images: Vec::new(),
         });
         self.chat.streaming = true;
         self.chat.generation = self.chat.generation.wrapping_add(1);
@@ -294,7 +312,16 @@ impl EmployeeView {
                 .name("employee-chat".into())
                 .spawn(move || {
                     let mut optimistic = session.clone();
-                    optimistic.append(SessionEvent::User { text: text.clone() });
+                    if user_images.is_empty() {
+                        optimistic.append(SessionEvent::User {
+                            text: request_text.clone(),
+                        });
+                    } else {
+                        optimistic.append(SessionEvent::UserWithImages {
+                            text: request_text.clone(),
+                            images: user_images.clone(),
+                        });
+                    }
                     let _ = session::save(&target.id, &optimistic);
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                         || -> Result<
@@ -319,12 +346,13 @@ impl EmployeeView {
                                 .with_context_budget(budget)
                                 .with_permission(PermissionMode::Trust)
                                 .with_approval(Box::new(approval))
+                                .with_input_images(user_images)
                                 .with_turn_images(own_avatar)
                                 .with_knowledge(knowledge);
                             let mut local = session;
                             let result = agent.run_turn_stream_with_cancel(
                                 &mut local,
-                                text,
+                                request_text,
                                 &mut |event| {
                                     match event {
                                         AgentStreamEvent::TextDelta(delta) => {
@@ -652,6 +680,7 @@ impl EmployeeView {
         let input = self.chat.input.clone()?;
         let voice = self.chat.voice.clone()?;
         let theme = cx.theme();
+        let weak = cx.weak_entity();
         let mut row = h_flex()
             .id("employee-chat-composer")
             .key_context("EmployeeChat")
@@ -671,11 +700,27 @@ impl EmployeeView {
             .border_color(theme.border)
             .bg(theme.background)
             .shadow_lg()
+            .child(div().flex_1().min_w_0().child(
+                Textarea::new(&input).appearance(false).w_full().on_paste(
+                    move |item, _window, cx| {
+                        let images = images::images_from_clipboard(item);
+                        if images.is_empty() {
+                            return false;
+                        }
+                        let _ = weak.update(cx, |view, cx| {
+                            view.add_chat_images(images, cx);
+                        });
+                        true
+                    },
+                ),
+            ))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Textarea::new(&input).appearance(false).w_full()),
+                Button::new("chat-attach-image")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ImagePlus)
+                    .tooltip("添加图片")
+                    .on_click(cx.listener(|view, _, window, cx| view.pick_chat_images(window, cx))),
             )
             .child(voice.clone());
         if self.chat.streaming {
@@ -699,6 +744,9 @@ impl EmployeeView {
         let mut column = v_flex().w_full().gap_2();
         if let Some(panel) = voice_panel(&voice, cx) {
             column = column.child(panel);
+        }
+        if let Some(strip) = self.chat_attachment_strip(cx) {
+            column = column.child(strip);
         }
         Some(column.child(row).into_any_element())
     }

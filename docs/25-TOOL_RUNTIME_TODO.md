@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：新增员工展示编号与图片输入：`EmployeeProfile.display_number`（旧数据缺省回退原工号，无迁移）；`add_trial` 为在职员工保留展示编号、回收已辞退员工展示编号而内部 `employee_id` 始终唯一；UI/组织管理/档案显示展示编号。员工对话输入框支持选择图片/粘贴剪贴板图片（最多 4 张、1600px PNG 转换、缩略图删除）；`SessionEvent::UserWithImages` + `AgentLoop::with_input_images` 持久化用户图片并与自身形象合并发送；`chat/messages.rs` 用户气泡显示图片；补充核心/应用/目录测试。
 - 2026-12-27：员工对话输入框改为自动增高的多行 `TextareaState`（1~8 行，Enter 发送、Shift+Enter 换行），长文本换行展示；语音按钮移出 suffix 放到输入行右侧底对齐；历史/语音/空输入行为保持。
 - 2026-12-27：修复重复点击左侧导航「任务」/「项目」/组织管理导致界面重置：`open_tasks_panel`、`open_projects_canvas`、`open_panel` 已打开时直接返回，导航点击不再抢焦点；`open_project_diff` 对同一项目已打开的 Diff 面板不重复创建/刷新。
 - 2026-12-27：员工对话界面气泡优化：用户消息右对齐气泡（主题色浅底+边框），助手消息左对齐气泡；消息渲染抽到 `employee/chat/messages.rs` 以控制文件行数；助手 Markdown/思考中/流式占位保持原行为。

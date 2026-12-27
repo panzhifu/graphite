@@ -214,3 +214,40 @@ fn dismiss_employee_soft_hides_but_keeps_node_and_id() {
     let next = directory.add_trial(&edit("丙")).unwrap();
     assert_eq!(next.to_string(), "GH-0003", "departed ids are never reused");
 }
+
+#[test]
+fn display_number_recycles_from_departed_but_internal_identity_stays_unique() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    let first = directory.add_trial(&edit("甲")).unwrap();
+    let second = directory.add_trial(&edit("乙")).unwrap();
+    assert_eq!(first.to_string(), "GH-0001");
+    assert_eq!(second.to_string(), "GH-0002");
+    let first_profile = directory.profile("GH-0001", false).unwrap();
+    assert_eq!(first_profile.display_number, "GH-0001");
+    let binding = directory.employee_binding(&first).unwrap();
+    directory
+        .dismiss_employee(&first, Some(binding.version))
+        .unwrap();
+
+    let third = directory.add_trial(&edit("丙")).unwrap();
+    assert_eq!(third.to_string(), "GH-0003", "internal id stays unique");
+    let profile = directory.profile(third.as_str(), false).unwrap();
+    assert_eq!(
+        profile.display_number, "GH-0001",
+        "display number is recycled"
+    );
+    let snapshot = directory.snapshot().unwrap();
+    assert_eq!(
+        snapshot.employee(&first).unwrap().profile.status,
+        EmploymentStatus::Departed
+    );
+    assert_eq!(
+        snapshot.employee(&third).unwrap().profile.display_number,
+        "GH-0001"
+    );
+    assert_eq!(
+        snapshot.employee(&second).unwrap().profile.display_number,
+        "GH-0002"
+    );
+}

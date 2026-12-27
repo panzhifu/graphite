@@ -3,9 +3,11 @@
 use super::super::EmployeeView;
 use super::approval::{ChatTarget, Role};
 use gpui_kit::{
-    Context, FontWeight, IntoElement, ParentElement, Styled,
+    Context, FontWeight, IntoElement, ObjectFit, ParentElement, Styled, StyledImage,
     component::{ActiveTheme, h_flex, text::TextView, v_flex},
-    div, px, relative,
+    div, img,
+    prelude::*,
+    px, relative,
 };
 
 impl EmployeeView {
@@ -40,19 +42,34 @@ impl EmployeeView {
                                         .text_color(theme.primary)
                                         .child("你"),
                                 )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .rounded(px(14.))
-                                        .bg(theme.primary.alpha(0.14))
-                                        .border_1()
-                                        .border_color(theme.primary.alpha(0.28))
-                                        .px_3()
-                                        .py_2()
-                                        .text_size(px(13.))
-                                        .text_color(theme.foreground)
-                                        .child(message.text.clone()),
-                                ),
+                                .when(!message.images.is_empty(), |column| {
+                                    let mut images = h_flex().flex_wrap().justify_end().gap_2();
+                                    for image in &message.images {
+                                        images = images.child(
+                                            img(image.preview.clone())
+                                                .max_w(px(150.))
+                                                .max_h(px(150.))
+                                                .rounded(px(10.))
+                                                .object_fit(ObjectFit::Cover),
+                                        );
+                                    }
+                                    column.child(images)
+                                })
+                                .when(!message.text.is_empty(), |column| {
+                                    column.child(
+                                        div()
+                                            .min_w_0()
+                                            .rounded(px(14.))
+                                            .bg(theme.primary.alpha(0.14))
+                                            .border_1()
+                                            .border_color(theme.primary.alpha(0.28))
+                                            .px_3()
+                                            .py_2()
+                                            .text_size(px(13.))
+                                            .text_color(theme.foreground)
+                                            .child(message.text.clone()),
+                                    )
+                                }),
                         ),
                     );
                 }

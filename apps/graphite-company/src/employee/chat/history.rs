@@ -21,8 +21,11 @@ impl InputHistory {
     pub(super) fn from_session(session: &Session) -> Self {
         let mut history = Self::default();
         for event in session.events() {
-            if let SessionEvent::User { text } = event {
-                history.record_entries_only(text);
+            match event {
+                SessionEvent::User { text } | SessionEvent::UserWithImages { text, .. } => {
+                    history.record_entries_only(text);
+                }
+                _ => {}
             }
         }
         history

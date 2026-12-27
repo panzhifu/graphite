@@ -2,6 +2,7 @@
 //! `agent-company/employee-sessions/<employee_id>/`.
 
 use super::approval::{ChatMessage, Role};
+use super::images;
 use pg_agent_core::{Session, SessionEvent, SessionStore};
 use std::path::{Path, PathBuf};
 
@@ -61,6 +62,19 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 role: Role::User,
                 text: text.clone(),
                 reasoning: String::new(),
+                images: Vec::new(),
+            }),
+            SessionEvent::UserWithImages {
+                text,
+                images: models,
+            } => messages.push(ChatMessage {
+                role: Role::User,
+                text: text.clone(),
+                reasoning: String::new(),
+                images: models
+                    .iter()
+                    .filter_map(|model| images::from_model(model).ok())
+                    .collect(),
             }),
             SessionEvent::Assistant { text } => {
                 if text.trim().is_empty() {
@@ -78,6 +92,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                         role: Role::Assistant,
                         text: text.clone(),
                         reasoning: String::new(),
+                        images: Vec::new(),
                     });
                 }
             }
@@ -110,6 +125,18 @@ mod tests {
         assert_eq!(loaded.id().as_str(), "second");
         assert!(load_latest_at(dir.path(), "GH-0002").unwrap().is_none());
         assert!(session_dir(dir.path(), "../escape").is_err());
+    }
+
+    #[test]
+    fn rebuilds_user_messages_with_image_events() {
+        let mut session = Session::new(SessionId::new("images"));
+        session.append(SessionEvent::UserWithImages {
+            text: "看图".into(),
+            images: vec![pg_agent_core::ModelImage::new("image/png", "AAAA")],
+        });
+        let messages = messages(&session);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "看图");
     }
 
     #[test]

@@ -546,7 +546,7 @@ impl EmployeeView {
                     .whitespace_nowrap()
                     .line_height(px(16.))
                     .text_color(theme.muted_foreground)
-                    .child(person.id.clone()),
+                    .child(person.display_number.clone()),
             );
         group.child(label)
     }

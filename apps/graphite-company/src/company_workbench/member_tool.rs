@@ -213,6 +213,11 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
                 .map(|node| {
                     json!({
                         "employee_id": node.employee_id.to_string(),
+                        "display_number": if node.profile.display_number.is_empty() {
+                            node.employee_id.to_string()
+                        } else {
+                            node.profile.display_number.clone()
+                        },
                         "name": node.profile.name,
                         "direction": node.profile.direction,
                         "department": node.profile.department.as_ref().map(|d| d.name.clone()),

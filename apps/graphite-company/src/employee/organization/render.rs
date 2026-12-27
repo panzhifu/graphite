@@ -121,7 +121,7 @@ impl Management {
                 .and_then(|m| org.staff.iter().find(|p| &p.employee_id == m))
                 .map_or_else(
                     || org.root.clone(),
-                    |p| format!("{} · {}", p.edit.name, p.employee_id),
+                    |p| format!("{} · {}", p.edit.name, p.display_number),
                 );
             let person_id = id.clone();
             staff = staff.child(
@@ -142,7 +142,7 @@ impl Management {
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(person.edit.name.clone()),
                                     )
-                                    .child(note(id.clone(), cx)),
+                                    .child(note(person.display_number.clone(), cx)),
                             )
                             .child(note(format!("汇报给 {supervisor}"), cx)),
                     )

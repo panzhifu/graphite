@@ -41,6 +41,7 @@ pub struct StaffEdit {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StaffInfo {
     pub employee_id: String,
+    pub display_number: String,
     pub edit: StaffEdit,
 }
 
@@ -64,6 +65,7 @@ pub struct Tag {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Profile {
     pub employee_id: String,
+    pub display_number: String,
     pub name: String,
     pub direction: String,
     pub status: String,
@@ -145,6 +147,7 @@ fn tag_of(tag: &super::DirectoryTag) -> Tag {
 fn profile_of(candidate: DirectoryCandidate) -> Profile {
     Profile {
         employee_id: candidate.employee_id,
+        display_number: candidate.display_number,
         name: candidate.name,
         direction: candidate.direction,
         status: candidate.status,
@@ -238,6 +241,11 @@ impl DirectoryCompany {
                 Err(error) => (None, Some(error.to_string())),
             };
             people.push(Employee {
+                display_number: if node.profile.display_number.is_empty() {
+                    id.clone()
+                } else {
+                    node.profile.display_number.clone()
+                },
                 department: node
                     .profile
                     .department
@@ -351,6 +359,11 @@ impl DirectoryCompany {
                 .visible_employees()
                 .map(|node| StaffInfo {
                     employee_id: node.employee_id.to_string(),
+                    display_number: if node.profile.display_number.is_empty() {
+                        node.employee_id.to_string()
+                    } else {
+                        node.profile.display_number.clone()
+                    },
                     edit: staff_edit(&EmployeeEdit::from_profile(&node.profile)),
                 })
                 .collect(),

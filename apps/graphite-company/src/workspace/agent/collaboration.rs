@@ -208,12 +208,17 @@ pub(super) fn history(session: &Session) -> Vec<String> {
     let mut summary = None;
     for event in session.events() {
         match event {
-            SessionEvent::User { .. } | SessionEvent::ToolCall { .. } => summary = None,
+            SessionEvent::User { .. }
+            | SessionEvent::UserWithImages { .. }
+            | SessionEvent::ToolCall { .. } => summary = None,
             SessionEvent::Assistant { .. } => summary = Some(lines.len()),
             _ => {}
         }
         lines.push(match event {
             SessionEvent::User { text } => format!("你 · {text}"),
+            SessionEvent::UserWithImages { text, images } => {
+                format!("你 · {text} [{} 张图片]", images.len())
+            }
             SessionEvent::Assistant { text } => format!("Agent · {text}"),
             SessionEvent::ToolCall {
                 name, arguments, ..

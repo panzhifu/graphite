@@ -22,6 +22,7 @@ pub struct DirectoryTag {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DirectoryCandidate {
     pub employee_id: String,
+    pub display_number: String,
     pub name: String,
     pub direction: String,
     pub status: String,
@@ -154,6 +155,11 @@ fn reports_to(snapshot: &DirectorySnapshot, node: &EmployeeNode) -> String {
 fn candidate(snapshot: &DirectorySnapshot, node: &EmployeeNode) -> Option<DirectoryCandidate> {
     Some(DirectoryCandidate {
         employee_id: node.employee_id.to_string(),
+        display_number: if node.profile.display_number.is_empty() {
+            node.employee_id.to_string()
+        } else {
+            node.profile.display_number.clone()
+        },
         name: node.profile.name.clone(),
         direction: node.profile.direction.clone(),
         status: status_label(node.profile.status)?.to_owned(),
@@ -288,6 +294,7 @@ impl EmployeeDirectory {
             let mut profile = visible_candidate(&snapshot, node)?;
             if let Some(key) = &key
                 && !profile.employee_id.to_ascii_lowercase().contains(key)
+                && !profile.display_number.to_ascii_lowercase().contains(key)
                 && !profile.name.to_ascii_lowercase().contains(key)
             {
                 continue;
@@ -302,6 +309,7 @@ impl EmployeeDirectory {
         let snapshot = store::load_parsed(self)?.snapshot;
         let mut matches = snapshot.visible_employees().filter(|node| {
             node.employee_id.as_str().eq_ignore_ascii_case(key)
+                || node.profile.display_number.eq_ignore_ascii_case(key)
                 || (by_name && node.profile.name.eq_ignore_ascii_case(key))
         });
         let Some(node) = matches.next() else {

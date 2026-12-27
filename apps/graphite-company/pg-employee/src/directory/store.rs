@@ -462,8 +462,11 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
                     ));
                 }
             }
-            CompanyContent::Employee(value) => {
+            CompanyContent::Employee(mut value) => {
                 let id = value.employee_id.clone();
+                if value.profile.display_number.is_empty() {
+                    value.profile.display_number = id.to_string();
+                }
                 let position = (node.transform != pg_model::Transform2D::identity())
                     .then_some(node.transform.position);
                 if employees

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{AgentError, AgentResult};
-use crate::{AgentMessage, collaboration::Snapshot};
+use crate::{AgentMessage, ModelImage, collaboration::Snapshot};
 
 pub const AGENT_SESSION_VERSION: u32 = 1;
 
@@ -80,6 +80,11 @@ pub enum SessionEvent {
     },
     User {
         text: String,
+    },
+    /// A user message with one or more attached images.
+    UserWithImages {
+        text: String,
+        images: Vec<ModelImage>,
     },
     Assistant {
         text: String,

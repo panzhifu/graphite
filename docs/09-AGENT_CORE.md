@@ -171,7 +171,7 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 - **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘、越权读取与 `search` 召回；策略校验仍以 `SessionId` 为主。
 - 应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆与技能文档。
 
-`Message::UserWithImages { text, images }` 携带本轮临时图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
+`SessionEvent::UserWithImages { text, images }` 可在会话中持久化用户图片；`AgentLoop::with_input_images` 将其写入用户事件，`with_turn_images` 仍只把临时图片（如员工自身形象）合并到最新用户请求。`Message::UserWithImages { text, images }` 携带本轮临时图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
 
 ### AgentLoop [已实现]
 

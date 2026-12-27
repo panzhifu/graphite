@@ -15,6 +15,7 @@ fn sample_node() -> EmployeeNode {
         employee_id: id("GH-0003"),
         profile: EmployeeProfile {
             name: "周启明".into(),
+            display_number: "GH-0003".into(),
             kind: Some("AI".into()),
             status: EmploymentStatus::Trial,
             direction: "3D 图形工程师".into(),

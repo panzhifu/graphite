@@ -112,6 +112,7 @@ impl std::error::Error for DirectoryError {}
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Employee {
     pub id: String,
+    pub display_number: String,
     pub name: String,
     pub department: String,
     pub title: String,

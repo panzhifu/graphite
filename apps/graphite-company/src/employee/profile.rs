@@ -204,7 +204,7 @@ impl EmployeeView {
                             .flex_1()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(p.id.clone()),
+                            .child(p.display_number.clone()),
                     )
                     .child(status),
             )
