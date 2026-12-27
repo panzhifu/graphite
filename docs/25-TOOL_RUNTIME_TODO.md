@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：实现第一版持久化员工消息总线：`company_workbench/message_bus.rs`（`company_messages`/`company_message_deliveries` 表、线程回复、失败重试、策略 A、审计；`company_workbench/message_tool.rs` 注册 `company.message.send/query/retry`）；`CompanyPermissionContext.peer_delivery` 注入宿主投递器，`employee/chat/peer.rs` 实现同步接收方回合、`BusyRegistry` 忙时拒绝、嵌套深度 2、审批路由与每自动回合 1 次审批上限；`pg-agent-core` 新增 `SessionEvent::PeerMessage` 与 `run_peer_message_stream_with_cancel`，接收方聊天界面显示带发送者标签的同事消息；员工对话标题栏新增「消息」线程面板；第一版仅 1:1，部门广播与后台 worker 留后续。
 - 2026-12-27：上下文窗口自动读取并缓存：`ContextWindowCache` 按 provider/api/base_url/model 缓存解析结果（含“未声明”结果，查询失败不缓存），每个模型路由每次应用运行只请求 `/models` 一次，切换模型才重新查询；删除 `AiConfig` 旧 `context_window` 兼容字段并确认本机配置已无该键；补充缓存测试与文档。
 - 2026-12-27：上下文窗口改为自动读取配置模型元数据：`pg-agent-core` 新增 `model_info.rs`（`resolve_model_context_window` 按协议查询 `/models` 并解析 `context_window`/`context_length`/`max_input_tokens`/`inputTokenLimit` 等字段，支持 OpenAI 兼容/Magpie、OpenAI Responses、Anthropic、Google；未声明或失败回退 128000），公司对话按模型路由在应用进程内缓存窗口查询结果；移除设置页 `ai.context_window` 手动输入与配置字段（不保留旧配置兼容层）；补充核心/配置测试与文档。
 - 2026-12-27：新增上下文用量指示并移除添加图片按钮：`pg-agent-core` 新增 `token_meter.rs`（`ContextSnapshot`/`context_snapshot`/`ContextBreakdown`，最近 provider usage 锚点 + 表面启发式增量、系统/工具/消息构成、本地裁剪预算字符统计），`SessionEvent::Usage` 持久化每次带窗口配置的模型 usage 与构成；OpenAI 兼容/DeepSeek 流式请求附带 `stream_options.include_usage`；`pg-config` 新增 `ai.context_window`（默认 128000，最小 1024）并在公司设置页可编辑；员工对话输入框下方显示非流式上下文圆环百分比，点击展开明细面板（悬浮于输入框上方，Esc 关闭），流式期间隐藏；`chat.rs` 拆分出 `chat/render.rs` 与 `chat/context_meter.rs`；输入框移除「添加图片」图标按钮，图片通过 `Ctrl+V` 直接粘贴；补充核心/应用测试与文档。

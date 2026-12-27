@@ -83,6 +83,8 @@ pub(crate) struct EmployeeView {
     chat: chat::ChatState,
     #[cfg(feature = "agent")]
     context_windows: chat::ContextWindowCache,
+    #[cfg(feature = "agent")]
+    chat_busy: chat::BusyRegistry,
 }
 
 impl EmployeeView {
@@ -136,6 +138,8 @@ impl EmployeeView {
             chat: chat::ChatState::default(),
             #[cfg(feature = "agent")]
             context_windows: chat::ContextWindowCache::default(),
+            #[cfg(feature = "agent")]
+            chat_busy: chat::BusyRegistry::default(),
         };
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {

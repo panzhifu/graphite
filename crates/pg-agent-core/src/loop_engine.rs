@@ -47,6 +47,14 @@ pub enum Message {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerMessageInput {
+    pub message_id: u64,
+    pub sender_employee_id: String,
+    pub sender_name: String,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenUsage {
     pub input_tokens: usize,
@@ -281,6 +289,33 @@ impl AgentLoop {
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
     ) -> AgentResult<TurnEndReason> {
         self.run_turn_stream_with_cancel(session, input, on_event, &CancellationToken::default())
+    }
+
+    /// Run one turn for a persisted peer message. The incoming message is
+    /// recorded as untrusted `PeerMessage` data instead of a user prompt.
+    pub fn run_peer_message_stream_with_cancel(
+        &self,
+        session: &mut Session,
+        message: PeerMessageInput,
+        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<TurnEndReason> {
+        if cancellation.is_cancelled() {
+            return Self::finish_turn(session, Err(AgentError::Cancelled), on_event);
+        }
+        if self.collaboration.is_some() || session.collaboration.is_some() {
+            return Err(AgentError::InvalidEvent(
+                "peer message requires a plain company session".into(),
+            ));
+        }
+        session.append(SessionEvent::PeerMessage {
+            message_id: message.message_id,
+            sender_employee_id: message.sender_employee_id,
+            sender_name: message.sender_name,
+            body: message.body,
+        });
+        let result = self.run_steps(session, None, on_event, cancellation);
+        Self::finish_turn(session, result, on_event)
     }
 
     pub fn run_turn_stream_with_cancel(

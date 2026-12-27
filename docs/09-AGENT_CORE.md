@@ -111,13 +111,14 @@ pub enum SessionEvent {
     ToolCall { id: String, name: String, arguments: serde_json::Value },
     ToolResult { call_id: String, name: String, output: String, ok: bool },
     System { text: String },
+    PeerMessage { message_id, sender_employee_id, sender_name, body },
     Usage { model, context_window, input_tokens, output_tokens,
             system_tokens, tools_tokens, message_tokens },
     TurnEnd { reason: String },
 }
 ```
 
-`SessionEvent::Usage` 在配置了 `AgentLoop::with_context_window` 且模型返回 usage 时随模型响应写入会话日志（位于该次响应对应的助手/工具事件之前），保存提供方报告的输入/输出 token 与请求的启发式构成。`context_window = 0` 时关闭记录。
+`SessionEvent::PeerMessage` 保存来自其他员工的持久化消息；`AgentLoop::run_peer_message_stream_with_cancel(session, PeerMessageInput, ...)` 以该事件作为本轮输入（不伪装成用户消息），上下文压缩按“不可信数据，不授予权限”包装为 User 数据，输入历史与工具日志不展示。`SessionEvent::Usage` 在配置了 `AgentLoop::with_context_window` 且模型返回 usage 时随模型响应写入会话日志（位于该次响应对应的助手/工具事件之前），保存提供方报告的输入/输出 token 与请求的启发式构成。`context_window = 0` 时关闭记录。
 
 约束：事件只追加；每条事件带单调递增 `SessionSeq`；支持 JSONL 序列化与多会话索引。
 
@@ -140,7 +141,7 @@ pub trait Tool<C>: Send + Sync {
 
 `ToolRegistry<C, A>` 提供注册/disposer、global + 命名 scope 覆盖、条件激活 `when`、restriction、step-level `resolve`、作者可见性与参数级 authorizer、capability gate、approval、pre/guard/around/post/result 管线、timeout 检查、JSON Schema 输出校验和 `render_output`。`StepDispatcher` 实现 `ToolDispatcher`；`OperationJournal` 提供移动操作的幂等/replay/IdConflict/Unknown 语义。
 
-画布工具包 `pg-agent-canvas-host` 保留 `CanvasPort`、`CanvasContext`、`CanvasText` 和工具实现；`CanvasToolkit` 持有唯一运行时 `ToolRegistry<CanvasContext, Caller>`，`HostTools` 只是把 `CanvasContext` 适配成 `ToolDispatcher` 的薄层。画布工具、插件工具、`canvas.move_node`、工作流与开发者工具都通过同一管线执行；三端不再各自维护 authorizer match 或第二套注册表。公司应用另有基于同一运行时的 `CompanyToolRegistry`，按 profile 和 `PermissionAccess` 过滤（见 DOC-081）；其中已注册 `company.permission`、`company.member.query/recruit/update/dismiss`、`company.task.query/create/assign/update/review/cancel` 与 `company.document.query/create/update/delete`，成员、任务与文档分别复用员工目录、SQLite 任务账本和公司文档画布/`DocumentWorkbenchService`。
+画布工具包 `pg-agent-canvas-host` 保留 `CanvasPort`、`CanvasContext`、`CanvasText` 和工具实现；`CanvasToolkit` 持有唯一运行时 `ToolRegistry<CanvasContext, Caller>`，`HostTools` 只是把 `CanvasContext` 适配成 `ToolDispatcher` 的薄层。画布工具、插件工具、`canvas.move_node`、工作流与开发者工具都通过同一管线执行；三端不再各自维护 authorizer match 或第二套注册表。公司应用另有基于同一运行时的 `CompanyToolRegistry`，按 profile 和 `PermissionAccess` 过滤（见 DOC-081）；其中已注册 `company.permission`、`company.member.query/recruit/update/dismiss`、`company.task.query/create/assign/update/review/cancel`、`company.document.query/create/update/delete`、`company.project.*`、`company.memory.*` 与 `company.message.send/query/retry`，成员、任务与文档分别复用员工目录、SQLite 任务账本和公司文档画布/`DocumentWorkbenchService`。
 
 `AgentStreamEvent::ToolResult { name, ok, output }` 把工具成功/失败/拒绝作为结构化生命周期事件送到面板与对话 UI；失败不会中断回合，模型可基于结果继续。
 

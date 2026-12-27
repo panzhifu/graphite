@@ -1,0 +1,122 @@
+use super::*;
+use crate::company_workbench::permissions::LEVEL_EMPLOYEE;
+
+fn org() -> OrganizationPolicy {
+    use super::super::permission_policy::{OrgDepartment, OrgMember};
+    OrganizationPolicy::new()
+        .with_departments([
+            OrgDepartment {
+                id: 1,
+                parent_id: None,
+            },
+            OrgDepartment {
+                id: 2,
+                parent_id: None,
+            },
+        ])
+        .with_members([
+            OrgMember {
+                id: "GH-0001".into(),
+                manager_id: None,
+                department_id: None,
+            },
+            OrgMember {
+                id: "GH-0002".into(),
+                manager_id: Some("GH-0001".into()),
+                department_id: Some(1),
+            },
+            OrgMember {
+                id: "GH-0003".into(),
+                manager_id: Some("GH-0002".into()),
+                department_id: Some(1),
+            },
+            OrgMember {
+                id: "GH-0004".into(),
+                manager_id: None,
+                department_id: Some(2),
+            },
+        ])
+}
+
+#[test]
+fn stores_messages_deliveries_and_thread_replies() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    let created = bus
+        .create_direct("GH-0003", "GH-0001", "最近有什么任务？")
+        .unwrap();
+    assert_eq!(created.thread_id, created.message_id);
+    bus.mark_processing(created.message_id, "GH-0001").unwrap();
+    let reply_id = bus
+        .complete_reply(created.message_id, "GH-0001", "目前没有新任务")
+        .unwrap();
+
+    let inbox = bus.query("GH-0002", "inbox", None, None, 10).unwrap();
+    assert!(inbox.is_empty());
+    let thread = bus
+        .query("GH-0003", "thread", Some(created.thread_id), None, 10)
+        .unwrap();
+    assert_eq!(thread.len(), 2);
+    assert_eq!(thread[0].body, "最近有什么任务？");
+    assert_eq!(thread[0].deliveries[0].status, "replied");
+    assert_eq!(thread[1].message_id, reply_id);
+    assert_eq!(thread[1].reply_to_id, Some(created.message_id));
+    assert_eq!(thread[1].sender_employee_id, "GH-0001");
+    let boss_inbox = bus.query("GH-0001", "inbox", None, None, 10).unwrap();
+    assert_eq!(boss_inbox.len(), 1);
+    let boss_sent = bus.query("GH-0001", "sent", None, None, 10).unwrap();
+    assert_eq!(boss_sent.len(), 1);
+}
+
+#[test]
+fn failed_delivery_retry_resets_only_the_sender_delivery() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    let created = bus.create_direct("GH-0003", "GH-0001", "你好").unwrap();
+    bus.mark_processing(created.message_id, "GH-0001").unwrap();
+    bus.mark_failed(created.message_id, "GH-0001", "接收方正在处理其他回合")
+        .unwrap();
+    assert!(bus.retry_candidate(created.message_id, "GH-0002").is_err());
+    let retry = bus.retry_candidate(created.message_id, "GH-0003").unwrap();
+    assert_eq!(retry.recipient_employee_id, "GH-0001");
+    bus.reset_for_retry(retry.message_id, &retry.recipient_employee_id)
+        .unwrap();
+    let failed = bus
+        .query("GH-0001", "inbox", None, Some("failed"), 10)
+        .unwrap();
+    assert!(failed.is_empty());
+    let queued = bus
+        .query("GH-0001", "inbox", None, Some("queued"), 10)
+        .unwrap();
+    assert_eq!(queued.len(), 1);
+}
+
+#[test]
+fn policy_a_enforces_org_relationships_and_cross_department_grant() {
+    let org = org();
+    let mut permissions = CompanyPermissions::in_memory().unwrap();
+    permissions
+        .set_employee_level("operator", "GH-0001", LEVEL_BOSS)
+        .unwrap();
+    permissions
+        .set_employee_level("operator", "GH-0002", LEVEL_DEPARTMENT_HEAD)
+        .unwrap();
+    permissions
+        .set_employee_level("operator", "GH-0003", LEVEL_EMPLOYEE)
+        .unwrap();
+    permissions
+        .set_employee_level("operator", "GH-0004", LEVEL_EMPLOYEE)
+        .unwrap();
+    assert!(authorize_direct_message(&permissions, &org, "GH-0001", "GH-0004").is_ok());
+    assert!(authorize_direct_message(&permissions, &org, "GH-0004", "GH-0001").is_ok());
+    assert!(authorize_direct_message(&permissions, &org, "GH-0003", "GH-0002").is_ok());
+    assert!(authorize_direct_message(&permissions, &org, "GH-0002", "GH-0003").is_ok());
+    assert!(authorize_direct_message(&permissions, &org, "GH-0003", "GH-0004").is_err());
+    permissions
+        .set_override(
+            "operator",
+            "GH-0003",
+            capabilities::MESSAGE_CROSS_DEPARTMENT,
+            super::super::permissions::OverrideEffect::Grant,
+        )
+        .unwrap();
+    assert!(authorize_direct_message(&permissions, &org, "GH-0003", "GH-0004").is_ok());
+}

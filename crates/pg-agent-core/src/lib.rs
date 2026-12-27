@@ -41,7 +41,7 @@ pub use knowledge::{
 };
 pub use loop_engine::{
     AgentLoop, Message, MockModelAdapter, ModelAction, ModelAdapter, ModelRequest, ModelResponse,
-    TokenUsage, TurnEndReason,
+    PeerMessageInput, TokenUsage, TurnEndReason,
 };
 pub use model_info::{DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, resolve_model_context_window};
 pub use openai_compatible::{OpenAiCompatibleAdapter, OpenAiCompatibleConfig};

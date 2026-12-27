@@ -50,6 +50,7 @@ pub mod capabilities {
     pub const MESSAGE_READ: &str = "company.message.read";
     pub const MESSAGE_SEND: &str = "company.message.send";
     pub const MESSAGE_BROADCAST_DEPARTMENT: &str = "company.message.broadcast_department";
+    pub const MESSAGE_CROSS_DEPARTMENT: &str = "company.message.cross_department";
     pub const PERMISSION_GRANT: &str = "company.permission.grant";
     pub const PERMISSION_REVOKE: &str = "company.permission.revoke";
     pub const PERMISSION_GRANT_DEPARTMENT: &str = "company.permission.grant_department";
@@ -203,6 +204,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             CANVAS_WRITE,
             WORKFLOW_RUN,
             MEMORY_ARCHIVE,
+            MESSAGE_CROSS_DEPARTMENT,
         ]
         .into_iter()
         .map(str::to_owned),

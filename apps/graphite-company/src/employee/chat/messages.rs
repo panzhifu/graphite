@@ -73,6 +73,40 @@ impl EmployeeView {
                         ),
                     );
                 }
+                Role::Peer => {
+                    let from = message
+                        .peer_from
+                        .clone()
+                        .unwrap_or_else(|| "同事".to_owned());
+                    scroll = scroll.child(
+                        h_flex().w_full().justify_start().mb_3().child(
+                            v_flex()
+                                .max_w(relative(0.9))
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.primary)
+                                        .child(format!("{from} · 同事消息")),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .rounded(px(14.))
+                                        .bg(theme.primary.alpha(0.08))
+                                        .border_1()
+                                        .border_color(theme.primary.alpha(0.18))
+                                        .px_3()
+                                        .py_2()
+                                        .text_size(px(13.))
+                                        .text_color(theme.foreground)
+                                        .child(message.text.clone()),
+                                ),
+                        ),
+                    );
+                }
                 Role::Assistant => {
                     let thinking = self.chat.streaming
                         && message.text.trim().is_empty()

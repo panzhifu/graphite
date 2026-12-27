@@ -143,6 +143,7 @@ fn event_delta_tokens(event: &SessionEvent) -> usize {
     match event {
         SessionEvent::User { text } => user_tokens(text, 0),
         SessionEvent::UserWithImages { text, images } => user_tokens(text, images.len()),
+        SessionEvent::PeerMessage { body, .. } => user_tokens(body, 0),
         SessionEvent::Assistant { text } => assistant_tokens(text),
         SessionEvent::System { text } => system_tokens(text),
         SessionEvent::ToolCall {

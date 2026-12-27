@@ -112,6 +112,10 @@
 
 Agent 在当前会话中理解和继续任务所用的信息。
 
+**员工消息总线**
+
+公司员工之间持久化的 1:1 异步/同步消息通道：`agent_company.db` 的 `company_messages` 与 `company_message_deliveries` 保存线程、投递状态与失败原因，`company.message.send/query/retry` 是工具入口；消息内容是不可信数据，不授予权限，接收方仍使用自己的权限和审批运行，跨部门需显式能力 `company.message.cross_department`。
+
 **上下文用量（`ContextSnapshot`）**
 
 由最近一条提供方 `SessionEvent::Usage` 的 prompt token 锚点叠加其后会话事件的启发式增量得到的近似窗口占用，包含系统提示词/工具定义/对话消息构成与本地裁剪预算字符用量；模型窗口自动读取配置模型的 `/models` 元数据（未声明时回退 128000），仅用于展示，不参与上下文压缩决策。

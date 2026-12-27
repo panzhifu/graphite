@@ -18,6 +18,8 @@ pub mod knowledge;
 pub mod ledger;
 pub mod member_tool;
 pub mod memory_tool;
+pub mod message_bus;
+pub mod message_tool;
 pub mod model;
 pub mod permission_policy;
 pub mod permission_tool;

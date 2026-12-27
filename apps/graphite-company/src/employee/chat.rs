@@ -7,7 +7,9 @@ mod context_meter;
 mod context_window;
 mod history;
 mod images;
+mod message_panel;
 mod messages;
+mod peer;
 mod render;
 mod session;
 mod vision;
@@ -26,11 +28,14 @@ use gpui_kit::{
 };
 use history::InputHistory;
 use images::ChatImage;
+pub(crate) use peer::BusyRegistry;
+use peer::PeerDeliveryService;
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
     PermissionMode, Session, SessionEvent, SessionId,
 };
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent};
+use std::sync::Arc;
 
 pub(super) struct ChatState {
     target: Option<ChatTarget>,
@@ -48,6 +53,9 @@ pub(super) struct ChatState {
     history: InputHistory,
     attachments: Vec<ChatImage>,
     context_open: bool,
+    messages_open: bool,
+    message_entries: Vec<crate::company_workbench::message_bus::MessageRecord>,
+    messages_scroll: ScrollHandle,
 }
 
 impl Default for ChatState {
@@ -68,6 +76,9 @@ impl Default for ChatState {
             history: InputHistory::default(),
             attachments: Vec::new(),
             context_open: false,
+            messages_open: false,
+            message_entries: Vec::new(),
+            messages_scroll: ScrollHandle::new(),
         }
     }
 }
@@ -231,6 +242,7 @@ impl EmployeeView {
         let max_steps = ai.max_steps.max(2);
         let model_label = ai.model.clone();
         self.chat.context_open = false;
+        self.chat.messages_open = false;
         let provider = ai.provider.clone();
         let needs_key = pg_config::ai_requires_api_key(&provider, &ai.base_url);
         let credential_key = ai_credential_key(&provider);
@@ -241,12 +253,14 @@ impl EmployeeView {
             text: text.clone(),
             reasoning: String::new(),
             images: attachments,
+            peer_from: None,
         });
         self.chat.messages.push(ChatMessage {
             role: Role::Assistant,
             text: String::new(),
             reasoning: String::new(),
             images: Vec::new(),
+            peer_from: None,
         });
         self.chat.streaming = true;
         self.chat.generation = self.chat.generation.wrapping_add(1);
@@ -261,6 +275,7 @@ impl EmployeeView {
             ai.context_keep_recent,
         );
         let context_windows = self.context_windows.clone();
+        let busy = self.chat_busy.clone();
         cx.notify();
         let task = cx.spawn(async move |weak, cx| {
             let api_key = if let Some(credential_task) = credential_task {
@@ -310,6 +325,13 @@ impl EmployeeView {
             let thread = std::thread::Builder::new()
                 .name("employee-chat".into())
                 .spawn(move || {
+                    let _busy = match busy.try_enter(&target.id) {
+                        Ok(guard) => guard,
+                        Err(error) => {
+                            let _ = tx.send_blocking(ChatEvent::Failed(error));
+                            return;
+                        }
+                    };
                     let mut optimistic = session.clone();
                     if user_images.is_empty() {
                         optimistic.append(SessionEvent::User {
@@ -327,19 +349,35 @@ impl EmployeeView {
                             (Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>, Option<String>),
                             String,
                         > {
-                            let context_window = context_windows.resolve(&lookup_config);
                             let root = pg_config::FileConfigStore::default_directory();
+                            let context_window = context_windows.resolve(&lookup_config);
+                            let peer_delivery = PeerDeliveryService::new(
+                                root.clone(),
+                                lookup_config.clone(),
+                                model_label.clone(),
+                                max_steps,
+                                budget,
+                                context_window,
+                                tx.clone(),
+                                cancel.clone(),
+                                busy.clone(),
+                            );
                             let own_avatar = vision::own_avatar_images(&root, &target.id);
                             let knowledge = crate::company_workbench::knowledge::knowledge_for_employee(
                                 &root,
                                 &target.id,
                             );
-                            let runtime = CompanyRuntime::open_at(&root, &target.id)
-                                .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
+                            let runtime = CompanyRuntime::open_at_with_delivery(
+                                &root,
+                                &target.id,
+                                Some(Arc::new(peer_delivery)),
+                            )
+                            .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
                             let dispatcher = runtime.into_dispatcher();
                             let approval = ChatApproval {
                                 events: tx.clone(),
                                 cancel: cancel.clone(),
+                                agent: Some(target.name.clone()),
                             };
                             let agent = AgentLoop::new(adapter, dispatcher, max_steps)
                                 .with_system_prompt(prompt)
@@ -456,6 +494,7 @@ impl EmployeeView {
             }
             ChatEvent::Approval {
                 id,
+                agent,
                 tool,
                 arguments,
                 reply,
@@ -466,10 +505,12 @@ impl EmployeeView {
                 }
                 self.chat.approval = Some(PendingApproval {
                     id,
+                    agent,
                     tool,
                     arguments,
                     reply,
                 });
+                self.chat.messages_open = false;
                 cx.notify();
             }
             ChatEvent::Finished(session, result, save_error) => {

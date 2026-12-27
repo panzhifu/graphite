@@ -46,6 +46,7 @@ impl EmployeeView {
             });
         let mut panel = v_flex()
             .id("employee-chat-panel")
+            .relative()
             .size_full()
             .overflow_hidden()
             .rounded(px(16.))
@@ -71,6 +72,12 @@ impl EmployeeView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("与 {} 对话", target.name)),
+                    )
+                    .child(
+                        Button::new("chat-messages")
+                            .small()
+                            .label("消息")
+                            .on_click(cx.listener(|view, _, _, cx| view.toggle_chat_messages(cx))),
                     )
                     .when(self.chat.streaming, |row| {
                         row.child(
@@ -120,7 +127,10 @@ impl EmployeeView {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.warning)
-                            .child(format!("需要确认 · {}", approval.tool)),
+                            .child(match approval.agent.as_deref() {
+                                Some(agent) => format!("需要确认 · {agent} · {}", approval.tool),
+                                None => format!("需要确认 · {}", approval.tool),
+                            }),
                     )
                     .child(
                         div()
@@ -145,6 +155,9 @@ impl EmployeeView {
                             )),
                     ),
             );
+        }
+        if let Some(overlay) = self.chat_message_panel(cx) {
+            panel = panel.child(overlay);
         }
         Some(panel.into_any_element())
     }

@@ -103,6 +103,13 @@ pub enum SessionEvent {
     System {
         text: String,
     },
+    /// An untrusted persistent message from another employee agent.
+    PeerMessage {
+        message_id: u64,
+        sender_employee_id: String,
+        sender_name: String,
+        body: String,
+    },
     /// Provider-reported usage sampled with the request that produced it,
     /// plus heuristic request breakdown for context-meter display.
     Usage {

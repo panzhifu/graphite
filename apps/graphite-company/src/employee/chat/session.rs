@@ -35,7 +35,7 @@ fn session_dir(root: &Path, employee_id: &str) -> Result<PathBuf, String> {
         .join(employee_id))
 }
 
-fn load_latest_at(root: &Path, employee_id: &str) -> Result<Option<Session>, String> {
+pub(super) fn load_latest_at(root: &Path, employee_id: &str) -> Result<Option<Session>, String> {
     let dir = session_dir(root, employee_id)?;
     let store = SessionStore::new(dir);
     let ids = store.recent_ids().map_err(|error| error.to_string())?;
@@ -46,7 +46,7 @@ fn load_latest_at(root: &Path, employee_id: &str) -> Result<Option<Session>, Str
     Ok(Some(session))
 }
 
-fn save_at(root: &Path, employee_id: &str, session: &Session) -> Result<(), String> {
+pub(super) fn save_at(root: &Path, employee_id: &str, session: &Session) -> Result<(), String> {
     let dir = session_dir(root, employee_id)?;
     let store = SessionStore::new(dir);
     store.persist(session).map_err(|error| error.to_string())
@@ -63,6 +63,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 text: text.clone(),
                 reasoning: String::new(),
                 images: Vec::new(),
+                peer_from: None,
             }),
             SessionEvent::UserWithImages {
                 text,
@@ -75,6 +76,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                     .iter()
                     .filter_map(|model| images::from_model(model).ok())
                     .collect(),
+                peer_from: None,
             }),
             SessionEvent::Assistant { text } => {
                 if text.trim().is_empty() {
@@ -93,9 +95,19 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                         text: text.clone(),
                         reasoning: String::new(),
                         images: Vec::new(),
+                        peer_from: None,
                     });
                 }
             }
+            SessionEvent::PeerMessage {
+                sender_name, body, ..
+            } => messages.push(ChatMessage {
+                role: Role::Peer,
+                text: body.clone(),
+                reasoning: String::new(),
+                images: Vec::new(),
+                peer_from: Some(sender_name.clone()),
+            }),
             _ => {}
         }
     }
@@ -137,6 +149,22 @@ mod tests {
         let messages = messages(&session);
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "看图");
+    }
+
+    #[test]
+    fn rebuilds_peer_messages_with_sender_label() {
+        let mut session = Session::new(SessionId::new("peer"));
+        session.append(SessionEvent::PeerMessage {
+            message_id: 9,
+            sender_employee_id: "GH-0003".into(),
+            sender_name: "林知夏".into(),
+            body: "最近有什么任务？".into(),
+        });
+        let messages = messages(&session);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, Role::Peer);
+        assert_eq!(messages[0].peer_from.as_deref(), Some("林知夏"));
+        assert_eq!(messages[0].text, "最近有什么任务？");
     }
 
     #[test]

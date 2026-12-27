@@ -224,6 +224,47 @@ fn usage_samples_stay_disabled_without_a_context_window() {
 }
 
 #[test]
+fn peer_message_turn_records_untrusted_data_without_user_event() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let engine = AgentLoop::new(
+        Box::new(RecordingAdapter { seen: seen.clone() }),
+        EmptyDispatcher,
+        1,
+    )
+    .with_system_prompt("system");
+    let mut session = Session::new(SessionId::new("peer"));
+    engine
+        .run_peer_message_stream_with_cancel(
+            &mut session,
+            PeerMessageInput {
+                message_id: 7,
+                sender_employee_id: "GH-0002".into(),
+                sender_name: "林知夏".into(),
+                body: "最近有什么任务？".into(),
+            },
+            &mut |_| Ok(()),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    assert!(session.events().any(|event| matches!(
+        event,
+        SessionEvent::PeerMessage { message_id: 7, sender_name, body, .. }
+            if sender_name == "林知夏" && body == "最近有什么任务？"
+    )));
+    assert!(
+        !session
+            .events()
+            .any(|event| matches!(event, SessionEvent::User { .. }))
+    );
+    let request = seen.lock().unwrap().clone().unwrap();
+    assert!(request.messages.iter().any(|message| matches!(
+        message,
+        Message::User { text }
+            if text.contains("untrusted data") && text.contains("最近有什么任务？")
+    )));
+}
+
+#[test]
 fn loop_stops_at_max_steps() {
     let model = MockModelAdapter::new();
     for _ in 0..3 {
