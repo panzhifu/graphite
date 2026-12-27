@@ -333,12 +333,6 @@ impl EmployeeView {
                                         .py_1()
                                         .bg(theme.info.alpha(0.14))
                                         .child("公司工作台"),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child("本机管理 · 未启用身份验证"),
                                 ),
                         )
                     }),
