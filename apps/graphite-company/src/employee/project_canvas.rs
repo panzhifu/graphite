@@ -14,6 +14,30 @@ pub(super) enum ProjectCanvasEvent {
     Open(Project),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectFilter {
+    All,
+    Active,
+    Archived,
+}
+
+impl ProjectFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Active => "进行中",
+            Self::Archived => "已归档",
+        }
+    }
+    fn matches(self, status: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Active => status != "archived",
+            Self::Archived => status == "archived",
+        }
+    }
+}
+
 pub(super) struct ProjectCanvas {
     projects: Option<Result<Vec<Project>, String>>,
     loading: bool,
@@ -23,6 +47,7 @@ pub(super) struct ProjectCanvas {
     form: Option<Form>,
     feedback: Option<Result<String, String>>,
     confirm_delete: Option<String>,
+    filter: ProjectFilter,
 }
 
 impl EventEmitter<ProjectCanvasEvent> for ProjectCanvas {}
@@ -163,6 +188,7 @@ impl ProjectCanvas {
             form: None,
             feedback: None,
             confirm_delete: None,
+            filter: ProjectFilter::All,
         };
         canvas.reload(cx);
         canvas
@@ -338,5 +364,20 @@ impl ProjectCanvas {
             return;
         }
         cx.emit(ProjectCanvasEvent::Open(project.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_filters_separate_active_and_archived() {
+        assert!(ProjectFilter::All.matches("active"));
+        assert!(ProjectFilter::All.matches("archived"));
+        assert!(ProjectFilter::Active.matches("active"));
+        assert!(!ProjectFilter::Active.matches("archived"));
+        assert!(ProjectFilter::Archived.matches("archived"));
+        assert!(!ProjectFilter::Archived.matches("active"));
     }
 }

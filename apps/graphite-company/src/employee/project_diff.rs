@@ -128,6 +128,7 @@ impl ProjectDiffPanel {
     fn button(
         &self,
         id: impl Into<ElementId>,
+        icon: IconName,
         label: impl Into<SharedString>,
         cx: &Context<Self>,
         click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -139,13 +140,18 @@ impl ProjectDiffPanel {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .h(px(29.))
-            .px(px(10.))
-            .rounded(px(7.))
+            .gap(px(5.))
+            .h(px(30.))
+            .px(px(9.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.alpha(0.25))
             .text_size(px(12.))
             .cursor_pointer()
             .text_color(theme.muted_foreground)
-            .hover(|style| style.bg(theme.muted))
+            .hover(move |style| style.bg(theme.muted).text_color(theme.foreground))
+            .child(Icon::new(icon).size(px(13.)))
             .child(label.into())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
@@ -398,37 +404,68 @@ impl Render for ProjectDiffPanel {
         let theme = cx.theme();
         let header = h_flex()
             .w_full()
-            .h(px(56.))
+            .h(px(64.))
             .flex_shrink_0()
             .px(px(16.))
-            .gap_2()
+            .gap(px(10.))
             .items_center()
             .border_b_1()
             .border_color(theme.border)
-            .child(Icon::new(IconName::GitBranch).size(px(16.)))
+            .bg(theme.background)
             .child(
                 div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "{} · {}",
-                        self.project.project_id, self.project.name
-                    )),
+                    .size(px(34.))
+                    .flex_shrink_0()
+                    .rounded(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme.primary.alpha(0.12))
+                    .border_1()
+                    .border_color(theme.primary.alpha(0.18))
+                    .child(
+                        Icon::new(IconName::GitBranch)
+                            .size(px(16.))
+                            .text_color(theme.primary),
+                    ),
             )
             .child(
-                self.button("project-diff-refresh", "刷新", cx, |panel, cx| {
-                    panel.reload(cx)
-                }),
+                v_flex()
+                    .min_w(px(0.))
+                    .flex_1()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.project.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} · Git 工作区差异", self.project.project_id)),
+                    ),
             )
-            .child(self.button("project-diff-close", "关闭", cx, |panel, cx| {
-                panel.close(cx)
-            }));
+            .child(self.button(
+                "project-diff-refresh",
+                IconName::RefreshCw,
+                "刷新",
+                cx,
+                |panel, cx| panel.reload(cx),
+            ))
+            .child(self.button(
+                "project-diff-close",
+                IconName::X,
+                "关闭",
+                cx,
+                |panel, cx| panel.close(cx),
+            ));
         v_flex()
             .size_full()
-            .rounded(px(12.))
+            .rounded(px(14.))
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
