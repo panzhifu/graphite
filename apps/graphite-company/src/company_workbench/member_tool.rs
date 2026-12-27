@@ -35,7 +35,8 @@ impl MemberOp {
     fn capability(self) -> &'static str {
         match self {
             Self::Query => capabilities::MEMBER_READ,
-            Self::Recruit | Self::Update | Self::Dismiss => capabilities::MEMBER_MANAGE,
+            Self::Recruit | Self::Dismiss => capabilities::MEMBER_MANAGE,
+            Self::Update => capabilities::MEMBER_UPDATE,
         }
     }
 
@@ -55,7 +56,7 @@ impl MemberOp {
                 "Recruit a new trial employee into the company overview. Allocates the next GH-xxxx employee id, optionally sets manager, department, roles and skills. Requires company.member.manage."
             }
             Self::Update => {
-                "Update an active employee's staff fields (name, direction, acting, manager, department, roles, skills). Only provided fields change. Requires company.member.manage."
+                "Atomically update an active employee's profile fields (display_number, name, direction, acting, manager, department, roles, skills). Only provided fields change; requires company.member.update and authority over a lower-level subordinate/department employee (cannot edit self)."
             }
             Self::Dismiss => {
                 "Soft-dismiss an active employee (辞退): keep the node, GH id, avatar, memories, tags and history, mark the employee departed, hide them from active rosters, and block further agent runtime for that employee. Cannot dismiss GH-0001 or yourself. Requires company.member.manage."
@@ -92,6 +93,7 @@ impl MemberOp {
                 "type": "object",
                 "properties": {
                     "employee_id": {"type": "string"},
+                    "display_number": {"type": "string", "description": "Recyclable display number (GH-xxxx); unique among active employees."},
                     "name": {"type": "string"},
                     "direction": {"type": "string"},
                     "acting": {"type": ["string", "null"]},
@@ -197,10 +199,11 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             let id = required_str(object, "employee_id")?;
             let profile = company.profile(id, false).map_err(tool_error)?;
             let org = company.organization().map_err(tool_error)?;
+            let target_id = profile.employee_id.clone();
             let staff = org
                 .staff
                 .into_iter()
-                .find(|staff| staff.employee_id == id)
+                .find(|staff| staff.employee_id == target_id)
                 .map(|staff| staff.edit);
             Ok(json!({"profile": profile, "staff": staff}))
         }
@@ -292,6 +295,7 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
         object,
         &[
             "employee_id",
+            "display_number",
             "name",
             "direction",
             "acting",
@@ -311,41 +315,39 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
         .find(|staff| staff.employee_id == employee_id)
         .cloned()
         .ok_or_else(|| invalid(&format!("unknown active employee {employee_id}")))?;
+    authorize_update(ctx, &employee_id)?;
+    let display_number = optional_plain_string(object, "display_number")?;
     let expected = current.edit.clone();
     let mut edit = current.edit;
     let mut changed = Vec::new();
-    let mut staff_changed = false;
+    if display_number.is_some() {
+        changed.push("display_number");
+    }
     if let Some(name) = optional_plain_string(object, "name")? {
         edit.name = name;
-        staff_changed = true;
         changed.push("name");
     }
     if let Some(direction) = optional_plain_string(object, "direction")? {
         edit.direction = direction;
-        staff_changed = true;
         changed.push("direction");
     }
     if let Some(acting) = nullable_field(object, "acting")? {
         validate_optional_text(acting.as_deref(), "acting")?;
         edit.acting = acting;
-        staff_changed = true;
         changed.push("acting");
     }
     if let Some(manager_id) = nullable_field(object, "manager_id")? {
         validate_manager(&org, manager_id.as_deref(), Some(&employee_id))?;
         edit.manager_id = manager_id;
-        staff_changed = true;
         changed.push("manager_id");
     }
     if let Some(role_ids) = optional_string_list(object, "role_ids")? {
         validate_roles(&org, &role_ids)?;
         edit.role_ids = role_ids;
-        staff_changed = true;
         changed.push("role_ids");
     }
     if let Some(skills) = optional_string_list(object, "skills")? {
         edit.skills = skills;
-        staff_changed = true;
         changed.push("skills");
     }
     let department_change = nullable_field(object, "department")?;
@@ -360,25 +362,29 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
     if changed.is_empty() {
         return Err(invalid("at least one update field is required"));
     }
-    if staff_changed {
-        company
-            .edit_staff_if_current(&employee_id, &expected, &edit)
-            .map_err(tool_error)?;
+    let department_patch = department_change.as_ref().map(|value| value.as_deref());
+    let profile = company
+        .update_profile(
+            &employee_id,
+            &expected,
+            &edit,
+            display_number.as_deref(),
+            department_patch,
+        )
+        .map_err(tool_error)?;
+    let mut detail = format!("fields={}", changed.join(","));
+    if let Some(display_number) = &display_number {
+        detail.push_str(&format!(" display_number={display_number}"));
     }
-    if let Some(department) = department_change {
-        company
-            .set_department(&employee_id, department.as_deref())
-            .map_err(tool_error)?;
-    }
-    audit(
+    audit_with_capability(
         ctx,
         &employee_id,
         "member.update",
-        Some(&format!("fields={}", changed.join(","))),
+        capabilities::MEMBER_UPDATE,
+        Some(&detail),
     )?;
     refresh_org(ctx, &company);
     ensure_skill_documents(ctx, &company, &edit.skills);
-    let profile = company.profile(&employee_id, false).map_err(tool_error)?;
     let org = company.organization().map_err(tool_error)?;
     let staff = org
         .staff
@@ -434,6 +440,60 @@ fn dismiss(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> A
     }))
 }
 
+fn authorize_update(ctx: &CompanyPermissionContext, target: &str) -> AgentResult<()> {
+    if ctx.actor == "operator" {
+        return Ok(());
+    }
+    if target == ctx.actor {
+        return Err(tool_error(AppError::new(
+            ErrorCode::PermissionDenied,
+            "不能通过工具修改自己的档案",
+        )));
+    }
+    let capabilities = ctx
+        .permissions
+        .effective_capabilities(&ctx.actor)
+        .map_err(|error| tool_error(error.to_string()))?;
+    if !capabilities.contains(capabilities::MEMBER_UPDATE) {
+        return Err(tool_error(AppError::new(
+            ErrorCode::PermissionDenied,
+            "缺少修改员工档案的能力",
+        )));
+    }
+    let actor_level = ctx
+        .permissions
+        .employee_level(&ctx.actor)
+        .map_err(|error| tool_error(error.to_string()))?
+        .unwrap_or(DEFAULT_LEVEL);
+    let target_level = ctx
+        .permissions
+        .employee_level(target)
+        .map_err(|error| tool_error(error.to_string()))?
+        .unwrap_or(DEFAULT_LEVEL);
+    if actor_level <= target_level {
+        return Err(tool_error(AppError::new(
+            ErrorCode::PermissionDenied,
+            "只能修改比自己等级低的员工",
+        )));
+    }
+    let supervised = ctx.org.is_reporting_ancestor(&ctx.actor, target)
+        || ctx
+            .org
+            .is_department_supervisor_of(&ctx.permissions, &ctx.actor, target)
+            .map_err(|error| tool_error(error.to_string()))?;
+    if supervised
+        || actor_level >= LEVEL_BOSS
+        || capabilities.contains(capabilities::PERMISSION_GRANT)
+    {
+        Ok(())
+    } else {
+        Err(tool_error(AppError::new(
+            ErrorCode::PermissionDenied,
+            "只能修改下属或本部门员工的档案",
+        )))
+    }
+}
+
 fn open_company(ctx: &CompanyPermissionContext) -> AgentResult<DirectoryCompany> {
     ctx.workspace.data_dir().map_err(tool_error)?;
     DirectoryCompany::open_at(&ctx.workspace.config_root)
@@ -483,6 +543,18 @@ fn audit(
             Some(capabilities::MEMBER_MANAGE),
             detail,
         )
+        .map_err(tool_error)
+}
+
+fn audit_with_capability(
+    ctx: &mut CompanyPermissionContext,
+    target: &str,
+    action: &str,
+    capability: &str,
+    detail: Option<&str>,
+) -> AgentResult<()> {
+    ctx.permissions
+        .record_audit(&ctx.actor, target, action, Some(capability), detail)
         .map_err(tool_error)
 }
 

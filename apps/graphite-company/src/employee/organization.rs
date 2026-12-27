@@ -100,7 +100,11 @@ impl Save {
                     role_ids: Vec::new(),
                     skills: Vec::new(),
                 })?;
-                format!("已登记 {name} · {id}，可打开档案继续编辑。")
+                let display = company
+                    .profile(&id, false)
+                    .map(|profile| profile.display_number)
+                    .unwrap_or_else(|_| id.clone());
+                format!("已登记 {name} · {display}，可打开档案继续编辑。")
             }
         })
     }

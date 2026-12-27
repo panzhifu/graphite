@@ -13,6 +13,7 @@ use pg_employee::directory::compat::{Organization, RoleInfo, StaffEdit};
 
 pub(super) struct Form {
     expected: StaffEdit,
+    display_number: Entity<InputState>,
     name: Entity<InputState>,
     direction: Entity<InputState>,
     acting: Entity<InputState>,
@@ -68,6 +69,7 @@ impl Drawer {
             input
         };
         let form = Form {
+            display_number: input("展示编号（GH-xxxx）", person.display_number.clone()),
             name: input("姓名", original.name.clone()),
             direction: input("可留空", original.direction.clone()),
             acting: input("可留空", original.acting.clone().unwrap_or_default()),
@@ -155,6 +157,11 @@ impl Drawer {
             .w_full()
             .gap_3()
             .child(heading("编辑个人档案"))
+            .child(line(
+                "展示编号",
+                "staff-display-number",
+                &form.display_number,
+            ))
             .child(line("姓名", "staff-name", &form.name))
             .child(line("工作方向", "staff-direction", &form.direction))
             .child(line("暂代职责", "staff-acting", &form.acting))
@@ -207,7 +214,11 @@ impl Drawer {
                 .map(String::from)
                 .collect(),
         };
-        self.request(Action::Staff(Box::new((form.expected.clone(), edit))), cx);
+        let display_number = text(&form.display_number, cx);
+        self.request(
+            Action::Staff(Box::new((form.expected.clone(), edit, display_number))),
+            cx,
+        );
     }
 }
 

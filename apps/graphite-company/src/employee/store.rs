@@ -63,6 +63,13 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
         expected: &StaffEdit,
         edit: &StaffEdit,
     ) -> Result<(), String>;
+    fn update_profile(
+        &self,
+        employee_id: &str,
+        expected: &StaffEdit,
+        edit: &StaffEdit,
+        display_number: &str,
+    ) -> Result<(), String>;
     fn set_employee_position(&self, employee_id: &str, x: f64, y: f64) -> Result<(), String>;
     fn dismiss_employee(&self, employee_id: &str) -> Result<(), String>;
     fn set_department(&self, employee_id: &str, department: Option<&str>) -> Result<(), String>;
@@ -267,6 +274,22 @@ impl EmployeeStore for DirectoryStore {
     ) -> Result<(), String> {
         self.company
             .edit_staff_if_current(employee_id, expected, edit)
+    }
+    fn update_profile(
+        &self,
+        employee_id: &str,
+        expected: &StaffEdit,
+        edit: &StaffEdit,
+        display_number: &str,
+    ) -> Result<(), String> {
+        self.company
+            .update_profile(employee_id, expected, edit, Some(display_number), None)?;
+        self.audit(
+            employee_id,
+            "member.update",
+            "company.member.update",
+            &format!("fields=profile display_number={display_number}"),
+        )
     }
     fn set_employee_position(&self, employee_id: &str, x: f64, y: f64) -> Result<(), String> {
         self.company.set_employee_position(employee_id, x, y)

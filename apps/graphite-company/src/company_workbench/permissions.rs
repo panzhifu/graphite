@@ -45,6 +45,7 @@ pub mod capabilities {
     pub const MEMORY_ARCHIVE: &str = "company.memory.archive";
     pub const MEMBER_READ: &str = "company.member.read";
     pub const MEMBER_READ_DEPARTMENT: &str = "company.member.read_department";
+    pub const MEMBER_UPDATE: &str = "company.member.update";
     pub const MEMBER_MANAGE: &str = "company.member.manage";
     pub const MESSAGE_READ: &str = "company.message.read";
     pub const MESSAGE_SEND: &str = "company.message.send";
@@ -177,6 +178,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             TASK_CANCEL,
             DOCUMENT_DELETE,
             MEMBER_READ_DEPARTMENT,
+            MEMBER_UPDATE,
             MESSAGE_BROADCAST_DEPARTMENT,
             PERMISSION_GRANT_DEPARTMENT,
             PERMISSION_REVOKE_DEPARTMENT,

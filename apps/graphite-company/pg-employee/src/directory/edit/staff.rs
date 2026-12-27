@@ -180,6 +180,65 @@ impl EmployeeDirectory {
         Ok(binding)
     }
 
+    /// Atomically update staff fields, display number and formal department
+    /// after validating the expected profile snapshot.
+    pub fn update_profile(
+        &self,
+        id: &EmployeeId,
+        expected: Option<&EmployeeEdit>,
+        edit: &EmployeeEdit,
+        display_number: Option<&str>,
+        department: Option<Option<DepartmentRef>>,
+    ) -> Result<NodeBinding, DirectoryError> {
+        let mut session = EditSession::begin(self)?;
+        let mut node = session
+            .employee(id)
+            .cloned()
+            .filter(|node| is_canvas_visible(node.profile.status))
+            .ok_or_else(|| DirectoryError::NotFound(format!("试用库中没有在职员工 {id}")))?;
+        if let Some(expected) = expected
+            && !expected.matches_profile(&node.profile)
+        {
+            return Err(DirectoryError::Conflict(STAFF_CONFLICT.into()));
+        }
+        let department = match department {
+            Some(department) => department,
+            None => node.profile.department.clone(),
+        };
+        validate_edit(&session, id, edit, department.as_ref()).map_err(DirectoryError::Invalid)?;
+        ensure_skills(&mut session, &edit.skills)?;
+        if let Some(display_number) = display_number {
+            let parsed = EmployeeId::parse(display_number.trim())
+                .map_err(|_| DirectoryError::Invalid("展示编号须为 GH- 加四位数字".into()))?;
+            let normalized = parsed.to_string();
+            for other in session.employees() {
+                if other.employee_id == *id || !is_canvas_visible(other.profile.status) {
+                    continue;
+                }
+                let current = if other.profile.display_number.is_empty() {
+                    other.employee_id.to_string()
+                } else {
+                    other.profile.display_number.clone()
+                };
+                if current == normalized {
+                    return Err(DirectoryError::Duplicate(format!(
+                        "展示编号 {normalized} 已被在职员工 {} 使用",
+                        other.employee_id
+                    )));
+                }
+            }
+            node.profile.display_number = normalized;
+        }
+        if node.profile.display_number.is_empty() {
+            node.profile.display_number = id.to_string();
+        }
+        edit.apply_to(&mut node.profile);
+        node.profile.department = department;
+        let binding = session.put_employee(node, None)?;
+        session.commit(self)?;
+        Ok(binding)
+    }
+
     pub fn reassign_employee(
         &self,
         id: &EmployeeId,

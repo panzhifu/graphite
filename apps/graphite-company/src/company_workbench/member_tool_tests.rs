@@ -313,3 +313,118 @@ fn dismiss_is_soft_preserves_node_blocks_runtime_and_audits() {
         "departed employee must not open a company agent runtime"
     );
 }
+
+#[test]
+fn profile_update_is_atomic_hierarchy_checked_and_supports_display_number() {
+    use crate::company_workbench::permission_policy::PermissionAccess;
+    use crate::company_workbench::permissions::{LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE};
+
+    let (dir, registry, boss_access, mut ctx) = setup();
+    for (name, manager) in [
+        ("部门总管", "GH-0001"),
+        ("组员", "GH-0002"),
+        ("外部员工", "GH-0001"),
+    ] {
+        call(
+            registry.runtime(),
+            &boss_access,
+            &mut ctx,
+            "company.member.recruit",
+            json!({
+                "name": name,
+                "direction": "研发",
+                "manager_id": manager,
+                "department": "研发",
+                "role_ids": ["engineer"],
+                "skills": ["rust"]
+            }),
+        )
+        .unwrap();
+    }
+    ctx.permissions
+        .set_employee_level("operator", "GH-0002", LEVEL_DEPARTMENT_HEAD)
+        .unwrap();
+    ctx.permissions
+        .set_employee_level("operator", "GH-0003", LEVEL_EMPLOYEE)
+        .unwrap();
+    let head_access = PermissionAccess::for_employee(&ctx.permissions, "GH-0002").unwrap();
+    ctx.actor = "GH-0002".into();
+    let updated = call(
+        registry.runtime(),
+        &head_access,
+        &mut ctx,
+        "company.member.update",
+        json!({
+            "employee_id": "GH-0003",
+            "display_number": "GH-0099",
+            "name": "组员改名",
+            "direction": "后端",
+            "department": "研发",
+            "skills": ["rust", "go"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(updated["profile"]["display_number"], "GH-0099");
+    assert_eq!(updated["profile"]["name"], "组员改名");
+    assert_eq!(updated["profile"]["direction"], "后端");
+    assert_eq!(updated["profile"]["department"], "研发");
+    assert_eq!(updated["profile"]["skills"], json!(["rust", "go"]));
+    let audit = ctx.permissions.audit(20).unwrap();
+    assert!(audit.iter().any(|entry| {
+        entry.actor == "GH-0002"
+            && entry.action == "member.update"
+            && entry.target == "GH-0003"
+            && entry
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("display_number=GH-0099"))
+    }));
+
+    // Self edits, superiors, and employees outside the reporting chain are rejected.
+    assert!(
+        call(
+            registry.runtime(),
+            &head_access,
+            &mut ctx,
+            "company.member.update",
+            json!({"employee_id": "GH-0002", "name": "改自己"}),
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            registry.runtime(),
+            &head_access,
+            &mut ctx,
+            "company.member.update",
+            json!({"employee_id": "GH-0001", "name": "改上级"}),
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            registry.runtime(),
+            &head_access,
+            &mut ctx,
+            "company.member.update",
+            json!({"employee_id": "GH-0004", "name": "跨链修改"}),
+        )
+        .is_err()
+    );
+
+    // Display numbers must stay unique among active employees.
+    ctx.actor = "GH-0001".into();
+    assert!(
+        call(
+            registry.runtime(),
+            &boss_access,
+            &mut ctx,
+            "company.member.update",
+            json!({"employee_id": "GH-0002", "display_number": "GH-0099"}),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("已被在职员工 GH-0003 使用")
+    );
+    let _ = dir;
+}

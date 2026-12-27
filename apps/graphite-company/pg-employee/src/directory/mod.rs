@@ -6,6 +6,7 @@
 pub mod compat;
 mod edit;
 mod fs;
+mod profile_compat;
 mod project;
 mod project_compat;
 mod queries;

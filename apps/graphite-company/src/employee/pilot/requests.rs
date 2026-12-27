@@ -56,6 +56,7 @@ pub(super) enum Action {
         Box<(
             pg_employee::directory::compat::StaffEdit,
             pg_employee::directory::compat::StaffEdit,
+            String,
         )>,
     ),
     Department(Option<String>),
@@ -98,7 +99,7 @@ impl Action {
         let message = match self {
             Self::Read => return Ok(Outcome::Read),
             Self::Staff(change) => {
-                c.edit_staff_if_current(id, &change.0, &change.1)?;
+                c.update_profile(id, &change.0, &change.1, &change.2)?;
                 "已保存个人档案。".into()
             }
             Self::Choices {

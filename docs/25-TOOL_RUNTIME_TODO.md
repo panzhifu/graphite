@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：优化员工档案修改工具：`EmployeeDirectory::update_profile` / `DirectoryCompany::update_profile` 将 staff、部门、展示编号合并为一次 `EditSession` 原子更新（含 expected 冲突校验）；`company.member.update` 新增 `display_number` 字段与唯一性/格式校验，新增层级授权（只能改更低等级的直属下属/本部门员工，禁止改自己，operator 例外），拆分 `company.member.update` 能力给 L2/L3；员工档案抽屉增加展示编号编辑并走同一服务写入 `member.update` 审计；补充层级/展示编号/原子更新测试与文档。
 - 2026-12-27：新增员工展示编号与图片输入：`EmployeeProfile.display_number`（旧数据缺省回退原工号，无迁移）；`add_trial` 为在职员工保留展示编号、回收已辞退员工展示编号而内部 `employee_id` 始终唯一；UI/组织管理/档案显示展示编号。员工对话输入框支持选择图片/粘贴剪贴板图片（最多 4 张、1600px PNG 转换、缩略图删除）；`SessionEvent::UserWithImages` + `AgentLoop::with_input_images` 持久化用户图片并与自身形象合并发送；`chat/messages.rs` 用户气泡显示图片；补充核心/应用/目录测试。
 - 2026-12-27：员工对话输入框改为自动增高的多行 `TextareaState`（1~8 行，Enter 发送、Shift+Enter 换行），长文本换行展示；语音按钮移出 suffix 放到输入行右侧底对齐；历史/语音/空输入行为保持。
 - 2026-12-27：修复重复点击左侧导航「任务」/「项目」/组织管理导致界面重置：`open_tasks_panel`、`open_projects_canvas`、`open_panel` 已打开时直接返回，导航点击不再抢焦点；`open_project_diff` 对同一项目已打开的 Diff 面板不重复创建/刷新。
