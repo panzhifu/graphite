@@ -117,10 +117,6 @@ pub struct AiConfig {
     pub api: String,
     pub model: String,
     pub base_url: String,
-    /// Legacy manual context-window setting. Context windows now come from
-    /// provider model metadata; accept the old key on load and drop it on save.
-    #[serde(default, rename = "context_window", skip_serializing)]
-    legacy_context_window: Option<usize>,
     /// Stable id: `ask`, `trust`, `readonly`, `deny`, `yolo`.
     pub permission_mode: String,
     pub max_steps: usize,
@@ -224,7 +220,6 @@ impl AiConfig {
             api: AI_API_OPENAI_COMPLETIONS.into(),
             model: "deepseek-v4-flash".into(),
             base_url: "https://api.deepseek.com".into(),
-            legacy_context_window: None,
             permission_mode: "ask".into(),
             max_steps: 8,
             context_max_events: default_context_max_events(),
@@ -673,17 +668,6 @@ mod tests {
         assert_eq!(config.ai.context_max_chars, 24_000);
         assert_eq!(config.ai.context_keep_recent, 12);
         assert_eq!(config.version, CONFIG_VERSION);
-    }
-
-    #[test]
-    fn legacy_context_window_key_is_ignored_and_not_persisted() {
-        let config: AppConfig = serde_json::from_str(
-            r#"{"version":1,"ai":{"provider":"openai-compatible","model":"m","context_window":64000}}"#,
-        )
-        .unwrap();
-        assert_eq!(config.ai.model, "m");
-        let saved = serde_json::to_string(&config).unwrap();
-        assert!(!saved.contains("context_window"));
     }
 
     #[test]

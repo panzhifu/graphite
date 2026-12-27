@@ -177,7 +177,7 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 - **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘、越权读取与 `search` 召回；策略校验仍以 `SessionId` 为主。
 - 应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆与技能文档。
 
-**模型上下文窗口（`resolve_model_context_window`）**：`model_info.rs` 按协议构造 `/models` 列表请求（OpenAI 兼容/DeepSeek、OpenAI Responses、Anthropic、Google），解析配置模型对应条目的 `context_window` / `context_length` / `max_input_tokens` / `inputTokenLimit` 等容量字段；未声明或请求失败由调用方回退 `DEFAULT_CONTEXT_WINDOW`（128000）。`ai.context_window` 手动配置项已移除（旧配置键读取时忽略并在保存时丢弃）。
+**模型上下文窗口（`resolve_model_context_window`）**：`model_info.rs` 按协议构造 `/models` 列表请求（OpenAI 兼容/DeepSeek、OpenAI Responses、Anthropic、Google），解析配置模型对应条目的 `context_window` / `context_length` / `max_input_tokens` / `inputTokenLimit` 等容量字段；未声明或请求失败由调用方回退 `DEFAULT_CONTEXT_WINDOW`（128000）。`ai.context_window` 手动配置项已删除，不再读取或保存（不保留旧配置兼容层）。
 
 **上下文用量（`context_snapshot`）**：`token_meter.rs` 从最近一条 `SessionEvent::Usage` 读取提供方 prompt token 作为锚点，把其后追加的消息、工具调用/结果按固定启发式（4 字符 ≈ 1 token + 结构/角色开销，图片按固定估算）折算为增量，得到下一次请求的预计占用（`projected_tokens`），并按 `system_tokens / tools_tokens / message_tokens` 拆分构成；同时通过 `compress_session` 计算当前本地裁剪预算已用字符数。该快照仅用于界面参考，不参与 `compress_session` 或压缩决策；无 usage 样本时不返回。OpenAI 兼容与 DeepSeek 流式请求自动附加 `stream_options.include_usage = true` 以获取 usage 尾块。
 

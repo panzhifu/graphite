@@ -4,6 +4,7 @@
 
 mod approval;
 mod context_meter;
+mod context_window;
 mod history;
 mod images;
 mod messages;
@@ -17,6 +18,7 @@ use approval::{
     ChatApproval, ChatEvent, ChatMessage, ChatTarget, PendingApproval, Role, VOICE_CREDENTIAL_KEY,
     ai_credential_key, error_message, system_prompt,
 };
+pub(super) use context_window::ContextWindowCache;
 use gpui_kit::{
     Context, Entity, Focusable as _, ScrollHandle, Task, Window,
     component::input::{InputEvent, TextareaState},
@@ -258,6 +260,7 @@ impl EmployeeView {
             ai.context_max_chars,
             ai.context_keep_recent,
         );
+        let context_windows = self.context_windows.clone();
         cx.notify();
         let task = cx.spawn(async move |weak, cx| {
             let api_key = if let Some(credential_task) = credential_task {
@@ -324,30 +327,7 @@ impl EmployeeView {
                             (Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>, Option<String>),
                             String,
                         > {
-                            let context_window = match pg_agent_core::resolve_model_context_window(
-                                &lookup_config,
-                            ) {
-                                Ok(Some(window)) => {
-                                    window.max(pg_agent_core::MIN_CONTEXT_WINDOW)
-                                }
-                                Ok(None) => {
-                                    log::warn!(
-                                        target: "employee.chat",
-                                        "model {} declared no context window; using default {}",
-                                        lookup_config.model,
-                                        pg_agent_core::DEFAULT_CONTEXT_WINDOW
-                                    );
-                                    pg_agent_core::DEFAULT_CONTEXT_WINDOW
-                                }
-                                Err(error) => {
-                                    log::warn!(
-                                        target: "employee.chat",
-                                        "failed to resolve context window for {}: {error}",
-                                        lookup_config.model
-                                    );
-                                    pg_agent_core::DEFAULT_CONTEXT_WINDOW
-                                }
-                            };
+                            let context_window = context_windows.resolve(&lookup_config);
                             let root = pg_config::FileConfigStore::default_directory();
                             let own_avatar = vision::own_avatar_images(&root, &target.id);
                             let knowledge = crate::company_workbench::knowledge::knowledge_for_employee(

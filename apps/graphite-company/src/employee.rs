@@ -81,6 +81,8 @@ pub(crate) struct EmployeeView {
     permission_audit: Vec<String>,
     #[cfg(feature = "agent")]
     chat: chat::ChatState,
+    #[cfg(feature = "agent")]
+    context_windows: chat::ContextWindowCache,
 }
 
 impl EmployeeView {
@@ -132,6 +134,8 @@ impl EmployeeView {
             permission_audit: Vec::new(),
             #[cfg(feature = "agent")]
             chat: chat::ChatState::default(),
+            #[cfg(feature = "agent")]
+            context_windows: chat::ContextWindowCache::default(),
         };
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
