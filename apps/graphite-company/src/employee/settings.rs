@@ -505,14 +505,14 @@ impl EmployeeView {
             weak,
             |view| view.config.ai.max_steps.to_string().into(),
             |view, value, cx| {
-                view.config.ai.max_steps = value.parse().unwrap_or(8);
+                view.config.ai.max_steps = value.parse().unwrap_or(pg_config::DEFAULT_AI_MAX_STEPS);
                 view.apply_settings(cx);
             },
             vec![
-                ("4".into(), "4".into()),
-                ("8".into(), "8".into()),
                 ("16".into(), "16".into()),
                 ("32".into(), "32".into()),
+                ("64".into(), "64".into()),
+                ("128".into(), "128".into()),
             ],
         );
         let model_field = self.ai_model.clone();

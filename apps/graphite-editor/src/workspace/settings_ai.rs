@@ -157,12 +157,14 @@ impl Workspace {
             ui.ai_max_steps,
             weak,
             |w| w.config.ai.max_steps.to_string().into(),
-            |w, value: SharedString| w.config.ai.max_steps = value.parse().unwrap_or(8),
+            |w, value: SharedString| {
+                w.config.ai.max_steps = value.parse().unwrap_or(pg_config::DEFAULT_AI_MAX_STEPS)
+            },
             vec![
-                ("4".into(), "4".into()),
-                ("8".into(), "8".into()),
                 ("16".into(), "16".into()),
                 ("32".into(), "32".into()),
+                ("64".into(), "64".into()),
+                ("128".into(), "128".into()),
             ],
         );
 

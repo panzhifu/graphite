@@ -333,7 +333,7 @@ impl Default for Turn {
             config: None,
             mode: Mode::default(),
             permission_mode: "ask".into(),
-            max_steps: 8,
+            max_steps: pg_config::DEFAULT_AI_MAX_STEPS,
             context_max_events: 64,
             context_max_chars: 24_000,
             context_keep_recent: 12,

@@ -44,6 +44,7 @@ pub(super) struct ChatState {
     cancel: CancellationToken,
     task: Option<Task<()>>,
     error: Option<String>,
+    notice: Option<String>,
     session: Session,
     generation: u64,
     scroll: ScrollHandle,
@@ -67,6 +68,7 @@ impl Default for ChatState {
             cancel: CancellationToken::default(),
             task: None,
             error: None,
+            notice: None,
             session: Session::new(SessionId::generate()),
             generation: 0,
             scroll: ScrollHandle::new(),
@@ -248,6 +250,7 @@ impl EmployeeView {
         let credential_key = ai_credential_key(&provider);
         let credential_task = needs_key.then(|| cx.read_credentials(&credential_key));
         self.chat.error = None;
+        self.chat.notice = None;
         self.chat.messages.push(ChatMessage {
             role: Role::User,
             text: text.clone(),
@@ -410,7 +413,7 @@ impl EmployeeView {
                         Ok(Ok((local, result, save_error))) => {
                             let _ = tx.send_blocking(ChatEvent::Finished(
                                 Box::new(local),
-                                result.map(|_| ()),
+                                result,
                                 save_error,
                             ));
                         }
@@ -533,10 +536,31 @@ impl EmployeeView {
                     cx.notify();
                     return;
                 }
-                if let Err(error) = result {
-                    self.chat_failed(error_message(&error), cx);
+                let reason = match result {
+                    Ok(reason) => reason,
+                    Err(error) => {
+                        self.chat_failed(error_message(&error), cx);
+                        return;
+                    }
+                };
+                if reason == pg_agent_core::TurnEndReason::MaxSteps {
+                    if self.chat.messages.last().is_some_and(|last| {
+                        last.role == Role::Assistant && last.text.trim().is_empty()
+                    }) {
+                        self.chat.messages.pop();
+                    }
+                    let limit = self.config.ai.max_steps.max(2);
+                    self.chat.notice = Some(format!(
+                        "已达到单轮最大步数上限（{limit} 步），本轮已暂停。发送「继续」可接着完成，或到设置中调高「最大步数」。"
+                    ));
+                    if let Some(error) = save_error {
+                        self.chat.error = Some(format!("会话保存失败 · {error}"));
+                    }
+                    self.chat.scroll.scroll_to_bottom();
+                    cx.notify();
                     return;
-                } else if let Some(last) = self.chat.messages.last_mut()
+                }
+                if let Some(last) = self.chat.messages.last_mut()
                     && last.role == Role::Assistant
                     && last.text.trim().is_empty()
                 {

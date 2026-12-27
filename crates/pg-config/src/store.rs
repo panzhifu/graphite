@@ -88,7 +88,7 @@ impl FileConfigStore {
                 .with_field("path", path.display().to_string())
         })?;
         Self::check_version(config.version)?;
-        config.update.normalize();
+        config.normalize();
         Ok(config)
     }
 
@@ -177,7 +177,7 @@ where
 {
     let mut config = store.load()?;
     change(&mut config);
-    config.update.normalize();
+    config.normalize();
     store.save(&config)?;
     Ok(config)
 }

@@ -12,6 +12,7 @@ use crate::company_workbench::message_bus::{MAX_AUTO_DEPTH, PeerDelivery, PeerTu
 use pg_agent_core::{
     AgentError, AgentLoop, AgentResult, ApprovalResolver, CancellationToken, ContextBudget,
     ModelProviderConfig, PeerMessageInput, PermissionMode, Session, SessionEvent, SessionId,
+    TurnEndReason,
 };
 use pg_employee::directory::compat::DirectoryCompany;
 
@@ -176,7 +177,7 @@ impl PeerDelivery for WorkerDeliveryService {
         );
         let save_error = session::save_at(root, &target.id, &session).err();
         match result {
-            Ok(_) => {
+            Ok(reason) => {
                 if let Some(error) = save_error {
                     return Err(format!("保存接收方会话失败：{error}"));
                 }
@@ -192,7 +193,14 @@ impl PeerDelivery for WorkerDeliveryService {
                     .last()
                     .unwrap_or_default();
                 if reply.is_empty() {
-                    Err("接收方没有生成回复".into())
+                    if reason == TurnEndReason::MaxSteps {
+                        Err(format!(
+                            "接收方回合达到最大步数上限（{} 步）",
+                            self.max_steps
+                        ))
+                    } else {
+                        Err("接收方没有生成回复".into())
+                    }
                 } else {
                     Ok(reply)
                 }
