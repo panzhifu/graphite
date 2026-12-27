@@ -30,6 +30,7 @@ pub(super) struct WorkerConfig {
     model_label: String,
     max_steps: usize,
     budget: ContextBudget,
+    mcp: crate::company_workbench::mcp_runtime::McpRuntime,
 }
 
 pub(crate) struct MessageWorker {
@@ -141,6 +142,7 @@ fn process_job(
         context_window,
         CancellationToken::default(),
         busy.clone(),
+        config.mcp.clone(),
     );
     let request = PeerTurnRequest {
         message_id: job.message_id,
@@ -287,6 +289,7 @@ impl EmployeeView {
             model_label: ai.model,
             max_steps: ai.max_steps.max(2),
             budget,
+            mcp: self.mcp.clone(),
         });
     }
 }

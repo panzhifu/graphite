@@ -98,7 +98,7 @@
 
 **MCP 客户端（`McpClient` / `McpToolBridge`）**
 
-Agent 核心连接外部 Model Context Protocol 服务器的 stdio 客户端：从 JSON 配置启动服务，完成初始化与工具发现，把远程工具以 `mcp.<server>.<raw>` 本地名（模型侧 `mcp__<server>__<raw>`）合并进工具调度，默认 Network 风险需审批；当前仅 stdio。
+Agent 核心连接外部 Model Context Protocol 服务器的 stdio 客户端：从 JSON 配置启动服务，完成初始化与工具发现，把远程工具以 `mcp.<server>.<raw>` 本地名（模型侧 `mcp__<server>__<raw>`）合并进工具调度，默认 Network 风险需审批；当前仅 stdio。公司工作台在应用启动时读取 `<配置目录>/mcp.json`，员工对话与后台 worker 共用同一个 `McpToolBridge`。
 
 **开发者后端（Developer Backend）**
 

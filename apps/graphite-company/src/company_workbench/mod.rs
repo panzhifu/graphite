@@ -10,12 +10,15 @@
 //! but never writes documents itself.
 
 pub(crate) mod assignment_ui;
+pub mod avatar_tool;
 pub mod company_tools;
 pub mod document_adapter;
 pub mod document_tool;
 pub mod host;
 pub mod knowledge;
 pub mod ledger;
+#[cfg(feature = "agent")]
+pub mod mcp_runtime;
 pub mod member_tool;
 pub mod memory_tool;
 pub mod message_bus;

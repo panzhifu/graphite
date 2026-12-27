@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::workspace::agent::developer_tool::DeveloperPiTool;
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
+use super::avatar_tool::AvatarTool;
 use super::document_tool::DocumentTool;
 use super::member_tool::MemberTool;
 use super::memory_tool::MemoryTool;
@@ -129,6 +130,9 @@ impl CompanyToolRegistry {
             .with_authorizer(|_, _, _| true)
             .with_capability_gate(|access, capability| access.allows(capability));
         let _ = runtime.register(CompanyPermissionTool);
+        for tool in AvatarTool::all() {
+            let _ = runtime.register(tool);
+        }
         for tool in DocumentTool::all() {
             let _ = runtime.register(tool);
         }

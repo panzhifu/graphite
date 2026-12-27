@@ -27,9 +27,28 @@ pub struct Model {
     pub(crate) scene: pg_modeler::Scene,
 }
 
+pub struct CompiledAvatar {
+    pub model: Model,
+    pub glb: Vec<u8>,
+}
+
+pub fn compile_recipe(bytes: &[u8]) -> Result<CompiledAvatar, String> {
+    let model = shape::build(bytes)?;
+    let glb = glb::encode(&model)?;
+    let checked = Model::from_glb(&glb, model.metadata.employee_id.as_str())?;
+    Ok(CompiledAvatar {
+        model: checked,
+        glb,
+    })
+}
+
 impl Model {
     pub fn from_glb(bytes: &[u8], expected_id: &str) -> Result<Self, String> {
         glb::decode(bytes, expected_id)
+    }
+
+    pub fn employee_id(&self) -> &str {
+        &self.metadata.employee_id
     }
 
     pub fn title(&self) -> &str {

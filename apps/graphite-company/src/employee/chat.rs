@@ -276,6 +276,7 @@ impl EmployeeView {
         );
         let context_windows = self.context_windows.clone();
         let busy = self.chat_busy.clone();
+        let mcp = self.mcp.clone();
         cx.notify();
         let task = cx.spawn(async move |weak, cx| {
             let api_key = if let Some(credential_task) = credential_task {
@@ -358,7 +359,10 @@ impl EmployeeView {
                             );
                             let runtime = CompanyRuntime::open_at(&root, &target.id)
                                 .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
-                            let dispatcher = runtime.into_dispatcher();
+                            let dispatcher = pg_agent_core::McpToolDispatcher::new(
+                                runtime.into_dispatcher(),
+                                mcp.current(),
+                            );
                             let approval = ChatApproval {
                                 events: tx.clone(),
                                 cancel: cancel.clone(),
@@ -507,6 +511,7 @@ impl EmployeeView {
                             if name == "company.member.recruit"
                                 || name == "company.member.update"
                                 || name == "company.member.dismiss"
+                                || name == "company.avatar.save"
                     )
                 });
                 self.chat.session = *session;

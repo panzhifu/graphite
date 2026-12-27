@@ -75,6 +75,7 @@ pub(crate) struct WorkerDeliveryService {
     context_window: usize,
     cancel: CancellationToken,
     busy: BusyRegistry,
+    mcp: crate::company_workbench::mcp_runtime::McpRuntime,
 }
 
 impl WorkerDeliveryService {
@@ -88,6 +89,7 @@ impl WorkerDeliveryService {
         context_window: usize,
         cancel: CancellationToken,
         busy: BusyRegistry,
+        mcp: crate::company_workbench::mcp_runtime::McpRuntime,
     ) -> Self {
         Self {
             root,
@@ -98,6 +100,7 @@ impl WorkerDeliveryService {
             context_window,
             cancel,
             busy,
+            mcp,
         }
     }
 }
@@ -137,7 +140,8 @@ impl PeerDelivery for WorkerDeliveryService {
             request.depth.saturating_add(1),
         )
         .map_err(|error| format!("初始化接收方工具失败：{error}"))?;
-        let dispatcher = runtime.into_dispatcher();
+        let dispatcher =
+            pg_agent_core::McpToolDispatcher::new(runtime.into_dispatcher(), self.mcp.current());
         let own_avatar = vision::own_avatar_images(root, &target.id);
         let knowledge =
             crate::company_workbench::knowledge::knowledge_for_employee(root, &target.id);

@@ -178,6 +178,36 @@ impl Scene {
         Ok(())
     }
 
+    pub fn diagnostics(&self) -> serde_json::Value {
+        let mut parts = Vec::new();
+        for part in &self.parts {
+            let bounds = part.mesh.bounds();
+            parts.push(serde_json::json!({
+                "name": part.name,
+                "material": {
+                    "name": part.material.name,
+                    "base_color": part.material.base_color,
+                    "metallic": part.material.metallic,
+                    "roughness": part.material.roughness,
+                },
+                "vertices": part.mesh.vertices.len(),
+                "triangles": part.mesh.triangles.len(),
+                "bbox": bounds.map(|[min, max]| [
+                    min.to_array().map(|v| (v * 1000.0).round() / 1000.0),
+                    max.to_array().map(|v| (v * 1000.0).round() / 1000.0),
+                ]),
+                "volume": ((part.mesh.signed_volume() * 10000.0).round() / 10000.0),
+            }));
+        }
+        serde_json::json!({
+            "parts": parts,
+            "bounds": self.bounds().map(|[min, max]| [
+                min.to_array().map(|v| (v * 1000.0).round() / 1000.0),
+                max.to_array().map(|v| (v * 1000.0).round() / 1000.0),
+            ]),
+        })
+    }
+
     pub fn bounds(&self) -> Option<[Vec3; 2]> {
         let mut result: Option<[Vec3; 2]> = None;
         for part in &self.parts {

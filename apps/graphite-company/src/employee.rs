@@ -90,6 +90,8 @@ pub(crate) struct EmployeeView {
     chat_busy: chat::BusyRegistry,
     #[cfg(feature = "agent")]
     message_worker: message_worker::MessageWorker,
+    #[cfg(feature = "agent")]
+    mcp: crate::company_workbench::mcp_runtime::McpRuntime,
     unread_messages: HashMap<String, usize>,
 }
 
@@ -155,6 +157,8 @@ impl EmployeeView {
             chat_busy,
             #[cfg(feature = "agent")]
             message_worker,
+            #[cfg(feature = "agent")]
+            mcp: crate::company_workbench::mcp_runtime::McpRuntime::default(),
             unread_messages: HashMap::new(),
         };
         cx.observe_window_activation(window, |view, window, cx| {
@@ -169,7 +173,16 @@ impl EmployeeView {
         })
         .detach();
         #[cfg(feature = "agent")]
-        view.configure_message_worker(cx);
+        {
+            view.configure_message_worker(cx);
+            let mcp = view.mcp.clone();
+            let root = pg_config::FileConfigStore::default_directory();
+            cx.background_executor()
+                .spawn(async move {
+                    mcp.load_root(&root);
+                })
+                .detach();
+        }
         view.refresh_unread_counts(cx);
         #[cfg(feature = "agent")]
         view.start_unread_poll(cx);
