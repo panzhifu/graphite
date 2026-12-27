@@ -283,3 +283,11 @@
 - 子代理工具不要在迁移过程中误注册到公司 profile。
 - 消息总线、Skill、MCP、插件工具都不能扩大权限；权限来源只能是公司权限表和 profile。
 - 高风险操作审批必须由宿主确定性执行，不能仅写在提示词里。
+
+
+## 原生编程工具第一版（`developer.*`）
+
+- 新能力：`developer.fs.read` / `developer.fs.write`（默认仅 L3 总智能体拥有，可按能力覆盖授予）。
+- 工具：`developer.file.list`、`developer.file.read`、`developer.code.search`、`developer.workspace.diff`（只读，路径 jail、跳过 .git/target/node_modules 等构建目录）；
+  `developer.file.edit`、`developer.file.write`（仅允许 linked worktree 内的原子写，禁止直接写项目根仓库，自动写权限审计）。
+- 工作区必须解析到已注册 active 项目根路径或该仓库的 linked worktree；写入/编辑工具拒绝项目根。

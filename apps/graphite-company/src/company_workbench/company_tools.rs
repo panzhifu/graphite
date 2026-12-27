@@ -18,6 +18,7 @@ use crate::workspace::agent::developer_tool::DeveloperPiTool;
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
 use super::avatar_tool::AvatarTool;
+use super::code_tool::CodeTool;
 use super::document_tool::DocumentTool;
 use super::member_tool::MemberTool;
 use super::memory_tool::MemoryTool;
@@ -71,9 +72,13 @@ impl CompanyProfile {
         }
         match self {
             Self::Boss => true,
-            Self::DepartmentHead => capability.starts_with("company."),
+            Self::DepartmentHead => {
+                capability.starts_with("company.") || capability.starts_with("developer.")
+            }
             Self::Employee => {
-                capability.starts_with("company.") && !capability.starts_with("company.permission.")
+                (capability.starts_with("company.")
+                    && !capability.starts_with("company.permission."))
+                    || capability.starts_with("developer.")
             }
             Self::WorkspaceAgent => {
                 capability.starts_with("canvas.")
@@ -131,6 +136,9 @@ impl CompanyToolRegistry {
             .with_capability_gate(|access, capability| access.allows(capability));
         let _ = runtime.register(CompanyPermissionTool);
         for tool in AvatarTool::all() {
+            let _ = runtime.register(tool);
+        }
+        for tool in CodeTool::all() {
             let _ = runtime.register(tool);
         }
         for tool in DocumentTool::all() {

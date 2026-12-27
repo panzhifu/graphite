@@ -28,7 +28,9 @@ pub(super) struct TaskPanel {
     loading: bool,
     action_busy: bool,
     notice: Option<Result<String, String>>,
+    project_check: Option<Result<String, String>>,
     filter: TaskFilter,
+    show_rendered: bool,
     selected: Option<TaskId>,
     comment: gpui_kit::Entity<InputState>,
     focus: FocusHandle,
@@ -61,7 +63,9 @@ impl TaskPanel {
             loading: false,
             action_busy: false,
             notice: None,
+            project_check: None,
             filter: TaskFilter::All,
+            show_rendered: false,
             selected: None,
             comment,
             focus,
@@ -141,6 +145,27 @@ impl TaskPanel {
                     }
                     Err(error) => panel.set_notice(Err(error), cx),
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn run_project_check(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        if self.action_busy {
+            return;
+        }
+        self.action_busy = true;
+        self.project_check = Some(Err("正在检查项目 worktree…".into()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { actions::check_project(id) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.action_busy = false;
+                panel.project_check = Some(result);
+                cx.notify();
             });
         })
         .detach();
@@ -335,6 +360,7 @@ impl TaskPanel {
                     .on_click(cx.listener(move |panel, _, _, cx| {
                         panel.selected = Some(id);
                         panel.notice = None;
+                        panel.project_check = None;
                         panel.detail_scroll.set_offset(Default::default());
                         cx.notify();
                     })),
@@ -402,6 +428,7 @@ impl TaskPanel {
                     self.button("task-back-list", "← 任务列表", cx, |panel, cx| {
                         panel.selected = None;
                         panel.notice = None;
+                        panel.project_check = None;
                         cx.notify();
                     }),
                 )
@@ -528,6 +555,7 @@ impl Render for TaskPanel {
                     if this.selected.is_some() {
                         this.selected = None;
                         this.notice = None;
+                        this.project_check = None;
                         cx.notify();
                     } else {
                         this.close(cx);

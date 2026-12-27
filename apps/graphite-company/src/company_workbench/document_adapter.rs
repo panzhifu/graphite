@@ -75,12 +75,59 @@ fn check_canvas(engine: &CommandEngine, reference: CanvasRef) -> AppResult<()> {
 }
 
 fn existing_node(engine: &CommandEngine, reference: CanvasRef) -> AppResult<&pg_model::Node> {
-    check_canvas(engine, reference)?;
-    engine
-        .document()
+    existing_node_in(engine.document(), reference)
+}
+
+fn existing_node_in(document: &Document, reference: CanvasRef) -> AppResult<&pg_model::Node> {
+    if document.id != reference.canvas_id {
+        return Err(AppError::new(
+            ErrorCode::InvalidArgument,
+            "document reference belongs to a different canvas than this document",
+        )
+        .with_field("expected_canvas_id", document.id.to_string())
+        .with_field("actual_canvas_id", reference.canvas_id.to_string())
+        .with_field("node_id", reference.node_id.to_string()));
+    }
+    document
         .nodes()
         .get(reference.node_id)
         .ok_or_else(|| unknown_node(reference))
+}
+
+pub fn export_document_markdown(document: &Document, reference: CanvasRef) -> AppResult<String> {
+    let node = existing_node_in(document, reference)?;
+    if node.kind == COMPOSITE_KIND {
+        let blocks =
+            blocks_of(node).ok_or_else(|| invalid("unsupported document content", reference))?;
+        return Ok(render_markdown(&composite_to_markdown(&blocks)?)?);
+    }
+    if let Ok(CompanyContent::Document(doc)) = CompanyContent::read(node) {
+        let mut body = doc.body;
+        if !doc.title.is_empty() && body.title() != Some(doc.title.as_str()) {
+            if let Some(graphite_company_model::MarkdownBlock::Heading { level: 1, text }) =
+                body.blocks.first_mut()
+            {
+                *text = doc.title;
+            } else {
+                body.blocks.insert(
+                    0,
+                    graphite_company_model::MarkdownBlock::Heading {
+                        level: 1,
+                        text: doc.title,
+                    },
+                );
+            }
+        }
+        return Ok(render_markdown(&body)?);
+    }
+    let text =
+        graphite_notes::title(node).ok_or_else(|| invalid("unsupported document", reference))?;
+    if text.is_empty() {
+        return Err(MarkdownError::EmptyDocument.into());
+    }
+    Ok(render_markdown(&MarkdownDoc {
+        blocks: vec![graphite_company_model::MarkdownBlock::Paragraph { text }],
+    })?)
 }
 
 fn unknown_node(reference: CanvasRef) -> AppError {

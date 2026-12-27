@@ -20,6 +20,12 @@ use super::model::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskMarkdown {
+    pub reference: CanvasRef,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     id: TaskId,
     title: String,
@@ -29,6 +35,12 @@ pub struct Task {
     status: TaskStatus,
     baseline_pins: Vec<PinnedDocState>,
     candidate_pins: Vec<PinnedDocState>,
+    #[serde(default)]
+    baseline_markdown: Vec<TaskMarkdown>,
+    #[serde(default)]
+    candidate_markdown: Vec<TaskMarkdown>,
+    #[serde(default)]
+    project_id: Option<String>,
     diffs: Vec<DocumentDiff>,
     partial_diffs: Vec<DocumentDiff>,
     blocked_from: Option<TaskStatus>,
@@ -70,6 +82,9 @@ impl Task {
             status: TaskStatus::Proposed,
             baseline_pins: Vec::new(),
             candidate_pins: Vec::new(),
+            baseline_markdown: Vec::new(),
+            candidate_markdown: Vec::new(),
+            project_id: None,
             diffs: Vec::new(),
             partial_diffs: Vec::new(),
             blocked_from: None,
@@ -123,6 +138,23 @@ impl Task {
         &self.diffs
     }
 
+    pub fn baseline_markdown(&self) -> &[TaskMarkdown] {
+        &self.baseline_markdown
+    }
+
+    pub fn candidate_markdown(&self) -> &[TaskMarkdown] {
+        &self.candidate_markdown
+    }
+
+    pub fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
+    }
+
+    pub fn with_project(mut self, project_id: Option<String>) -> Self {
+        self.project_id = project_id;
+        self
+    }
+
     pub fn partial_diffs(&self) -> &[DocumentDiff] {
         &self.partial_diffs
     }
@@ -165,9 +197,9 @@ impl Task {
 
     pub fn mark_ready(&mut self) -> AppResult<()> {
         self.ensure_status(&[TaskStatus::Proposed], "mark_ready")?;
-        if self.document_references.is_empty() {
+        if self.document_references.is_empty() && self.project_id.is_none() {
             return Err(invalid(
-                "task needs at least one document reference before Ready: completion requires proof of a document content change",
+                "task needs at least one document reference or a project before Ready",
             ));
         }
         self.transition(TaskStatus::Ready, None, None);
@@ -178,6 +210,8 @@ impl Task {
         self.ensure_status(&[TaskStatus::Ready], "start")?;
         let pins = self.pin_all(resolver)?;
         self.baseline_pins = pins;
+        self.baseline_markdown = self.snapshot_markdown(resolver)?;
+        self.candidate_markdown.clear();
         self.candidate_pins.clear();
         self.diffs.clear();
         self.partial_diffs.clear();
@@ -214,7 +248,7 @@ impl Task {
                 }
             }
         }
-        if diffs.is_empty() {
+        if diffs.is_empty() && !(self.project_id.is_some() && self.document_references.is_empty()) {
             return Err(AppError::new(
                 ErrorCode::StaleData,
                 "no associated document content changed since the baseline pin; completion cannot be claimed",
@@ -222,10 +256,25 @@ impl Task {
             .with_field("task_id", self.id.to_string()));
         }
         self.candidate_pins = candidate;
+        self.candidate_markdown = self.snapshot_markdown(resolver)?;
         self.diffs = diffs;
         self.partial_diffs.clear();
         self.transition(TaskStatus::AwaitingDocumentReview, None, None);
         Ok(())
+    }
+
+    fn snapshot_markdown<R: CanvasResolver>(&self, resolver: &R) -> AppResult<Vec<TaskMarkdown>> {
+        let mut snapshot = Vec::with_capacity(self.document_references.len());
+        for reference in &self.document_references {
+            let document = resolver.resolve(reference.canvas_id)?;
+            let markdown = super::document_adapter::export_document_markdown(document, *reference)
+                .unwrap_or_default();
+            snapshot.push(TaskMarkdown {
+                reference: *reference,
+                markdown,
+            });
+        }
+        Ok(snapshot)
     }
 
     pub fn recheck_document<R: CanvasResolver>(
@@ -265,6 +314,7 @@ impl Task {
                 let reviewer = decision.reviewer_id().to_string();
                 self.review_history.push(decision);
                 self.candidate_pins.clear();
+                self.candidate_markdown.clear();
                 self.diffs.clear();
                 self.transition(
                     TaskStatus::InProgress,
@@ -312,6 +362,7 @@ impl Task {
             let reviewer = decision.reviewer_id().to_string();
             self.review_history.push(decision);
             self.candidate_pins.clear();
+            self.candidate_markdown.clear();
             self.diffs.clear();
             self.transition(
                 TaskStatus::InProgress,
@@ -325,11 +376,14 @@ impl Task {
             .with_field("canvas_id", reference.canvas_id.to_string())
             .with_field("node_id", reference.node_id.to_string()));
         }
-        if self.diffs.is_empty() {
+        if self.diffs.is_empty()
+            && !(self.project_id.is_some() && self.document_references.is_empty())
+        {
             return Err(invalid("cannot accept a completion with no document diffs"));
         }
         let reviewer = decision.reviewer_id().to_string();
         self.review_history.push(decision);
+        self.candidate_markdown.clear();
         self.transition(TaskStatus::Completed, Some(reviewer), None);
         Ok(())
     }

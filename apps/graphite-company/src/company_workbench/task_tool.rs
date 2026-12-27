@@ -112,6 +112,7 @@ impl TaskOp {
                         "items": {"type": ["string", "object"]},
                         "description": "Company document ids, or {canvas_id, node_id} references."
                     },
+                    "project_id": {"type": "string", "description": "Optional company project node PRJ-xxxx for project worktree check/merge tasks."},
                     "ready": {"type": "boolean", "description": "Mark Ready immediately; requires at least one document."}
                 },
                 "required": ["title"],
@@ -280,6 +281,7 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
             "assignee_id",
             "documents",
             "ready",
+            "project_id",
         ],
     )?;
     require_keys(object, &["title"])?;
@@ -318,7 +320,26 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     let department = department
         .map(|id| DepartmentId::new(id.to_string()).map_err(|_| invalid("invalid department_id")))
         .transpose()?;
-    let task = Task::new(title, department, assignee, references).map_err(tool_error)?;
+    let project_id = object
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if let Some(project_id) = &project_id {
+        let root = ctx.workspace.config_root.clone();
+        let company = pg_employee::directory::compat::DirectoryCompany::open_at(&root)
+            .map_err(|error| invalid(&format!("cannot open company directory: {error}")))?;
+        let project = company
+            .project(project_id)
+            .map_err(|error| invalid(&format!("unknown project_id: {error}")))?;
+        if project.status != "active" {
+            return Err(invalid("project must be active"));
+        }
+    }
+    let task = Task::new(title, department, assignee, references)
+        .map_err(tool_error)?
+        .with_project(project_id);
     let mut ledger = open_ledger(ctx)?;
     let created = ledger.create(task).map_err(tool_error)?;
     let task = if ready {

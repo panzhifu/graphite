@@ -11,6 +11,7 @@
 
 pub(crate) mod assignment_ui;
 pub mod avatar_tool;
+pub mod code_tool;
 pub mod company_tools;
 pub mod document_adapter;
 pub mod document_tool;

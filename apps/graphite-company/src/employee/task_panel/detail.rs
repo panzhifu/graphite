@@ -8,8 +8,8 @@ use super::{
 use crate::company_workbench::model::{ReviewOutcome, TaskStatus};
 use crate::company_workbench::task::Task;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled,
-    component::{ActiveTheme, h_flex, input::Input, v_flex},
+    AnyElement, Context, ElementId, FontWeight, IntoElement, ParentElement, Styled,
+    component::{ActiveTheme, h_flex, input::Input, text::TextView, v_flex},
     div,
     prelude::*,
     px,
@@ -142,18 +142,114 @@ impl TaskPanel {
 
         body = body.child(self.action_bar(task, cx));
 
+        let task_id = task.id();
+        if let Some(project_id) = task.project_id() {
+            let project = snapshot.projects.get(project_id);
+            let project_name = project.map(|p| p.name.as_str()).unwrap_or(project_id);
+            let project_kind = project.map(|p| p.kind.as_str()).unwrap_or("unknown");
+            let project_root = project.map(|p| p.root_path.as_str()).unwrap_or("");
+            let mut section = v_flex()
+                .w_full()
+                .gap_2()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.border)
+                .p_3()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("项目 · {project_id} · {project_name}")),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{project_kind} · {project_root}")),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.action_button(
+                            "task-project-check",
+                            "检查项目",
+                            false,
+                            cx,
+                            move |panel, cx| panel.run_project_check(task_id, cx),
+                        ))
+                        .when(project.is_some_and(|p| p.kind == "git_repo"), |row| {
+                            row.child(self.action_button(
+                                "task-project-merge",
+                                "合并项目",
+                                true,
+                                cx,
+                                move |panel, cx| {
+                                    panel.run_action(TaskAction::MergeProject(task_id), cx)
+                                },
+                            ))
+                        }),
+                );
+            if let Some(check) = &self.project_check {
+                let (text, is_error) = match check {
+                    Ok(text) => (text.clone(), false),
+                    Err(text) => (text.clone(), true),
+                };
+                section = section.child(
+                    div()
+                        .w_full()
+                        .rounded(px(6.))
+                        .bg(theme.muted.alpha(0.3))
+                        .p_2()
+                        .font_family("monospace")
+                        .text_size(px(10.))
+                        .text_color(if is_error {
+                            theme.danger
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(text.chars().take(6000).collect::<String>()),
+                );
+            }
+            body = body.child(section);
+        }
+
         let mut changes = v_flex()
             .w_full()
-            .gap_1()
+            .gap_2()
             .rounded(px(10.))
             .border_1()
             .border_color(theme.border)
             .p_3()
             .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("变更文件 · {}", task.diffs().len())),
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("变更文件 · {}", task.diffs().len())),
+                    )
+                    .when(!task.diffs().is_empty(), |row| {
+                        row.child(self.action_button(
+                            "task-toggle-markdown",
+                            if self.show_rendered {
+                                "查看 Diff"
+                            } else {
+                                "查看渲染 Markdown"
+                            },
+                            false,
+                            cx,
+                            |panel, cx| {
+                                panel.show_rendered = !panel.show_rendered;
+                                cx.notify();
+                            },
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -170,38 +266,110 @@ impl TaskPanel {
                 div()
                     .text_size(px(11.))
                     .text_color(theme.muted_foreground)
-                    .child("此任务未关联文档（完成审阅需要文档引用）。"),
+                    .child("此任务未关联文档（项目任务在使用项目检查/合并流程时可不关联文档）。"),
             );
         }
         for diff in task.diffs() {
             let title = snapshot.title_of(diff.reference);
-            changes = changes.child(
-                div()
-                    .w_full()
-                    .rounded(px(7.))
-                    .bg(theme.muted.alpha(0.3))
-                    .px_2()
-                    .py_2()
-                    .child(
+            let mut file = v_flex()
+                .w_full()
+                .gap_1()
+                .rounded(px(7.))
+                .bg(theme.muted.alpha(0.3))
+                .p_2()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "v{} → v{}",
+                                    diff.before_version, diff.after_version
+                                )),
+                        ),
+                );
+            let before = task
+                .baseline_markdown()
+                .iter()
+                .find(|entry| entry.reference == diff.reference)
+                .map(|entry| entry.markdown.as_str())
+                .unwrap_or("");
+            let after = task
+                .candidate_markdown()
+                .iter()
+                .find(|entry| entry.reference == diff.reference)
+                .map(|entry| entry.markdown.as_str())
+                .unwrap_or("");
+            if self.show_rendered {
+                if after.trim().is_empty() {
+                    file = file.child(
                         div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "v{} → v{} · {} → {}",
-                                diff.before_version,
-                                diff.after_version,
-                                short_hash(&diff.before_hash),
-                                short_hash(&diff.after_hash),
-                            )),
-                    ),
-            );
+                            .child("渲染 Markdown 不可用（缺少候选内容快照）"),
+                    );
+                } else {
+                    file = file.child(
+                        TextView::markdown(
+                            ElementId::Name(format!("task-md-{}", task.id()).into()),
+                            after.to_owned(),
+                        )
+                        .selectable(true)
+                        .scrollable(false)
+                        .w_full()
+                        .text_size(px(12.))
+                        .text_color(theme.foreground),
+                    );
+                }
+            } else if before.is_empty() && after.is_empty() {
+                file = file.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "内容快照不可用 · {} → {}",
+                            short_hash(&diff.before_hash),
+                            short_hash(&diff.after_hash)
+                        )),
+                );
+            } else {
+                let mut diff_box = v_flex()
+                    .w_full()
+                    .gap_0()
+                    .rounded(px(5.))
+                    .bg(theme.background)
+                    .p_2()
+                    .font_family("monospace")
+                    .text_size(px(11.));
+                for (kind, line) in line_diff(before, after) {
+                    let color = match kind {
+                        '+' => theme.success,
+                        '-' => theme.danger,
+                        _ => theme.muted_foreground,
+                    };
+                    diff_box = diff_box.child(
+                        div()
+                            .w_full()
+                            .text_color(color)
+                            .whitespace_nowrap()
+                            .child(format!("{kind} {line}")),
+                    );
+                }
+                file = file.child(diff_box);
+            }
+            changes = changes.child(file);
         }
         if task.diffs().is_empty() && !task.document_references().is_empty() {
             changes = changes.child(
@@ -479,6 +647,61 @@ impl TaskPanel {
         }
         bar.child(buttons)
     }
+}
+
+fn line_diff(before: &str, after: &str) -> Vec<(char, String)> {
+    let a: Vec<&str> = before.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+    if a.len() > 600 || b.len() > 600 {
+        let mut out = Vec::new();
+        out.push(('-', format!("[before: {} lines]", a.len())));
+        for line in a.iter().take(10) {
+            out.push(('-', (*line).to_owned()));
+        }
+        out.push(('+', format!("[after: {} lines]", b.len())));
+        for line in b.iter().take(10) {
+            out.push(('+', (*line).to_owned()));
+        }
+        return out;
+    }
+    let mut dp = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            out.push((' ', a[i].to_owned()));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(('-', a[i].to_owned()));
+            i += 1;
+        } else {
+            out.push(('+', b[j].to_owned()));
+            j += 1;
+        }
+    }
+    while i < a.len() {
+        out.push(('-', a[i].to_owned()));
+        i += 1;
+    }
+    while j < b.len() {
+        out.push(('+', b[j].to_owned()));
+        j += 1;
+    }
+    if out.len() > 600 {
+        out.truncate(600);
+        out.push((' ', "… diff truncated …".into()));
+    }
+    out
 }
 
 fn short_hash(hash: &str) -> String {

@@ -57,6 +57,8 @@ pub mod capabilities {
     pub const PERMISSION_REVOKE_DEPARTMENT: &str = "company.permission.revoke_department";
     pub const DEVELOPER_PI: &str = "developer.pi";
     pub const DEVELOPER_WORKTREE: &str = "developer.worktree";
+    pub const DEVELOPER_FS_READ: &str = "developer.fs.read";
+    pub const DEVELOPER_FS_WRITE: &str = "developer.fs.write";
     pub const CANVAS_READ: &str = "canvas.read";
     pub const CANVAS_WRITE: &str = "canvas.write";
     pub const WORKFLOW_RUN: &str = "workflow.run";
@@ -201,6 +203,8 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             PERMISSION_REVOKE,
             DEVELOPER_PI,
             DEVELOPER_WORKTREE,
+            DEVELOPER_FS_READ,
+            DEVELOPER_FS_WRITE,
             CANVAS_WRITE,
             WORKFLOW_RUN,
             MEMORY_ARCHIVE,
