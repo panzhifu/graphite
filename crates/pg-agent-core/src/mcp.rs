@@ -29,6 +29,10 @@ fn default_timeout_ms() -> u64 {
     60_000
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
@@ -45,6 +49,8 @@ pub struct McpServerConfig {
     pub tool_call_timeout_ms: u64,
     #[serde(default)]
     pub risk: Option<ToolRisk>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 impl McpServerConfig {
@@ -435,6 +441,7 @@ pub struct McpToolBridge {
     servers: Vec<ServerClient>,
     routes: HashMap<String, (usize, String, ToolRisk)>,
     specs: Vec<ToolSpec>,
+    instructions: Vec<(String, String)>,
 }
 
 impl McpToolBridge {
@@ -443,12 +450,16 @@ impl McpToolBridge {
             servers: Vec::new(),
             routes: HashMap::new(),
             specs: Vec::new(),
+            instructions: Vec::new(),
         }
     }
 
     pub fn connect(configs: &[McpServerConfig]) -> Self {
         let mut bridge = Self::empty();
         for config in configs {
+            if !config.enabled {
+                continue;
+            }
             if let Err(error) = bridge.add_server(config) {
                 log::warn!(target: "agent.mcp", "MCP server {} failed to connect: {error}", config.server_name);
             }
@@ -459,6 +470,7 @@ impl McpToolBridge {
     pub fn add_server(&mut self, config: &McpServerConfig) -> AgentResult<()> {
         let mut client = McpClient::connect(config)?;
         let tools = client.list_tools()?;
+        let instructions = client.instructions.clone();
         let risk = config.risk.unwrap_or(ToolRisk::Network);
         let server_index = self.servers.len();
         let mut new_routes = Vec::new();
@@ -483,6 +495,10 @@ impl McpToolBridge {
                 risk,
             });
         }
+        if let Some(instructions) = instructions {
+            self.instructions
+                .push((config.server_name.clone(), instructions));
+        }
         self.servers.push(ServerClient {
             client: Mutex::new(client),
         });
@@ -503,6 +519,14 @@ impl McpToolBridge {
 
     pub fn contains(&self, name: &str) -> bool {
         self.routes.contains_key(name)
+    }
+
+    pub fn instructions(&self) -> String {
+        self.instructions
+            .iter()
+            .map(|(server, text)| format!("[MCP server {server}]\n{text}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     pub fn call(
@@ -624,6 +648,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.servers[0].server_name, "echo");
         assert_eq!(config.servers[0].tool_call_timeout_ms, 60_000);
+        assert!(config.servers[0].enabled);
         assert!(
             McpConfig {
                 servers: vec![config.servers[0].clone(), config.servers[0].clone()]
@@ -666,6 +691,7 @@ for line in sys.stdin:
             cwd: None,
             tool_call_timeout_ms: 5_000,
             risk: None,
+            enabled: true,
         };
         let mut bridge = McpToolBridge::empty();
         bridge.add_server(&config).unwrap();

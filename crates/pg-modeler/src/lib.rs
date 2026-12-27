@@ -180,8 +180,35 @@ impl Scene {
 
     pub fn diagnostics(&self) -> serde_json::Value {
         let mut parts = Vec::new();
+        let mut warnings = Vec::new();
+        let mut part_bounds = Vec::new();
         for part in &self.parts {
             let bounds = part.mesh.bounds();
+            part_bounds.push((part.name.clone(), bounds));
+            let mut edges: std::collections::HashMap<(u32, u32), u32> =
+                std::collections::HashMap::new();
+            for tri in &part.mesh.triangles {
+                for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                    let key = (a.min(b), a.max(b));
+                    *edges.entry(key).or_default() += 1;
+                }
+            }
+            let boundary = edges.values().filter(|&&count| count == 1).count();
+            let non_manifold = edges.values().filter(|&&count| count > 2).count();
+            let watertight = boundary == 0 && non_manifold == 0;
+            let volume = part.mesh.signed_volume();
+            let mut part_warnings = Vec::new();
+            if !watertight {
+                part_warnings.push(format!(
+                    "open or non-manifold mesh (boundary_edges={boundary}, non_manifold_edges={non_manifold})"
+                ));
+            }
+            if volume <= 0.0 {
+                part_warnings.push("non-positive or inverted volume".into());
+            }
+            for warning in &part_warnings {
+                warnings.push(format!("{}: {warning}", part.name));
+            }
             parts.push(serde_json::json!({
                 "name": part.name,
                 "material": {
@@ -196,8 +223,32 @@ impl Scene {
                     min.to_array().map(|v| (v * 1000.0).round() / 1000.0),
                     max.to_array().map(|v| (v * 1000.0).round() / 1000.0),
                 ]),
-                "volume": ((part.mesh.signed_volume() * 10000.0).round() / 10000.0),
+                "volume": ((volume * 10000.0).round() / 10000.0),
+                "watertight": watertight,
+                "boundary_edges": boundary,
+                "non_manifold_edges": non_manifold,
+                "warnings": part_warnings,
             }));
+        }
+        for i in 0..part_bounds.len() {
+            for j in i + 1..part_bounds.len() {
+                let (Some([amin, amax]), Some([bmin, bmax])) = (part_bounds[i].1, part_bounds[j].1)
+                else {
+                    continue;
+                };
+                let gap = Vec3::new(
+                    (amin.x - bmax.x).max(bmin.x - amax.x).max(0.0),
+                    (amin.y - bmax.y).max(bmin.y - amax.y).max(0.0),
+                    (amin.z - bmax.z).max(bmin.z - amax.z).max(0.0),
+                )
+                .length();
+                if gap > 0.0 && gap < 0.03 {
+                    warnings.push(format!(
+                        "parts {} and {} almost touch (gap {:.4})",
+                        part_bounds[i].0, part_bounds[j].0, gap
+                    ));
+                }
+            }
         }
         serde_json::json!({
             "parts": parts,
@@ -205,6 +256,7 @@ impl Scene {
                 min.to_array().map(|v| (v * 1000.0).round() / 1000.0),
                 max.to_array().map(|v| (v * 1000.0).round() / 1000.0),
             ]),
+            "warnings": warnings,
         })
     }
 

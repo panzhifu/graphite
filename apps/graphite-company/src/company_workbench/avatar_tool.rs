@@ -23,6 +23,13 @@ CREATE TABLE IF NOT EXISTS company_avatar_recipes (
     version INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS company_avatar_recipe_history (
+    employee_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    recipe_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (employee_id, version)
+);
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,15 +39,17 @@ pub enum AvatarOp {
     Eval,
     Preview,
     Save,
+    Rollback,
 }
 
 impl AvatarOp {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Spec,
         Self::Read,
         Self::Eval,
         Self::Preview,
         Self::Save,
+        Self::Rollback,
     ];
 
     pub fn name(self) -> &'static str {
@@ -50,12 +59,13 @@ impl AvatarOp {
             Self::Eval => "company.avatar.eval",
             Self::Preview => "company.avatar.preview",
             Self::Save => "company.avatar.save",
+            Self::Rollback => "company.avatar.rollback",
         }
     }
 
     fn risk(self) -> ToolRisk {
         match self {
-            Self::Save => ToolRisk::Write,
+            Self::Save | Self::Rollback => ToolRisk::Write,
             _ => ToolRisk::ReadOnly,
         }
     }
@@ -76,6 +86,9 @@ impl AvatarOp {
             }
             Self::Save => {
                 "Compile a validated avatar recipe into a standard PBR GLB and save it as the employee's avatar, storing the recipe and a new recipe version with audit. Defaults to yourself (company.avatar.edit_self); saving another employee requires company.avatar.edit_other."
+            }
+            Self::Rollback => {
+                "Restore an earlier saved avatar recipe version for yourself (or another employee with company.avatar.edit_other), compile it into the standard PBR GLB, save it as a new current version and audit the rollback."
             }
         }
     }
@@ -121,6 +134,15 @@ impl AvatarOp {
                     "employee_id": {"type": "string", "description": "Optional target employee id; defaults to yourself."}
                 },
                 "required": ["recipe"],
+                "additionalProperties": false
+            }),
+            Self::Rollback => json!({
+                "type": "object",
+                "properties": {
+                    "version": {"type": "integer", "minimum": 1},
+                    "employee_id": {"type": "string", "description": "Optional target employee id; defaults to yourself."}
+                },
+                "required": ["version"],
                 "additionalProperties": false
             }),
         }
@@ -179,6 +201,7 @@ impl Tool<CompanyPermissionContext> for AvatarTool {
             AvatarOp::Eval => eval(object)?,
             AvatarOp::Preview => preview(ctx, object)?,
             AvatarOp::Save => save(ctx, object)?,
+            AvatarOp::Rollback => rollback(ctx, object)?,
         };
         serde_json::to_string(&value).map_err(|error| invalid(&format!("serialize: {error}")))
     }
@@ -192,7 +215,7 @@ fn spec(object: &Map<String, Value>) -> AgentResult<Value> {
             "Avatar recipe schema_version=2, employee_id=GH-xxxx, title, intent, parts[]. Each part has kind, color (#RRGGBB), optional name/gloss/metallic/roughness/center/rotation and kind-specific fields. Always eval first, then preview, then save. Recipe is stored with the avatar so read returns your current source recipe."
         }
         "primitives" => {
-            "kinds: ellipsoid{radii:[x,y,z]}, box{radii,exponent(0.2..1, default .5)}, prism{radii,sides(3..12)}, tube{points:[[x,y,z,r],..](2..64)}, wing{sections:[[x,y,z,height,depth],..](2..64)}. center/rotation(degrees X then Y then Z) are optional. Coordinate/radius limits: |coord|<=100, radii 0.001..100, total vertices<=200000, triangles<=400000, parts<=128."
+            "kinds: ellipsoid{radii:[x,y,z]}, box{radii,exponent(0.2..1, default .5)}, prism{radii,sides(3..12)}, cylinder{radius,height,sides(6..128, default 24)}, cone{radius,height,sides}, torus{radius,tube,sides,rings}, tube{points:[[x,y,z,r],..](2..64)}, wing{sections:[[x,y,z,height,depth],..](2..64)}. center/rotation(degrees X then Y then Z) are optional. Coordinate/radius limits: |coord|<=100, radii 0.001..100, total vertices<=200000, triangles<=400000, parts<=128."
         }
         "materials" => {
             "Every part uses a PBR metallic-roughness material built from color (#RRGGBB sRGB -> linear base color), metallic 0..1 (default 0), roughness 0..1 (default 1-gloss), gloss 0..1 (default 0.35). Different materials need separate parts. Colors and gloss are per part, not per face."
@@ -201,7 +224,7 @@ fn spec(object: &Map<String, Value>) -> AgentResult<Value> {
             "eval returns ok, employee_id, title, intent, glb_bytes and diagnostics: parts[] with name, material{base_color,metallic,roughness}, vertices, triangles, bbox, volume, plus overall bounds. Geometry errors return ok=false with a clear message; fix and call eval again. Preview renders 512px PNG and returns its path."
         }
         "workflow" => {
-            "1) company.avatar.read to inspect your current recipe/version. 2) Edit or build recipe JSON (schema_version=2, employee_id must match target). 3) company.avatar.eval until ok=true and diagnostics look right. 4) company.avatar.preview to inspect. 5) company.avatar.save to persist the standard PBR GLB and recipe version; every save is audited and allowed repeatedly for yourself."
+            "1) company.avatar.read to inspect your current recipe/version. 2) Edit or build recipe JSON (schema_version=2, employee_id must match target). 3) company.avatar.eval until ok=true and diagnostics look right. 4) company.avatar.preview to inspect. 5) company.avatar.save to persist the standard PBR GLB and recipe version; every save is audited and allowed repeatedly for yourself; company.avatar.read lists recipe history and company.avatar.rollback restores a prior version."
         }
         _ => return Err(invalid("unknown spec topic")),
     };
@@ -232,6 +255,13 @@ fn read(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRes
     {
         result["metadata"] = json!({"title": model.title(), "intent": model.intent()});
     }
+    let history = load_history(ctx, &target)?;
+    result["history"] = json!(
+        history
+            .iter()
+            .map(|(version, updated_at)| json!({"version": version, "updated_at": updated_at}))
+            .collect::<Vec<_>>()
+    );
     let recipe = load_recipe(ctx, &target)?;
     if let Some((text, version, updated_at)) = recipe {
         let parsed = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
@@ -403,6 +433,66 @@ fn save(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Agen
     }))
 }
 
+fn rollback(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
+    check_keys(object, &["version", "employee_id"])?;
+    let target = target_employee(ctx, object)?;
+    authorize_target(ctx, &target)?;
+    let version = object
+        .get("version")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| invalid("version must be a positive integer"))? as i64;
+    let Some(recipe_json) = load_history_recipe(ctx, &target, version)? else {
+        return Ok(json!({"ok": false, "error": format!("配方版本 {version} 不存在")}));
+    };
+    let recipe: Value = serde_json::from_str(&recipe_json)
+        .map_err(|error| invalid(&format!("stored recipe invalid: {error}")))?;
+    let compiled = match compile_value(&recipe) {
+        Ok(value) => value,
+        Err(error) => return Ok(json!({"ok": false, "error": error})),
+    };
+    if compiled.model.employee_id() != target {
+        return Ok(json!({"ok": false, "error": "stored recipe employee_id mismatch"}));
+    }
+    let directory = open_directory(ctx)?;
+    let id = parse_id(&target)?;
+    if directory
+        .snapshot()
+        .map_err(directory_error)?
+        .employee(&id)
+        .is_none_or(|node| !is_canvas_visible(node.profile.status))
+    {
+        return Err(invalid("target employee is not active"));
+    }
+    let binding = directory.employee_binding(&id).map_err(directory_error)?;
+    directory
+        .set_employee_avatar(&id, binding.version, &compiled.glb)
+        .map_err(directory_error)?;
+    let new_version = store_recipe(ctx, &target, &recipe_json)?;
+    let capability = if target == ctx.actor {
+        capabilities::AVATAR_EDIT_SELF
+    } else {
+        capabilities::AVATAR_EDIT_OTHER
+    };
+    ctx.permissions
+        .record_audit(
+            &ctx.actor,
+            &target,
+            "avatar.rollback",
+            Some(capability),
+            Some(&format!("from_version={version} new_version={new_version}")),
+        )
+        .map_err(tool_error)?;
+    Ok(json!({
+        "ok": true,
+        "employee_id": target,
+        "rolled_back_from": version,
+        "recipe_version": new_version,
+        "title": compiled.model.title(),
+        "glb_bytes": compiled.glb.len(),
+    }))
+}
+
 struct Compiled {
     model: pg_employee::Model,
     glb: Vec<u8>,
@@ -524,6 +614,55 @@ fn load_recipe(
         })
 }
 
+fn load_history(ctx: &CompanyPermissionContext, employee_id: &str) -> AgentResult<Vec<(i64, i64)>> {
+    let connection = recipe_db(ctx)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT version, updated_at FROM company_avatar_recipe_history
+             WHERE employee_id = ?1 ORDER BY version DESC LIMIT 20",
+        )
+        .map_err(|error| {
+            tool_error(AppError::new(
+                pg_error::ErrorCode::StorageIoError,
+                error.to_string(),
+            ))
+        })?;
+    let rows = statement
+        .query_map(params![employee_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|error| {
+            tool_error(AppError::new(
+                pg_error::ErrorCode::StorageIoError,
+                error.to_string(),
+            ))
+        })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|error| {
+            tool_error(AppError::new(
+                pg_error::ErrorCode::StorageIoError,
+                error.to_string(),
+            ))
+        })?);
+    }
+    Ok(out)
+}
+
+fn load_history_recipe(
+    ctx: &CompanyPermissionContext,
+    employee_id: &str,
+    version: i64,
+) -> AgentResult<Option<String>> {
+    let connection = recipe_db(ctx)?;
+    connection
+        .query_row(
+            "SELECT recipe_json FROM company_avatar_recipe_history WHERE employee_id = ?1 AND version = ?2",
+            params![employee_id, version],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| tool_error(AppError::new(pg_error::ErrorCode::StorageIoError, error.to_string())))
+}
+
 fn store_recipe(
     ctx: &CompanyPermissionContext,
     employee_id: &str,
@@ -550,6 +689,7 @@ fn store_recipe(
             ))
         })?;
     let version = previous.unwrap_or(0) + 1;
+    let updated = now();
     tx.execute(
         "INSERT INTO company_avatar_recipes(employee_id, recipe_json, version, updated_at)
          VALUES (?1, ?2, ?3, ?4)
@@ -557,7 +697,18 @@ fn store_recipe(
             recipe_json = excluded.recipe_json,
             version = excluded.version,
             updated_at = excluded.updated_at",
-        params![employee_id, recipe_json, version, now()],
+        params![employee_id, recipe_json, version, updated],
+    )
+    .map_err(|error| {
+        tool_error(AppError::new(
+            pg_error::ErrorCode::StorageIoError,
+            error.to_string(),
+        ))
+    })?;
+    tx.execute(
+        "INSERT OR REPLACE INTO company_avatar_recipe_history(employee_id, version, recipe_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![employee_id, version, recipe_json, updated],
     )
     .map_err(|error| {
         tool_error(AppError::new(

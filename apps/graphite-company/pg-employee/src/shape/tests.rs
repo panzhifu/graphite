@@ -107,3 +107,20 @@ fn geometry_budget_limits_long_sweeps() {
             .contains("过于复杂")
     );
 }
+
+#[test]
+fn cylinder_cone_and_torus_are_closed_solids() {
+    for shape in [
+        json!({"kind":"cylinder","color":"#AABBCC","radius":0.5,"height":1.5,"sides":16}),
+        json!({"kind":"cone","color":"#AABBCC","radius":0.5,"height":1.2,"sides":16}),
+        json!({"kind":"torus","color":"#AABBCC","radius":0.8,"tube":0.2,"sides":16,"rings":16}),
+    ] {
+        let mut input = recipe();
+        input["parts"] = json!([shape]);
+        let model = build(input.to_string().as_bytes()).unwrap();
+        let part = &model.scene.parts[0];
+        let diag = model.scene.diagnostics();
+        assert_eq!(diag["parts"][0]["watertight"], true, "{diag}");
+        assert!(part.mesh.signed_volume() > 0.0, "{diag}");
+    }
+}

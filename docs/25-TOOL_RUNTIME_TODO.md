@@ -221,6 +221,7 @@
 
 ## 3.1 进度记录
 
+- 2026-12-27：补齐员工形象建模 v1：`pg-employee` 配方新增 cylinder/cone/torus 基础体；`pg-modeler::Scene::diagnostics` 增加 watertight、boundary/non-manifold 边、非正体积与部件近似接触警告；新增 `company.avatar.rollback` 与 `company_avatar_recipe_history` 表，`company.avatar.read` 返回历史版本，保存/回滚持续递增版本并审计；MCP 增加 `enabled` 开关、server instructions 注入系统提示、应用启动后每 2 秒轮询 `mcp.json` 热重载、设置页显示配置路径。
 - 2026-12-27：接入员工形象建模工具与 MCP 运行时：新增 `company.avatar.spec/read/eval/preview/save` 工具（配方/GLB 编译、诊断、PNG 预览、`company_avatar_recipes` 配方版本持久化、自改/改他人权限与审计、保存后刷新员工列表）；`company_workbench/mcp_runtime.rs` 启动后台加载 `<配置目录>/mcp.json`，员工对话与消息 worker 均通过 `McpToolDispatcher` 合并 MCP 工具（默认 Network 风险，审批/后台拒绝）；补充应用层测试与文档。
 - 2026-12-27：重写标准 PBR GLB 与 PBR 渲染器：新增通用建模 crate `pg-modeler`（Scene/Part/PbrMaterial/Vertex/Mesh/诊断与 limits；标准 glTF 2.0 GLB 编码/解码：nodes/meshes/primitives/accessors/PBR metallic-roughness、scene extras 元数据、支持节点 TRS/matrix 读取；CPU PBR 渲染器使用 GGX/Fresnel/metallic-roughness 并保留 4x 旋转采样与遮挡阴影，MAX_SIDE 提升至 1536）；`pg-employee` 删除旧自定义 GLB v1 编解码与旧渲染器，改为标准 PBR GLB（schema_version 2），配方保留 gloss 映射 roughness 并可指定 metallic/roughness/name；旧 GLB 头像不再兼容。
 - 2026-12-27：Agent 核心新增 MCP stdio 客户端（参考 DeepSeek Harness `mcp-client`）：`pg-agent-core::mcp` 支持 JSON 配置加载、stdio 启动与环境脱敏、`initialize`/`tools/list` 分页/`tools/call`、超时、文本/图片/资源/结构化结果与 isError 映射、`mcp.<server>.<raw>` 稳定命名与哈希、`McpToolBridge`/`McpToolDispatcher` 合并原生与 MCP 工具、默认 Network 风险；使用本地 Python stdio MCP 服务测试完整 round-trip。

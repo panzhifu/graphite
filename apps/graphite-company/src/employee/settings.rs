@@ -399,6 +399,7 @@ impl EmployeeView {
         let database = root.join("agent-company/agent_company.db");
         let documents = root.join("agent-company/company_documents.graphite");
         let config = root.join("config.json");
+        let mcp_config = root.join("mcp.json");
         let levels = if self.permission_levels.is_empty() {
             "暂无权限等级数据".to_owned()
         } else {
@@ -418,6 +419,7 @@ impl EmployeeView {
             .group(SettingGroup::new().title("数据位置").items([
                 read_only_item("配置目录", root.display().to_string()),
                 read_only_item("配置文件", config.display().to_string()),
+                read_only_item("MCP 配置", mcp_config.display().to_string()),
                 read_only_item("总览目录", overview.display().to_string()),
                 read_only_item("指针数据库", database.display().to_string()),
                 read_only_item("公司文档画布", documents.display().to_string()),

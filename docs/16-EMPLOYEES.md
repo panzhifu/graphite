@@ -36,6 +36,7 @@
 - 必填顶层字段见上。工号为 GH- 加四位 ASCII 数字。形象名和意愿须为非空单行文本，分别限 64、512 字符。配方最多 1 MiB，含 1 到 128 个部件。
 - 每个部件必填 `kind` 和 sRGB `color`（#RRGGBB）。可选 `name`、`metallic`（0~1，默认 0）、`roughness`（0~1，默认 `1 - gloss`）和 `gloss`（0~1，默认 0.35）。材质导出为标准 glTF 2.0 PBR metallic-roughness 材质（sRGB 转线性 baseColorFactor）。可选 `center` 和 `rotation` 默认 [0,0,0]，先绕局部原点依次按固定 X、Y、Z 轴右手旋转（度），再平移到 center。
 - `ellipsoid` 椭球、`box` 圆角方体和 `prism` 棱柱必填 `radii` [半宽,半高,半深]。box 的 `exponent` 范围 0.2 到 1，默认 0.5，越小越方。prism 沿 Z 拉伸，`sides` 为 3 到 12，默认 6，首个顶点朝上。
+- `cylinder`（圆柱，沿 Y 轴）必填 `radius`、`height`，可选 `sides`（6..128，默认 24）。`cone`（圆锥，沿 Y 轴）同样参数。`torus`（围绕 Y 轴的圆环）必填 `radius`、`tube`（tube < 0.95*radius），可选 `sides` 与 `rings`（默认 24）。
 - `tube` 用 `points` 给出 2 到 64 个局部 [x,y,z,半径]，相邻点不可重合，沿曲线变径并以半球封口。避免急折或弯曲半径小于管径。
 - `wing` 用 `sections` 给出 2 到 64 个局部 [x,中心y,中心z,半高,半深]，x 严格递增。椭圆截面间平滑过渡，端部的圆帽沿 X 向外延伸半高与半深中的较小值。左右翼都按 x 从小到大排列。
 - 坐标绝对值至多 100，半径 0.001 到 100。模型最多 200,000 个顶点、400,000 个三角形。拒绝未知字段。

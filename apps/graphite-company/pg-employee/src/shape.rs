@@ -64,6 +64,26 @@ enum Shape {
         #[serde(default = "default_sides")]
         sides: usize,
     },
+    Cylinder {
+        radius: f32,
+        height: f32,
+        #[serde(default = "default_round_sides")]
+        sides: usize,
+    },
+    Cone {
+        radius: f32,
+        height: f32,
+        #[serde(default = "default_round_sides")]
+        sides: usize,
+    },
+    Torus {
+        radius: f32,
+        tube: f32,
+        #[serde(default = "default_round_sides")]
+        sides: usize,
+        #[serde(default = "default_round_sides")]
+        rings: usize,
+    },
 }
 
 fn default_gloss() -> f32 {
@@ -76,6 +96,10 @@ fn default_exponent() -> f32 {
 
 fn default_sides() -> usize {
     6
+}
+
+fn default_round_sides() -> usize {
+    24
 }
 
 pub(super) fn build(bytes: &[u8]) -> Result<Model, String> {
@@ -187,6 +211,22 @@ impl Part {
             Shape::Tube { points } => surface.tube(points),
             Shape::Wing { sections } => surface.wing(sections),
             Shape::Prism { radii, sides } => surface.prism(*radii, *sides),
+            Shape::Cylinder {
+                radius,
+                height,
+                sides,
+            } => surface.cylinder(*radius, *height, *sides),
+            Shape::Cone {
+                radius,
+                height,
+                sides,
+            } => surface.cone(*radius, *height, *sides),
+            Shape::Torus {
+                radius,
+                tube,
+                sides,
+                rings,
+            } => surface.torus(*radius, *tube, *sides, *rings),
         }
     }
 }
@@ -249,6 +289,97 @@ impl Surface<'_> {
         }
         let end = self.vertex(Vec3::Y * radii, Vec3::Y);
         self.close_rings(start, end, sides);
+        Ok(())
+    }
+
+    fn cylinder(&mut self, radius: f32, height: f32, sides: usize) -> Result<(), String> {
+        check_radii(&[radius, height])?;
+        if !(6..=128).contains(&sides) {
+            return Err("圆柱边数应在 6 到 128 之间".into());
+        }
+        let half = height * 0.5;
+        let top = self.vertex(Vec3::Y * half, Vec3::Y);
+        let bottom = self.vertex(-Vec3::Y * half, Vec3::NEG_Y);
+        let ring = self.mesh.vertices.len() as u32;
+        for sign in [-1.0_f32, 1.0] {
+            for i in 0..sides {
+                let (s, c) = (TAU * i as f32 / sides as f32).sin_cos();
+                self.vertex(
+                    Vec3::new(radius * s, sign * half, radius * c),
+                    Vec3::new(s, 0.0, c),
+                );
+            }
+        }
+        let n = sides as u32;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let bi = ring + i;
+            let bj = ring + j;
+            let ti = ring + n + i;
+            let tj = ring + n + j;
+            self.mesh.triangles.extend([[bi, bj, ti], [bj, tj, ti]]);
+            self.mesh.triangles.push([bottom, bj, bi]);
+            self.mesh.triangles.push([top, ti, tj]);
+        }
+        Ok(())
+    }
+
+    fn cone(&mut self, radius: f32, height: f32, sides: usize) -> Result<(), String> {
+        check_radii(&[radius, height])?;
+        if !(6..=128).contains(&sides) {
+            return Err("圆锥边数应在 6 到 128 之间".into());
+        }
+        let half = height * 0.5;
+        let apex = self.vertex(Vec3::Y * half, Vec3::Y);
+        let bottom = self.vertex(-Vec3::Y * half, Vec3::NEG_Y);
+        let ring = self.mesh.vertices.len() as u32;
+        for i in 0..sides {
+            let (s, c) = (TAU * i as f32 / sides as f32).sin_cos();
+            let base = Vec3::new(radius * s, -half, radius * c);
+            let side = Vec3::new(s * height, radius, c * height).normalize();
+            self.vertex(base, side);
+        }
+        let n = sides as u32;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            self.mesh.triangles.push([ring + i, ring + j, apex]);
+            self.mesh.triangles.push([bottom, ring + j, ring + i]);
+        }
+        Ok(())
+    }
+
+    fn torus(&mut self, radius: f32, tube: f32, sides: usize, rings: usize) -> Result<(), String> {
+        check_radii(&[radius, tube])?;
+        if tube >= radius * 0.95 {
+            return Err("圆环 tube 应小于 radius".into());
+        }
+        if !(6..=128).contains(&sides) || !(6..=128).contains(&rings) {
+            return Err("圆环分段数应在 6 到 128 之间".into());
+        }
+        let start = self.mesh.vertices.len() as u32;
+        for u in 0..rings {
+            let (su, cu) = (TAU * u as f32 / rings as f32).sin_cos();
+            let radial = Vec3::new(su, 0.0, cu);
+            let center = radial * radius;
+            for v in 0..sides {
+                let (sv, cv) = (TAU * v as f32 / sides as f32).sin_cos();
+                let normal = (radial * cv + Vec3::Y * sv).normalize();
+                self.vertex(center + normal * tube, normal);
+            }
+        }
+        let s = sides as u32;
+        let r = rings as u32;
+        for u in 0..r {
+            let next_u = (u + 1) % r;
+            for v in 0..s {
+                let next_v = (v + 1) % s;
+                let a = start + u * s + v;
+                let b = start + u * s + next_v;
+                let c = start + next_u * s + v;
+                let d = start + next_u * s + next_v;
+                self.mesh.triangles.extend([[a, c, b], [b, c, d]]);
+            }
+        }
         Ok(())
     }
 

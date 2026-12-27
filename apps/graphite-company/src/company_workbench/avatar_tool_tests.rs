@@ -142,8 +142,28 @@ fn eval_preview_save_and_read_store_recipe() {
     )
     .unwrap();
     assert_eq!(saved_again["recipe_version"], 2);
+    let rollback = call(
+        registry.runtime(),
+        &employee,
+        &mut ctx,
+        "company.avatar.rollback",
+        json!({"version": 1}),
+    )
+    .unwrap();
+    assert_eq!(rollback["recipe_version"], 3);
+    assert_eq!(rollback["rolled_back_from"], 1);
+    let read = call(
+        registry.runtime(),
+        &employee,
+        &mut ctx,
+        "company.avatar.read",
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(read["history"].as_array().unwrap().len(), 3);
     let audit = ctx.permissions.audit(20).unwrap();
     assert!(audit.iter().any(|entry| entry.action == "avatar.save"));
+    assert!(audit.iter().any(|entry| entry.action == "avatar.rollback"));
 }
 
 #[test]

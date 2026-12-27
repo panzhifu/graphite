@@ -1,8 +1,9 @@
 //! App-level MCP server runtime shared by employee chat and the background
 //! message worker. Reads `<config-root>/mcp.json`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use pg_agent_core::{McpConfig, McpToolBridge};
 
@@ -56,6 +57,30 @@ impl McpRuntime {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    pub fn watch_root(&self, root: PathBuf) {
+        let runtime = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("mcp-config-watch".into())
+            .spawn(move || {
+                let path = root.join("mcp.json");
+                let modified = |path: &Path| -> Option<SystemTime> {
+                    std::fs::metadata(path)
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                };
+                let mut last = modified(&path);
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let current = modified(&path);
+                    if current != last {
+                        last = current;
+                        log::info!(target: "agent.mcp", "mcp.json changed; reloading MCP servers");
+                        runtime.load_root(&root);
+                    }
+                }
+            });
     }
 }
 

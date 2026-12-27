@@ -177,11 +177,13 @@ impl EmployeeView {
             view.configure_message_worker(cx);
             let mcp = view.mcp.clone();
             let root = pg_config::FileConfigStore::default_directory();
+            let watch_root = root.clone();
             cx.background_executor()
                 .spawn(async move {
                     mcp.load_root(&root);
                 })
                 .detach();
+            view.mcp.watch_root(watch_root);
         }
         view.refresh_unread_counts(cx);
         #[cfg(feature = "agent")]
