@@ -1,14 +1,18 @@
-//! Task list panel for the company workbench side bar.
+//! PR-style task panel: filtered list view and change-request detail view.
 
-use crate::company_workbench::{
-    ledger::TaskLedger, model::TaskStatus, sqlite_task_repository::SqliteTaskRepository,
-    task::Task, workspace_store::CompanyWorkspace,
-};
+mod actions;
+mod detail;
+
+use self::actions::{TaskAction, TaskFilter, TaskSnapshot, execute, load_snapshot};
+use crate::company_workbench::model::{TaskId, TaskStatus};
+use crate::company_workbench::task::Task;
 use gpui_kit::{
-    Context, ElementId, EventEmitter, FocusHandle, FontWeight, IntoElement, Render, ScrollHandle,
-    TestSupportExt, Window,
+    App, Context, ElementId, EventEmitter, FocusHandle, FontWeight, IntoElement, Render,
+    ScrollHandle, SharedString, TestSupportExt, Window,
     assets::IconName,
-    component::{ActiveTheme, Icon, h_flex, v_flex},
+    component::{
+        ActiveTheme, Icon, Sizable as _, button::Button, h_flex, input::InputState, v_flex,
+    },
     div,
     prelude::*,
     px,
@@ -20,93 +24,21 @@ pub(super) enum TaskPanelEvent {
 }
 
 pub(super) struct TaskPanel {
-    tasks: Option<Result<Vec<Task>, String>>,
+    snapshot: Option<Result<TaskSnapshot, String>>,
     loading: bool,
+    action_busy: bool,
+    notice: Option<Result<String, String>>,
+    filter: TaskFilter,
+    selected: Option<TaskId>,
+    comment: gpui_kit::Entity<InputState>,
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
 }
 
 impl EventEmitter<TaskPanelEvent> for TaskPanel {}
 
-impl TaskPanel {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        let mut panel = Self {
-            tasks: None,
-            loading: false,
-            focus,
-            scroll: ScrollHandle::new(),
-        };
-        panel.reload(cx);
-        panel
-    }
-
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
-            return;
-        }
-        self.loading = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { load_tasks() })
-                .await;
-            let _ = this.update(cx, |panel, cx| {
-                panel.loading = false;
-                panel.tasks = Some(result);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn close(&mut self, cx: &mut Context<Self>) {
-        cx.emit(TaskPanelEvent::Close);
-    }
-
-    fn button(
-        &self,
-        id: &'static str,
-        label: impl Into<gpui_kit::SharedString>,
-        cx: &Context<Self>,
-        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .h(px(29.))
-            .px(px(10.))
-            .rounded(px(7.))
-            .text_size(px(12.))
-            .cursor_pointer()
-            .text_color(cx.theme().muted_foreground)
-            .hover(|style| style.bg(cx.theme().muted))
-            .child(label.into())
-            .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
-            .test_support()
-    }
-}
-
-fn load_tasks() -> Result<Vec<Task>, String> {
-    let workspace = CompanyWorkspace::new(pg_config::FileConfigStore::default_directory());
-    let path = workspace
-        .database_path()
-        .map_err(|error| error.to_string())?;
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let repository = SqliteTaskRepository::open(&path).map_err(|error| error.to_string())?;
-    TaskLedger::new(repository)
-        .list()
-        .map_err(|error| error.to_string())
-}
-
-fn status_label(status: TaskStatus) -> &'static str {
+pub(super) fn status_label(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Proposed => "已提出",
         TaskStatus::Ready => "待开始",
@@ -118,9 +50,383 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
+impl TaskPanel {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let comment =
+            cx.new(|cx| InputState::new(window, cx).placeholder("评论 / 审阅意见 / 原因"));
+        let mut panel = Self {
+            snapshot: None,
+            loading: false,
+            action_busy: false,
+            notice: None,
+            filter: TaskFilter::All,
+            selected: None,
+            comment,
+            focus,
+            list_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+        };
+        panel.reload(cx);
+        panel
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { load_snapshot() })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.loading = false;
+                if let Ok(snapshot) = &result
+                    && let Some(selected) = panel.selected
+                    && !snapshot.tasks.iter().any(|task| task.id() == selected)
+                {
+                    panel.selected = None;
+                }
+                panel.snapshot = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_action(&mut self, action: TaskAction, cx: &mut Context<Self>) {
+        if self.action_busy {
+            return;
+        }
+        self.action_busy = true;
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { execute(action) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.action_busy = false;
+                match result {
+                    Ok(updated) => {
+                        if let Some(Ok(snapshot)) = &mut panel.snapshot {
+                            if let Some(existing) = snapshot
+                                .tasks
+                                .iter_mut()
+                                .find(|task| task.id() == updated.id())
+                            {
+                                *existing = updated;
+                            } else {
+                                snapshot.tasks.push(updated);
+                            }
+                        }
+                        panel.set_notice(
+                            Ok(format!(
+                                "任务已更新 · {}",
+                                status_label(
+                                    panel
+                                        .selected
+                                        .and_then(|id| panel.task(id).map(Task::status))
+                                        .unwrap_or(TaskStatus::Proposed)
+                                )
+                            )),
+                            cx,
+                        );
+                    }
+                    Err(error) => panel.set_notice(Err(error), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_notice(&mut self, notice: Result<String, String>, cx: &mut Context<Self>) {
+        self.notice = Some(notice);
+        cx.notify();
+    }
+
+    fn comment_text(&self, cx: &App) -> String {
+        self.comment.read(cx).value().trim().to_owned()
+    }
+
+    fn task(&self, id: TaskId) -> Option<&Task> {
+        let Some(Ok(snapshot)) = &self.snapshot else {
+            return None;
+        };
+        snapshot.tasks.iter().find(|task| task.id() == id)
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(TaskPanelEvent::Close);
+    }
+
+    fn button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        cx: &Context<Self>,
+        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        self.action_button(id, label, false, cx, click)
+    }
+
+    pub(super) fn action_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        primary: bool,
+        cx: &Context<Self>,
+        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .h(px(29.))
+            .px(px(10.))
+            .rounded(px(7.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .when(primary, |button| {
+                button
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .hover(move |style| style.bg(theme.primary.alpha(0.85)))
+            })
+            .when(!primary, |button| {
+                button
+                    .bg(theme.muted.alpha(0.5))
+                    .text_color(theme.foreground)
+                    .hover(move |style| style.bg(theme.muted))
+            })
+            .when(self.action_busy, |button| button.opacity(0.5))
+            .child(label.into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !this.action_busy {
+                    this.focus.focus(window, cx);
+                    click(this, cx);
+                }
+            }))
+            .test_support()
+    }
+
+    fn filter_chip(&self, filter: TaskFilter, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let active = self.filter == filter;
+        div()
+            .id(ElementId::Name(
+                format!("task-filter-{}", filter.label()).into(),
+            ))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(26.))
+            .px(px(9.))
+            .rounded(px(7.))
+            .text_size(px(11.))
+            .cursor_pointer()
+            .when(active, |chip| {
+                chip.bg(theme.primary.alpha(0.14)).text_color(theme.primary)
+            })
+            .when(!active, |chip| {
+                chip.text_color(theme.muted_foreground)
+                    .hover(move |style| style.bg(theme.muted))
+            })
+            .child(filter.label())
+            .on_click(cx.listener(move |panel, _, _, cx| {
+                panel.filter = filter;
+                panel.list_scroll.set_offset(Default::default());
+                cx.notify();
+            }))
+            .test_support()
+    }
+
+    fn list_view(&self, snapshot: &TaskSnapshot, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = cx.theme();
+        let tasks: Vec<&Task> = snapshot
+            .tasks
+            .iter()
+            .filter(|task| self.filter.matches(task.status()))
+            .collect();
+        let mut list = v_flex().w_full().gap_2().p_3();
+        if tasks.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child(if snapshot.tasks.is_empty() {
+                        "暂无任务。可以在总智能体对话中通过 company.task 工具创建和分派任务，然后点击刷新。"
+                    } else {
+                        "当前筛选条件下没有任务。"
+                    }),
+            );
+        }
+        for task in tasks {
+            let id = task.id();
+            let status = task.status();
+            let color = match status {
+                TaskStatus::Completed => theme.success,
+                TaskStatus::Blocked | TaskStatus::Cancelled => theme.danger,
+                TaskStatus::InProgress | TaskStatus::AwaitingDocumentReview => theme.primary,
+                _ => theme.muted_foreground,
+            };
+            let assignee = task
+                .assignee_id()
+                .map_or_else(|| "未分派".to_owned(), ToString::to_string);
+            list = list.child(
+                v_flex()
+                    .id(ElementId::Name(format!("task-card-{}", task.id()).into()))
+                    .w_full()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(9.))
+                    .bg(theme.muted.alpha(0.3))
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(theme.muted.alpha(0.55)))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(task.title().to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .rounded(px(6.))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .text_size(px(11.))
+                                    .text_color(color)
+                                    .bg(color.alpha(0.12))
+                                    .child(status_label(status)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} · 负责人 {} · 文档 {} · 变更 {}",
+                                task.id(),
+                                assignee,
+                                task.document_references().len(),
+                                task.diffs().len()
+                            )),
+                    )
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.selected = Some(id);
+                        panel.notice = None;
+                        panel.detail_scroll.set_offset(Default::default());
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                div()
+                    .id("company-task-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.list_scroll)
+                    .child(list),
+            )
+            .child(floating_scrollbar(&self.list_scroll, cx))
+            .into_any_element()
+    }
+
+    fn detail_root(
+        &self,
+        task: &Task,
+        snapshot: &TaskSnapshot,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let body = self.detail_view(task, snapshot, cx);
+        let mut root = v_flex().size_full().min_h_0();
+        if let Some(notice) = &self.notice {
+            let (message, is_error) = match notice {
+                Ok(message) => (message.clone(), false),
+                Err(message) => (message.clone(), true),
+            };
+            root = root.child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .text_size(px(11.))
+                    .text_color(if is_error {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().success
+                    })
+                    .bg(if is_error {
+                        cx.theme().danger.alpha(0.08)
+                    } else {
+                        cx.theme().success.alpha(0.08)
+                    })
+                    .child(message),
+            );
+        }
+        root.child(
+            h_flex()
+                .w_full()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    self.button("task-back-list", "← 任务列表", cx, |panel, cx| {
+                        panel.selected = None;
+                        panel.notice = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("任务详情（PR 式审阅）"),
+                ),
+        )
+        .child(body)
+        .into_any_element()
+    }
+}
+
 impl Render for TaskPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
+        let count = match &self.snapshot {
+            Some(Ok(snapshot)) => snapshot.tasks.len(),
+            _ => 0,
+        };
         let header = h_flex()
             .w_full()
             .h(px(64.))
@@ -135,12 +441,35 @@ impl Render for TaskPanel {
                 div()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("任务"),
+                    .child(if self.selected.is_some() {
+                        "任务详情"
+                    } else {
+                        "任务"
+                    }),
             )
+            .when(count > 0, |row| {
+                row.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{count}")),
+                )
+            })
             .child(div().flex_1())
-            .child(self.button("task-refresh", "刷新", cx, |panel, cx| panel.reload(cx)))
-            .child(self.button("task-close", "关闭", cx, |panel, cx| panel.close(cx)));
-        let body = match &self.tasks {
+            .child(
+                Button::new("task-refresh")
+                    .small()
+                    .label("刷新")
+                    .on_click(cx.listener(|panel, _, _, cx| panel.reload(cx))),
+            )
+            .child(
+                Button::new("task-close")
+                    .small()
+                    .label("关闭")
+                    .on_click(cx.listener(|panel, _, _, cx| panel.close(cx))),
+            );
+
+        let body = match &self.snapshot {
             None => div()
                 .p(px(22.))
                 .text_size(px(12.))
@@ -153,93 +482,42 @@ impl Render for TaskPanel {
                 .text_color(theme.danger)
                 .child(format!("读取任务失败 · {error}"))
                 .into_any_element(),
-            Some(Ok(tasks)) if tasks.is_empty() => div()
-                .p(px(22.))
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .child("暂无任务。可以在总智能体对话中通过 company.task 工具创建和分派任务，然后点击刷新。")
-                .into_any_element(),
-            Some(Ok(tasks)) => {
-                let mut list = v_flex().w_full().gap_2().p(px(18.));
-                for task in tasks {
-                    let status = task.status();
-                    let (label, color) = match status {
-                        TaskStatus::Completed => (status_label(status), theme.success),
-                        TaskStatus::Blocked => (status_label(status), theme.danger),
-                        TaskStatus::InProgress | TaskStatus::AwaitingDocumentReview => {
-                            (status_label(status), theme.primary)
-                        }
-                        _ => (status_label(status), theme.muted_foreground),
-                    };
-                    let assignee = task
-                        .assignee_id()
-                        .map_or_else(|| "未分派".to_owned(), ToString::to_string);
-                    let mut card = v_flex()
-                        .w_full()
-                        .gap_1()
-                        .p_2()
-                        .rounded(px(9.))
-                        .bg(theme.muted.alpha(0.35))
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(task.title().to_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(color)
-                                        .child(label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{} · 负责人 {} · 文档 {} 项",
-                                    task.id(),
-                                    assignee,
-                                    task.document_references().len()
-                                )),
-                        );
-                    if let Some(reason) = task.blocked_reason() {
-                        card = card.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.danger)
-                                .child(reason.to_owned()),
-                        );
-                    }
-                    list = list.child(card);
-                }
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
+            Some(Ok(snapshot)) => {
+                if let Some(selected) = self.selected {
+                    if let Some(task) = self.task(selected) {
+                        self.detail_root(task, snapshot, cx)
+                    } else {
                         div()
-                            .id("company-task-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(list),
-                    )
-                    .child(floating_scrollbar(&self.scroll, cx))
-                    .into_any_element()
+                            .p(px(22.))
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child("任务不存在或已刷新。")
+                            .into_any_element()
+                    }
+                } else {
+                    let mut column = v_flex().size_full().min_h_0().gap_0();
+                    column = column.child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_1()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .children(
+                                TaskFilter::ALL
+                                    .iter()
+                                    .map(|filter| self.filter_chip(*filter, cx)),
+                            ),
+                    );
+                    column
+                        .child(self.list_view(snapshot, cx))
+                        .into_any_element()
+                }
             }
         };
+
         v_flex()
             .id(ElementId::Name("company-task-panel".into()))
             .size_full()
@@ -247,7 +525,13 @@ impl Render for TaskPanel {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    this.close(cx);
+                    if this.selected.is_some() {
+                        this.selected = None;
+                        this.notice = None;
+                        cx.notify();
+                    } else {
+                        this.close(cx);
+                    }
                 }
             }))
             .rounded(px(16.))
