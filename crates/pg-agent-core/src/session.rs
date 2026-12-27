@@ -103,6 +103,17 @@ pub enum SessionEvent {
     System {
         text: String,
     },
+    /// Provider-reported usage sampled with the request that produced it,
+    /// plus heuristic request breakdown for context-meter display.
+    Usage {
+        model: String,
+        context_window: usize,
+        input_tokens: usize,
+        output_tokens: usize,
+        system_tokens: usize,
+        tools_tokens: usize,
+        message_tokens: usize,
+    },
     TurnEnd {
         reason: String,
     },

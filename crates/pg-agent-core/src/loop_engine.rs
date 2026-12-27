@@ -142,6 +142,8 @@ pub struct AgentLoop {
     knowledge: Option<crate::Knowledge>,
     turn_images: Vec<ModelImage>,
     input_images: Vec<ModelImage>,
+    context_window: usize,
+    model_label: Option<String>,
 }
 
 impl AgentLoop {
@@ -172,6 +174,8 @@ impl AgentLoop {
             knowledge: None,
             turn_images: Vec::new(),
             input_images: Vec::new(),
+            context_window: 0,
+            model_label: None,
         }
     }
 
@@ -225,6 +229,19 @@ impl AgentLoop {
 
     pub fn with_context_budget(mut self, budget: ContextBudget) -> Self {
         self.context_budget = budget.normalized();
+        self
+    }
+
+    /// Enable persisted usage samples for context-meter display. `0` disables
+    /// usage recording.
+    pub fn with_context_window(mut self, context_window: usize) -> Self {
+        self.context_window = context_window;
+        self
+    }
+
+    /// Model name recorded with usage samples; defaults to the adapter name.
+    pub fn with_model_label(mut self, label: impl Into<String>) -> Self {
+        self.model_label = Some(label.into());
         self
     }
 
@@ -379,6 +396,7 @@ impl AgentLoop {
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
+            self.record_usage(session, &request, &response);
 
             let used_tool = self.apply_response_with_cancel(
                 session,
@@ -543,6 +561,34 @@ impl AgentLoop {
                     && Instant::now() < expires_at)
             }
         }
+    }
+
+    fn record_usage(
+        &self,
+        session: &mut Session,
+        request: &ModelRequest,
+        response: &ModelResponse,
+    ) {
+        if self.context_window == 0 {
+            return;
+        }
+        let Some(usage) = &response.usage else {
+            return;
+        };
+        let breakdown = crate::token_meter::request_breakdown(&request.messages, &request.tools);
+        let model = self
+            .model_label
+            .clone()
+            .unwrap_or_else(|| self.model.name().to_owned());
+        session.append(SessionEvent::Usage {
+            model,
+            context_window: self.context_window,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            system_tokens: breakdown.system_tokens,
+            tools_tokens: breakdown.tools_tokens,
+            message_tokens: breakdown.message_tokens,
+        });
     }
 
     fn build_request(&self, session: &Session) -> AgentResult<ModelRequest> {

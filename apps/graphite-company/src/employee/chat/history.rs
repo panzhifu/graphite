@@ -129,6 +129,7 @@ impl EmployeeView {
         self.chat.history.clear();
         self.chat.error = None;
         self.chat.approval = None;
+        self.chat.context_open = false;
         self.chat.generation = self.chat.generation.wrapping_add(1);
         cx.notify();
     }

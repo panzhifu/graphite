@@ -126,6 +126,9 @@ pub(crate) fn request_body(
         }}));
     }
     let mut body = json!({"model":model,"messages":messages,"tools":tools,"stream":stream});
+    if stream {
+        body["stream_options"] = json!({"include_usage": true});
+    }
     if thinking_disabled {
         body["thinking"] = json!({"type":"disabled"});
     }

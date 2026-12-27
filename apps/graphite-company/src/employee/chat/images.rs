@@ -3,8 +3,7 @@
 use super::super::EmployeeView;
 use base64::Engine as _;
 use gpui_kit::{
-    AnyElement, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, ObjectFit,
-    PathPromptOptions, StyledImage, Window,
+    AnyElement, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, ObjectFit, StyledImage,
     component::{ActiveTheme, h_flex},
     div, img,
     prelude::*,
@@ -123,36 +122,6 @@ pub(super) fn images_from_clipboard(item: &ClipboardItem) -> Vec<ChatImage> {
 }
 
 impl EmployeeView {
-    pub(super) fn pick_chat_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.streaming {
-            return;
-        }
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let loaded = cx
-                .background_executor()
-                .spawn(async move { load_paths(paths) })
-                .await;
-            let _ = this.update_in(cx, |view, _, cx| match loaded {
-                Ok(images) if !images.is_empty() => view.add_chat_images(images, cx),
-                Ok(_) => {}
-                Err(error) => {
-                    view.chat.error = Some(error);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn add_chat_images(&mut self, images: Vec<ChatImage>, cx: &mut Context<Self>) {
         if self.chat.streaming {
             return;

@@ -59,7 +59,9 @@ pub fn compress_session(
     let mut source = session.events().peekable();
     while let Some(event) = source.next() {
         match event {
-            SessionEvent::TurnEnd { .. } | SessionEvent::ToolResult { .. } => continue,
+            SessionEvent::TurnEnd { .. }
+            | SessionEvent::ToolResult { .. }
+            | SessionEvent::Usage { .. } => continue,
             SessionEvent::ToolCall { id, name, .. } => {
                 if let Some(result) = source.next_if(|next| {
                     matches!(next, SessionEvent::ToolResult { call_id, name: tool, .. }
@@ -179,7 +181,7 @@ fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
             output: truncate_chars(output, limit),
             ok: *ok,
         }),
-        SessionEvent::TurnEnd { .. } => None,
+        SessionEvent::TurnEnd { .. } | SessionEvent::Usage { .. } => None,
     }
 }
 
@@ -225,7 +227,7 @@ fn summarize(events: &[&SessionEvent]) -> String {
                 ));
             }
             SessionEvent::System { text } => snippets.push(truncate_chars(text, 160)),
-            SessionEvent::TurnEnd { .. } => {}
+            SessionEvent::TurnEnd { .. } | SessionEvent::Usage { .. } => {}
         }
     }
 

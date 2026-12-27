@@ -18,6 +18,7 @@ mod session;
 mod store;
 mod streaming;
 mod subagent;
+mod token_meter;
 mod tool;
 mod vision;
 
@@ -57,5 +58,6 @@ pub use streaming::{AgentStreamEvent, ModelStreamEvent, ToolCallDelta};
 pub use subagent::{
     LocalSubAgentSpawner, SubAgentKind, SubAgentRequest, SubAgentResult, SubAgentSpawner,
 };
+pub use token_meter::{ContextBreakdown, ContextSnapshot, context_snapshot};
 pub use tool::{NoTools, ToolDispatcher, ToolInvocation};
 pub use vision::ModelImage;

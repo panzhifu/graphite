@@ -439,6 +439,15 @@ mod tests {
 
         let body = OpenAiCompatibleAdapter::build_request_body(&request(), "gpt-test", true);
         assert_eq!(body["thinking"]["type"], "disabled");
+
+        let streamed = OpenAiCompatibleAdapter::build_request_body_with_stream(
+            &request(),
+            "gpt-test",
+            false,
+            true,
+        );
+        assert_eq!(streamed["stream"], true);
+        assert_eq!(streamed["stream_options"]["include_usage"], true);
     }
 
     #[test]

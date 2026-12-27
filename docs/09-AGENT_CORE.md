@@ -80,6 +80,7 @@ crates/pg-agent-core/
 │   ├── session.rs        # append-only 会话日志
 │   ├── loop_engine.rs    # turn / step 主循环与 ModelAdapter 端口
 │   ├── context.rs        # 上下文预算与确定性摘要
+│   ├── token_meter.rs    # 上下文占用快照、启发式估算与 token 构成
 │   ├── deepseek.rs       # DeepSeek Chat Completions + SSE
 │   ├── openai_compatible.rs # OpenAI-compatible / Ollama Chat Completions + SSE
 │   ├── provider.rs       # provider 名到 ModelAdapter 的映射
@@ -109,9 +110,13 @@ pub enum SessionEvent {
     ToolCall { id: String, name: String, arguments: serde_json::Value },
     ToolResult { call_id: String, name: String, output: String, ok: bool },
     System { text: String },
+    Usage { model, context_window, input_tokens, output_tokens,
+            system_tokens, tools_tokens, message_tokens },
     TurnEnd { reason: String },
 }
 ```
+
+`SessionEvent::Usage` 在配置了 `AgentLoop::with_context_window` 且模型返回 usage 时随模型响应写入会话日志（位于该次响应对应的助手/工具事件之前），保存提供方报告的输入/输出 token 与请求的启发式构成。`context_window = 0` 时关闭记录。
 
 约束：事件只追加；每条事件带单调递增 `SessionSeq`；支持 JSONL 序列化与多会话索引。
 
@@ -170,6 +175,8 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 - **查询检索**：`KnowledgeQuery { text, tags, kind, include_unmatched, limit }` 与 `KnowledgeHit { item, score }`；`Knowledge::search` 按标题/标签/结构化属性/正文/来源做中英文词项与 CJK bigram 匹配并稳定排序。`AgentLoop` 构建请求时把最近一条用户消息文本传入 `Knowledge::context` 作为检索 query，预算内优先注入最相关的条目；无匹配时按存储顺序兜底。
 - **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘、越权读取与 `search` 召回；策略校验仍以 `SessionId` 为主。
 - 应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆与技能文档。
+
+**上下文用量（`context_snapshot`）**：`token_meter.rs` 从最近一条 `SessionEvent::Usage` 读取提供方 prompt token 作为锚点，把其后追加的消息、工具调用/结果按固定启发式（4 字符 ≈ 1 token + 结构/角色开销，图片按固定估算）折算为增量，得到下一次请求的预计占用（`projected_tokens`），并按 `system_tokens / tools_tokens / message_tokens` 拆分构成；同时通过 `compress_session` 计算当前本地裁剪预算已用字符数。该快照仅用于界面参考，不参与 `compress_session` 或压缩决策；无 usage 样本时不返回。OpenAI 兼容与 DeepSeek 流式请求自动附加 `stream_options.include_usage = true` 以获取 usage 尾块。
 
 `SessionEvent::UserWithImages { text, images }` 可在会话中持久化用户图片；`AgentLoop::with_input_images` 将其写入用户事件，`with_turn_images` 仍只把临时图片（如员工自身形象）合并到最新用户请求。`Message::UserWithImages { text, images }` 携带本轮临时图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
 

@@ -73,6 +73,7 @@ pub(crate) struct EmployeeView {
     config: pg_config::AppConfig,
     ai_model: Entity<InputState>,
     ai_base_url: Entity<InputState>,
+    ai_context_window: Entity<InputState>,
     ai_api_key: Entity<InputState>,
     settings_open: bool,
     settings_error: Option<crate::ui_error::UiError>,
@@ -97,6 +98,11 @@ impl EmployeeView {
         let ai_base_url = cx.new(|cx| {
             let mut input = InputState::new(window, cx);
             input.set_value(config.ai.base_url.clone(), window, cx);
+            input
+        });
+        let ai_context_window = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(config.ai.context_window.to_string(), window, cx);
             input
         });
         let ai_api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
@@ -124,6 +130,7 @@ impl EmployeeView {
             config,
             ai_model,
             ai_base_url,
+            ai_context_window,
             ai_api_key,
             settings_open: false,
             settings_error: None,

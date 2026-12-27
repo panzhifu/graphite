@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AGENT_SESSION_VERSION, SessionId, ToolRisk};
+use crate::{AGENT_SESSION_VERSION, ContextBudget, SessionId, ToolRisk, context_snapshot};
 use serde_json::json;
 
 struct EchoDispatcher;
@@ -145,6 +145,82 @@ fn cancelled_after_model_call_appends_turn_end() {
         event,
         SessionEvent::TurnEnd { reason } if reason == "cancelled"
     )));
+}
+
+struct UsageAdapter;
+
+impl ModelAdapter for UsageAdapter {
+    fn name(&self) -> &str {
+        "usage-adapter"
+    }
+
+    fn complete(&self, _: &ModelRequest) -> AgentResult<ModelResponse> {
+        Ok(ModelResponse {
+            actions: vec![ModelAction::Text("done".into())],
+            usage: Some(TokenUsage {
+                input_tokens: 120,
+                output_tokens: 15,
+            }),
+        })
+    }
+}
+
+#[test]
+fn usage_samples_are_recorded_when_context_window_is_configured() {
+    let engine = AgentLoop::new(Box::new(UsageAdapter), EchoDispatcher, 1)
+        .with_context_window(8_000)
+        .with_model_label("demo-model")
+        .with_system_prompt("system prompt")
+        .with_context_budget(ContextBudget::default());
+    let mut session = Session::new(SessionId::new("usage"));
+    engine.run_turn(&mut session, "hello").unwrap();
+
+    let usage = session
+        .events()
+        .find_map(|event| match event {
+            SessionEvent::Usage {
+                model,
+                context_window,
+                input_tokens,
+                output_tokens,
+                system_tokens,
+                tools_tokens,
+                message_tokens,
+            } => Some((
+                model.clone(),
+                *context_window,
+                *input_tokens,
+                *output_tokens,
+                *system_tokens,
+                *tools_tokens,
+                *message_tokens,
+            )),
+            _ => None,
+        })
+        .expect("usage event");
+    assert_eq!(usage.0, "demo-model");
+    assert_eq!(usage.1, 8_000);
+    assert_eq!(usage.2, 120);
+    assert_eq!(usage.3, 15);
+    assert!(usage.4 > 0);
+    assert!(usage.5 > 0);
+    assert!(usage.6 > 0);
+
+    let snapshot = context_snapshot(&session, ContextBudget::default()).unwrap();
+    assert_eq!(snapshot.model, "demo-model");
+    assert!(snapshot.projected_tokens > 120);
+}
+
+#[test]
+fn usage_samples_stay_disabled_without_a_context_window() {
+    let engine = AgentLoop::new(Box::new(UsageAdapter), EchoDispatcher, 1);
+    let mut session = Session::new(SessionId::new("usage-off"));
+    engine.run_turn(&mut session, "hello").unwrap();
+    assert!(
+        !session
+            .events()
+            .any(|event| matches!(event, SessionEvent::Usage { .. }))
+    );
 }
 
 #[test]
