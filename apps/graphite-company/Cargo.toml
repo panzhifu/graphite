@@ -30,6 +30,7 @@ pg-tool-runtime.workspace = true
 pg-canvas-ui.workspace = true
 pg-shell.workspace = true
 pg-worktree.workspace = true
+pg-github.workspace = true
 graphite-company-model.workspace = true
 pg-employee.workspace = true
 pg-interaction.workspace = true

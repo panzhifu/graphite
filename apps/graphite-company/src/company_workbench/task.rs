@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{
     AiSuggestion, DepartmentId, DocumentDiff, EmployeeId, ReviewAuthorization, ReviewDecision,
-    ReviewOutcome, ReviewerKind, TaskEvent, TaskId, TaskStatus,
+    ReviewOutcome, ReviewerKind, TaskEvent, TaskId, TaskPullRequest, TaskPullRequestState,
+    TaskStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +42,8 @@ pub struct Task {
     candidate_markdown: Vec<TaskMarkdown>,
     #[serde(default)]
     project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull_request: Option<TaskPullRequest>,
     diffs: Vec<DocumentDiff>,
     partial_diffs: Vec<DocumentDiff>,
     blocked_from: Option<TaskStatus>,
@@ -85,6 +88,7 @@ impl Task {
             baseline_markdown: Vec::new(),
             candidate_markdown: Vec::new(),
             project_id: None,
+            pull_request: None,
             diffs: Vec::new(),
             partial_diffs: Vec::new(),
             blocked_from: None,
@@ -153,6 +157,72 @@ impl Task {
     pub fn with_project(mut self, project_id: Option<String>) -> Self {
         self.project_id = project_id;
         self
+    }
+
+    pub fn pull_request(&self) -> Option<&TaskPullRequest> {
+        self.pull_request.as_ref()
+    }
+
+    pub fn link_pull_request(&mut self, pull_request: TaskPullRequest) -> AppResult<()> {
+        if self.status.is_terminal() {
+            return Err(self.illegal("link_pull_request"));
+        }
+        if let Some(existing) = &self.pull_request
+            && (existing.repository != pull_request.repository
+                || existing.number != pull_request.number)
+        {
+            return Err(invalid(
+                "task is already linked to a different pull request",
+            ));
+        }
+        if self.pull_request.as_ref() == Some(&pull_request) {
+            return Ok(());
+        }
+        self.pull_request = Some(pull_request);
+        self.bump_revision()
+    }
+
+    /// Refresh the linked pull request snapshot. A merged pull request completes
+    /// an in-progress or awaiting-review task and records a GitHub event.
+    pub fn apply_pull_request_snapshot(&mut self, pull_request: TaskPullRequest) -> AppResult<()> {
+        let Some(existing) = &self.pull_request else {
+            return Err(invalid("task has no linked pull request"));
+        };
+        if existing.repository != pull_request.repository || existing.number != pull_request.number
+        {
+            return Err(invalid(
+                "pull request does not match the linked pull request",
+            ));
+        }
+        let merged = pull_request.state == TaskPullRequestState::Merged;
+        let number = pull_request.number;
+        let changed = self.pull_request.as_ref() != Some(&pull_request);
+        self.pull_request = Some(pull_request);
+        let complete = merged
+            && matches!(
+                self.status,
+                TaskStatus::InProgress | TaskStatus::AwaitingDocumentReview
+            );
+        if complete {
+            self.transition(
+                TaskStatus::Completed,
+                Some("github".to_owned()),
+                Some(format!("GitHub PR #{number} merged")),
+            );
+            Ok(())
+        } else if changed {
+            self.bump_revision()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn bump_revision(&mut self) -> AppResult<()> {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| invalid("task revision exhausted"))?;
+        Ok(())
     }
 
     pub fn partial_diffs(&self) -> &[DocumentDiff] {
@@ -303,7 +373,9 @@ impl Task {
     ) -> AppResult<()> {
         self.ensure_status(&[TaskStatus::AwaitingDocumentReview], "apply_review")?;
         self.check_authorization(authorization)?;
-        if self.candidate_pins.is_empty() {
+        if self.candidate_pins.is_empty()
+            && !(self.project_id.is_some() && self.document_references.is_empty())
+        {
             return Err(invalid("review decision carries no reviewed hashes"));
         }
         let decision =

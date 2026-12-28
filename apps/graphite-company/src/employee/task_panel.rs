@@ -2,6 +2,7 @@
 
 mod actions;
 mod detail;
+mod pr;
 
 use self::actions::{TaskAction, TaskFilter, TaskSnapshot, execute, load_snapshot};
 use crate::company_workbench::model::{TaskId, TaskStatus};
@@ -308,6 +309,16 @@ impl TaskPanel {
             let assignee = task
                 .assignee_id()
                 .map_or_else(|| "未分派".to_owned(), ToString::to_string);
+            let pr = task
+                .pull_request()
+                .map(|link| {
+                    format!(
+                        " · PR #{} {}",
+                        link.number,
+                        self::pr::pr_state_label(link.state)
+                    )
+                })
+                .unwrap_or_default();
             list = list.child(
                 v_flex()
                     .id(ElementId::Name(format!("task-card-{}", task.id()).into()))
@@ -350,7 +361,7 @@ impl TaskPanel {
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "{} · 负责人 {} · 文档 {} · 变更 {}",
+                                "{} · 负责人 {} · 文档 {} · 变更 {}{pr}",
                                 task.id(),
                                 assignee,
                                 task.document_references().len(),

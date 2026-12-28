@@ -8,7 +8,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::{SandboxMode, ShellError};
+#[cfg(windows)]
+use crate::SandboxMode;
+use crate::ShellError;
 
 pub(crate) struct SpawnSpec {
     pub program: PathBuf,
@@ -17,6 +19,7 @@ pub(crate) struct SpawnSpec {
     pub stdin_pipe: bool,
     pub stdout_pipe: bool,
     pub stderr_pipe: bool,
+    #[cfg(windows)]
     pub sandbox: Option<(SandboxMode, PathBuf)>,
 }
 
@@ -197,12 +200,11 @@ fn normalize_std_status(status: std::process::ExitStatus) -> i32 {
     1
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(windows)]
     fn normalizes_windows_extended_length_cwd() {
         assert_eq!(
             normalize_cwd(std::path::Path::new(r"\\?\C:\projects\demo")),

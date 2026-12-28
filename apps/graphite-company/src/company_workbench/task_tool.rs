@@ -4,6 +4,7 @@
 use graphite_company_model::CanvasRef;
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 use pg_error::{AppError, ErrorCode};
+use pg_github::{GhCli, GitHubClient};
 use pg_tool_api::{ToolCapability, ToolOutputSpec};
 use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Map, Value, json};
@@ -18,6 +19,7 @@ use super::permissions::{LEVEL_BOSS, capabilities};
 use super::sqlite_task_repository::SqliteTaskRepository;
 use super::task::Task;
 use super::workspace_store::parse_document_id;
+use super::{github_flow, task_project};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskOp {
@@ -386,6 +388,10 @@ fn update(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     }
     let task = match action {
         "start" => {
+            if task.project_id().is_some() {
+                task_project::ensure_worktree(&ctx.workspace.config_root, &task)
+                    .map_err(tool_error)?;
+            }
             let docs = open_documents(ctx)?;
             let resolver = EngineCanvasResolver::new(docs.engine.document());
             ledger.start(id, &resolver).map_err(tool_error)?
@@ -431,14 +437,22 @@ fn review(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
         .map(str::trim)
         .filter(|comment| !comment.is_empty())
         .map(str::to_owned);
-    let mut ledger = open_ledger(ctx)?;
+    let ledger = open_ledger(ctx)?;
     let task = ledger.get(id).map_err(tool_error)?;
     let authorization = review_authorization(ctx, &task)?;
     let docs = open_documents(ctx)?;
     let resolver = EngineCanvasResolver::new(docs.engine.document());
-    let reviewed = ledger
-        .apply_review(id, &authorization, outcome, comment, &resolver)
-        .map_err(tool_error)?;
+    let client = GitHubClient::new(GhCli::new());
+    let reviewed = github_flow::review_task_with(
+        &ctx.workspace.config_root,
+        &client,
+        id,
+        &authorization,
+        outcome,
+        comment,
+        &resolver,
+    )
+    .map_err(tool_error)?;
     Ok(json!({"task": task_json(&reviewed)?}))
 }
 
@@ -447,8 +461,9 @@ fn cancel(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     require_keys(object, &["task_id", "reason"])?;
     let id = parse_task_id(required_str(object, "task_id")?)?;
     let reason = required_str(object, "reason")?;
-    let mut ledger = open_ledger(ctx)?;
-    let task = ledger.cancel(id, reason).map_err(tool_error)?;
+    let client = GitHubClient::new(GhCli::new());
+    let task = github_flow::cancel_task_with(&ctx.workspace.config_root, &client, id, reason)
+        .map_err(tool_error)?;
     Ok(json!({"task": task_json(&task)?}))
 }
 

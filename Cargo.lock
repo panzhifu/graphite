@@ -3516,6 +3516,7 @@ dependencies = [
  "pg-config",
  "pg-employee",
  "pg-error",
+ "pg-github",
  "pg-history",
  "pg-interaction",
  "pg-log",
@@ -5911,6 +5912,14 @@ name = "pg-geometry"
 version = "0.1.1"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "pg-github"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

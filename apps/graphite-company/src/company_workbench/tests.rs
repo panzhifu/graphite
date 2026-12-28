@@ -10,7 +10,7 @@ use super::ledger::{MemoryTaskRepository, TaskLedger, TaskRepository};
 use super::model::TaskStatus;
 use super::model::{
     AiSuggestion, DepartmentId, EmployeeId, ReviewAuthorization, ReviewOutcome, ReviewerAuthority,
-    ReviewerKind,
+    ReviewerKind, TaskPullRequest, TaskPullRequestState,
 };
 use super::task::Task;
 use pg_error::{AppError, ErrorCode as DecisionCode};
@@ -457,4 +457,80 @@ fn task_serializes_through_json() {
     let json = serde_json::to_string(&task).unwrap();
     let restored: Task = serde_json::from_str(&json).unwrap();
     assert_eq!(restored, task);
+}
+
+fn pull_request_link(number: u64, state: TaskPullRequestState) -> TaskPullRequest {
+    TaskPullRequest {
+        repository: "owner/project".into(),
+        number,
+        url: format!("https://github.com/owner/project/pull/{number}"),
+        title: "PR".into(),
+        state,
+        draft: false,
+        head_ref: "company/task-pr".into(),
+        base_ref: "main".into(),
+        head_sha: "abc123".into(),
+        head_repository: Some("owner/project".into()),
+        merge_commit: (state == TaskPullRequestState::Merged).then(|| "merge123".into()),
+        merged_at: None,
+        mergeable: Some("MERGEABLE".into()),
+        review_decision: None,
+        checks_total: 0,
+        checks_passing: 0,
+        checks_failing: 0,
+        checks_pending: 0,
+        commit_count: 1,
+        synced_at: 10,
+    }
+}
+
+#[test]
+fn pull_request_link_serializes_and_merged_snapshot_completes_project_task() {
+    let mut task = Task::new("project task", None, None, Vec::new())
+        .unwrap()
+        .with_project(Some("PRJ-0001".into()));
+    let plain = serde_json::to_value(&task).unwrap();
+    assert!(plain.get("pull_request").is_none());
+    task.mark_ready().unwrap();
+    let resolver = MemoryCanvasResolver::new();
+    task.start(&resolver).unwrap();
+    task.propose_completion(&resolver).unwrap();
+    assert_eq!(task.status(), TaskStatus::AwaitingDocumentReview);
+    let revision = task.revision();
+    task.link_pull_request(pull_request_link(7, TaskPullRequestState::Open))
+        .unwrap();
+    assert_eq!(task.revision(), revision + 1);
+    assert!(
+        task.link_pull_request(pull_request_link(8, TaskPullRequestState::Open))
+            .is_err()
+    );
+    let mut wrong = pull_request_link(7, TaskPullRequestState::Merged);
+    wrong.repository = "owner/other".into();
+    assert!(task.apply_pull_request_snapshot(wrong).is_err());
+    task.apply_pull_request_snapshot(pull_request_link(7, TaskPullRequestState::Merged))
+        .unwrap();
+    assert_eq!(task.status(), TaskStatus::Completed);
+    let last = task.events().last().unwrap();
+    assert_eq!(last.actor_id.as_deref(), Some("github"));
+    assert!(last.note.as_deref().unwrap().contains("PR #7"));
+}
+
+#[test]
+fn project_only_task_review_does_not_require_document_hashes() {
+    let mut task = Task::new("project only", None, None, Vec::new())
+        .unwrap()
+        .with_project(Some("PRJ-0001".into()));
+    task.mark_ready().unwrap();
+    let resolver = MemoryCanvasResolver::new();
+    task.start(&resolver).unwrap();
+    task.propose_completion(&resolver).unwrap();
+    task.apply_review(
+        &god_acceptance(),
+        ReviewOutcome::Accepted,
+        Some("done".into()),
+        &resolver,
+    )
+    .unwrap();
+    assert_eq!(task.status(), TaskStatus::Completed);
+    assert_eq!(task.review_history().len(), 1);
 }

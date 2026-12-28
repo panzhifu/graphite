@@ -15,6 +15,8 @@ fn seeds_three_cumulative_levels() {
             .capabilities
             .contains(capabilities::DEVELOPER_SHELL)
     );
+    assert!(levels[1].capabilities.contains(capabilities::TASK_GITHUB));
+    assert!(!levels[0].capabilities.contains(capabilities::TASK_GITHUB));
     assert_eq!(
         store.effective_capabilities("GH-0001").unwrap(),
         levels[0].capabilities

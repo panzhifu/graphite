@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
+use super::project_github::{self, CloneProjectInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectOp {
@@ -16,15 +17,17 @@ pub enum ProjectOp {
     Update,
     Archive,
     Delete,
+    Clone,
 }
 
 impl ProjectOp {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Query,
         Self::Register,
         Self::Update,
         Self::Archive,
         Self::Delete,
+        Self::Clone,
     ];
 
     pub fn name(self) -> &'static str {
@@ -34,13 +37,14 @@ impl ProjectOp {
             Self::Update => "company.project.update",
             Self::Archive => "company.project.archive",
             Self::Delete => "company.project.delete",
+            Self::Clone => "company.project.clone",
         }
     }
 
     fn capability(self) -> &'static str {
         match self {
             Self::Query => capabilities::PROJECT_READ,
-            Self::Register | Self::Update | Self::Archive | Self::Delete => {
+            Self::Register | Self::Update | Self::Archive | Self::Delete | Self::Clone => {
                 capabilities::PROJECT_MANAGE
             }
         }
@@ -51,6 +55,7 @@ impl ProjectOp {
             Self::Query => ToolRisk::ReadOnly,
             Self::Register | Self::Update | Self::Archive => ToolRisk::Write,
             Self::Delete => ToolRisk::Destructive,
+            Self::Clone => ToolRisk::Network,
         }
     }
 
@@ -70,6 +75,9 @@ impl ProjectOp {
             }
             Self::Delete => {
                 "Permanently remove a project node from the overview canvas. This only removes the node record and never deletes the real project directory. Requires user approval."
+            }
+            Self::Clone => {
+                "Clone a GitHub repository into a local directory and register it as a project node. Set fork=true to fork the repository first (for developing third-party GitHub projects) and add the original repository as the upstream remote so task pull requests target it. Requires company.project.manage and user approval."
             }
         }
     }
@@ -122,6 +130,19 @@ impl ProjectOp {
                 "type": "object",
                 "properties": {"project_id": {"type": "string"}},
                 "required": ["project_id"],
+                "additionalProperties": false
+            }),
+            Self::Clone => json!({
+                "type": "object",
+                "properties": {
+                    "repository": {"type": "string", "description": "GitHub repository owner/name or URL."},
+                    "root_path": {"type": "string", "description": "Absolute destination directory (must be empty or not exist)."},
+                    "fork": {"type": "boolean", "description": "Fork the repository first and set upstream to the original."},
+                    "name": {"type": "string", "description": "Project display name; defaults to repository name."},
+                    "description": {"type": "string"},
+                    "default_branch": {"type": "string", "description": "Default branch; detected from the clone when omitted."}
+                },
+                "required": ["repository", "root_path"],
                 "additionalProperties": false
             }),
         }
@@ -180,10 +201,62 @@ impl Tool<CompanyPermissionContext> for ProjectTool {
             ProjectOp::Update => update(ctx, object)?,
             ProjectOp::Archive => archive(ctx, object)?,
             ProjectOp::Delete => delete(ctx, object)?,
+            ProjectOp::Clone => clone_project(ctx, object)?,
         };
         serde_json::to_string(&value)
             .map_err(|error| invalid(&format!("serialize result: {error}")))
     }
+}
+
+fn clone_project(
+    ctx: &mut CompanyPermissionContext,
+    object: &Map<String, Value>,
+) -> AgentResult<Value> {
+    check_keys(
+        object,
+        &[
+            "repository",
+            "root_path",
+            "fork",
+            "name",
+            "description",
+            "default_branch",
+        ],
+    )?;
+    require_keys(object, &["repository", "root_path"])?;
+    let repository = required_str(object, "repository")?;
+    let root_path = required_str(object, "root_path")?;
+    let fork = optional_bool(object, "fork")?.unwrap_or(false);
+    let name = optional_str(object, "name")?;
+    let description = optional_str(object, "description")?;
+    let default_branch = optional_str(object, "default_branch")?;
+    let input = CloneProjectInput {
+        repository,
+        root_path,
+        fork,
+        name,
+        description,
+        default_branch,
+    };
+    let cloned =
+        project_github::clone_project(&ctx.workspace.config_root, &input).map_err(tool_error)?;
+    let detail = format!(
+        "repository={} root={} fork={} target={}",
+        cloned.repository, root_path, cloned.fork, cloned.target_repository
+    );
+    audit(
+        ctx,
+        &cloned.project.project_id,
+        "project.clone",
+        Some(&detail),
+    )?;
+    Ok(json!({
+        "project_id": cloned.project.project_id,
+        "project": cloned.project,
+        "repository": cloned.repository.full_name(),
+        "target_repository": cloned.target_repository.full_name(),
+        "fork": cloned.fork
+    }))
 }
 
 fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {

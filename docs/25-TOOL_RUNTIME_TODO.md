@@ -221,6 +221,8 @@
 
 ## 3.1 进度记录
 
+- 2026-12-28：任务系统接入 GitHub PR（DOC-083）：新增 `crates/pg-github`（`GitHubRepo` / `PullRequest` / `GitHubOps` / `GhCli`/`GitHubClient`，仅依赖 `gh` CLI 登录态）；`pg-worktree` 增加 `remotes`（读取原始 `remote.<name>.url`）、`ensure_remote`、`push_branch`、`commits_ahead`；`Task` 新增可选 `pull_request` 快照、`link_pull_request`、`apply_pull_request_snapshot`（merged 自动完成），仅项目任务允许空候选哈希审阅；新增 `company.task.pull_request`（`company.task.github`，L2/L3）与 `company.project.clone`（`company.project.manage`，Network 审批）；`github_flow` 统一实现创建/绑定/同步/关闭 PR、接受合并/要求修改/拒绝/取消对齐，任务面板新增 PR 区块与列表标记；验证：`cargo test -p pg-github`（9）、`cargo test -p pg-worktree`（7）、`cargo test -p graphite-company github_flow::tests`（7）、`project_github::tests`（2）。
+
 - 2026-12-27：任务面板升级为 PR 式“筛选列表 + 详情”；新增任务筛选、详情页（元数据、变更文件、审阅记录、时间线、评论/意见输入）、UI 审阅操作（TaskLedger mark_ready/start/propose_completion/review/block/resume/cancel，God/操作者审阅）；拆分 `task_panel/actions.rs`、`task_panel/detail.rs`；Rust 工具链升级至 nightly 1.103.0（2026-12-27），确认 gpui-kit 1.1.0 已是最新。
 - 2026-12-27：补齐员工形象建模 v1：`pg-employee` 配方新增 cylinder/cone/torus 基础体；`pg-modeler::Scene::diagnostics` 增加 watertight、boundary/non-manifold 边、非正体积与部件近似接触警告；新增 `company.avatar.rollback` 与 `company_avatar_recipe_history` 表，`company.avatar.read` 返回历史版本，保存/回滚持续递增版本并审计；MCP 增加 `enabled` 开关、server instructions 注入系统提示、应用启动后每 2 秒轮询 `mcp.json` 热重载、设置页显示配置路径。
 - 2026-12-27：接入员工形象建模工具与 MCP 运行时：新增 `company.avatar.spec/read/eval/preview/save` 工具（配方/GLB 编译、诊断、PNG 预览、`company_avatar_recipes` 配方版本持久化、自改/改他人权限与审计、保存后刷新员工列表）；`company_workbench/mcp_runtime.rs` 启动后台加载 `<配置目录>/mcp.json`，员工对话与消息 worker 均通过 `McpToolDispatcher` 合并 MCP 工具（默认 Network 风险，审批/后台拒绝）；补充应用层测试与文档。

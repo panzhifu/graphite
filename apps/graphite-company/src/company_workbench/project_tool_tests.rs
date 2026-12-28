@@ -197,6 +197,11 @@ fn project_tools_follow_profile_capabilities_and_risks() {
         .find(|spec| spec.name == "company.project.delete")
         .unwrap();
     assert_eq!(delete.risk, pg_agent_core::ToolRisk::Destructive);
+    let clone = specs
+        .iter()
+        .find(|spec| spec.name == "company.project.clone")
+        .unwrap();
+    assert_eq!(clone.risk, pg_agent_core::ToolRisk::Network);
     let employee_names: Vec<_> = employee
         .registry
         .discover(CompanyProfile::Employee, &employee.access)

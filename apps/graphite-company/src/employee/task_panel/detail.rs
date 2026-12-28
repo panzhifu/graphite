@@ -183,7 +183,11 @@ impl TaskPanel {
                         .when(is_git, |row| {
                             row.child(self.action_button(
                                 "task-project-merge",
-                                "合并项目",
+                                if task.pull_request().is_some() {
+                                    "合并 PR"
+                                } else {
+                                    "合并项目"
+                                },
                                 true,
                                 cx,
                                 move |panel, cx| {
@@ -215,6 +219,8 @@ impl TaskPanel {
             }
             body = body.child(section);
         }
+
+        body = body.child(self.pull_request_section(task, snapshot, cx));
 
         let mut changes = v_flex()
             .w_full()
@@ -554,7 +560,11 @@ impl TaskPanel {
                 buttons = buttons
                     .child(self.action_button(
                         "task-action-accept",
-                        "接受",
+                        if task.pull_request().is_some() {
+                            "接受并合并 PR"
+                        } else {
+                            "接受"
+                        },
                         true,
                         cx,
                         move |panel, cx| {

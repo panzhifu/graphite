@@ -78,6 +78,16 @@ fn profiles_filter_tools_and_capabilities() {
     assert!(boss_names.iter().any(|name| name == "company.permission"));
     assert!(boss_names.iter().any(|name| name == "developer.shell"));
     assert!(boss_names.iter().any(|name| name == "developer.worktree"));
+    assert!(
+        boss_names
+            .iter()
+            .any(|name| name == "company.task.pull_request")
+    );
+    assert!(
+        boss_names
+            .iter()
+            .any(|name| name == "company.project.clone")
+    );
     let head_names: Vec<_> = registry
         .discover(CompanyProfile::DepartmentHead, &head)
         .into_iter()
@@ -85,6 +95,11 @@ fn profiles_filter_tools_and_capabilities() {
         .collect();
     assert!(head_names.iter().any(|name| name == "company.permission"));
     assert!(head_names.iter().any(|name| name == "company.task.create"));
+    assert!(
+        head_names
+            .iter()
+            .any(|name| name == "company.task.pull_request")
+    );
     assert!(
         head_names
             .iter()
@@ -115,6 +130,11 @@ fn profiles_filter_tools_and_capabilities() {
         !employee_names
             .iter()
             .any(|name| name == "company.task.create")
+    );
+    assert!(
+        !employee_names
+            .iter()
+            .any(|name| name == "company.task.pull_request")
     );
     assert!(
         !employee_names

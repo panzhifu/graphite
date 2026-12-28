@@ -302,6 +302,92 @@ pub struct AiSuggestion {
     pub rationale: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPullRequestState {
+    #[default]
+    Open,
+    Merged,
+    Closed,
+}
+
+/// Pull request snapshot linked to a task. Stored inside the task JSON so
+/// existing rows keep loading through `#[serde(default)]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPullRequest {
+    pub repository: String,
+    pub number: u64,
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub state: TaskPullRequestState,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub head_ref: String,
+    #[serde(default)]
+    pub base_ref: String,
+    #[serde(default)]
+    pub head_sha: String,
+    #[serde(default)]
+    pub head_repository: Option<String>,
+    #[serde(default)]
+    pub merge_commit: Option<String>,
+    #[serde(default)]
+    pub merged_at: Option<String>,
+    #[serde(default)]
+    pub mergeable: Option<String>,
+    #[serde(default)]
+    pub review_decision: Option<String>,
+    #[serde(default)]
+    pub checks_total: u32,
+    #[serde(default)]
+    pub checks_passing: u32,
+    #[serde(default)]
+    pub checks_failing: u32,
+    #[serde(default)]
+    pub checks_pending: u32,
+    #[serde(default)]
+    pub commit_count: u32,
+    #[serde(default)]
+    pub synced_at: i64,
+}
+
+impl TaskPullRequest {
+    pub fn from_snapshot(snapshot: &pg_github::PullRequest, synced_at: i64) -> Self {
+        Self {
+            repository: snapshot.repository.full_name(),
+            number: snapshot.number,
+            url: snapshot.url.clone(),
+            title: snapshot.title.clone(),
+            state: match snapshot.state {
+                pg_github::PullRequestState::Open => TaskPullRequestState::Open,
+                pg_github::PullRequestState::Merged => TaskPullRequestState::Merged,
+                pg_github::PullRequestState::Closed => TaskPullRequestState::Closed,
+            },
+            draft: snapshot.draft,
+            head_ref: snapshot.head_ref.clone(),
+            base_ref: snapshot.base_ref.clone(),
+            head_sha: snapshot.head_sha.clone(),
+            head_repository: snapshot
+                .head_repository
+                .as_ref()
+                .map(pg_github::GitHubRepo::full_name),
+            merge_commit: snapshot.merge_commit.clone(),
+            merged_at: snapshot.merged_at.clone(),
+            mergeable: snapshot.mergeable.clone(),
+            review_decision: snapshot.review_decision.clone(),
+            checks_total: snapshot.checks.total,
+            checks_passing: snapshot.checks.passing,
+            checks_failing: snapshot.checks.failing,
+            checks_pending: snapshot.checks.pending,
+            commit_count: snapshot.commit_count,
+            synced_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskEvent {
     pub sequence: u64,

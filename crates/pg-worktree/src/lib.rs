@@ -18,13 +18,15 @@ pub use diff::{DiffFile, WorkingDiff};
 /// callers (project registration, Git Diff panel, worktree tools) never flash
 /// or accumulate console windows for each Git invocation.
 pub(crate) fn git_command() -> Command {
-    let mut command = Command::new("git");
+    let command = Command::new("git");
     #[cfg(windows)]
-    {
+    let command = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = command;
         command.creation_flags(CREATE_NO_WINDOW);
-    }
+        command
+    };
     command
 }
 
@@ -91,6 +93,12 @@ pub struct Worktree {
     pub branch: String,
     pub base_branch: String,
     pub base_commit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -455,6 +463,94 @@ impl WorktreeRepo {
         Ok(None)
     }
 
+    /// List configured remotes with their fetch URLs.
+    pub fn remotes(&self) -> Result<Vec<Remote>, WorktreeError> {
+        let output = git_in(&self.root, &["remote"])?;
+        let mut remotes = Vec::new();
+        for name in output
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            let key = format!("remote.{name}.url");
+            let Some(url) = git_in(&self.root, &["config", "--get", &key])?
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            remotes.push(Remote {
+                name: name.to_owned(),
+                url,
+            });
+        }
+        Ok(remotes)
+    }
+
+    /// Add a remote when no remote with `name` exists yet; existing remotes are kept.
+    pub fn ensure_remote(&self, name: &str, url: &str) -> Result<(), WorktreeError> {
+        if name.trim().is_empty() || url.trim().is_empty() {
+            return Err(WorktreeError::InvalidArgument(
+                "remote name and url must not be empty".into(),
+            ));
+        }
+        if self.remotes()?.iter().any(|remote| remote.name == name) {
+            return Ok(());
+        }
+        let output = git_command()
+            .args([
+                "-C",
+                &self.root.to_string_lossy(),
+                "remote",
+                "add",
+                name,
+                url,
+            ])
+            .output()?;
+        if !output.status.success() {
+            return Err(git_error("remote add", &output));
+        }
+        Ok(())
+    }
+
+    /// Push the worktree branch HEAD to `remote` and set upstream tracking.
+    pub fn push_branch(&self, worktree: &Worktree, remote: &str) -> Result<(), WorktreeError> {
+        if !worktree.path.is_dir() {
+            return Err(WorktreeError::InvalidArgument(format!(
+                "worktree directory is missing: {}",
+                worktree.path.display()
+            )));
+        }
+        let refspec = format!("HEAD:refs/heads/{}", worktree.branch);
+        let output = git_command()
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "-C",
+                &worktree.path.to_string_lossy(),
+                "push",
+                "--set-upstream",
+                remote,
+                &refspec,
+            ])
+            .output()?;
+        if !output.status.success() {
+            return Err(git_error("push", &output));
+        }
+        Ok(())
+    }
+
+    /// Count commits on the worktree branch since its recorded base commit.
+    pub fn commits_ahead(&self, worktree: &Worktree) -> Result<u32, WorktreeError> {
+        let range = format!("{}..HEAD", worktree.base_commit);
+        let count = git_in(&worktree.path, &["rev-list", "--count", &range])?;
+        count
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| WorktreeError::InvalidArgument(format!("invalid commit count: {count}")))
+    }
+
     pub fn list_worktrees(&self) -> Result<Vec<PathBuf>, WorktreeError> {
         let output = git_in(&self.root, &["worktree", "list", "--porcelain"])?;
         let mut paths = Vec::new();
@@ -609,172 +705,5 @@ fn git_error(command: &str, output: &std::process::Output) -> WorktreeError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn git(dir: &Path, args: &[&str]) {
-        let output = git_command()
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {:?} failed: {}{}",
-            args,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    fn repo() -> (tempfile::TempDir, PathBuf, WorktreeRepo) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        git(&root, &["init", "-b", "main"]);
-        git(&root, &["config", "user.email", "test@example.com"]);
-        git(&root, &["config", "user.name", "Test"]);
-        git(&root, &["config", "core.autocrlf", "false"]);
-        fs::write(root.join("note.txt"), "base\n").unwrap();
-        git(&root, &["add", "."]);
-        git(&root, &["commit", "-m", "initial"]);
-        let repo = WorktreeRepo::open(&root).unwrap();
-        (dir, root, repo)
-    }
-
-    #[test]
-    fn create_review_merge_and_cleanup_worktree() {
-        let (dir, root, repo) = repo();
-        let worktrees = dir.path().join("worktrees");
-        let branch = task_branch("TSK-000001.1");
-        let worktree = repo.create_worktree(&worktrees, &branch, None).unwrap();
-        assert!(worktree.path.is_dir());
-        assert_eq!(worktree.base_branch, "main");
-        assert_eq!(repo.list_worktrees().unwrap().len(), 2);
-
-        fs::write(worktree.path.join("note.txt"), "changed\n").unwrap();
-        fs::write(worktree.path.join("new.txt"), "new\n").unwrap();
-        let report = repo.review(&worktree).unwrap();
-        assert!(report.changed_files.iter().any(|f| f.path == "note.txt"));
-        assert!(report.changed_files.iter().any(|f| f.path == "new.txt"));
-
-        let report = repo.prepare_review(&worktree, "task work").unwrap();
-        assert!(report.diff_stat.contains("note.txt"));
-        assert!(report.patch.contains("+changed"));
-
-        let outcome = repo.merge(&worktree, &MergeOptions::default()).unwrap();
-        let MergeOutcome::Merged {
-            worktree_removed,
-            branch_deleted,
-            ..
-        } = outcome
-        else {
-            panic!("expected merge success, got {outcome:?}");
-        };
-        assert!(worktree_removed && branch_deleted);
-        assert_eq!(
-            fs::read_to_string(root.join("note.txt")).unwrap(),
-            "changed\n"
-        );
-        assert_eq!(fs::read_to_string(root.join("new.txt")).unwrap(), "new\n");
-        assert!(!worktree.path.exists());
-        assert!(!branch_exists(&root, &branch).unwrap());
-    }
-
-    #[test]
-    fn discard_removes_worktree_without_touching_base() {
-        let (dir, root, repo) = repo();
-        let branch = task_branch("TSK-000002");
-        let worktree = repo
-            .create_worktree(&dir.path().join("worktrees"), &branch, None)
-            .unwrap();
-        fs::write(worktree.path.join("note.txt"), "discard me\n").unwrap();
-        repo.discard(&worktree).unwrap();
-        assert!(!worktree.path.exists());
-        assert!(!branch_exists(&root, &branch).unwrap());
-        assert_eq!(fs::read_to_string(root.join("note.txt")).unwrap(), "base\n");
-    }
-
-    #[test]
-    fn conflict_is_detected_before_touching_base_branch() {
-        let (dir, root, repo) = repo();
-        let worktree = repo
-            .create_worktree(&dir.path().join("worktrees"), &task_branch("TSK-3"), None)
-            .unwrap();
-        fs::write(worktree.path.join("note.txt"), "branch change\n").unwrap();
-        repo.prepare_review(&worktree, "branch change").unwrap();
-
-        fs::write(root.join("note.txt"), "main change\n").unwrap();
-        git(&root, &["add", "note.txt"]);
-        git(&root, &["commit", "-m", "main change"]);
-
-        let outcome = repo.merge(&worktree, &MergeOptions::default()).unwrap();
-        assert!(matches!(outcome, MergeOutcome::Conflict { .. }));
-        assert_eq!(
-            fs::read_to_string(root.join("note.txt")).unwrap(),
-            "main change\n"
-        );
-        assert!(worktree.path.exists());
-        assert!(branch_exists(&root, &worktree.branch).unwrap());
-    }
-
-    #[test]
-    fn rejects_dirty_repo_and_existing_branch() {
-        let (dir, root, repo) = repo();
-        fs::write(root.join("dirty.txt"), "x").unwrap();
-        assert!(matches!(
-            repo.create_worktree(&dir.path().join("worktrees"), &task_branch("TSK-4"), None),
-            Err(WorktreeError::DirtyRepository(_))
-        ));
-        fs::remove_file(root.join("dirty.txt")).unwrap();
-        let worktree = repo
-            .create_worktree(&dir.path().join("worktrees"), &task_branch("TSK-5"), None)
-            .unwrap();
-        let error = repo
-            .create_worktree(&dir.path().join("worktrees"), &task_branch("TSK-5"), None)
-            .unwrap_err();
-        assert!(matches!(error, WorktreeError::BranchExists(_)));
-        repo.discard(&worktree).unwrap();
-    }
-
-    #[test]
-    fn parses_porcelain_status_and_renames() {
-        let files = parse_status(" M note.txt\n?? new.txt\nR  old.txt -> newname.txt\n");
-        assert_eq!(files.len(), 3);
-        assert_eq!(files[0].path, "note.txt");
-        assert_eq!(files[1].status, "??");
-        assert_eq!(files[2].path, "newname.txt");
-    }
-
-    #[test]
-    fn working_diff_shows_modified_added_deleted_and_untracked_files() {
-        let (_dir, root, repo) = repo();
-        fs::write(root.join("removed.txt"), "remove\n").unwrap();
-        git(&root, &["add", "removed.txt"]);
-        git(&root, &["commit", "-m", "add removed"]);
-        fs::remove_file(root.join("removed.txt")).unwrap();
-        fs::write(root.join("note.txt"), "base\nchanged\n").unwrap();
-        fs::write(root.join("added.txt"), "added\n").unwrap();
-        git(&root, &["add", "added.txt"]);
-        fs::write(root.join("untracked.txt"), "line one\nline two\n").unwrap();
-        let diff = repo.working_diff().unwrap();
-        assert_eq!(diff.branch, "main");
-        assert_eq!(diff.files.len(), 4);
-        let file = |path: &str| {
-            diff.files
-                .iter()
-                .find(|file| file.path == path)
-                .unwrap_or_else(|| panic!("missing {path}"))
-        };
-        assert!(file("note.txt").status.contains('M'));
-        assert!(file("note.txt").patch.contains("+changed"));
-        assert!(file("note.txt").additions >= 1);
-        assert!(file("removed.txt").status.contains('D'));
-        assert!(file("removed.txt").patch.contains("-remove"));
-        assert!(file("added.txt").status.contains('A'));
-        assert!(file("untracked.txt").status == "??");
-        assert_eq!(file("untracked.txt").additions, 2);
-        assert!(file("untracked.txt").patch.contains("+line two"));
-    }
-}
+#[path = "tests.rs"]
+mod tests;

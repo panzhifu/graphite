@@ -174,3 +174,12 @@ Agent 可重复使用的做事方法，例如整理一份周报的步骤。以 `
 **工具**
 
 可由不同调用者按各自权限复用的操作，例如查询员工档案。
+
+
+**任务 Pull Request 关联（`TaskPullRequest`）**
+
+公司任务 JSON 中保存的 GitHub Pull Request 快照：目标仓库 `owner/repo`、编号、URL、状态（open/merged/closed）、head/base 分支与 SHA、提交数、检查统计、审阅结论、合并提交与同步时间。任务分支为 `company/task-<任务 UUID 前 8 位>`；fork 项目以 `upstream` 为目标仓库、`origin` 为推送来源。PR 合并自动完成非终态任务，任务接受会合并打开的 PR，取消任务会关闭打开的 PR。
+
+**GitHub CLI 后端（`pg-github`）**
+
+通过本机 `gh` CLI（复用 `gh auth login` 登录态）访问 GitHub 的独立 crate：解析仓库与 PR 引用、读取 PR JSON 快照、创建/合并/评审/评论/关闭 PR、fork 与克隆仓库；不读取或保存 token。`company.task.pull_request`（能力 `company.task.github`，L2/L3 默认拥有）与 `company.project.clone`（能力 `company.project.manage`）是通过它接入任务系统与项目节点的工具入口。

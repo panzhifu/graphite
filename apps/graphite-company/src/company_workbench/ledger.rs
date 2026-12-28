@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use graphite_company_model::CanvasResolver;
 use pg_error::{AppError, AppResult, ErrorCode};
 
-use super::model::{AiSuggestion, EmployeeId, ReviewAuthorization, ReviewOutcome, TaskId};
+use super::model::{
+    AiSuggestion, EmployeeId, ReviewAuthorization, ReviewOutcome, TaskId, TaskPullRequest,
+};
 use super::task::Task;
 
 #[path = "assignment.rs"]
@@ -176,6 +178,22 @@ impl<R: TaskRepository> TaskLedger<R> {
         let mut task = before;
         let result = task.apply_review(authorization, outcome, comment, resolver);
         self.persist(id, task, expected, result)
+    }
+
+    pub fn link_pull_request(
+        &mut self,
+        id: TaskId,
+        pull_request: TaskPullRequest,
+    ) -> AppResult<Task> {
+        self.apply(id, |task| task.link_pull_request(pull_request))
+    }
+
+    pub fn apply_pull_request_snapshot(
+        &mut self,
+        id: TaskId,
+        pull_request: TaskPullRequest,
+    ) -> AppResult<Task> {
+        self.apply(id, |task| task.apply_pull_request_snapshot(pull_request))
     }
 
     pub fn record_ai_suggestion(

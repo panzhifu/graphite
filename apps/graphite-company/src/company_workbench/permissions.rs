@@ -30,6 +30,7 @@ pub mod capabilities {
     pub const TASK_ASSIGN: &str = "company.task.assign";
     pub const TASK_REVIEW: &str = "company.task.review";
     pub const TASK_CANCEL: &str = "company.task.cancel";
+    pub const TASK_GITHUB: &str = "company.task.github";
     pub const DOCUMENT_READ: &str = "company.document.read";
     pub const DOCUMENT_CREATE: &str = "company.document.create";
     pub const DOCUMENT_UPDATE: &str = "company.document.update";
@@ -182,6 +183,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             TASK_ASSIGN,
             TASK_REVIEW,
             TASK_CANCEL,
+            TASK_GITHUB,
             DOCUMENT_DELETE,
             MEMBER_READ_DEPARTMENT,
             MEMBER_UPDATE,

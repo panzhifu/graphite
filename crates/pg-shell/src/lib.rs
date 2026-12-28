@@ -18,11 +18,12 @@ mod windows_sandbox;
 pub use policy::{ShellDecision, ShellPolicy};
 pub use sandbox::{SandboxBackend, SandboxMode};
 
+#[cfg(windows)]
+use std::process::{Command, Stdio};
 use std::{
     ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -315,6 +316,7 @@ impl LocalShell {
             stdin_pipe,
             stdout_pipe,
             stderr_pipe,
+            #[cfg(windows)]
             sandbox: self.sandbox.clone(),
         })
     }

@@ -27,6 +27,7 @@ use super::permissions::{CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DE
 use super::project_tool::ProjectTool;
 use super::sandbox_tool::SandboxModeTool;
 use super::shell_tool::{ShellJobTool, ShellTool};
+use super::task_pr_tool::TaskPullRequestTool;
 use super::task_tool::TaskTool;
 use super::terminal_tool::TerminalTool;
 use pg_employee::directory::EmployeeDirectory;
@@ -161,6 +162,7 @@ impl CompanyToolRegistry {
         for tool in TaskTool::all() {
             let _ = runtime.register(tool);
         }
+        let _ = runtime.register(TaskPullRequestTool);
         let _ = runtime.register(ShellTool);
         for tool in ShellJobTool::all() {
             let _ = runtime.register(tool);
