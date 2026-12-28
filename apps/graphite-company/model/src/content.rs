@@ -2,8 +2,9 @@ use pg_model::{Document, KindId, Node, NodeContent, NodeFlags, NodeId, ResolvedC
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    COMPANY_META_VERSION, CompanyMeta, DOCUMENT_NODE_VERSION, DocumentNode, EMPLOYEE_NODE_VERSION,
-    EmployeeId, EmployeeNode, PROJECT_NODE_VERSION, ProjectNode, TASK_NODE_VERSION, TaskNode,
+    COMPANY_META_VERSION, CompanyMeta, DEPARTMENT_NODE_VERSION, DOCUMENT_NODE_VERSION,
+    DepartmentNode, DocumentNode, EMPLOYEE_NODE_VERSION, EmployeeId, EmployeeNode,
+    PROJECT_NODE_VERSION, ProjectNode, TASK_NODE_VERSION, TaskNode,
 };
 
 pub const DISPLAY_CARD: KindId = KindId::from_u128(u128::from_be_bytes(*b"company/readonly"));
@@ -24,6 +25,7 @@ pub enum CompanyContent {
     Task(TaskNode),
     Document(DocumentNode),
     Project(Box<ProjectNode>),
+    Department(Box<DepartmentNode>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,7 @@ impl CompanyContent {
             (Self::Task(_), "task.title")
             | (Self::Document(_), "document.title")
             | (Self::Project(_), "project.name")
+            | (Self::Department(_), "department.name")
             | (Self::Employee(_) | Self::Reference(_) | Self::Organization(_), "employee.name") => {
                 Some(self.title())
             }
@@ -74,6 +77,7 @@ impl CompanyContent {
         match (&mut data, key) {
             (Self::Task(task), "task.description") => task.description = value,
             (Self::Project(project), "project.description") => project.description = value,
+            (Self::Department(department), "department.name") => department.name = value,
             _ => {
                 data.set_title(value).ok()?;
             }
@@ -90,6 +94,7 @@ impl CompanyContent {
             Self::Employee(_) | Self::Reference(_) | Self::Organization(_) | Self::Project(_) => {
                 DISPLAY_CARD
             }
+            Self::Department(_) => pg_model::GROUP_KIND,
             Self::Task(_) | Self::Document(_) => TEXT_CARD,
         }
     }
@@ -110,6 +115,7 @@ impl CompanyContent {
             Self::Task(t) => (t.schema_version, TASK_NODE_VERSION),
             Self::Document(d) => (d.schema_version, DOCUMENT_NODE_VERSION),
             Self::Project(p) => (p.schema_version, PROJECT_NODE_VERSION),
+            Self::Department(d) => (d.schema_version, DEPARTMENT_NODE_VERSION),
         };
         if actual != expected {
             return Err(ContentError::UnsupportedVersion(actual));
@@ -126,7 +132,7 @@ impl CompanyContent {
         if version != CONTENT_VERSION {
             return Err(ContentError::UnsupportedVersion(version));
         }
-        if !matches!(kind, DISPLAY_CARD | TEXT_CARD) {
+        if !matches!(kind, DISPLAY_CARD | TEXT_CARD | pg_model::GROUP_KIND) {
             return Err(ContentError::MismatchedBehavior);
         }
         let content: Self =
@@ -152,6 +158,7 @@ impl CompanyContent {
             Self::Task(t) => &t.title,
             Self::Document(d) => &d.title,
             Self::Project(p) => &p.name,
+            Self::Department(d) => &d.name,
         }
     }
 
@@ -161,6 +168,7 @@ impl CompanyContent {
             Self::Task(t) => &mut t.title,
             Self::Document(d) => &mut d.title,
             Self::Project(p) => &mut p.name,
+            Self::Department(d) => &mut d.name,
             _ => return Err(ContentError::ReadOnly),
         };
         if *current == title {

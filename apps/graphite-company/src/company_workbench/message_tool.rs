@@ -338,7 +338,6 @@ fn broadcast(
         .map(|dept| (dept.id, dept.name.clone()));
     let target = match optional_str(object, "department")? {
         Some(name) => snapshot
-            .meta
             .departments
             .iter()
             .find(|dept| dept.name == name)
@@ -431,11 +430,10 @@ fn department_in_subtree(
             return true;
         }
         steps += 1;
-        if steps > snapshot.meta.departments.len() {
+        if steps > snapshot.departments.len() {
             break;
         }
         current = snapshot
-            .meta
             .departments
             .iter()
             .find(|dept| dept.id == id)

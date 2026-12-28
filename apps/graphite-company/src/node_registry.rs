@@ -94,7 +94,7 @@ impl NodeKindEntry {
         matches!(self.id, TASK | DOCUMENT | EMPLOYEE)
     }
     pub fn is_user_creatable(self) -> bool {
-        self.id != DISPLAY_CARD && self.id != TEXT_CARD
+        self.id != DISPLAY_CARD && self.id != TEXT_CARD && self.id != TASK
     }
     /// Built-in kinds are content containers and use portless node-to-node
     /// edges. Plugins may opt into port connections via `NodeTypeDescriptor`.
@@ -464,13 +464,14 @@ mod tests {
     fn group_is_registered_but_created_only_from_selection() {
         // Group plus the two internal carriers (employee-ref / company-meta)
         // are registered but not user-creatable.
-        assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len() - 3);
+        assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len() - 4);
         assert!(
             NodeKindRegistry::all()
                 .filter(|e| !e.is_user_creatable())
                 .all(|e| e.id == crate::node_registry::GROUP
                     || e.id == crate::node_registry::DISPLAY_CARD
-                    || e.id == crate::node_registry::TEXT_CARD)
+                    || e.id == crate::node_registry::TEXT_CARD
+                    || e.id == crate::node_registry::TASK)
         );
         assert!(NodeKindRegistry::entry(pg_model::GROUP_KIND).unwrap().body == Body::Group);
         assert!(NodeKindRegistry::entry(KindId::from_u128(99)).is_none());

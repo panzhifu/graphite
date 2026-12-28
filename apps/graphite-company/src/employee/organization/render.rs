@@ -193,6 +193,20 @@ impl Management {
             let parent = item
                 .parent_id
                 .map_or(org.root.as_str(), |p| department(org, p));
+            let supervisor = item
+                .supervisor_employee_id
+                .as_ref()
+                .map(|id| {
+                    org.staff
+                        .iter()
+                        .find(|person| &person.employee_id == id)
+                        .map_or_else(
+                            || id.clone(),
+                            |person| format!("{} · {id}", person.edit.name),
+                        )
+                })
+                .unwrap_or_else(|| "未设置".into());
+            let supervisor_current = item.supervisor_employee_id.clone();
             departments = departments.child(
                 h_flex()
                     .w_full()
@@ -202,8 +216,24 @@ impl Management {
                             .flex_1()
                             .min_w_0()
                             .child(item.name.clone())
-                            .child(note(format!("上级 · {parent}"), cx)),
+                            .child(note(format!("上级 · {parent} · 总管 · {supervisor}"), cx)),
                     )
+                    .child(self.button(
+                        ("org-dept-supervisor", id as usize),
+                        "设总管",
+                        Style::Soft,
+                        cx,
+                        move |d, w, c| {
+                            d.begin(
+                                Change::Supervisor {
+                                    department_id: id,
+                                    current: supervisor_current.clone(),
+                                },
+                                w,
+                                c,
+                            )
+                        },
+                    ))
                     .child(self.button(
                         ("org-dept", id as usize),
                         "编辑",
@@ -316,6 +346,7 @@ impl Management {
             Change::Trial => ("登记试用员工", "姓名"),
             Change::Department(None) => ("新建部门", "部门名称"),
             Change::Department(Some(_)) => ("编辑部门", "部门名称"),
+            Change::Supervisor { .. } => ("设置部门总管", "部门总管工号"),
             Change::Role(None) => ("新建岗位", "岗位名称"),
             Change::Role(Some(_)) => ("编辑岗位", "岗位名称"),
             Change::Dismiss { .. } => unreachable!("handled above"),
@@ -330,7 +361,7 @@ impl Management {
                 body=body.child(field("试用方向（可留空）","org-extra",&form.extra))
                     .child(note(format!("只在试用库登记，工号自动分配。初始汇报给 {}，不分配部门和岗位，不启动 Agent。",org.root),cx));
             }
-            Change::Root(_) | Change::Dismiss { .. } => {}
+            Change::Root(_) | Change::Dismiss { .. } | Change::Supervisor { .. } => {}
             Change::Department(_) | Change::Role(_) => {
                 let is_role = matches!(form.kind, Change::Role(_));
                 if let Change::Role(role) = &form.kind {

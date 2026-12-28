@@ -159,6 +159,11 @@ impl Task {
         self
     }
 
+    pub fn with_department(mut self, department_id: Option<DepartmentId>) -> Self {
+        self.department_id = department_id;
+        self
+    }
+
     pub fn pull_request(&self) -> Option<&TaskPullRequest> {
         self.pull_request.as_ref()
     }
@@ -262,6 +267,18 @@ impl Task {
             .checked_add(1)
             .ok_or_else(|| invalid("task revision exhausted"))?;
         self.assignee_id = next;
+        Ok(())
+    }
+
+    pub(super) fn set_department(&mut self, next: Option<DepartmentId>) -> AppResult<()> {
+        if !matches!(self.status, TaskStatus::Proposed | TaskStatus::Ready) {
+            return Err(self.illegal("set_department"));
+        }
+        if self.department_id == next {
+            return Err(invalid("task department is unchanged"));
+        }
+        self.bump_revision()?;
+        self.department_id = next;
         Ok(())
     }
 

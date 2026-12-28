@@ -76,6 +76,11 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
     fn set_root_name(&self, name: &str) -> Result<(), String>;
     fn set_root_name_if_current(&self, expected: &str, name: &str) -> Result<(), String>;
     fn add_department(&self, name: &str, parent_id: Option<i64>) -> Result<i64, String>;
+    fn set_department_supervisor(
+        &self,
+        department_id: i64,
+        supervisor: Option<&str>,
+    ) -> Result<(), String>;
     fn edit_department(&self, id: i64, name: &str, parent_id: Option<i64>) -> Result<(), String>;
     fn edit_department_if_current(
         &self,
@@ -301,6 +306,20 @@ impl EmployeeStore for DirectoryStore {
     }
     fn add_department(&self, name: &str, parent_id: Option<i64>) -> Result<i64, String> {
         self.company.add_department(name, parent_id)
+    }
+    fn set_department_supervisor(
+        &self,
+        department_id: i64,
+        supervisor: Option<&str>,
+    ) -> Result<(), String> {
+        self.company
+            .set_department_supervisor(department_id, supervisor)?;
+        self.audit(
+            &format!("department:{department_id}"),
+            "department.update",
+            "company.member.manage",
+            &format!("supervisor={}", supervisor.unwrap_or("none")),
+        )
     }
     fn edit_department(&self, id: i64, name: &str, parent_id: Option<i64>) -> Result<(), String> {
         self.company.edit_department(id, name, parent_id)

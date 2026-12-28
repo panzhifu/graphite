@@ -19,7 +19,6 @@ fn visible_people(directory: &EmployeeDirectory) {
     let department = directory
         .snapshot()
         .unwrap()
-        .meta
         .departments
         .iter()
         .find(|department| department.id == second)
@@ -464,6 +463,16 @@ fn project_nodes_are_managed_on_the_overview_canvas() {
     };
     let id = directory.add_project(&edit).unwrap();
     assert_eq!(id.to_string(), "PRJ-0001");
+    assert!(directory.project_canvas_path(&id).is_file());
+    assert_eq!(
+        directory
+            .project_canvas_path(&id)
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap(),
+        "PRJ-0001"
+    );
     let snapshot = directory.snapshot().unwrap();
     assert_eq!(snapshot.projects.len(), 1);
     assert_eq!(snapshot.project(&id).unwrap().name, "真实项目");

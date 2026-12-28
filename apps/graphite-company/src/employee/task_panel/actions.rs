@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use pg_config::FileConfigStore;
-use pg_employee::directory::compat::{DirectoryCompany, Profile};
+use pg_employee::directory::compat::{Department, DirectoryCompany, Profile};
 use pg_github::{GhCli, GitHubClient};
 
 use crate::company_workbench::{
@@ -11,7 +11,10 @@ use crate::company_workbench::{
     document_adapter::EngineCanvasResolver,
     github_flow::{self, CreatePullRequestInput},
     ledger::TaskLedger,
-    model::{EmployeeId, ReviewAuthorization, ReviewOutcome, ReviewerKind, TaskId, TaskStatus},
+    model::{
+        DepartmentId, EmployeeId, ReviewAuthorization, ReviewOutcome, ReviewerKind, TaskId,
+        TaskStatus,
+    },
     task::Task,
     task_project,
     workspace_store::CompanyWorkspace,
@@ -98,6 +101,25 @@ impl ProjectFilter {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DepartmentFilter {
+    All,
+    Unassigned,
+    Department(String),
+}
+
+impl DepartmentFilter {
+    pub(super) fn matches(&self, task: &Task) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unassigned => task.department_id().is_none(),
+            Self::Department(id) => task
+                .department_id()
+                .is_some_and(|value| value.as_str() == id),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ProjectInfo {
     pub(super) name: String,
@@ -114,6 +136,7 @@ pub(super) struct TaskSnapshot {
     pub(super) titles: HashMap<String, String>,
     pub(super) projects: HashMap<String, ProjectInfo>,
     pub(super) employees: Vec<Profile>,
+    pub(super) departments: Vec<Department>,
 }
 
 impl TaskSnapshot {
@@ -130,6 +153,38 @@ impl TaskSnapshot {
             .find(|profile| profile.employee_id == id)
             .map(|profile| format!("{id} · {}", profile.name))
             .unwrap_or_else(|| id.to_owned())
+    }
+
+    pub(super) fn department_label(&self, id: &str) -> String {
+        self.departments
+            .iter()
+            .find(|department| department.id.to_string() == id)
+            .map(|department| format!("{id} · {}", department.name))
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    pub(super) fn department_name(&self, id: &str) -> Option<&str> {
+        self.departments
+            .iter()
+            .find(|department| department.id.to_string() == id)
+            .map(|department| department.name.as_str())
+    }
+
+    pub(super) fn employee_in_department(
+        &self,
+        employee_id: &str,
+        department_id: Option<&str>,
+    ) -> bool {
+        let Some(department_id) = department_id else {
+            return false;
+        };
+        let Some(name) = self.department_name(department_id) else {
+            return false;
+        };
+        self.employees
+            .iter()
+            .find(|profile| profile.employee_id == employee_id)
+            .is_some_and(|profile| profile.department.as_deref() == Some(name))
     }
 
     pub(super) fn project_choices(&self) -> Vec<(&str, &ProjectInfo)> {
@@ -157,6 +212,7 @@ pub(super) enum TaskAction {
     SyncPullRequest(TaskId),
     Assign(TaskId, u64, Option<String>),
     SetProject(TaskId, u64, Option<String>),
+    SetDepartment(TaskId, u64, Option<String>),
 }
 
 fn workspace() -> CompanyWorkspace {
@@ -187,6 +243,11 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
     let employees = company
         .as_ref()
         .and_then(|company| company.profiles().ok())
+        .unwrap_or_default();
+    let departments = company
+        .as_ref()
+        .and_then(|company| company.organization().ok())
+        .map(|organization| organization.departments)
         .unwrap_or_default();
     let projects = company
         .as_ref()
@@ -227,6 +288,7 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
         titles,
         projects,
         employees,
+        departments,
     })
 }
 
@@ -344,9 +406,26 @@ pub(super) fn execute(action: TaskAction) -> Result<Task, String> {
                     let employee = EmployeeId::new(raw).map_err(|error| error.to_string())?;
                     let company = DirectoryCompany::open_at(&root)
                         .map_err(|error| format!("无法打开公司目录：{error}"))?;
-                    company
-                        .profile(employee.as_str(), false)
-                        .map_err(|error| format!("无效负责人：{error}"))?;
+                    let snapshot = company
+                        .directory()
+                        .snapshot()
+                        .map_err(|error| format!("无法读取员工总览：{error}"))?;
+                    let task = ledger.get(id).map_err(|error| error.to_string())?;
+                    let Some(department_id) = task.department_id() else {
+                        return Err("请先为任务设置部门，再分派负责人".into());
+                    };
+                    let department_id: i64 = department_id
+                        .as_str()
+                        .parse()
+                        .map_err(|_| "任务部门编号无效".to_owned())?;
+                    let assignee_department = snapshot
+                        .employees
+                        .iter()
+                        .find(|node| node.employee_id.as_str() == employee.as_str())
+                        .and_then(|node| node.profile.department.as_ref().map(|dept| dept.id));
+                    if assignee_department != Some(department_id) {
+                        return Err("禁止跨部门分派：负责人必须属于任务所在部门".into());
+                    }
                     Some(employee)
                 }
                 None => None,
@@ -365,6 +444,30 @@ pub(super) fn execute(action: TaskAction) -> Result<Task, String> {
             };
             ledger
                 .set_project(id, expected, project_id)
+                .map_err(|error| error.to_string())
+        }
+        TaskAction::SetDepartment(id, expected, department_id) => {
+            let department = match department_id {
+                Some(raw) => {
+                    let id: i64 = raw.parse().map_err(|_| "部门编号无效".to_owned())?;
+                    let company = DirectoryCompany::open_at(&root)
+                        .map_err(|error| format!("无法打开公司目录：{error}"))?;
+                    let snapshot = company
+                        .directory()
+                        .snapshot()
+                        .map_err(|error| format!("无法读取员工总览：{error}"))?;
+                    let found = snapshot
+                        .department(id)
+                        .ok_or_else(|| format!("找不到部门 {id}"))?;
+                    Some(
+                        DepartmentId::new(found.id.to_string())
+                            .map_err(|error| error.to_string())?,
+                    )
+                }
+                None => None,
+            };
+            ledger
+                .set_department(id, expected, department)
                 .map_err(|error| error.to_string())
         }
     }

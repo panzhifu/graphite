@@ -29,9 +29,16 @@ impl EventEmitter<ManagementEvent> for Management {}
 enum Change {
     Root(String),
     Department(Option<Department>),
+    Supervisor {
+        department_id: i64,
+        current: Option<String>,
+    },
     Role(Option<RoleInfo>),
     Trial,
-    Dismiss { id: String, name: String },
+    Dismiss {
+        id: String,
+        name: String,
+    },
 }
 
 struct Form {
@@ -45,6 +52,10 @@ enum Save {
     Refresh,
     Root(String, String),
     Department(Option<Department>, String, Option<i64>),
+    Supervisor {
+        department_id: i64,
+        supervisor: Option<String>,
+    },
     Role {
         expected: Option<RoleInfo>,
         new_id: String,
@@ -73,6 +84,16 @@ impl Save {
                     company.add_department(&name, parent)?;
                 }
                 format!("已保存部门「{name}」。")
+            }
+            Self::Supervisor {
+                department_id,
+                supervisor,
+            } => {
+                company.set_department_supervisor(department_id, supervisor.as_deref())?;
+                format!(
+                    "已更新部门总管：{}",
+                    supervisor.as_deref().unwrap_or("未设置")
+                )
             }
             Self::Role {
                 expected,
@@ -192,6 +213,11 @@ impl Management {
             Change::Trial => ("", None, "员工姓名"),
             Change::Department(Some(d)) => (d.name.as_str(), d.parent_id, "部门名称"),
             Change::Department(None) => ("", None, "部门名称"),
+            Change::Supervisor { current, .. } => (
+                current.as_deref().unwrap_or(""),
+                None,
+                "部门总管工号（留空清除）",
+            ),
             Change::Role(Some(r)) => (r.title.as_str(), Some(r.department_id), "岗位名称"),
             Change::Role(None) => ("", None, "岗位名称"),
             Change::Dismiss { .. } => ("", None, ""),
@@ -215,6 +241,10 @@ impl Management {
             Change::Department(expected) => {
                 Save::Department(expected.clone(), name, form.department)
             }
+            Change::Supervisor { department_id, .. } => Save::Supervisor {
+                department_id: *department_id,
+                supervisor: (!name.is_empty()).then_some(name),
+            },
             Change::Trial => Save::Trial(name, value(&form.extra, cx)),
             Change::Dismiss { id, name } => Save::Dismiss {
                 id: id.clone(),

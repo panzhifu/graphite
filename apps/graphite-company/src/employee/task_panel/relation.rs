@@ -27,6 +27,11 @@ impl TaskPanel {
         let revision = task.revision();
         let assignee_id = task.assignee_id().map(|id| id.as_str().to_owned());
         let project_id = task.project_id().map(str::to_owned);
+        let department_id = task.department_id().map(|id| id.as_str().to_owned());
+        let department_name = department_id
+            .as_deref()
+            .and_then(|id| snapshot.department_name(id).map(str::to_owned));
+        let department_editable = matches!(task.status(), TaskStatus::Proposed | TaskStatus::Ready);
         let terminal = task.status().is_terminal();
         let project_editable = matches!(task.status(), TaskStatus::Proposed | TaskStatus::Ready)
             && task.pull_request().is_none();
@@ -44,6 +49,62 @@ impl TaskPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("负责人 / 项目"),
             );
+
+        let current_department = department_id
+            .as_deref()
+            .map_or_else(|| "未设置".to_owned(), |id| snapshot.department_label(id));
+        card = card.child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("当前部门 · {current_department}")),
+                )
+                .when(!department_editable, |row| {
+                    row.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .child("开始后不可更改部门"),
+                    )
+                }),
+        );
+        if department_editable {
+            let mut row = h_flex().w_full().flex_wrap().gap_1();
+            let active = department_id.is_none();
+            row = row.child(self.option_chip(
+                "task-set-department-none".into(),
+                "未设置".into(),
+                active,
+                cx,
+                move |panel, cx| {
+                    panel.run_action(TaskAction::SetDepartment(task_id, revision, None), cx);
+                },
+            ));
+            let mut departments = snapshot.departments.clone();
+            departments.sort_by_key(|department| department.id);
+            for department in departments {
+                let id = department.id.to_string();
+                let active = department_id.as_deref() == Some(id.as_str());
+                row = row.child(self.option_chip(
+                    format!("task-set-department-{id}"),
+                    format!("{} · {}", department.name, id),
+                    active,
+                    cx,
+                    move |panel, cx| {
+                        panel.run_action(
+                            TaskAction::SetDepartment(task_id, revision, Some(id.clone())),
+                            cx,
+                        );
+                    },
+                ));
+            }
+            card = card.child(row);
+        }
 
         let current_assignee = assignee_id
             .as_deref()
@@ -80,8 +141,23 @@ impl TaskPanel {
                     panel.run_action(TaskAction::Assign(task_id, revision, None), cx);
                 },
             ));
-            let mut profiles = snapshot.employees.clone();
+            let mut profiles: Vec<_> = snapshot
+                .employees
+                .iter()
+                .filter(|profile| {
+                    snapshot.employee_in_department(&profile.employee_id, department_id.as_deref())
+                })
+                .cloned()
+                .collect();
             profiles.sort_by(|a, b| a.employee_id.cmp(&b.employee_id));
+            if department_name.is_none() {
+                card = card.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child("先设置部门，再从该部门员工中分派负责人；禁止跨部门分派。"),
+                );
+            }
             for profile in profiles {
                 let id = profile.employee_id.clone();
                 let active = assignee_id.as_deref() == Some(id.as_str());
@@ -109,16 +185,20 @@ impl TaskPanel {
                 text.push(' ');
                 text.push_str(&project.description);
             }
-            let candidates = task_matching::rank_candidates(
-                &snapshot.employees,
-                &snapshot.tasks,
-                &MatchRequest {
-                    text: &text,
-                    department: None,
-                    preferred_department: None,
-                    limit: 6,
-                },
-            );
+            let candidates = if department_name.is_some() {
+                task_matching::rank_candidates(
+                    &snapshot.employees,
+                    &snapshot.tasks,
+                    &MatchRequest {
+                        text: &text,
+                        department: department_name.as_deref(),
+                        preferred_department: department_name.as_deref(),
+                        limit: 6,
+                    },
+                )
+            } else {
+                Vec::new()
+            };
             let recommendations: Vec<_> = candidates
                 .into_iter()
                 .filter(|candidate| {

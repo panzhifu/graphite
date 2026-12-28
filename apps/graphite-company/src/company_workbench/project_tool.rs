@@ -1,4 +1,4 @@
-//! Company project node tools backed by project nodes on the overview canvas.
+//! Company project node tools backed by independent project canvases.
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 use pg_employee::directory::compat::DirectoryCompany;
@@ -65,16 +65,16 @@ impl ProjectOp {
                 "List registered company project nodes or inspect one project node by PRJ id/name. Project nodes store the absolute root path, default branch (auto-detected when the directory is a Git repository) and description used by developer tools."
             }
             Self::Register => {
-                "Register a real local project directory as a project node (PRJ-xxxx) on the company overview canvas. Validates the absolute path and detects the Git branch when it is a Git repository. Set create_dir=true to create the directory when it does not exist yet. Requires company.project.manage."
+                "Register a real local project directory as a project node (PRJ-xxxx) on its own company project canvas. Validates the absolute path and detects the Git branch when it is a Git repository. Set create_dir=true to create the directory when it does not exist yet. Requires company.project.manage."
             }
             Self::Update => {
                 "Update fields of a project node. Omitted fields stay unchanged; default_branch/description may be cleared with an empty string. Requires company.project.manage."
             }
             Self::Archive => {
-                "Archive or restore a project node (action=archive|restore). Archived projects remain in the overview but are marked inactive. Requires company.project.manage."
+                "Archive or restore a project node (action=archive|restore). Archived projects remain in the project list but are marked inactive. Requires company.project.manage."
             }
             Self::Delete => {
-                "Permanently remove a project node from the overview canvas. This only removes the node record and never deletes the real project directory. Requires user approval."
+                "Permanently remove a project node from its project canvas. This only removes the node record and never deletes the real project directory. Requires user approval."
             }
             Self::Clone => {
                 "Clone a GitHub repository into a local directory and register it as a project node. Set fork=true to fork the repository first (for developing third-party GitHub projects) and add the original repository as the upstream remote so task pull requests target it. Requires company.project.manage and user approval."

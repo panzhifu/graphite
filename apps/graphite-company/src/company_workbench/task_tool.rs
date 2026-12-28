@@ -30,6 +30,7 @@ pub enum TaskOp {
     Create,
     Assign,
     Project,
+    Department,
     Match,
     Update,
     Review,
@@ -37,11 +38,12 @@ pub enum TaskOp {
 }
 
 impl TaskOp {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Query,
         Self::Create,
         Self::Assign,
         Self::Project,
+        Self::Department,
         Self::Match,
         Self::Update,
         Self::Review,
@@ -54,6 +56,7 @@ impl TaskOp {
             Self::Create => "company.task.create",
             Self::Assign => "company.task.assign",
             Self::Project => "company.task.set_project",
+            Self::Department => "company.task.set_department",
             Self::Match => "company.task.match",
             Self::Update => "company.task.update",
             Self::Review => "company.task.review",
@@ -65,7 +68,7 @@ impl TaskOp {
         match self {
             Self::Query | Self::Match => capabilities::TASK_READ,
             Self::Create => capabilities::TASK_CREATE,
-            Self::Assign | Self::Project => capabilities::TASK_ASSIGN,
+            Self::Assign | Self::Project | Self::Department => capabilities::TASK_ASSIGN,
             Self::Update => capabilities::TASK_UPDATE_OWN,
             Self::Review => capabilities::TASK_REVIEW,
             Self::Cancel => capabilities::TASK_CANCEL,
@@ -93,6 +96,9 @@ impl TaskOp {
             Self::Project => {
                 "Set or clear a company task's project node using its current revision (only before the task starts). Pass project_id=null to unlink."
             }
+            Self::Department => {
+                "Set or clear a company task's department using its current revision (only before the task starts). Pass department_id=null to clear."
+            }
             Self::Match => {
                 "Suggest active employees for a task by matching skills, direction, tags and department, with open task load as a tie-breaker."
             }
@@ -115,7 +121,8 @@ impl TaskOp {
                     "task_id": {"type": "string", "description": "Task UUID for action=get."},
                     "status": {"type": "string", "description": "Optional status filter for action=list."},
                     "project_id": {"type": "string", "description": "Optional project node filter for action=list."},
-                    "assignee_id": {"type": "string", "description": "Optional employee id filter for action=list."}
+                    "assignee_id": {"type": "string", "description": "Optional employee id filter for action=list."},
+                    "department_id": {"type": "integer", "minimum": 1, "description": "Optional department id filter for action=list."}
                 },
                 "required": ["action"],
                 "additionalProperties": false
@@ -155,6 +162,16 @@ impl TaskOp {
                     "project_id": {"type": ["string", "null"], "description": "Active project node PRJ-xxxx or null to unlink."}
                 },
                 "required": ["task_id", "expected_revision", "project_id"],
+                "additionalProperties": false
+            }),
+            Self::Department => json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "expected_revision": {"type": "integer", "minimum": 0},
+                    "department_id": {"type": ["integer", "null"], "description": "Department id or null to clear."}
+                },
+                "required": ["task_id", "expected_revision", "department_id"],
                 "additionalProperties": false
             }),
             Self::Match => json!({
@@ -260,6 +277,7 @@ fn execute(
         TaskOp::Create => create(ctx, object)?,
         TaskOp::Assign => assign(ctx, object)?,
         TaskOp::Project => extra::set_project(ctx, object)?,
+        TaskOp::Department => extra::set_department(ctx, object)?,
         TaskOp::Match => extra::match_employees(ctx, object)?,
         TaskOp::Update => update(ctx, object)?,
         TaskOp::Review => review(ctx, object)?,
@@ -271,7 +289,14 @@ fn execute(
 fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
     check_keys(
         object,
-        &["action", "task_id", "status", "project_id", "assignee_id"],
+        &[
+            "action",
+            "task_id",
+            "status",
+            "project_id",
+            "assignee_id",
+            "department_id",
+        ],
     )?;
     let ledger = open_ledger(ctx)?;
     match required_str(object, "action")? {
@@ -282,6 +307,7 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             }
             let project_filter = optional_string(object, "project_id");
             let assignee_filter = optional_string(object, "assignee_id");
+            let department_filter = optional_string(object, "department_id");
             let tasks = ledger.list().map_err(tool_error)?;
             let tasks: Vec<_> = tasks
                 .into_iter()
@@ -291,6 +317,9 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
                         && project_filter.is_none_or(|filter| task.project_id() == Some(filter))
                         && assignee_filter.is_none_or(|filter| {
                             task.assignee_id().is_some_and(|id| id.as_str() == filter)
+                        })
+                        && department_filter.is_none_or(|filter| {
+                            task.department_id().is_some_and(|id| id.as_str() == filter)
                         })
                 })
                 .map(|task| {
@@ -380,6 +409,7 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
             "ready task requires at least one document reference or a project",
         ));
     }
+    validate_task_assignee(ctx, department.as_ref(), assignee.as_ref())?;
     let task = Task::new(title, department, assignee, references)
         .map_err(tool_error)?
         .with_project(project_id);
@@ -408,6 +438,8 @@ fn assign(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
         return Err(invalid(&format!("unknown employee {assignee}")));
     }
     let mut ledger = open_ledger(ctx)?;
+    let current = ledger.get(id).map_err(tool_error)?;
+    validate_task_assignee(ctx, current.department_id(), assignee.as_ref())?;
     let task = ledger
         .reassign(id, expected, assignee)
         .map_err(tool_error)?;
@@ -645,26 +677,50 @@ fn review_authorization(
         .as_str()
         .parse()
         .map_err(|_| invalid("task department id is invalid"))?;
-    for id in ctx.org.department_chain(department_id) {
-        if ctx
-            .permissions
-            .department_settings(id)
-            .map_err(tool_error)?
-            .and_then(|settings| settings.supervisor_employee_id)
-            .as_deref()
-            == Some(ctx.actor.as_str())
-        {
-            return Ok(ReviewAuthorization::mint(
-                reviewer,
-                ReviewerKind::DepartmentSupervisor,
-                Some(department.clone()),
-            ));
-        }
+    if ctx
+        .org
+        .supervises_department(&ctx.permissions, &ctx.actor, department_id)
+        .map_err(tool_error)?
+    {
+        return Ok(ReviewAuthorization::mint(
+            reviewer,
+            ReviewerKind::DepartmentSupervisor,
+            Some(department.clone()),
+        ));
     }
     Err(tool_error(AppError::new(
         ErrorCode::PermissionDenied,
         "only the boss or the department supervisor may review this task",
     )))
+}
+
+fn validate_task_assignee(
+    ctx: &CompanyPermissionContext,
+    department: Option<&DepartmentId>,
+    assignee: Option<&EmployeeId>,
+) -> AgentResult<()> {
+    let Some(assignee) = assignee else {
+        return Ok(());
+    };
+    let Some(department) = department else {
+        return Err(invalid(
+            "task must have a department before assigning an employee",
+        ));
+    };
+    let department_id: i64 = department
+        .as_str()
+        .parse()
+        .map_err(|_| invalid("task department id is invalid"))?;
+    let member = ctx
+        .org
+        .member(assignee.as_str())
+        .ok_or_else(|| invalid(&format!("unknown employee {assignee}")))?;
+    if member.department_id != Some(department_id) {
+        return Err(invalid(
+            "cross-department assignment is not allowed; assignee must belong to the task department",
+        ));
+    }
+    Ok(())
 }
 
 fn task_json(task: &Task) -> AgentResult<Value> {

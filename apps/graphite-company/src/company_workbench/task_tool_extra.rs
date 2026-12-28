@@ -12,6 +12,40 @@ use super::{
 };
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 
+pub(super) fn set_department(
+    ctx: &CompanyPermissionContext,
+    object: &Map<String, Value>,
+) -> AgentResult<Value> {
+    check_keys(object, &["task_id", "expected_revision", "department_id"])?;
+    require_keys(object, &["task_id", "expected_revision", "department_id"])?;
+    let id = parse_task_id(required_str(object, "task_id")?)?;
+    let expected = object
+        .get("expected_revision")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("expected_revision must be a non-negative integer"))?;
+    let department = match object.get("department_id") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let department_id = value
+                .as_i64()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| invalid("department_id must be a positive integer or null"))?;
+            if ctx.org.department(department_id).is_none() {
+                return Err(invalid(&format!("unknown department_id: {department_id}")));
+            }
+            Some(
+                super::super::model::DepartmentId::new(department_id.to_string())
+                    .map_err(|_| invalid("invalid department_id"))?,
+            )
+        }
+    };
+    let mut ledger = open_ledger(ctx)?;
+    let task = ledger
+        .set_department(id, expected, department)
+        .map_err(tool_error)?;
+    Ok(json!({"task": task_json(&task)?}))
+}
+
 pub(super) fn set_project(
     ctx: &CompanyPermissionContext,
     object: &Map<String, Value>,
@@ -80,6 +114,18 @@ pub(super) fn match_employees(
             .find(|department| department.id == id)
             .map(|department| department.name.clone())
     });
+    if let (Some(task), Some(requested)) = (&task, filter_department.as_ref()) {
+        if let Some(task_department) = preferred_department.as_ref()
+            && task.department_id().is_some()
+            && requested != task_department
+        {
+            return Err(invalid(
+                "department_id filter must match the task department for task matching",
+            ));
+        }
+        let _ = task;
+    }
+    let filter_department = filter_department.or_else(|| preferred_department.clone());
     let mut text = Vec::new();
     if let Some(task) = &task {
         text.push(task.title().to_owned());

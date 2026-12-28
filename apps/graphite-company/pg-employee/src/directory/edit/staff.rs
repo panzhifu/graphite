@@ -53,15 +53,19 @@ fn validate_edit(
             if validate_slug(item, label).is_err() || !seen.insert(item) {
                 return Err(format!("{label}编号无效或重复"));
             }
-            if label == "岗位" && !session.meta().roles.iter().any(|r| r.id == *item) {
+            if label == "岗位"
+                && !session
+                    .departments()
+                    .iter()
+                    .any(|department| department.roles.iter().any(|r| r.id == *item))
+            {
                 return Err(format!("{action} {item}"));
             }
         }
     }
     if let Some(department) = department {
         let exists = session
-            .meta()
-            .departments
+            .departments()
             .iter()
             .any(|item| item.id == department.id && item.name == department.name);
         if !exists {
@@ -355,8 +359,7 @@ impl EmployeeDirectory {
             .ok_or_else(|| DirectoryError::NotFound(format!("试用库中没有在职员工 {id}")))?;
         if let Some(department) = &department {
             let exists = session
-                .meta()
-                .departments
+                .departments()
                 .iter()
                 .any(|item| item.id == department.id && item.name == department.name);
             if !exists {

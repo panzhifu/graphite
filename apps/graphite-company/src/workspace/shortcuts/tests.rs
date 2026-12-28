@@ -155,8 +155,6 @@ fn denied_write_or_wrong_local_actor_cannot_move_or_change_authority() {
     assert!(!press(&mut state, &keymap, "right"));
     assert_eq!(state.engine.document(), &before);
     assert!(!state.dirty);
-    assert!(state.company.session.borrow().is_none());
-    assert!(state.company.desk.borrow().is_none());
 }
 
 #[test]

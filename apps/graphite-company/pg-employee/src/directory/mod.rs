@@ -4,11 +4,13 @@
 //! `pg-model` 的命令引擎和 `pg-storage` 的便携工程完成。本模块不依赖 UI。
 
 pub mod compat;
+mod compat_org;
 mod edit;
 mod fs;
 mod profile_compat;
 mod project;
 mod project_compat;
+mod project_store;
 mod queries;
 mod store;
 mod tag_nodes;
@@ -24,8 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::collections::BTreeMap;
 
 use graphite_company_model::{
-    CompanyMeta, EmployeeId, EmployeeNode, EmployeeRef, EmployeeTag, EmploymentStatus,
-    ProjectId as CompanyProjectId, ProjectNode,
+    CompanyMeta, DepartmentNode, EmployeeId, EmployeeNode, EmployeeRef, EmployeeTag,
+    EmploymentStatus, ProjectId as CompanyProjectId, ProjectNode,
 };
 use pg_model::{AssetRef, DocumentId, NodeId, ProjectId};
 use serde::Serialize;
@@ -136,6 +138,7 @@ pub struct Employee {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DirectorySnapshot {
     pub meta: CompanyMeta,
+    pub departments: Vec<DepartmentNode>,
     pub employees: Vec<EmployeeNode>,
     pub projects: Vec<ProjectNode>,
     pub refs: Vec<EmployeeRef>,
@@ -148,6 +151,12 @@ pub struct DirectorySnapshot {
 }
 
 impl DirectorySnapshot {
+    pub fn department(&self, id: i64) -> Option<&DepartmentNode> {
+        self.departments
+            .iter()
+            .find(|department| department.id == id)
+    }
+
     pub fn employee(&self, id: &EmployeeId) -> Option<&EmployeeNode> {
         self.employees
             .binary_search_by(|node| node.employee_id.cmp(id))
@@ -269,6 +278,10 @@ impl EmployeeDirectory {
 
     pub fn overview_folder(&self) -> &Path {
         &self.overview_dir
+    }
+
+    pub fn project_canvas_path(&self, id: &CompanyProjectId) -> PathBuf {
+        project_store::ProjectCanvasStore::canvas_path(&self.config_root, id)
     }
 
     pub fn pointer_database(&self) -> &Path {

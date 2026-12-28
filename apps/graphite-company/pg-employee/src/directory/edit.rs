@@ -8,7 +8,7 @@ mod tags;
 
 use graphite_company_model::CompanyContent;
 use graphite_company_model::{
-    CompanyMeta, EmployeeId, EmployeeNode, EmployeeProfile, EmployeeTag, ProjectId, ProjectNode,
+    CompanyMeta, DepartmentNode, EmployeeId, EmployeeNode, EmployeeProfile, EmployeeTag,
 };
 use pg_model::{AssetRef, CommandEngine, Point2D, ReadSet, ResolvedCommand};
 use serde::{Deserialize, Serialize};
@@ -64,9 +64,22 @@ impl EditSession {
     pub(crate) fn begin(directory: &EmployeeDirectory) -> Result<Self, DirectoryError> {
         let loaded = store::load_loaded(directory)?;
         let baseline = loaded.doc.change_count();
-        let parsed = store::parse_document(&loaded.doc)?;
+        let mut parsed = store::parse_document(&loaded.doc)?;
         let mut engine = CommandEngine::new(loaded.doc.clone());
         engine.set_local_actor(ACTOR_ID);
+        if parsed.legacy_departments {
+            let node_id = parsed.meta_binding.node_id;
+            let expected = engine.version_of(node_id);
+            let meta = parsed.snapshot.meta.clone();
+            let version = store::set_content(
+                &mut engine,
+                node_id,
+                expected,
+                CompanyContent::Organization(Box::new(meta)),
+            )?;
+            parsed.meta_binding = NodeBinding { node_id, version };
+            parsed.legacy_departments = false;
+        }
         Ok(Self {
             loaded,
             parsed,
@@ -79,20 +92,20 @@ impl EditSession {
         &self.parsed.snapshot.meta
     }
 
+    pub(crate) fn departments(&self) -> &[DepartmentNode] {
+        &self.parsed.snapshot.departments
+    }
+
+    pub(crate) fn department(&self, id: i64) -> Option<&DepartmentNode> {
+        self.parsed.snapshot.department(id)
+    }
+
     pub(crate) fn employees(&self) -> &[EmployeeNode] {
         &self.parsed.snapshot.employees
     }
 
     pub(crate) fn employee(&self, id: &EmployeeId) -> Option<&EmployeeNode> {
         self.parsed.snapshot.employee(id)
-    }
-
-    pub(crate) fn projects(&self) -> &[ProjectNode] {
-        &self.parsed.snapshot.projects
-    }
-
-    pub(crate) fn project(&self, id: &ProjectId) -> Option<&ProjectNode> {
-        self.parsed.snapshot.project(id)
     }
 
     pub(crate) fn tags(&self, id: &EmployeeId) -> &[EmployeeTag] {
@@ -197,6 +210,73 @@ impl EditSession {
         Ok(binding)
     }
 
+    fn department_node_id(&self, department_id: Option<i64>) -> Option<pg_model::NodeId> {
+        let department_id = department_id?;
+        self.parsed
+            .department_bindings
+            .get(&department_id)
+            .map(|binding| binding.node_id)
+    }
+
+    fn sync_parent(
+        &mut self,
+        node_id: pg_model::NodeId,
+        parent: Option<pg_model::NodeId>,
+    ) -> Result<(), DirectoryError> {
+        store::set_parent(&mut self.engine, node_id, parent)
+    }
+
+    pub(crate) fn put_department(
+        &mut self,
+        node: DepartmentNode,
+        expected_version: Option<u64>,
+    ) -> Result<NodeBinding, DirectoryError> {
+        let id = node.id;
+        let value = CompanyContent::Department(Box::new(node.clone()));
+        let binding = if let Some(existing) = self.parsed.department_bindings.get(&id).copied() {
+            let expected =
+                expected_version.unwrap_or_else(|| self.engine.version_of(existing.node_id));
+            let version = store::set_content(&mut self.engine, existing.node_id, expected, value)?;
+            let binding = NodeBinding {
+                node_id: existing.node_id,
+                version,
+            };
+            self.parsed.department_bindings.insert(id, binding);
+            let index = self
+                .parsed
+                .snapshot
+                .departments
+                .binary_search_by_key(&id, |item| item.id)
+                .map_err(|_| DirectoryError::Corrupt(format!("部门快照缺少 {id}")))?;
+            self.parsed.snapshot.departments[index] = node;
+            binding
+        } else {
+            if expected_version.is_some() {
+                return Err(DirectoryError::NotFound(format!("找不到部门节点 {id}")));
+            }
+            let binding = store::add_content(&mut self.engine, value)?;
+            self.parsed.department_bindings.insert(id, binding);
+            let position = self
+                .parsed
+                .snapshot
+                .departments
+                .binary_search_by_key(&id, |item| item.id)
+                .unwrap_or_else(|index| index);
+            self.parsed.snapshot.departments.insert(position, node);
+            binding
+        };
+        let parent = self.department_node_id(
+            self.parsed
+                .snapshot
+                .departments
+                .iter()
+                .find(|item| item.id == id)
+                .and_then(|item| item.parent_id),
+        );
+        self.sync_parent(binding.node_id, parent)?;
+        Ok(binding)
+    }
+
     pub(crate) fn put_employee(
         &mut self,
         node: EmployeeNode,
@@ -240,74 +320,16 @@ impl EditSession {
             self.parsed.snapshot.employees.insert(position, node);
             binding
         };
-        Ok(binding)
-    }
-
-    pub(crate) fn put_project(
-        &mut self,
-        node: ProjectNode,
-        expected_version: Option<u64>,
-    ) -> Result<NodeBinding, DirectoryError> {
-        let id = node.project_id.clone();
-        let value = CompanyContent::Project(Box::new(node.clone()));
-        let binding = if let Some(existing) = self.parsed.project_bindings.get(&id).copied() {
-            let expected =
-                expected_version.unwrap_or_else(|| self.engine.version_of(existing.node_id));
-            let version = store::set_content(&mut self.engine, existing.node_id, expected, value)?;
-            let binding = NodeBinding {
-                node_id: existing.node_id,
-                version,
-            };
-            self.parsed.project_bindings.insert(id.clone(), binding);
-            let index = self
-                .parsed
-                .snapshot
-                .projects
-                .binary_search_by(|item| item.project_id.cmp(&id))
-                .map_err(|_| DirectoryError::Corrupt(format!("项目快照缺少 {id}")))?;
-            self.parsed.snapshot.projects[index] = node;
-            binding
-        } else {
-            if expected_version.is_some() {
-                return Err(DirectoryError::NotFound(format!("找不到项目节点 {id}")));
-            }
-            let binding = store::add_content(&mut self.engine, value)?;
-            self.parsed.project_bindings.insert(id.clone(), binding);
-            let position = self
-                .parsed
-                .snapshot
-                .projects
-                .binary_search_by(|item| item.project_id.cmp(&id))
-                .unwrap_or_else(|index| index);
-            self.parsed.snapshot.projects.insert(position, node);
-            binding
-        };
-        Ok(binding)
-    }
-
-    pub(crate) fn remove_project(
-        &mut self,
-        id: &ProjectId,
-        expected_version: Option<u64>,
-    ) -> Result<(), DirectoryError> {
-        let binding = self
-            .parsed
-            .project_bindings
-            .get(id)
-            .copied()
-            .ok_or_else(|| DirectoryError::NotFound(format!("找不到项目节点 {id}")))?;
-        let expected = expected_version.unwrap_or_else(|| self.engine.version_of(binding.node_id));
-        store::remove_node(&mut self.engine, binding.node_id, expected)?;
-        self.parsed.project_bindings.remove(id);
-        if let Ok(index) = self
+        let department_id = self
             .parsed
             .snapshot
-            .projects
-            .binary_search_by(|item| item.project_id.cmp(id))
-        {
-            self.parsed.snapshot.projects.remove(index);
-        }
-        Ok(())
+            .employees
+            .iter()
+            .find(|item| item.employee_id == id)
+            .and_then(|item| item.profile.department.as_ref().map(|dept| dept.id));
+        let parent = self.department_node_id(department_id);
+        self.sync_parent(binding.node_id, parent)?;
+        Ok(binding)
     }
 
     pub(crate) fn remove_employee(

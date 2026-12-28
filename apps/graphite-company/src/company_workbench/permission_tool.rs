@@ -9,7 +9,8 @@ use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Value, json};
 
 use super::permission_policy::{
-    OrganizationPolicy, clear_override, set_department_supervisor, set_employee_level, set_override,
+    OrganizationPolicy, clear_override, set_employee_level, set_override,
+    validate_department_supervisor,
 };
 use super::permissions::{CompanyPermissions, OverrideEffect};
 use super::workspace_store::CompanyWorkspace;
@@ -170,14 +171,38 @@ fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult
                 Some(Value::String(value)) if !value.trim().is_empty() => Some(value.as_str()),
                 Some(_) => return Err(invalid("supervisor must be an employee id or null")),
             };
-            set_department_supervisor(
-                &mut ctx.permissions,
+            validate_department_supervisor(
+                &ctx.permissions,
                 &ctx.org,
                 &ctx.actor,
                 department_id,
                 supervisor,
             )
             .map_err(tool_error)?;
+            let company = pg_employee::directory::compat::DirectoryCompany::open_at(
+                &ctx.workspace.config_root,
+            )
+            .map_err(|error| {
+                tool_error(AppError::new(
+                    pg_error::ErrorCode::StorageIoError,
+                    format!("无法打开公司目录：{error}"),
+                ))
+            })?;
+            company
+                .set_department_supervisor(department_id, supervisor)
+                .map_err(|error| {
+                    tool_error(AppError::new(
+                        pg_error::ErrorCode::CommandRejected,
+                        format!("无法更新部门总管：{error}"),
+                    ))
+                })?;
+            let snapshot = company.directory().snapshot().map_err(|error| {
+                tool_error(AppError::new(
+                    pg_error::ErrorCode::StorageIoError,
+                    error.to_string(),
+                ))
+            })?;
+            ctx.org = OrganizationPolicy::from_snapshot(&snapshot);
             json!({"department_id": department_id, "supervisor": supervisor, "status": "updated"})
         }
         "audit" => {
@@ -245,7 +270,9 @@ fn tool_error(error: AppError) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::company_workbench::permission_policy::{OrgDepartment, OrgMember, PermissionAccess};
+    use crate::company_workbench::permission_policy::{
+        OrgDepartment, OrgMember, PermissionAccess, set_department_supervisor,
+    };
     use crate::company_workbench::permissions::{
         LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE,
     };

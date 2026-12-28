@@ -18,6 +18,7 @@ use crate::workspace::agent::worktree_tool::WorktreeTool;
 
 use super::avatar_tool::AvatarTool;
 use super::code_tool::CodeTool;
+use super::department_tool::DepartmentTool;
 use super::document_tool::DocumentTool;
 use super::github_tool::{GithubQueryTool, GithubWriteTool};
 use super::member_tool::MemberTool;
@@ -197,6 +198,9 @@ impl CompanyToolRegistry {
             let _ = runtime.register(tool);
         }
         for tool in super::message_tool::MessageTool::all() {
+            let _ = runtime.register(tool);
+        }
+        for tool in DepartmentTool::all() {
             let _ = runtime.register(tool);
         }
         for tool in ProjectTool::all() {

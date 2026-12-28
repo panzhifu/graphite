@@ -127,14 +127,7 @@ pub(super) fn floating_top_bar(
             )
         });
     }
-    toolbar = toolbar
-        .child(
-            Button::new("company-workbench")
-                .ghost()
-                .label("公司工作台")
-                .on_click(cx.listener(|w, _, window, cx| w.toggle_company(window, cx))),
-        )
-        .child(panel_toggle_right(workspace));
+    toolbar = toolbar.child(panel_toggle_right(workspace));
     div()
         .absolute()
         .top_0()

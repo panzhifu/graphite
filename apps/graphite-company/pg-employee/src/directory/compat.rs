@@ -19,6 +19,7 @@ pub struct Department {
     pub id: i64,
     pub name: String,
     pub parent_id: Option<i64>,
+    pub supervisor_employee_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -120,17 +121,6 @@ impl From<&StaffEdit> for EmployeeEdit {
             role_ids: edit.role_ids.clone(),
             skills: edit.skills.clone(),
         }
-    }
-}
-
-fn staff_edit(edit: &EmployeeEdit) -> StaffEdit {
-    StaffEdit {
-        name: edit.name.clone(),
-        direction: edit.direction.clone(),
-        acting: edit.acting.clone(),
-        manager_id: edit.manager_id.as_ref().map(|id| id.to_string()),
-        role_ids: edit.role_ids.clone(),
-        skills: edit.skills.clone(),
     }
 }
 
@@ -310,7 +300,6 @@ impl DirectoryCompany {
             Some(name) => {
                 let snapshot = self.directory.snapshot().map_err(err)?;
                 let found = snapshot
-                    .meta
                     .departments
                     .iter()
                     .find(|item| item.name == name)
@@ -325,49 +314,6 @@ impl DirectoryCompany {
             .set_department(&id, department)
             .map(|_| ())
             .map_err(err)
-    }
-
-    pub fn organization(&self) -> Result<Organization, String> {
-        let snapshot = self.directory.snapshot().map_err(err)?;
-        let mut departments: Vec<Department> = snapshot
-            .meta
-            .departments
-            .iter()
-            .map(|item| Department {
-                id: item.id,
-                name: item.name.clone(),
-                parent_id: item.parent_id,
-            })
-            .collect();
-        departments.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-        let mut roles: Vec<RoleInfo> = snapshot
-            .meta
-            .roles
-            .iter()
-            .map(|item| RoleInfo {
-                id: item.id.clone(),
-                title: item.title.clone(),
-                department_id: item.department_id,
-            })
-            .collect();
-        roles.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(Organization {
-            root: snapshot.meta.root.clone(),
-            departments,
-            roles,
-            staff: snapshot
-                .visible_employees()
-                .map(|node| StaffInfo {
-                    employee_id: node.employee_id.to_string(),
-                    display_number: if node.profile.display_number.is_empty() {
-                        node.employee_id.to_string()
-                    } else {
-                        node.profile.display_number.clone()
-                    },
-                    edit: staff_edit(&EmployeeEdit::from_profile(&node.profile)),
-                })
-                .collect(),
-        })
     }
 
     pub fn set_root_name(&self, name: &str) -> Result<(), String> {

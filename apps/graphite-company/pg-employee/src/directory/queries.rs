@@ -348,7 +348,6 @@ impl EmployeeDirectory {
     pub fn departments(&self) -> Result<Vec<String>, DirectoryError> {
         let snapshot = store::load_parsed(self)?.snapshot;
         let mut names: Vec<_> = snapshot
-            .meta
             .departments
             .into_iter()
             .map(|department| department.name)

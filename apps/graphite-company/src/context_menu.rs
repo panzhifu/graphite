@@ -436,7 +436,6 @@ mod tests {
             }
         })
         .chain([
-            crate::node_registry::TASK,
             crate::node_registry::DOCUMENT,
             crate::node_registry::EMPLOYEE,
         ])

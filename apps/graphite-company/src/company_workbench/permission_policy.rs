@@ -69,6 +69,7 @@ impl PermissionAccess {
 pub struct OrganizationPolicy {
     members: BTreeMap<String, OrgMember>,
     departments: BTreeMap<i64, OrgDepartment>,
+    supervisors: BTreeMap<i64, String>,
 }
 
 impl OrganizationPolicy {
@@ -95,6 +96,14 @@ impl OrganizationPolicy {
         self
     }
 
+    pub fn with_supervisors(
+        mut self,
+        supervisors: impl IntoIterator<Item = (i64, String)>,
+    ) -> Self {
+        self.supervisors = supervisors.into_iter().collect();
+        self
+    }
+
     /// Build the policy view from the company overview snapshot.
     pub fn from_snapshot(snapshot: &DirectorySnapshot) -> Self {
         let members = snapshot.employees.iter().map(|node| OrgMember {
@@ -106,17 +115,20 @@ impl OrganizationPolicy {
                 .as_ref()
                 .map(|department| department.id),
         });
-        let departments = snapshot
-            .meta
-            .departments
-            .iter()
-            .map(|department| OrgDepartment {
-                id: department.id,
-                parent_id: department.parent_id,
-            });
+        let departments = snapshot.departments.iter().map(|department| OrgDepartment {
+            id: department.id,
+            parent_id: department.parent_id,
+        });
+        let supervisors = snapshot.departments.iter().filter_map(|department| {
+            department
+                .supervisor_employee_id
+                .as_ref()
+                .map(|supervisor| (department.id, supervisor.to_string()))
+        });
         Self::new()
             .with_members(members)
             .with_departments(departments)
+            .with_supervisors(supervisors)
     }
 
     pub fn member(&self, id: &str) -> Option<&OrgMember> {
@@ -179,13 +191,24 @@ impl OrganizationPolicy {
         else {
             return Ok(false);
         };
+        self.supervises_department(store, actor, department_id)
+    }
+
+    pub fn supervises_department(
+        &self,
+        store: &CompanyPermissions,
+        actor: &str,
+        department_id: i64,
+    ) -> AppResult<bool> {
         for id in self.department_chain(department_id) {
-            if store
-                .department_settings(id)?
-                .and_then(|settings| settings.supervisor_employee_id)
-                .as_deref()
-                == Some(actor)
-            {
+            let supervisor = self.supervisors.get(&id).cloned().or_else(|| {
+                store
+                    .department_settings(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|settings| settings.supervisor_employee_id)
+            });
+            if supervisor.as_deref() == Some(actor) {
                 return Ok(true);
             }
         }
@@ -329,8 +352,8 @@ pub fn clear_override(
 
 /// Set or clear a department supervisor. Only the operator or a global
 /// permission manager (Boss) may change supervisors.
-pub fn set_department_supervisor(
-    store: &mut CompanyPermissions,
+pub fn validate_department_supervisor(
+    store: &CompanyPermissions,
     org: &OrganizationPolicy,
     actor: &str,
     department_id: i64,
@@ -356,6 +379,17 @@ pub fn set_department_supervisor(
             return Err(denied("只有更高级别可以设置部门总管"));
         }
     }
+    Ok(())
+}
+
+pub fn set_department_supervisor(
+    store: &mut CompanyPermissions,
+    org: &OrganizationPolicy,
+    actor: &str,
+    department_id: i64,
+    supervisor: Option<&str>,
+) -> AppResult<()> {
+    validate_department_supervisor(store, org, actor, department_id, supervisor)?;
     store.set_department_supervisor(actor, department_id, supervisor)
 }
 
@@ -659,14 +693,9 @@ mod tests {
         assert!(!policy.is_reporting_ancestor(&worker, &head));
         assert_eq!(
             policy.member(&worker).unwrap().department_id,
-            Some(snapshot.meta.departments[0].id)
+            Some(snapshot.departments[0].id)
         );
-        assert_eq!(
-            policy
-                .department_chain(snapshot.meta.departments[0].id)
-                .len(),
-            1
-        );
+        assert_eq!(policy.department_chain(snapshot.departments[0].id).len(), 1);
     }
 
     #[test]

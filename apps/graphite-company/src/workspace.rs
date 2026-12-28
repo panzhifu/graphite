@@ -3,7 +3,6 @@ pub(crate) mod agent;
 pub(crate) mod browser;
 #[cfg(all(test, target_os = "windows"))]
 mod canvas_ui;
-mod company_workbench;
 mod dialogs;
 mod files;
 mod home_projects;
@@ -62,7 +61,6 @@ pub struct Workspace {
     pub(crate) canvas_search: Entity<InputState>,
     #[cfg(feature = "agent")]
     agent: Option<agent::Panel>,
-    company: Option<company_workbench::Panel>,
     area: Entity<DockArea>,
     canvas: Entity<CanvasPanel>,
     pub(crate) state: Entity<AppState>,
@@ -281,7 +279,6 @@ impl Workspace {
             pending_chord: None,
             #[cfg(feature = "agent")]
             agent: None,
-            company: None,
             config: config.clone(),
             form: None,
             fields,
@@ -617,7 +614,7 @@ impl Render for Workspace {
                     ));
                 #[cfg(feature = "agent")]
                 let d = d.children(self.agent_view(cx));
-                d.children(self.company_view(cx))
+                d
             })
             .children(popup)
             .children(modal)

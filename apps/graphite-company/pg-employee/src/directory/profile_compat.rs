@@ -42,7 +42,6 @@ impl DirectoryCompany {
                 };
                 let snapshot = self.directory().snapshot().map_err(err)?;
                 let found = snapshot
-                    .meta
                     .departments
                     .iter()
                     .find(|item| item.name == name)

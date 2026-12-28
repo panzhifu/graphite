@@ -6,7 +6,8 @@ mod pr;
 mod relation;
 
 use self::actions::{
-    AssigneeFilter, ProjectFilter, TaskAction, TaskFilter, TaskSnapshot, execute, load_snapshot,
+    AssigneeFilter, DepartmentFilter, ProjectFilter, TaskAction, TaskFilter, TaskSnapshot, execute,
+    load_snapshot,
 };
 use crate::company_workbench::model::{TaskId, TaskStatus};
 use crate::company_workbench::task::Task;
@@ -36,6 +37,7 @@ pub(super) struct TaskPanel {
     filter: TaskFilter,
     assignee_filter: AssigneeFilter,
     project_filter: ProjectFilter,
+    department_filter: DepartmentFilter,
     show_rendered: bool,
     selected: Option<TaskId>,
     comment: gpui_kit::Entity<InputState>,
@@ -73,6 +75,7 @@ impl TaskPanel {
             filter: TaskFilter::All,
             assignee_filter: AssigneeFilter::All,
             project_filter: ProjectFilter::All,
+            department_filter: DepartmentFilter::All,
             show_rendered: false,
             selected: None,
             comment,
@@ -324,6 +327,7 @@ impl TaskPanel {
                 self.filter.matches(task.status())
                     && self.assignee_filter.matches(task)
                     && self.project_filter.matches(task)
+                    && self.department_filter.matches(task)
             })
             .collect();
         let mut list = v_flex().w_full().gap_2().p_3();
@@ -651,6 +655,35 @@ impl Render for TaskPanel {
                         ));
                     }
                     filters = filters.child(project_row);
+                    let mut department_options: Vec<(DepartmentFilter, String)> = vec![
+                        (DepartmentFilter::All, "全部部门".into()),
+                        (DepartmentFilter::Unassigned, "未分配部门".into()),
+                    ];
+                    let mut departments = snapshot.departments.clone();
+                    departments.sort_by_key(|department| department.id);
+                    for department in departments {
+                        department_options.push((
+                            DepartmentFilter::Department(department.id.to_string()),
+                            format!("{} · {}", department.id, department.name),
+                        ));
+                    }
+                    let mut department_row = h_flex().w_full().flex_wrap().gap_1();
+                    for (filter, label) in department_options {
+                        let active = self.department_filter == filter;
+                        let selected = filter.clone();
+                        department_row = department_row.child(self.option_chip(
+                            format!("task-department-filter-{filter:?}"),
+                            label,
+                            active,
+                            cx,
+                            move |panel, cx| {
+                                panel.department_filter = selected.clone();
+                                panel.list_scroll.set_offset(Default::default());
+                                cx.notify();
+                            },
+                        ));
+                    }
+                    filters = filters.child(department_row);
                     let mut column = v_flex().size_full().min_h_0().gap_0();
                     column = column.child(filters);
                     column

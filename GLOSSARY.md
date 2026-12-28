@@ -192,3 +192,16 @@ Agent 可重复使用的做事方法，例如整理一份周报的步骤。以 `
 **任务员工匹配（`company.task.match`）**
 
 基于任务标题/项目说明与员工档案的技能、方向、标签、部门一致性打分的只读员工推荐；使用当前未结束任务数做轻量负载排序，返回分数与理由，不自动写入任务分配。前端任务详情展示前 3 名推荐负责人供一键改派。
+
+
+**部门节点（`DepartmentNode`）**
+
+公司画布上代表部门的节点，内容包含部门 ID、名称、上级部门、总管员工与岗位列表；使用 Graphite 分组节点能力，员工节点作为其子节点；取代原先嵌在 `CompanyMeta` 里的部门数组。
+
+**任务画布（Task Canvas）**
+
+独立画布 `agent-company/company_tasks.graphite`，每个任务以标准节点保存完整任务聚合数据；任务节点 content 是任务唯一事实来源，通过 `TaskLedger` / `CanvasTaskRepository` 读写。
+
+**项目画布（Project Canvas）**
+
+每个公司项目独立的画布 `agent-company/projects/<PRJ-xxxx>/project.graphite`，保存 `ProjectNode` 作为项目唯一事实来源；公司画布不再复制项目节点。

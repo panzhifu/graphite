@@ -21,6 +21,7 @@ fn runtime_with_org() -> (tempfile::TempDir, CompanyRuntime, Vec<Value>) {
         })
         .unwrap();
     company.add_department("研发", None).unwrap();
+    company.set_department("GH-0001", Some("研发")).unwrap();
     let runtime = CompanyRuntime::open_at(dir.path(), "GH-0001").unwrap();
     (dir, runtime, Vec::new())
 }
@@ -150,7 +151,7 @@ fn task_assign_rejects_stale_revision_and_cancel_requires_reason() {
         registry.runtime(),
         &mut ctx,
         "company.task.create",
-        json!({"title": "待分派任务"}),
+        json!({"title": "待分派任务", "department_id": 1}),
     );
     let task_id = task["task"]["id"].as_str().unwrap().to_owned();
     let revision = task["task"]["revision"].as_u64().unwrap();
@@ -201,7 +202,7 @@ fn task_project_can_be_set_unlinked_and_queried_with_filters() {
         registry.runtime(),
         &mut ctx,
         "company.task.create",
-        json!({"title": "绑定项目", "assignee_id": "GH-0001"}),
+        json!({"title": "绑定项目", "department_id": 1, "assignee_id": "GH-0001"}),
     );
     let task_id = task["task"]["id"].as_str().unwrap().to_owned();
     let revision = task["task"]["revision"].as_u64().unwrap();
@@ -330,4 +331,96 @@ fn task_match_ranks_employees_by_skills_and_direction() {
     );
     assert_eq!(designed["candidates"].as_array().unwrap().len(), 2);
     assert_eq!(designed["candidates"][0]["direction"], "设计");
+}
+
+#[test]
+fn cross_department_assignment_is_rejected_and_match_stays_in_department() {
+    let dir = tempfile::tempdir().unwrap();
+    let _directory = pg_employee::directory::EmployeeDirectory::open_at(dir.path()).unwrap();
+    let company = DirectoryCompany::open_at(dir.path()).unwrap();
+    company
+        .add_trial(&StaffEdit {
+            name: "总智能体".into(),
+            direction: "管理".into(),
+            acting: None,
+            manager_id: None,
+            role_ids: Vec::new(),
+            skills: Vec::new(),
+        })
+        .unwrap();
+    let rd = company.add_department("研发", None).unwrap();
+    let market = company.add_department("市场", None).unwrap();
+    company.set_department("GH-0001", Some("研发")).unwrap();
+    let other = company
+        .add_trial(&StaffEdit {
+            name: "市场同事".into(),
+            direction: "市场".into(),
+            acting: None,
+            manager_id: None,
+            role_ids: Vec::new(),
+            skills: vec!["rust".into()],
+        })
+        .unwrap();
+    company.set_department(&other, Some("市场")).unwrap();
+    drop(company);
+    let runtime = CompanyRuntime::open_at(dir.path(), "GH-0001").unwrap();
+    let registry = runtime.registry.clone();
+    let mut ctx = CompanyRuntime::open_at(dir.path(), "GH-0001")
+        .unwrap()
+        .context;
+    let token = pg_agent_core::CancellationToken::default();
+    let tool_call = ToolCall::new("s", "c", &token);
+    let bad_create = registry.runtime().execute(
+        &runtime.access,
+        "company.task.create",
+        &mut ctx,
+        &tool_call,
+        &json!({"title": "跨部门", "department_id": rd, "assignee_id": other}),
+    );
+    assert!(bad_create.is_err());
+    let task = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.create",
+        json!({"title": "Rust 开发", "department_id": rd}),
+    );
+    let task_id = task["task"]["id"].as_str().unwrap().to_owned();
+    let revision = task["task"]["revision"].as_u64().unwrap();
+    let token = pg_agent_core::CancellationToken::default();
+    let tool_call = ToolCall::new("s", "c", &token);
+    let bad_assign = registry.runtime().execute(
+        &runtime.access,
+        "company.task.assign",
+        &mut ctx,
+        &tool_call,
+        &json!({"task_id": task_id, "expected_revision": revision, "assignee_id": other}),
+    );
+    assert!(bad_assign.is_err());
+    let assigned = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.assign",
+        json!({"task_id": task_id, "expected_revision": revision, "assignee_id": "GH-0001"}),
+    );
+    assert_eq!(assigned["task"]["assignee_id"], "GH-0001");
+    let matched = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.match",
+        json!({"task_id": task_id, "limit": 10}),
+    );
+    let candidates = matched["candidates"].as_array().unwrap();
+    assert!(candidates.iter().all(|item| item["employee_id"] != other));
+    let filtered = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.query",
+        json!({"action": "list", "department_id": rd}),
+    );
+    assert_eq!(filtered["tasks"].as_array().unwrap().len(), 1);
+    let _ = market;
 }

@@ -1,4 +1,4 @@
-//! Project node management on the company overview canvas.
+//! Project node management on independent project canvases.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use graphite_company_model::{ProjectId, ProjectNode, ProjectStatus};
 
-use super::edit::EditSession;
+use super::project_store::ProjectCanvasStore;
 use super::validate::field;
 use super::{DirectoryError, EmployeeDirectory, NodeBinding};
 
@@ -109,8 +109,8 @@ fn normalize_edit(edit: &ProjectEdit) -> Result<(String, String, String, String)
     Ok((name, root_path, branch, description))
 }
 
-fn unique_project_id(session: &EditSession) -> Result<ProjectId, DirectoryError> {
-    let used: HashSet<&ProjectId> = session.projects().iter().map(|p| &p.project_id).collect();
+fn unique_project_id(projects: &[ProjectNode]) -> Result<ProjectId, DirectoryError> {
+    let used: HashSet<&ProjectId> = projects.iter().map(|p| &p.project_id).collect();
     (1..=9999u32)
         .map(|n| format!("PRJ-{n:04}"))
         .filter_map(|text| ProjectId::parse(&text).ok())
@@ -119,12 +119,12 @@ fn unique_project_id(session: &EditSession) -> Result<ProjectId, DirectoryError>
 }
 
 fn check_unique(
-    session: &EditSession,
+    projects: &[ProjectNode],
     self_id: Option<&ProjectId>,
     name: &str,
     root_path: &str,
 ) -> Result<(), DirectoryError> {
-    for project in session.projects() {
+    for project in projects {
         if Some(&project.project_id) == self_id {
             continue;
         }
@@ -144,9 +144,9 @@ impl EmployeeDirectory {
     pub fn add_project(&self, edit: &ProjectEdit) -> Result<ProjectId, DirectoryError> {
         let (name, root_path, default_branch, description) =
             normalize_edit(edit).map_err(DirectoryError::Invalid)?;
-        let mut session = EditSession::begin(self)?;
-        check_unique(&session, None, &name, &root_path)?;
-        let id = unique_project_id(&session)?;
+        let projects = ProjectCanvasStore::new(self.config_root()).list()?;
+        check_unique(&projects, None, &name, &root_path)?;
+        let id = unique_project_id(&projects)?;
         let node = ProjectNode::new(
             id.clone(),
             name,
@@ -155,8 +155,7 @@ impl EmployeeDirectory {
             description,
             now_secs(),
         );
-        session.put_project(node, None)?;
-        session.commit(self)?;
+        ProjectCanvasStore::new(self.config_root()).insert(node)?;
         Ok(id)
     }
 
@@ -167,12 +166,15 @@ impl EmployeeDirectory {
     ) -> Result<NodeBinding, DirectoryError> {
         let (name, root_path, default_branch, description) =
             normalize_edit(edit).map_err(DirectoryError::Invalid)?;
-        let mut session = EditSession::begin(self)?;
-        let current = session
-            .project(id)
+        let store = ProjectCanvasStore::new(self.config_root());
+        let canvas_projects = store.list()?;
+        let projects = self.snapshot()?.projects;
+        let current = projects
+            .iter()
+            .find(|project| &project.project_id == id)
             .cloned()
             .ok_or_else(|| DirectoryError::NotFound(format!("找不到项目节点 {id}")))?;
-        check_unique(&session, Some(id), &name, &root_path)?;
+        check_unique(&projects, Some(id), &name, &root_path)?;
         let node = ProjectNode {
             name,
             root_path,
@@ -180,9 +182,14 @@ impl EmployeeDirectory {
             description,
             ..current
         };
-        let binding = session.put_project(node, None)?;
-        session.commit(self)?;
-        Ok(binding)
+        if canvas_projects
+            .iter()
+            .any(|project| &project.project_id == id)
+        {
+            store.update(node)
+        } else {
+            store.insert(node)
+        }
     }
 
     pub fn set_project_archived(
@@ -190,11 +197,20 @@ impl EmployeeDirectory {
         id: &ProjectId,
         archived: bool,
     ) -> Result<NodeBinding, DirectoryError> {
-        let mut session = EditSession::begin(self)?;
-        let current = session
-            .project(id)
-            .cloned()
-            .ok_or_else(|| DirectoryError::NotFound(format!("找不到项目节点 {id}")))?;
+        let store = ProjectCanvasStore::new(self.config_root());
+        let canvas_projects = store.list()?;
+        let current = if canvas_projects
+            .iter()
+            .any(|project| &project.project_id == id)
+        {
+            store.get(id)?
+        } else {
+            self.snapshot()?
+                .projects
+                .into_iter()
+                .find(|project| &project.project_id == id)
+                .ok_or_else(|| DirectoryError::NotFound(format!("找不到项目节点 {id}")))?
+        };
         let status = if archived {
             ProjectStatus::Archived
         } else {
@@ -208,14 +224,17 @@ impl EmployeeDirectory {
             }));
         }
         let node = ProjectNode { status, ..current };
-        let binding = session.put_project(node, None)?;
-        session.commit(self)?;
-        Ok(binding)
+        if canvas_projects
+            .iter()
+            .any(|project| &project.project_id == id)
+        {
+            store.update(node)
+        } else {
+            store.insert(node)
+        }
     }
 
     pub fn delete_project(&self, id: &ProjectId) -> Result<(), DirectoryError> {
-        let mut session = EditSession::begin(self)?;
-        session.remove_project(id, None)?;
-        session.commit(self)
+        ProjectCanvasStore::new(self.config_root()).delete(id)
     }
 }

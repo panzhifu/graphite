@@ -47,9 +47,10 @@ impl TaskPanel {
             || "未分派".to_owned(),
             |id| snapshot.employee_label(id.as_str()),
         );
-        let department = task
-            .department_id()
-            .map_or_else(|| "未设置".to_owned(), ToString::to_string);
+        let department = task.department_id().map_or_else(
+            || "未设置".to_owned(),
+            |id| snapshot.department_label(id.as_str()),
+        );
         let mut body = v_flex().w_full().gap_3().p_3();
 
         body = body.child(

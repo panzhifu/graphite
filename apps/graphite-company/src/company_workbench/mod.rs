@@ -9,11 +9,11 @@
 //! command engine — this module records pins, diffs, and review decisions
 //! but never writes documents itself.
 
-pub(crate) mod assignment_ui;
 pub mod avatar_tool;
 pub mod canvas_task_repository;
 pub mod code_tool;
 pub mod company_tools;
+pub mod department_tool;
 pub mod document_adapter;
 pub mod document_tool;
 pub mod github_flow;
@@ -38,6 +38,7 @@ pub mod sandbox_tool;
 pub mod shell_tool;
 pub mod skill_store;
 pub(crate) mod sqlite;
+#[cfg(test)]
 pub mod sqlite_task_repository;
 pub mod task;
 pub mod task_matching;

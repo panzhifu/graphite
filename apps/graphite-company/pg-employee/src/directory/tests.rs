@@ -86,7 +86,7 @@ fn creates_overview_and_reopens_without_rebuilding() {
     assert!(directory.pointer_database().is_file());
     let snapshot = directory.snapshot().unwrap();
     assert_eq!(snapshot.meta.root, "公司");
-    assert!(snapshot.meta.departments.is_empty());
+    assert!(snapshot.departments.is_empty());
     assert!(snapshot.employees.is_empty());
     assert!(snapshot.refs.is_empty());
 
@@ -324,12 +324,9 @@ fn field_expected_conflicts_ignore_unrelated_branches_and_repeat() {
     let department = directory
         .snapshot()
         .unwrap()
-        .meta
-        .departments
-        .iter()
-        .find(|d| d.id == second)
+        .department(second)
         .unwrap()
-        .clone();
+        .as_department();
     directory
         .set_root_name_if_current("公司", "新顶层")
         .unwrap();
@@ -355,9 +352,9 @@ fn field_expected_conflicts_ignore_unrelated_branches_and_repeat() {
     let role = directory
         .snapshot()
         .unwrap()
-        .meta
-        .roles
+        .departments
         .iter()
+        .flat_map(|department| department.roles.iter())
         .find(|r| r.id == "qa")
         .unwrap()
         .clone();
@@ -667,4 +664,59 @@ fn employee_tags_are_stored_on_the_unified_node() {
     let tag = &snapshot.tags_of(&id("GH-0001"))[0];
     assert_eq!(tag.name, "重点培养");
     assert_eq!(tag.kind, graphite_company_model::EmployeeTagKind::Identity);
+}
+
+#[test]
+fn department_nodes_are_groups_and_employees_are_their_children() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    let department = directory.add_department("研发部", None).unwrap();
+    directory
+        .add_employee(
+            &id("GH-0001"),
+            EmploymentStatus::Active,
+            Some(graphite_company_model::DepartmentRef {
+                id: department,
+                name: "研发部".into(),
+            }),
+            &edit("甲"),
+        )
+        .unwrap();
+    let snapshot = directory.snapshot().unwrap();
+    let department_node = snapshot.department(department).unwrap();
+    assert_eq!(department_node.name, "研发部");
+    assert!(snapshot.meta.departments.is_empty());
+    let (store, _) = SqliteProjectStore::open_folder(directory.overview_folder()).unwrap();
+    let document = store
+        .load_canvas(directory.project_id(), directory.canvas_id())
+        .unwrap();
+    let group = document
+        .nodes()
+        .iter()
+        .find_map(|(key, node)| {
+            (node.kind == pg_model::GROUP_KIND).then_some((NodeId::from_u128(*key), node))
+        })
+        .unwrap();
+    let employee = document
+        .nodes()
+        .iter()
+        .find_map(|(key, node)| {
+            CompanyContent::read(node)
+                .ok()
+                .and_then(|content| match content {
+                    CompanyContent::Employee(employee) if employee.employee_id == id("GH-0001") => {
+                        Some(NodeId::from_u128(*key))
+                    }
+                    _ => None,
+                })
+        })
+        .unwrap();
+    assert_eq!(
+        document.nodes().get(group.0).unwrap().children,
+        vec![employee]
+    );
+    assert_eq!(
+        document.nodes().get(employee).unwrap().parent,
+        Some(group.0)
+    );
 }

@@ -13,10 +13,10 @@ pub use document_pin::{
 };
 pub use employee_node::{
     AppointmentStatus, ArchivedProject, COMPANY_META_VERSION, CompanyDepartment, CompanyMeta,
-    CompanyRole, DepartmentRef, EMPLOYEE_NODE_VERSION, EMPLOYEE_REF_VERSION, EmployeeAppointment,
-    EmployeeId, EmployeeMemory, EmployeeNode, EmployeeProfile, EmployeeRef, EmployeeReview,
-    EmployeeTag, EmployeeTagKind, EmploymentStatus, InvalidEmployeeId, LegacyTagTarget,
-    MemoryStatus, TagDefinition, TagTargetType, TargetTagLink,
+    CompanyRole, DEPARTMENT_NODE_VERSION, DepartmentNode, DepartmentRef, EMPLOYEE_NODE_VERSION,
+    EMPLOYEE_REF_VERSION, EmployeeAppointment, EmployeeId, EmployeeMemory, EmployeeNode,
+    EmployeeProfile, EmployeeRef, EmployeeReview, EmployeeTag, EmployeeTagKind, EmploymentStatus,
+    InvalidEmployeeId, LegacyTagTarget, MemoryStatus, TagDefinition, TagTargetType, TargetTagLink,
 };
 pub use markdown::{
     ASSET_SCHEME, MarkdownBlock, MarkdownDoc, MarkdownError, composite_to_markdown, document_title,
