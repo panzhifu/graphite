@@ -362,8 +362,24 @@ impl EmployeeView {
                                 &root,
                                 &target.id,
                             );
-                            let runtime = CompanyRuntime::open_at(&root, &target.id)
+                            let mut runtime = CompanyRuntime::open_at(&root, &target.id)
                                 .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
+                            let replayed_mode = session
+                                .events()
+                                .filter_map(|event| match event {
+                                    SessionEvent::SandboxMode { mode } => Some(mode.clone()),
+                                    _ => None,
+                                })
+                                .last();
+                            if let Some(mode) = replayed_mode {
+                                let _ = runtime
+                                    .context
+                                    .permissions
+                                    .set_sandbox_mode(session.id().as_str(), &mode);
+                            }
+                            let session_events =
+                                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                            runtime.context.session_events = Some(session_events.clone());
                             let dispatcher = pg_agent_core::McpToolDispatcher::new(
                                 runtime.into_dispatcher(),
                                 mcp.current(),
@@ -401,6 +417,11 @@ impl EmployeeView {
                                 },
                                 &cancel,
                             );
+                            if let Ok(mut pending) = session_events.lock() {
+                                for event in pending.drain(..) {
+                                    local.append(event);
+                                }
+                            }
                             let save_error = session::save(&target.id, &local).err();
                             Ok((local, result, save_error))
                         },

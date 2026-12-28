@@ -76,7 +76,7 @@ fn profiles_filter_tools_and_capabilities() {
         .map(|s| s.name)
         .collect();
     assert!(boss_names.iter().any(|name| name == "company.permission"));
-    assert!(boss_names.iter().any(|name| name == "developer.pi"));
+    assert!(boss_names.iter().any(|name| name == "developer.shell"));
     assert!(boss_names.iter().any(|name| name == "developer.worktree"));
     let head_names: Vec<_> = registry
         .discover(CompanyProfile::DepartmentHead, &head)
@@ -90,7 +90,7 @@ fn profiles_filter_tools_and_capabilities() {
             .iter()
             .any(|name| name == "company.document.delete")
     );
-    assert!(!head_names.iter().any(|name| name == "developer.pi"));
+    assert!(!head_names.iter().any(|name| name == "developer.shell"));
     let employee_names: Vec<_> = registry
         .discover(CompanyProfile::Employee, &employee)
         .into_iter()
@@ -139,7 +139,7 @@ fn profiles_filter_tools_and_capabilities() {
     );
     let operator = PermissionAccess::operator();
     let workspace = registry.discover(CompanyProfile::WorkspaceAgent, &operator);
-    assert!(workspace.iter().any(|s| s.name == "developer.pi"));
+    assert!(workspace.iter().any(|s| s.name == "developer.shell"));
     assert!(!workspace.iter().any(|s| s.name == "company.permission"));
     for profile in CompanyProfile::ALL {
         for spec in registry.discover(profile, &boss) {
@@ -158,6 +158,7 @@ fn dispatcher_executes_permission_tool_as_boss_and_rejects_mismatched_actor() {
         org,
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
         message_depth: 0,
+        session_events: None,
     };
     let token = CancellationToken::default();
     let call = ToolCall::new("s", "c", &token);
@@ -233,7 +234,7 @@ fn runtime_bootstraps_boss_and_selects_profile_by_level() {
             .iter()
             .any(|s| s.name == "company.permission")
     );
-    assert!(!employee_specs.iter().any(|s| s.name == "developer.pi"));
+    assert!(!employee_specs.iter().any(|s| s.name == "developer.shell"));
 }
 
 #[test]
@@ -300,6 +301,7 @@ fn execution_rechecks_live_capabilities_after_revocation() {
         org,
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
         message_depth: 0,
+        session_events: None,
     };
     ctx.permissions
         .set_override(
@@ -403,6 +405,6 @@ fn workspace_agent_resolves_developer_tools_with_operator_access() {
     let (registry, _permissions, _org) = setup();
     let operator = PermissionAccess::operator();
     let resolved = registry.resolve(CompanyProfile::WorkspaceAgent, &operator);
-    assert!(resolved.contains("developer.pi"));
+    assert!(resolved.contains("developer.shell"));
     assert!(!resolved.contains("company.permission"));
 }

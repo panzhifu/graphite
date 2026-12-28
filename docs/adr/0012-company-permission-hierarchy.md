@@ -13,7 +13,7 @@
 1. **组织三层**：人类操作者（最高）→ 总智能体（Boss）→ 部门总管（由部门树派生层级）→ 员工。部门等级不存数字，由 `parent_id` 派生；部门总管显式存 `agent_company.db` 的 `company_department_settings.supervisor_employee_id`。
 2. **员工权限等级与能力分离**：
    - 等级 L1/L2/L3 只作为默认能力套餐与展示；
-   - 实际校验单位为 capability atom（`company.task.*`、`company.document.*`、`company.avatar.*`、`company.member.*`、`company.permission.*`、`company.message.*`、`developer.pi`、`developer.worktree`、`canvas.read/write`、`workflow.run` 等）；
+   - 实际校验单位为 capability atom（`company.task.*`、`company.document.*`、`company.avatar.*`、`company.member.*`、`company.permission.*`、`company.message.*`、`developer.shell`、`developer.worktree`、`canvas.read/write`、`workflow.run` 等）；
    - L1/L2/L3 在 `company_permission_levels` 中种子化；允许未来扩展更高等级。
 3. **五张内部表**：`company_permission_levels`、`company_employee_levels`、`company_permission_grants`（grant/revoke，含 `granted_by`）、`company_department_settings`、`company_permission_audit`。所有变更写审计。
 4. **层级策略**：

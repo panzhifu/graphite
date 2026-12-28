@@ -2,7 +2,7 @@
 //! and hierarchy policy. This is the first company tool wired through the
 //! unified tool runtime.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, SessionEvent, ToolRisk, ToolSpec};
 use pg_error::AppError;
 use pg_tool_api::{ToolCapability, ToolOutputSpec};
 use pg_tool_runtime::{Tool, ToolCall};
@@ -26,6 +26,9 @@ pub struct CompanyPermissionContext {
     pub workspace: CompanyWorkspace,
     /// 0 for interactive employee chat; each background delivery increments it.
     pub message_depth: u8,
+    /// Optional sink for log-only session events emitted by tools (e.g.
+    /// sandbox mode switches) that the host appends to its Session.
+    pub session_events: Option<std::sync::Arc<std::sync::Mutex<Vec<SessionEvent>>>>,
 }
 
 pub struct CompanyPermissionTool;
@@ -338,6 +341,7 @@ mod tests {
             org,
             workspace: CompanyWorkspace::default(),
             message_depth: 0,
+            session_events: None,
         };
         let output = call(
             &registry,
@@ -381,6 +385,7 @@ mod tests {
             org,
             workspace: CompanyWorkspace::default(),
             message_depth: 0,
+            session_events: None,
         };
         let output = call(&registry, &boss, &mut ctx, json!({"action": "list_levels"})).unwrap();
         let value: Value = serde_json::from_str(&output).unwrap();

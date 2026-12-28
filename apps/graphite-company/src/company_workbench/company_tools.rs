@@ -14,7 +14,6 @@ use pg_tool_api::ToolCapability;
 use pg_tool_runtime::{ResolvedToolSet, ToolCall, ToolRegistry, ToolRestriction};
 use serde_json::Value;
 
-use crate::workspace::agent::developer_tool::DeveloperPiTool;
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
 use super::avatar_tool::AvatarTool;
@@ -26,7 +25,10 @@ use super::permission_policy::{OrganizationPolicy, PermissionAccess};
 use super::permission_tool::{CompanyPermissionContext, CompanyPermissionTool};
 use super::permissions::{CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD};
 use super::project_tool::ProjectTool;
+use super::sandbox_tool::SandboxModeTool;
+use super::shell_tool::{ShellJobTool, ShellTool};
 use super::task_tool::TaskTool;
+use super::terminal_tool::TerminalTool;
 use pg_employee::directory::EmployeeDirectory;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +161,16 @@ impl CompanyToolRegistry {
         for tool in TaskTool::all() {
             let _ = runtime.register(tool);
         }
-        let _ = runtime.register(DeveloperPiTool::new());
+        let _ = runtime.register(ShellTool);
+        for tool in ShellJobTool::all() {
+            let _ = runtime.register(tool);
+        }
+        for tool in TerminalTool::all() {
+            let _ = runtime.register(tool);
+        }
+        for tool in SandboxModeTool::all() {
+            let _ = runtime.register(tool);
+        }
         let _ = runtime.register(WorktreeTool::new());
         Self { runtime }
     }
@@ -312,6 +323,7 @@ impl CompanyRuntime {
             org,
             workspace: super::workspace_store::CompanyWorkspace::new(config_root),
             message_depth,
+            session_events: None,
         };
         let registry = Arc::new(CompanyToolRegistry::new());
         Ok(Self {

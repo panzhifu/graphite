@@ -1,6 +1,6 @@
 # [DOC-077] 开发者后端适配层（Pi 优先）
 
-- 状态：已实现
+- 状态：已废弃（`crates/pg-developer` 与 `developer.pi` 工具已移除，由原生 `developer.*` 文件/Shell/终端/沙箱工具替代）
 - 相关文档：[DOC-063 公司工作台](12-AGENT_COMPANY_WORKBENCH.md)、[DOC-040 可扩展设计](../08-EXTENSIBILITY.md)
 
 ## 背景

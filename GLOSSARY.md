@@ -169,7 +169,7 @@ Agent 可重复使用的做事方法，例如整理一份周报的步骤。以 `
 
 **能力 ID（`ToolCapability`）**
 
-模块.动作形式的最小权限单位，例如 `company.permission.grant_department`、`developer.pi`；工具通过声明 capability 由运行时统一过滤。
+模块.动作形式的最小权限单位，例如 `company.permission.grant_department`、`developer.shell`；工具通过声明 capability 由运行时统一过滤。
 
 **工具**
 

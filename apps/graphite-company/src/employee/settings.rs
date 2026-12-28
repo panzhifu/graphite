@@ -214,7 +214,7 @@ impl EmployeeView {
         let weak = cx.weak_entity();
         let mut pages = vec![
             self.general_settings_page(&weak),
-            self.company_settings_page(),
+            self.company_settings_page(&weak),
             self.ai_settings_page(&weak),
             self.about_settings_page(&weak),
         ];
@@ -357,8 +357,17 @@ impl EmployeeView {
         else {
             self.permission_levels.clear();
             self.permission_audit.clear();
+            self.sandbox_mode = pg_shell::SandboxMode::from_env().as_str().to_owned();
             return;
         };
+        self.sandbox_mode = store
+            .default_sandbox_mode()
+            .ok()
+            .flatten()
+            .and_then(|mode| pg_shell::SandboxMode::parse(&mode))
+            .unwrap_or_else(pg_shell::SandboxMode::from_env)
+            .as_str()
+            .to_owned();
         self.permission_levels = store
             .levels()
             .map(|levels| {
@@ -393,7 +402,50 @@ impl EmployeeView {
             .unwrap_or_default();
     }
 
-    fn company_settings_page(&self) -> SettingPage {
+    fn set_default_sandbox_mode(&mut self, value: String, cx: &mut Context<Self>) {
+        let Some(mode) = pg_shell::SandboxMode::parse(&value) else {
+            return;
+        };
+        let database =
+            pg_config::FileConfigStore::default_directory().join("agent-company/agent_company.db");
+        let result = crate::company_workbench::permissions::CompanyPermissions::open(&database)
+            .and_then(|mut store| {
+                store.set_default_sandbox_mode(mode.as_str())?;
+                store.record_audit(
+                    "operator",
+                    "sandbox:default",
+                    "sandbox.mode.default",
+                    Some("developer.shell"),
+                    Some(mode.as_str()),
+                )
+            });
+        match result {
+            Ok(()) => {
+                self.sandbox_mode = mode.as_str().to_owned();
+                self.settings_error = None;
+                self.settings_info = Some("已保存默认 Shell 沙箱模式".into());
+                self.reload_permission_summary();
+            }
+            Err(error) => {
+                self.settings_error = Some(UiError::from_app(&error));
+                self.settings_info = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn company_settings_page(&self, weak: &WeakEntity<EmployeeView>) -> SettingPage {
+        let sandbox = dropdown_item(
+            "Shell 沙箱默认模式",
+            weak,
+            |view| view.sandbox_mode.clone().into(),
+            |view, value, cx| view.set_default_sandbox_mode(value.to_string(), cx),
+            vec![
+                ("read-only".into(), "只读".into()),
+                ("workspace-write".into(), "工作区可写".into()),
+                ("danger-full-access".into(), "完全访问".into()),
+            ],
+        );
         let root = pg_config::FileConfigStore::default_directory();
         let overview = root.join("agent-company/overview");
         let database = root.join("agent-company/agent_company.db");
@@ -427,6 +479,7 @@ impl EmployeeView {
             .group(SettingGroup::new().title("权限等级").items([
                 read_only_item("等级与默认能力", levels),
             ]))
+            .group(SettingGroup::new().title("Shell 沙箱").items([sandbox]))
             .group(SettingGroup::new().title("最近公司审计").items([
                 read_only_item("审计记录", audit),
             ]))

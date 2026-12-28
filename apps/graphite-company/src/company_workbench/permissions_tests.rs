@@ -10,7 +10,11 @@ fn seeds_three_cumulative_levels() {
     assert_eq!(levels[2].name, "总智能体");
     assert!(levels[0].capabilities.is_subset(&levels[1].capabilities));
     assert!(levels[1].capabilities.is_subset(&levels[2].capabilities));
-    assert!(levels[2].capabilities.contains(capabilities::DEVELOPER_PI));
+    assert!(
+        levels[2]
+            .capabilities
+            .contains(capabilities::DEVELOPER_SHELL)
+    );
     assert_eq!(
         store.effective_capabilities("GH-0001").unwrap(),
         levels[0].capabilities
@@ -34,7 +38,7 @@ fn level_and_overrides_control_effective_capabilities() {
         .set_override(
             "operator",
             "GH-0002",
-            capabilities::DEVELOPER_PI,
+            capabilities::DEVELOPER_SHELL,
             OverrideEffect::Grant,
         )
         .unwrap();
@@ -47,16 +51,16 @@ fn level_and_overrides_control_effective_capabilities() {
         )
         .unwrap();
     let effective = store.effective_capabilities("GH-0002").unwrap();
-    assert!(effective.contains(capabilities::DEVELOPER_PI));
+    assert!(effective.contains(capabilities::DEVELOPER_SHELL));
     assert!(!effective.contains(capabilities::TASK_ASSIGN));
     store
-        .clear_override("operator", "GH-0002", capabilities::DEVELOPER_PI)
+        .clear_override("operator", "GH-0002", capabilities::DEVELOPER_SHELL)
         .unwrap();
     assert!(
         !store
             .effective_capabilities("GH-0002")
             .unwrap()
-            .contains(capabilities::DEVELOPER_PI)
+            .contains(capabilities::DEVELOPER_SHELL)
     );
 }
 

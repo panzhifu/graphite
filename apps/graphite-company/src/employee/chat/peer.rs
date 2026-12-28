@@ -225,7 +225,7 @@ mod tests {
         );
         assert!(
             !approval
-                .approve("developer.pi", &json!({"task": "run"}))
+                .approve("developer.shell", &json!({"command": "cargo test"}))
                 .unwrap()
         );
     }

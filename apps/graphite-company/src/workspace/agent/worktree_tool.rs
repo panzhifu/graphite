@@ -265,6 +265,7 @@ mod tests {
         git(&root, &["init", "-b", "main"]);
         git(&root, &["config", "user.email", "test@example.com"]);
         git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
         std::fs::write(root.join("file.txt"), "base\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "init"]);

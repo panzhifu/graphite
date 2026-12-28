@@ -157,7 +157,9 @@ fn event_delta_tokens(event: &SessionEvent) -> usize {
             );
             user_tokens(&text, 0)
         }
-        SessionEvent::TurnEnd { .. } | SessionEvent::Usage { .. } => 0,
+        SessionEvent::TurnEnd { .. }
+        | SessionEvent::Usage { .. }
+        | SessionEvent::SandboxMode { .. } => 0,
     }
 }
 

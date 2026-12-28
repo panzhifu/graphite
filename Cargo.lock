@@ -3507,13 +3507,13 @@ dependencies = [
  "graphite-company-model",
  "graphite-mindmap-model",
  "graphite-notes",
+ "ignore",
  "image",
  "log",
  "pg-agent-canvas-host",
  "pg-agent-core",
  "pg-canvas-ui",
  "pg-config",
- "pg-developer",
  "pg-employee",
  "pg-error",
  "pg-history",
@@ -3521,6 +3521,7 @@ dependencies = [
  "pg-log",
  "pg-model",
  "pg-plugin-host",
+ "pg-shell",
  "pg-shortcuts",
  "pg-storage",
  "pg-tool-api",
@@ -3532,6 +3533,7 @@ dependencies = [
  "ratex-layout",
  "ratex-parser",
  "ratex-render",
+ "regex",
  "resvg",
  "rusqlite",
  "serde",
@@ -5881,14 +5883,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pg-developer"
-version = "0.1.1"
-dependencies = [
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "pg-employee"
 version = "0.1.1"
 dependencies = [
@@ -5981,6 +5975,16 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "pg-shell"
+version = "0.1.1"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

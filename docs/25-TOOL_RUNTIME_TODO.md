@@ -82,7 +82,7 @@
 - **员工权限等级**：
   - 数字等级先用 3 档：`L1 员工`、`L2 部门总管`、`L3 总智能体`，表结构允许以后扩展更高数字；
   - 数字等级 = 默认权限套餐 / 界面展示；
-  - 实际校验单位为模块+动作能力（capability atom）：`company.task.read/create/assign/review/cancel`、`company.document.read/create/update/delete`、`company.avatar.edit_self/edit_other`、`company.member.read/manage`、`company.permission.grant/revoke`、`company.message.read/send/broadcast_department`、`developer.pi`、`developer.worktree`、`canvas.read/write`、`workflow.run` 等；
+  - 实际校验单位为模块+动作能力（capability atom）：`company.task.read/create/assign/review/cancel`、`company.document.read/create/update/delete`、`company.avatar.edit_self/edit_other`、`company.member.read/manage`、`company.permission.grant/revoke`、`company.message.read/send/broadcast_department`、`developer.shell`、`developer.worktree`、`canvas.read/write`、`workflow.run` 等；
   - 默认套餐建议：
     - L1 员工：基础任务读/更新/提交、文档读/建/改、自己的形象、消息收发、只读画布；
     - L2 部门总管：L1 + 任务创建/分派/审阅/取消、文档删除、本部门/下级部门成员查看、部门消息广播、本部门权限授予/收回；
@@ -165,7 +165,7 @@
 
 - [x] `apps/graphite-editor/src/workspace/agent/runtime.rs`：改为 `CanvasToolkit` + 单运行时注册构建
 - [x] `apps/graphite-mindmap/src/workspace/agent/runtime.rs`：同上
-- [x] `apps/graphite-company/src/workspace/agent/runtime.rs`：同上，保留 native 工具 `developer.pi`、`developer.worktree`
+- [x] `apps/graphite-company/src/workspace/agent/runtime.rs`：同上，保留 native 工具 `developer.worktree`（Pi 后端已移除）
 - [x] 三端 `workflow_executors.rs` / `workflow_tools.rs` 共用新运行时，不再各自构造旧 registry
 - [x] 现有工具逐个迁移：canvas.*、plugin.*、workflow.*、developer.*、协作工具（编辑器/导图/公司工作区显式开关）
 - [x] 公司 `CompanyToolRegistry` 所有 profile 不注册 `spawn_agent / list_agents / send_message / wait_agent / interrupt_agent`；公司工作区旧多 Agent 协作保留为显式默认关闭开关
@@ -289,8 +289,12 @@
 
 - 新能力：`developer.fs.read` / `developer.fs.write`（默认仅 L3 总智能体拥有，可按能力覆盖授予）。
 - 工具：`developer.file.list`、`developer.file.read`、`developer.code.search`、`developer.workspace.diff`（只读，路径 jail、跳过 .git/target/node_modules 等构建目录）；
-  `developer.file.edit`、`developer.file.write`（仅允许 linked worktree 内的原子写，禁止直接写项目根仓库，自动写权限审计）。
+  `developer.file.edit`、`developer.file.write`、`developer.apply_patch`（仅允许 linked worktree 内的原子写，禁止直接写项目根仓库，自动写权限审计）。
 - 工作区必须解析到已注册 active 项目根路径或该仓库的 linked worktree；写入/编辑工具拒绝项目根。
+- 读前观察与版本 CAS：按 `ToolCall.session_id` 记录观察到的文件版本；`edit`/`write` 覆盖/`delete`/`move` 要求先读过且版本未变化，否则返回稳定错误 `FS_NOT_OBSERVED` / `FS_STALE_VERSION` / `FS_NOT_FOUND`；写成功后刷新观察版本；`developer.shell` 执行后清空该会话观察状态。
+- 搜索升级：`developer.code.search` 改用 `pattern`（默认正则，可 `literal=true`）、`ignore_case`、`context`（0–5）、`max_results`，截断时把完整匹配列表写入临时文件并在 `full_results_path` 返回。
+- 多文件补丁：`developer.apply_patch` 使用 Codex 风格 `*** Begin Patch` 语法（Add/Update/Delete/Move File），先只读 preflight 全部操作（含读前观察/版本与路径 jail），全部通过后按顺序提交并逐项写审计；任一预检失败不写入任何文件。
+- 后续：`developer.shell` 与 shell 增强、读前观察、搜索与补丁计划见 [DOC-082](26-DEVELOPER_TOOLS_TODO.md)。
 
 ### 2026-12-27：AgentLoop 对齐 dsh 核心循环
 

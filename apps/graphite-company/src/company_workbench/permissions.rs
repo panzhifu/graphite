@@ -18,6 +18,8 @@ pub const LEVEL_EMPLOYEE: u32 = 1;
 pub const LEVEL_DEPARTMENT_HEAD: u32 = 2;
 pub const LEVEL_BOSS: u32 = 3;
 pub const DEFAULT_LEVEL: u32 = LEVEL_EMPLOYEE;
+/// Reserved `company_sandbox_modes.session_id` row holding the company default.
+pub const DEFAULT_SANDBOX_KEY: &str = "__default__";
 
 /// Stable capability atoms used by company tools and profiles.
 pub mod capabilities {
@@ -55,10 +57,10 @@ pub mod capabilities {
     pub const PERMISSION_REVOKE: &str = "company.permission.revoke";
     pub const PERMISSION_GRANT_DEPARTMENT: &str = "company.permission.grant_department";
     pub const PERMISSION_REVOKE_DEPARTMENT: &str = "company.permission.revoke_department";
-    pub const DEVELOPER_PI: &str = "developer.pi";
     pub const DEVELOPER_WORKTREE: &str = "developer.worktree";
     pub const DEVELOPER_FS_READ: &str = "developer.fs.read";
     pub const DEVELOPER_FS_WRITE: &str = "developer.fs.write";
+    pub const DEVELOPER_SHELL: &str = "developer.shell";
     pub const CANVAS_READ: &str = "canvas.read";
     pub const CANVAS_WRITE: &str = "canvas.write";
     pub const WORKFLOW_RUN: &str = "workflow.run";
@@ -201,10 +203,10 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             AVATAR_EDIT_OTHER,
             PERMISSION_GRANT,
             PERMISSION_REVOKE,
-            DEVELOPER_PI,
             DEVELOPER_WORKTREE,
             DEVELOPER_FS_READ,
             DEVELOPER_FS_WRITE,
+            DEVELOPER_SHELL,
             CANVAS_WRITE,
             WORKFLOW_RUN,
             MEMORY_ARCHIVE,
@@ -250,6 +252,11 @@ CREATE TABLE IF NOT EXISTS company_permission_audit (
     capability TEXT,
     detail TEXT,
     created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS company_sandbox_modes (
+    session_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL CHECK(mode IN ('read-only', 'workspace-write', 'danger-full-access')),
+    updated_at INTEGER NOT NULL
 );
 "#;
 
@@ -624,6 +631,41 @@ impl CompanyPermissions {
         audit(&tx, &actor, target, action, capability, detail)?;
         tx.commit()
             .map_err(|error| sqlite("committing audit record", error))
+    }
+
+    /// Persisted shell sandbox mode for one agent session, if overridden.
+    pub fn sandbox_mode(&self, session_id: &str) -> AppResult<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT mode FROM company_sandbox_modes WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| sqlite("reading sandbox mode", error))
+    }
+
+    /// Company-wide default sandbox mode applied when a session has no override.
+    pub fn default_sandbox_mode(&self) -> AppResult<Option<String>> {
+        self.sandbox_mode(DEFAULT_SANDBOX_KEY)
+    }
+
+    pub fn set_default_sandbox_mode(&mut self, mode: &str) -> AppResult<()> {
+        self.set_sandbox_mode(DEFAULT_SANDBOX_KEY, mode)
+    }
+
+    pub fn set_sandbox_mode(&mut self, session_id: &str, mode: &str) -> AppResult<()> {
+        self.connection
+            .execute(
+                "INSERT INTO company_sandbox_modes(session_id, mode, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                     mode = excluded.mode,
+                     updated_at = excluded.updated_at",
+                params![session_id, mode, now()],
+            )
+            .map_err(|error| sqlite("writing sandbox mode", error))?;
+        Ok(())
     }
 
     pub fn audit(&self, limit: usize) -> AppResult<Vec<AuditEntry>> {

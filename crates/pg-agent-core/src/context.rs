@@ -61,7 +61,8 @@ pub fn compress_session(
         match event {
             SessionEvent::TurnEnd { .. }
             | SessionEvent::ToolResult { .. }
-            | SessionEvent::Usage { .. } => continue,
+            | SessionEvent::Usage { .. }
+            | SessionEvent::SandboxMode { .. } => continue,
             SessionEvent::ToolCall { id, name, .. } => {
                 if let Some(result) = source.next_if(|next| {
                     matches!(next, SessionEvent::ToolResult { call_id, name: tool, .. }
@@ -192,7 +193,9 @@ fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
             output: truncate_chars(output, limit),
             ok: *ok,
         }),
-        SessionEvent::TurnEnd { .. } | SessionEvent::Usage { .. } => None,
+        SessionEvent::TurnEnd { .. }
+        | SessionEvent::Usage { .. }
+        | SessionEvent::SandboxMode { .. } => None,
     }
 }
 
@@ -206,7 +209,7 @@ fn summarize(events: &[&SessionEvent]) -> String {
 
     for event in events {
         match event {
-            SessionEvent::Inbox { .. } => {}
+            SessionEvent::Inbox { .. } | SessionEvent::SandboxMode { .. } => {}
             SessionEvent::User { text } => {
                 users += 1;
                 snippets.push(truncate_chars(text, 160));

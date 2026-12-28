@@ -187,7 +187,7 @@ mod tests {
         for good in [
             "canvas.create_node",
             "company.task.read",
-            "developer.pi",
+            "developer.shell",
             "workflow.start",
         ] {
             let capability = ToolCapability::parse(good).unwrap();

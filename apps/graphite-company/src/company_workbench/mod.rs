@@ -29,15 +29,20 @@ pub mod permission_policy;
 pub mod permission_tool;
 pub mod permissions;
 pub mod project_tool;
+pub mod sandbox_tool;
+pub mod shell_tool;
 pub mod skill_store;
 pub(crate) mod sqlite;
 pub mod sqlite_task_repository;
 pub mod task;
 pub mod task_tool;
+pub mod terminal_tool;
 pub mod workspace_canvas_engines;
 pub mod workspace_store;
 
 #[cfg(test)]
 mod adapter_tests;
+#[cfg(test)]
+mod developer_tool_tests;
 #[cfg(test)]
 mod tests;

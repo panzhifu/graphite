@@ -372,7 +372,7 @@ pub fn capability_for_level(level: u32) -> AppResult<Vec<&'static str>> {
         ]),
         LEVEL_BOSS => Ok(vec![
             capabilities::PERMISSION_GRANT,
-            capabilities::DEVELOPER_PI,
+            capabilities::DEVELOPER_SHELL,
             capabilities::DEVELOPER_WORKTREE,
         ]),
         _ => Err(invalid(format!("权限等级 {level} 不存在"))),
@@ -506,7 +506,7 @@ mod tests {
                 &org,
                 "GH-0002",
                 "GH-0003",
-                capabilities::DEVELOPER_PI,
+                capabilities::DEVELOPER_SHELL,
                 OverrideEffect::Grant
             )
             .is_err()
@@ -579,10 +579,10 @@ mod tests {
     fn permission_access_mirrors_effective_capabilities() {
         let (store, _org) = setup();
         let boss = PermissionAccess::for_employee(&store, "GH-0001").unwrap();
-        assert!(boss.allows(&ToolCapability::parse("developer.pi").unwrap()));
+        assert!(boss.allows(&ToolCapability::parse("developer.shell").unwrap()));
         let employee = PermissionAccess::for_employee(&store, "GH-0003").unwrap();
         assert!(employee.allows(&ToolCapability::parse("company.task.read").unwrap()));
-        assert!(!employee.allows(&ToolCapability::parse("developer.pi").unwrap()));
+        assert!(!employee.allows(&ToolCapability::parse("developer.shell").unwrap()));
         let operator = PermissionAccess::operator();
         assert!(operator.allows(&ToolCapability::parse("anything.at-all").unwrap()));
     }

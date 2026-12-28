@@ -37,7 +37,7 @@
 | DOC-074 | `docs/22-WORKSPACE_APPS.md` | 单工作区的三个独立应用与接入清单 | 第一阶段 |
 | DOC-075 | `docs/adr/0008-node-tags.md` | 节点通用标签 | 已实现 |
 | DOC-076 | `docs/adr/0009-company-overview-source.md` | 公司数据只来自员工总览 | 已实现 |
-| DOC-077 | [`docs/adr/0010-developer-backend.md`](adr/0010-developer-backend.md) | 开发者后端适配层（Pi 优先） | 已实现 |
+| DOC-077 | [`docs/adr/0010-developer-backend.md`](adr/0010-developer-backend.md) | 开发者后端适配层（Pi 优先） | 已废弃 |
 | DOC-080 | [`docs/adr/0011-unified-tool-runtime.md`](adr/0011-unified-tool-runtime.md) | 统一工具运行时 | 已实现 |
 | DOC-081 | [`docs/adr/0012-company-permission-hierarchy.md`](adr/0012-company-permission-hierarchy.md) | 公司三层组织分级权限 | 已实现 |
 
@@ -59,6 +59,7 @@
 | DOC-042 | `docs/adr/0006-application-tools.md` | 工具的统一注册与调用 | 设计中 |
 | DOC-078 | [`docs/24-AGENT_SKILLS.md`](24-AGENT_SKILLS.md) | Agent Skills 标准与 Graphite 接入规范 | 项目规范 + 设计中 |
 | DOC-079 | [`docs/25-TOOL_RUNTIME_TODO.md`](25-TOOL_RUNTIME_TODO.md) | 工具注册统一与公司权限 TODO | 进行中 |
+| DOC-082 | [`docs/26-DEVELOPER_TOOLS_TODO.md`](26-DEVELOPER_TOOLS_TODO.md) | 原生编程工具与 Shell 工具 TODO | 进行中 |
 | DOC-060 | `docs/15-WORKFLOW_RUNTIME.md` | 图工作流运行时 | 已实现 |
 
 ## 应用

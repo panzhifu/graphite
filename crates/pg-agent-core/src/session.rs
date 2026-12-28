@@ -110,6 +110,11 @@ pub enum SessionEvent {
         sender_name: String,
         body: String,
     },
+    /// Shell sandbox mode switched for this agent session (log-only; replay
+    /// restores the effective mode when a session is loaded).
+    SandboxMode {
+        mode: String,
+    },
     /// Provider-reported usage sampled with the request that produced it,
     /// plus heuristic request breakdown for context-meter display.
     Usage {
@@ -348,6 +353,20 @@ mod tests {
                 text: "hello".into()
             })
         );
+    }
+
+    #[test]
+    fn sandbox_mode_event_round_trips() {
+        let mut session = Session::new(SessionId::new("s1"));
+        session.append(SessionEvent::SandboxMode {
+            mode: "read-only".into(),
+        });
+        let jsonl = session.to_jsonl().unwrap();
+        let loaded = Session::from_jsonl(&jsonl).unwrap();
+        assert!(loaded.events().any(|event| matches!(
+            event,
+            SessionEvent::SandboxMode { mode } if mode == "read-only"
+        )));
     }
 
     #[test]

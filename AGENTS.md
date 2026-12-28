@@ -70,6 +70,9 @@ pg-interaction ← pg-app
 
 pg-storage / pg-history / pg-shortcuts
   ← pg-app（正式依赖）
+
+pg-shell
+  ← graphite-company（开发者 shell 工具）
 pg-wasm / pg-plugin-host ← pg-app（正式依赖：插件管理）
 ```
 

@@ -19,7 +19,7 @@ members = [
     "crates/pg-workflow",
     "crates/pg-canvas-ui",
     "crates/pg-voice",
-    "crates/pg-developer",
+    "crates/pg-shell",
     "crates/pg-worktree",
     "crates/pg-modeler",
     "apps/graphite-notes",
@@ -46,7 +46,7 @@ edition = "2024"
 pg-geometry = { path = "crates/pg-geometry" }
 pg-canvas-ui = { path = "crates/pg-canvas-ui" }
 pg-voice = { path = "crates/pg-voice" }
-pg-developer = { path = "crates/pg-developer" }
+pg-shell = { path = "crates/pg-shell" }
 pg-worktree = { path = "crates/pg-worktree" }
 pg-modeler = { path = "crates/pg-modeler" }
 pg-model = { path = "crates/pg-model" }
@@ -70,6 +70,8 @@ pg-employee = { path = "apps/graphite-company/pg-employee" }
 bincode = "1.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+regex = "1"
+ignore = "0.4"
 toml = "0.8"
 uuid = { version = "1", features = ["v7", "serde"] }
 sha2 = "0.10"

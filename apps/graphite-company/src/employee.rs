@@ -82,6 +82,7 @@ pub(crate) struct EmployeeView {
     settings_info: Option<String>,
     permission_levels: Vec<(u32, String, Vec<String>)>,
     permission_audit: Vec<String>,
+    sandbox_mode: String,
     #[cfg(feature = "agent")]
     chat: chat::ChatState,
     #[cfg(feature = "agent")]
@@ -149,6 +150,7 @@ impl EmployeeView {
             settings_info: None,
             permission_levels: Vec::new(),
             permission_audit: Vec::new(),
+            sandbox_mode: pg_shell::SandboxMode::from_env().as_str().to_owned(),
             #[cfg(feature = "agent")]
             chat: chat::ChatState::default(),
             #[cfg(feature = "agent")]
