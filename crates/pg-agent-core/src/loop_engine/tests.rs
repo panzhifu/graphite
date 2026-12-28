@@ -306,3 +306,94 @@ fn loop_stops_at_explicit_step_limit() {
     assert_eq!(reason, TurnEndReason::MaxSteps);
     assert_eq!(session.header.version, AGENT_SESSION_VERSION);
 }
+
+#[test]
+fn repeated_identical_tool_call_gets_a_system_reminder() {
+    let model = MockModelAdapter::new();
+    for _ in 0..3 {
+        model.push_response(ModelResponse::tool_call("echo", json!({"b": 2, "a": 1})));
+    }
+    model.push_response(ModelResponse::text("done"));
+    let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher).with_step_limit(Some(6));
+    let mut session = Session::new(SessionId::new("repeat"));
+    let reason = loop_engine.run_turn(&mut session, "hi").unwrap();
+    assert_eq!(reason, TurnEndReason::Completed);
+    let reminders: Vec<&str> = session
+        .events()
+        .filter_map(|event| match event {
+            SessionEvent::System { text } if text.contains("重复调用") => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reminders.len(), 1);
+    assert!(reminders[0].contains("相同参数"));
+}
+
+struct CompactionAdapter {
+    requests: std::sync::Arc<std::sync::Mutex<Vec<ModelRequest>>>,
+}
+
+impl ModelAdapter for CompactionAdapter {
+    fn name(&self) -> &str {
+        "compaction-test"
+    }
+
+    fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
+        self.requests.lock().unwrap().push(request.clone());
+        if request.tools.is_empty() {
+            return Ok(ModelResponse::text("## Goal\n- summarized goals"));
+        }
+        Ok(ModelResponse::text("final answer"))
+    }
+}
+
+#[test]
+fn token_policy_compacts_history_and_persists_checkpoint() {
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let adapter = CompactionAdapter {
+        requests: requests.clone(),
+    };
+    let loop_engine =
+        AgentLoop::new(Box::new(adapter), EmptyDispatcher).with_context_spec(crate::ContextSpec {
+            auto: true,
+            context_window: 1_000,
+            max_output_tokens: Some(100),
+            effective_window: 1_000,
+            reserve_tokens: 100,
+            threshold_tokens: 80,
+            retain_tokens: 20,
+        });
+    let mut session = Session::new(SessionId::new("compact"));
+    for index in 0..6 {
+        session.append(SessionEvent::User {
+            text: format!("old request {index} {}", "x".repeat(160)),
+        });
+        session.append(SessionEvent::Assistant {
+            text: format!("old answer {index} {}", "y".repeat(160)),
+        });
+    }
+    loop_engine.run_turn(&mut session, "continue").unwrap();
+    let checkpoint = session.events().find_map(|event| match event {
+        SessionEvent::Compaction {
+            summary,
+            first_kept_seq,
+            tokens_before,
+        } => Some((summary.clone(), *first_kept_seq, *tokens_before)),
+        _ => None,
+    });
+    let (summary, _, tokens_before) = checkpoint.expect("compaction checkpoint");
+    assert_eq!(summary, "## Goal\n- summarized goals");
+    assert!(tokens_before > 80);
+    let last_request = requests.lock().unwrap().last().cloned().unwrap();
+    assert!(last_request.messages.iter().any(|message| matches!(
+        message,
+        Message::System { text } if text.contains("<compacted-summary>")
+            && text.contains("summarized goals")
+    )));
+    assert!(
+        last_request
+            .messages
+            .iter()
+            .any(|message| matches!(message, Message::User { text } if text.contains("continue")))
+    );
+}

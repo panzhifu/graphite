@@ -88,6 +88,8 @@ fn profiles_filter_tools_and_capabilities() {
             .iter()
             .any(|name| name == "company.project.clone")
     );
+    assert!(boss_names.iter().any(|name| name == "company.github.query"));
+    assert!(boss_names.iter().any(|name| name == "company.github.write"));
     let head_names: Vec<_> = registry
         .discover(CompanyProfile::DepartmentHead, &head)
         .into_iter()
@@ -100,6 +102,8 @@ fn profiles_filter_tools_and_capabilities() {
             .iter()
             .any(|name| name == "company.task.pull_request")
     );
+    assert!(head_names.iter().any(|name| name == "company.github.query"));
+    assert!(head_names.iter().any(|name| name == "company.github.write"));
     assert!(
         head_names
             .iter()
@@ -135,6 +139,16 @@ fn profiles_filter_tools_and_capabilities() {
         !employee_names
             .iter()
             .any(|name| name == "company.task.pull_request")
+    );
+    assert!(
+        employee_names
+            .iter()
+            .any(|name| name == "company.github.query")
+    );
+    assert!(
+        !employee_names
+            .iter()
+            .any(|name| name == "company.github.write")
     );
     assert!(
         !employee_names
@@ -258,14 +272,15 @@ fn runtime_bootstraps_boss_and_selects_profile_by_level() {
 }
 
 #[test]
-fn gh_0000_bootstraps_to_boss_and_other_employees_stay_employee() {
+fn gh_0000_uses_id_as_initial_name_and_other_employees_stay_employee() {
     let dir = tempfile::tempdir().unwrap();
     crate::company_workbench::company_tools::ensure_default_boss(dir.path()).unwrap();
     let directory = EmployeeDirectory::open_at(dir.path()).unwrap();
     let snapshot = directory.snapshot().unwrap();
     let boss_id = graphite_company_model::EmployeeId::parse("GH-0000").unwrap();
     let boss_node = snapshot.employee(&boss_id).unwrap();
-    assert_eq!(boss_node.profile.name, "King");
+    assert_eq!(boss_node.profile.name, "GH-0000");
+    assert_eq!(boss_node.profile.display_number, "GH-0000");
     assert_eq!(
         boss_node.profile.status,
         graphite_company_model::EmploymentStatus::Active
@@ -465,4 +480,44 @@ fn workspace_agent_resolves_developer_tools_with_operator_access() {
     let resolved = registry.resolve(CompanyProfile::WorkspaceAgent, &operator);
     assert!(resolved.contains("developer.shell"));
     assert!(!resolved.contains("company.permission"));
+}
+
+#[test]
+fn standard_tool_mode_hides_low_frequency_admin_tools() {
+    let (_registry, permissions, _org) = setup();
+    let boss = access(&permissions, "GH-0001");
+    let standard = CompanyToolRegistry::with_mode(CompanyToolMode::Standard);
+    let names: Vec<String> = standard
+        .discover(CompanyProfile::Boss, &boss)
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(names.iter().any(|name| name == "developer.shell"));
+    assert!(names.iter().any(|name| name == "company.github.query"));
+    assert!(names.iter().any(|name| name == "company.project.query"));
+    assert!(names.iter().any(|name| name == "company.task.query"));
+    assert!(names.iter().any(|name| name == "company.permission"));
+    assert!(names.iter().any(|name| name == "company.memory.query"));
+    assert!(!names.iter().any(|name| name.starts_with("company.avatar.")));
+    assert!(!names.iter().any(|name| name.starts_with("company.member.")));
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.starts_with("company.message."))
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.starts_with("developer.terminal."))
+    );
+    assert!(!names.iter().any(|name| name == "company.memory.review"));
+
+    let full: Vec<String> = CompanyToolRegistry::new()
+        .discover(CompanyProfile::Boss, &boss)
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(full.iter().any(|name| name == "company.member.query"));
+    assert!(full.iter().any(|name| name == "developer.terminal.open"));
+    assert!(full.iter().any(|name| name == "company.memory.review"));
 }

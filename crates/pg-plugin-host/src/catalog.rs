@@ -56,12 +56,14 @@ impl PluginStatus {
 }
 
 /// Pure-data view of an installed plugin for the settings UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InstalledPlugin {
     pub manifest: PluginManifest,
     pub directory: PathBuf,
     pub enabled: bool,
     pub status: PluginStatus,
+    /// Stable IDs of standalone Agent tools declared in the manifest.
+    pub tools: Vec<String>,
 }
 
 /// Manages the plugin directory: scan, install, remove and enable flags.
@@ -170,8 +172,34 @@ impl PluginCatalog {
             let hydrated = match self.hydrate(&directory, &state) {
                 Ok(plugin) => plugin,
                 Err(error) => {
-                    log::warn!(target: "pg_wasm", "skipping invalid plugin: {error}");
-                    continue;
+                    log::warn!(target: "pg_wasm", "invalid plugin: {error}");
+                    let name = directory.file_name().map_or_else(
+                        || "plugin".into(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    let slug = sanitize_slug(&name);
+                    let id = if slug.is_empty() {
+                        "plugin.invalid".to_string()
+                    } else {
+                        format!("plugin.{slug}")
+                    };
+                    let enabled = state.enabled.get(&id).copied().unwrap_or(true);
+                    InstalledPlugin {
+                        manifest: PluginManifest {
+                            id,
+                            name,
+                            version: "0.1.0".into(),
+                            description: String::new(),
+                            module: "plugin.wasm".into(),
+                            kinds: Vec::new(),
+                            capabilities: Default::default(),
+                            tools: Vec::new(),
+                        },
+                        directory: directory.clone(),
+                        enabled,
+                        status: PluginStatus::Failed(error.to_string()),
+                        tools: Vec::new(),
+                    }
                 }
             };
             plugins.push(hydrated);
@@ -182,19 +210,14 @@ impl PluginCatalog {
 
     fn hydrate(&self, directory: &Path, state: &PluginState) -> HostResult<InstalledPlugin> {
         let manifest = PluginManifest::load(directory)?;
+        let descriptors = manifest.tool_descriptors()?;
+        let tools = descriptors.iter().map(|tool| tool.id.clone()).collect();
         let enabled = state.enabled.get(&manifest.id).copied().unwrap_or(true);
         let status = if !enabled {
             PluginStatus::Disabled
         } else {
-            match manifest.module_path(directory).and_then(|path| {
-                let bytes = fs::read(&path).map_err(|error| {
-                    AppError::new(ErrorCode::PluginLoadFailed, "cannot read plugin module")
-                        .with_source(error)
-                        .with_field("path", path.to_string_lossy())
-                })?;
-                validate_wasm(&manifest.id, &bytes)
-            }) {
-                Ok(()) => PluginStatus::Loaded,
+            match load_wasm(directory, &manifest, descriptors) {
+                Ok(_) => PluginStatus::Loaded,
                 Err(error) => PluginStatus::Failed(error.to_string()),
             }
         };
@@ -203,6 +226,7 @@ impl PluginCatalog {
             directory: directory.to_path_buf(),
             enabled,
             status,
+            tools,
         })
     }
 
@@ -229,7 +253,7 @@ impl PluginCatalog {
                 .with_source(error)
                 .with_field("path", wasm_path.to_string_lossy())
         })?;
-        validate_wasm(&slug, &bytes)?;
+        WasmPlugin::from_wasm(&slug, &bytes, Vec::new())?;
         let directory = self.root.join(&slug);
         if directory.exists() {
             return Err(AppError::new(
@@ -260,6 +284,7 @@ impl PluginCatalog {
             module: "plugin.wasm".to_string(),
             kinds: Vec::new(),
             capabilities: Default::default(),
+            tools: Vec::new(),
         };
         let manifest_text = toml::to_string_pretty(&manifest).map_err(|error| {
             AppError::new(ErrorCode::PluginLoadFailed, "cannot encode plugin manifest")
@@ -310,29 +335,39 @@ impl PluginCatalog {
             if !plugin.status.is_enabled() || existing.contains(&plugin.manifest.id) {
                 continue;
             }
-            let path = plugin.manifest.module_path(&plugin.directory)?;
-            let bytes = fs::read(&path).map_err(|error| {
-                AppError::new(ErrorCode::PluginLoadFailed, "cannot read plugin module")
-                    .with_source(error)
-                    .with_field("path", path.to_string_lossy())
-            })?;
-            let kinds = plugin.manifest.kind_ids()?;
-            let wasm = WasmPlugin::from_wasm(plugin.manifest.id.clone(), &bytes, kinds)?;
-            registry.register(Box::new(wasm));
+            let Ok(descriptors) = plugin.manifest.tool_descriptors() else {
+                continue;
+            };
+            match load_wasm(&plugin.directory, &plugin.manifest, descriptors) {
+                Ok(wasm) => registry.register(Box::new(wasm)),
+                Err(error) => {
+                    log::warn!(target: "pg_wasm", "skipping plugin {}: {error}", plugin.manifest.id);
+                }
+            }
         }
         Ok(registry)
     }
 }
 
-fn validate_wasm(id: &str, bytes: &[u8]) -> HostResult<()> {
-    if !bytes.starts_with(b"\0asm") {
-        return Err(AppError::new(
-            ErrorCode::PluginLoadFailed,
-            "plugin module is not a WASM file",
-        )
-        .with_field("plugin", id.to_string()));
-    }
-    Ok(())
+fn load_wasm(
+    directory: &Path,
+    manifest: &PluginManifest,
+    tools: Vec<pg_model::PluginToolDescriptor>,
+) -> HostResult<WasmPlugin> {
+    let path = manifest.module_path(directory)?;
+    let bytes = fs::read(&path).map_err(|error| {
+        AppError::new(ErrorCode::PluginLoadFailed, "cannot read plugin module")
+            .with_source(error)
+            .with_field("path", path.to_string_lossy())
+    })?;
+    let kinds = manifest.kind_ids()?;
+    WasmPlugin::from_wasm_with_tools(
+        manifest.id.clone(),
+        &bytes,
+        kinds,
+        tools,
+        manifest.capabilities.network,
+    )
 }
 
 fn sanitize_slug(name: &str) -> String {
@@ -419,6 +454,52 @@ mod tests {
         fs::write(&bad, b"not wasm").unwrap();
         let catalog = PluginCatalog::new(root.join("plugins"));
         assert!(catalog.install(&bad, "Bad").is_err());
+    }
+
+    #[test]
+    fn invalid_plugins_are_isolated_and_visible_as_failed() {
+        let root = temp_root();
+        let good_wasm = root.join("good.wasm");
+        fs::write(&good_wasm, EMPTY_WASM).unwrap();
+        let plugins = root.join("plugins");
+        let catalog = PluginCatalog::new(&plugins);
+        catalog.install(&good_wasm, "Good").unwrap();
+
+        let broken = plugins.join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(
+            broken.join(MANIFEST_FILE),
+            "id = \"plugin.broken\"\nmodule = \"plugin.wasm\"\n",
+        )
+        .unwrap();
+        fs::write(broken.join("plugin.wasm"), b"not wasm").unwrap();
+
+        let invalid = plugins.join("invalid");
+        fs::create_dir_all(&invalid).unwrap();
+        fs::write(invalid.join(MANIFEST_FILE), "id = \"bad id\"\n").unwrap();
+
+        let listed = catalog.list().unwrap();
+        assert!(
+            listed
+                .iter()
+                .any(|plugin| plugin.manifest.id == "plugin.good"
+                    && plugin.status == PluginStatus::Loaded)
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|plugin| plugin.manifest.id == "plugin.broken"
+                    && matches!(plugin.status, PluginStatus::Failed(_)))
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|plugin| plugin.manifest.id == "plugin.invalid"
+                    && matches!(plugin.status, PluginStatus::Failed(_)))
+        );
+
+        let registry = catalog.build_registry(PluginRegistry::new()).unwrap();
+        assert_eq!(registry.len(), 1);
     }
 
     #[test]

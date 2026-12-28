@@ -1,0 +1,173 @@
+//! Tests for application configuration model.
+
+use super::*;
+
+#[test]
+fn default_is_complete() {
+    let config = AppConfig::default();
+    assert_eq!(config.version, CONFIG_VERSION);
+    assert_eq!(config.log.level, "Info");
+    assert_eq!(config.appearance.font_size, 14);
+    assert_eq!(config.appearance.theme_variant, "Default");
+    assert_eq!(config.ai.provider, "deepseek");
+    assert_eq!(config.ai.api, "openai-completions");
+    assert_eq!(config.ai.model, "deepseek-v4-flash");
+    assert_eq!(config.ai.permission_mode, "ask");
+    assert_eq!(config.ai.context_max_events, 200);
+    assert_eq!(config.ai.context_max_chars, 100_000);
+    assert_eq!(config.ai.context_keep_recent, 30);
+    assert_eq!(config.ai.tool_mode, "standard");
+    assert_eq!(config.voice.provider, "local");
+    assert_eq!(config.voice.language, "zh");
+    assert!(config.editor.grid_visible);
+    assert!(!config.sync.enabled);
+    assert!(
+        config
+            .update
+            .manifest_url
+            .starts_with("https://github.com/panzhifu/graphite/releases/latest/download/latest-")
+    );
+    assert!(!config.update.public_key.is_empty());
+}
+
+#[test]
+fn local_ai_endpoints_do_not_require_api_key() {
+    assert!(!ai_requires_api_key(
+        "openai-compatible",
+        "http://127.0.0.1:3425/v1"
+    ));
+    assert!(!ai_requires_api_key(
+        "openai-compatible",
+        "http://localhost:11434/v1"
+    ));
+    assert!(!ai_requires_api_key(
+        "openai-compatible",
+        "http://[::1]:8080/v1"
+    ));
+    assert!(!ai_requires_api_key("ollama", "https://example.com/v1"));
+    assert!(ai_requires_api_key(
+        "openai-compatible",
+        "https://api.openai.com/v1"
+    ));
+    assert!(ai_requires_api_key("deepseek", "https://api.deepseek.com"));
+}
+
+#[test]
+fn update_manifest_url_uses_target_key() {
+    assert_eq!(
+        default_update_manifest_url("windows-x86_64"),
+        "https://github.com/panzhifu/graphite/releases/latest/download/latest-windows-x86_64.json"
+    );
+    assert_eq!(
+        default_update_manifest_url("linux-x86_64"),
+        "https://github.com/panzhifu/graphite/releases/latest/download/latest-linux-x86_64.json"
+    );
+}
+
+#[test]
+fn provider_defaults_are_reasonable() {
+    let openai = AiConfig::default_for_provider(AI_PROVIDER_OPENAI_COMPATIBLE);
+    assert_eq!(openai.provider, AI_PROVIDER_OPENAI_COMPATIBLE);
+    assert_eq!(openai.api, AI_API_OPENAI_COMPLETIONS);
+    assert_eq!(openai.base_url, "https://api.openai.com/v1");
+    assert_eq!(openai.model, "gpt-4o-mini");
+
+    let ollama = AiConfig::default_for_provider(AI_PROVIDER_OLLAMA);
+    assert_eq!(ollama.provider, AI_PROVIDER_OLLAMA);
+    assert_eq!(ollama.base_url, "http://localhost:11434/v1");
+    assert_eq!(ollama.model, "llama3.1");
+
+    let deepseek = AiConfig::default_for_provider(AI_PROVIDER_DEEPSEEK);
+    assert_eq!(deepseek, AiConfig::default());
+
+    let custom = AiConfig {
+        permission_mode: "yolo".into(),
+        context_max_events: 128,
+        ..AiConfig::default()
+    };
+    let switched = AiConfig {
+        permission_mode: custom.permission_mode.clone(),
+        context_max_events: custom.context_max_events,
+        ..AiConfig::default_for_provider(AI_PROVIDER_OLLAMA)
+    };
+    assert_eq!(switched.permission_mode, "yolo");
+    assert_eq!(switched.context_max_events, 128);
+}
+
+#[test]
+fn optional_fields_use_defaults_with_explicit_version() {
+    let config: AppConfig =
+        serde_json::from_str(r#"{"version":1,"appearance":{"theme":"light"}}"#).unwrap();
+    assert_eq!(config.appearance.theme, "light");
+    assert_eq!(config.appearance.theme_variant, "Default");
+    assert_eq!(config.appearance.font_size, 14);
+    assert_eq!(config.editor.autosave_interval_secs, 30);
+    assert!(config.editor.autosave_enabled);
+    assert_eq!(config.editor.collision_strategy, "push");
+    assert_eq!(config.ai.api, "openai-completions");
+    assert_eq!(config.ai.base_url, "https://api.deepseek.com");
+    assert_eq!(config.ai.context_max_events, 200);
+    assert_eq!(config.ai.context_max_chars, 100_000);
+    assert_eq!(config.ai.context_keep_recent, 30);
+    assert_eq!(config.version, CONFIG_VERSION);
+}
+
+#[test]
+fn json_round_trip() {
+    let config = AppConfig::default();
+    let json = serde_json::to_string(&config).unwrap();
+    assert_eq!(serde_json::from_str::<AppConfig>(&json).unwrap(), config);
+}
+
+#[test]
+fn recent_list_keeps_favorites_and_updates_count_without_duplicates() {
+    let mut config = AppConfig::default();
+    config.workspace.recent_limit = 1;
+    let entry = |name: &str, favorite: bool| RecentProjectRef {
+        id: name.into(),
+        name: name.into(),
+        path: name.into(),
+        last_opened: 1,
+        canvases: 1,
+        favorite,
+    };
+    config.remember(entry("star", true));
+    config.remember(entry("other", false));
+    config.remember(entry("new", false));
+    assert_eq!(config.recent_projects.len(), 2);
+    let mut updated = entry("star", false);
+    updated.canvases = 8;
+    config.remember(updated);
+    assert_eq!(config.recent_projects.len(), 2);
+    assert!(config.recent_projects[0].favorite);
+    assert_eq!(config.recent_projects[0].canvases, 8);
+}
+
+#[test]
+fn context_policy_merges_exact_model_override_over_defaults() {
+    let policy = ContextPolicyConfig {
+        soft_limit_tokens: 128_000,
+        keep_recent_tokens: 20_000,
+        model_overrides: vec![ContextModelOverride {
+            provider: "openai-compatible".into(),
+            model: "qwenwork/deepseek-flash".into(),
+            auto: None,
+            soft_limit_tokens: Some(64_000),
+            threshold_percent: Some(70),
+            headroom_tokens: None,
+            reserve_tokens: Some(24_000),
+            keep_recent_tokens: Some(12_000),
+        }],
+        ..ContextPolicyConfig::default()
+    };
+    let resolved = policy.for_model("openai-compatible", "qwenwork/deepseek-flash");
+    assert!(resolved.auto);
+    assert_eq!(resolved.soft_limit_tokens, 64_000);
+    assert_eq!(resolved.threshold_percent, 70);
+    assert_eq!(resolved.headroom_tokens, 8_192);
+    assert_eq!(resolved.reserve_tokens, 24_000);
+    assert_eq!(resolved.keep_recent_tokens, 12_000);
+    let other = policy.for_model("openai-compatible", "other");
+    assert_eq!(other.soft_limit_tokens, 128_000);
+    assert_eq!(other.keep_recent_tokens, 20_000);
+}

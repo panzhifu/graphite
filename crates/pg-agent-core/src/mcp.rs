@@ -223,7 +223,20 @@ impl McpClient {
         self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }
 
+    fn is_disconnected(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)) | Err(_))
+    }
+
     fn request(&mut self, method: &str, params: Value) -> AgentResult<Value> {
+        self.request_with_cancel(method, params, None)
+    }
+
+    fn request_with_cancel(
+        &mut self,
+        method: &str,
+        params: Value,
+        cancel: Option<&CancellationToken>,
+    ) -> AgentResult<Value> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!({
@@ -234,16 +247,35 @@ impl McpClient {
         }))?;
         let deadline = std::time::Instant::now() + self.timeout;
         loop {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(AgentError::Cancelled);
+            }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 return Err(AgentError::Http(format!(
                     "MCP request `{method}` timed out"
                 )));
             }
-            let line = self
-                .lines
-                .recv_timeout(remaining)
-                .map_err(|_| AgentError::Http(format!("MCP request `{method}` timed out")))?;
+            let wait = if cancel.is_some() {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+            };
+            let line = match self.lines.recv_timeout(wait) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) if cancel.is_some() => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(AgentError::Http(format!(
+                        "MCP request `{method}` timed out"
+                    )));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(AgentError::Io(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        format!("MCP server disconnected during `{method}`"),
+                    )));
+                }
+            };
             let Ok(message) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -320,9 +352,19 @@ impl McpClient {
     }
 
     pub fn call_tool(&mut self, name: &str, arguments: &Value) -> AgentResult<String> {
-        let result = self.request(
+        self.call_tool_with_cancel(name, arguments, &CancellationToken::default())
+    }
+
+    pub fn call_tool_with_cancel(
+        &mut self,
+        name: &str,
+        arguments: &Value,
+        cancel: &CancellationToken,
+    ) -> AgentResult<String> {
+        let result = self.request_with_cancel(
             "tools/call",
             json!({"name": name, "arguments": if arguments.is_null() { json!({}) } else { arguments.clone() }}),
+            Some(cancel),
         )?;
         extract_tool_result(result)
     }
@@ -434,7 +476,8 @@ pub fn public_tool_name(server: &str, raw: &str) -> String {
 }
 
 struct ServerClient {
-    client: Mutex<McpClient>,
+    client: Mutex<Option<McpClient>>,
+    config: McpServerConfig,
 }
 
 pub struct McpToolBridge {
@@ -500,7 +543,8 @@ impl McpToolBridge {
                 .push((config.server_name.clone(), instructions));
         }
         self.servers.push(ServerClient {
-            client: Mutex::new(client),
+            client: Mutex::new(Some(client)),
+            config: config.clone(),
         });
         for (name, route) in new_routes {
             self.routes.insert(name, route);
@@ -542,16 +586,30 @@ impl McpToolBridge {
             .routes
             .get(name)
             .ok_or_else(|| AgentError::UnknownTool(name.into()))?;
-        let mut client =
-            self.servers[*server]
-                .client
-                .lock()
-                .map_err(|_| AgentError::ToolFailed {
-                    name: name.into(),
-                    message: "MCP client unavailable".into(),
-                })?;
-        let result = client.call_tool(raw, arguments);
-        if cancellation.is_cancelled() {
+        let server_client = &self.servers[*server];
+        let mut slot = server_client
+            .client
+            .lock()
+            .map_err(|_| AgentError::ToolFailed {
+                name: name.into(),
+                message: "MCP client unavailable".into(),
+            })?;
+        let disconnected = match slot.as_mut() {
+            Some(client) => client.is_disconnected(),
+            None => true,
+        };
+        if disconnected {
+            log::info!(
+                target: "agent.mcp",
+                "reconnecting MCP server {}",
+                server_client.config.server_name
+            );
+            *slot = Some(McpClient::connect(&server_client.config)?);
+        }
+        let client = slot.as_mut().expect("connected above");
+        let result = client.call_tool_with_cancel(raw, arguments, cancellation);
+        if matches!(result, Err(AgentError::Cancelled)) || cancellation.is_cancelled() {
+            *slot = None;
             return Err(AgentError::Cancelled);
         }
         result
@@ -605,115 +663,5 @@ impl<D: ToolDispatcher> ToolDispatcher for McpToolDispatcher<D> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn public_names_are_stable_and_wire_safe() {
-        assert_eq!(
-            public_tool_name("github", "create_issue"),
-            "mcp.github.create_issue"
-        );
-        let long = public_tool_name("server", &"a".repeat(80));
-        assert!(format!("mcp__server__{}", long.rsplit('.').next().unwrap()).len() <= 64);
-        assert!(long.starts_with("mcp.server."));
-        let changed = public_tool_name("web", "get/page");
-        assert_ne!(changed, "mcp.web.get/page");
-        assert!(format!("mcp__web__{}", changed.rsplit('.').next().unwrap()).len() <= 64);
-        assert_eq!(
-            public_tool_name("github", "create_issue"),
-            "mcp.github.create_issue"
-        );
-    }
-
-    #[test]
-    fn extracts_text_error_and_structured_results() {
-        let text = extract_tool_result(json!({"content":[{"type":"text","text":"hello"},{"type":"image","mimeType":"image/png"}]})).unwrap();
-        assert!(text.contains("hello") && text.contains("image/png"));
-        assert!(
-            extract_tool_result(json!({"isError":true,"content":[{"type":"text","text":"bad"}]}))
-                .is_err()
-        );
-        assert_eq!(
-            extract_tool_result(json!({"structuredContent":{"ok":1}})).unwrap(),
-            "{\"ok\":1}"
-        );
-    }
-
-    #[test]
-    fn loads_config_and_rejects_duplicate_servers() {
-        let config: McpConfig = serde_json::from_str(
-            r#"{"servers":[{"serverName":"echo","command":"python3","args":["-m","x"]}]}"#,
-        )
-        .unwrap();
-        assert_eq!(config.servers[0].server_name, "echo");
-        assert_eq!(config.servers[0].tool_call_timeout_ms, 60_000);
-        assert!(config.servers[0].enabled);
-        assert!(
-            McpConfig {
-                servers: vec![config.servers[0].clone(), config.servers[0].clone()]
-            }
-            .servers[0]
-                .validate()
-                .is_ok()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stdio_server_round_trip_via_bridge() {
-        let python = Command::new("python3").arg("--version").output();
-        if python.is_err() {
-            return;
-        }
-        let script = r#"
-import sys, json
-for line in sys.stdin:
-    msg = json.loads(line)
-    if 'id' not in msg:
-        continue
-    method = msg.get('method')
-    if method == 'initialize':
-        result = {'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'fake','version':'1'}}
-    elif method == 'tools/list':
-        result = {'tools':[{'name':'echo','description':'Echo input','inputSchema':{'type':'object','properties':{'text':{'type':'string'}}}}]}
-    elif method == 'tools/call':
-        result = {'content':[{'type':'text','text':'echo:' + str(msg['params']['arguments'].get('text',''))}]}
-    else:
-        result = {}
-    print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}), flush=True)
-"#;
-        let config = McpServerConfig {
-            server_name: "fake".into(),
-            command: "python3".into(),
-            args: vec!["-u".into(), "-c".into(), script.into()],
-            env: BTreeMap::new(),
-            cwd: None,
-            tool_call_timeout_ms: 5_000,
-            risk: None,
-            enabled: true,
-        };
-        let mut bridge = McpToolBridge::empty();
-        bridge.add_server(&config).unwrap();
-        assert_eq!(bridge.specs().len(), 1);
-        let spec = &bridge.specs()[0];
-        assert_eq!(spec.name, "mcp.fake.echo");
-        assert_eq!(spec.risk, ToolRisk::Network);
-        let output = bridge
-            .call(
-                "mcp.fake.echo",
-                &json!({"text":"hi"}),
-                &CancellationToken::default(),
-            )
-            .unwrap();
-        assert_eq!(output, "echo:hi");
-        let dispatcher = McpToolDispatcher::new(crate::NoTools, Arc::new(bridge));
-        assert!(dispatcher.specs().iter().any(|s| s.name == "mcp.fake.echo"));
-        assert_eq!(
-            dispatcher
-                .execute("mcp.fake.echo", &json!({"text":"again"}))
-                .unwrap(),
-            "echo:again"
-        );
-    }
-}
+#[path = "mcp_tests.rs"]
+mod tests;

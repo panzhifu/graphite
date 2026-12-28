@@ -60,6 +60,19 @@ fn open_gallery(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
     view
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResizeTarget {
+    Chat,
+    Side,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PanelResize {
+    pub(super) target: ResizeTarget,
+    pub(super) start_x: f32,
+    pub(super) start_width: f32,
+}
+
 pub(crate) struct EmployeeView {
     panel: Option<Entity<organization::Management>>,
     task_panel: Option<Entity<TaskPanel>>,
@@ -78,6 +91,8 @@ pub(crate) struct EmployeeView {
     viewport: (f32, f32),
     cache: frames::Cache,
     pressed: Option<usize>,
+    resize_drag: Option<PanelResize>,
+    last_window_width: f32,
     config: pg_config::AppConfig,
     ai_model: Entity<InputState>,
     ai_base_url: Entity<InputState>,
@@ -146,6 +161,8 @@ impl EmployeeView {
             viewport: (0., 0.),
             cache: frames::Cache::default(),
             pressed: None,
+            resize_drag: None,
+            last_window_width: 0.,
             config,
             ai_model,
             ai_base_url,

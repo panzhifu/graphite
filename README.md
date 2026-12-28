@@ -164,6 +164,8 @@ cargo test --locked --package <changed-crate>
 
 Windows 的 ICO 由 `build.rs` 自动生成，无需手工维护；`graphite.icns` / `graphite.png` / `.desktop` 由源图生成后作为打包资源提供。
 
+公司工作台在 macOS 上使用系统语音识别与麦克风权限，`assets/macos/Info.plist` 提供所需的 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription` 权限说明，并在 macOS 构建时嵌入可执行文件；打包 `.app` 时请把这两个键合并进 bundle 的 `Info.plist`。
+
 ## 许可
 
 当前仓库以源码形式提供，第三方使用与分发方式待项目稳定后补充 LICENSE。

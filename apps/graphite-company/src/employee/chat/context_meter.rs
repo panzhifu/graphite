@@ -20,7 +20,10 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
-use pg_agent_core::{ContextBudget, ContextSnapshot};
+use pg_agent_core::{
+    ContextBudget, ContextPolicy, ContextSnapshot, ModelProviderConfig, SessionEvent,
+    context_snapshot_with_spec, resolve_context_spec,
+};
 
 fn meter_color(percent: u32, theme: &Theme) -> Hsla {
     if percent >= 95 {
@@ -74,7 +77,40 @@ impl EmployeeView {
             self.config.ai.context_max_chars,
             self.config.ai.context_keep_recent,
         );
-        pg_agent_core::context_snapshot(&self.chat.session, budget)
+        let session = &self.chat.session;
+        let usage_window = session
+            .events()
+            .filter_map(|event| match event {
+                SessionEvent::Usage { context_window, .. } => Some(*context_window),
+                _ => None,
+            })
+            .last();
+        let model_config = ModelProviderConfig {
+            provider: self.config.ai.provider.clone(),
+            api: self.config.ai.api.clone(),
+            api_key: None,
+            base_url: self.config.ai.base_url.clone(),
+            model: self.config.ai.model.clone(),
+        };
+        let info = self.context_windows.peek(&model_config);
+        let context_window = usage_window.or_else(|| info.map(|info| info.context_window))?;
+        let policy = self
+            .config
+            .context
+            .for_model(&model_config.provider, &model_config.model);
+        let spec = resolve_context_spec(
+            ContextPolicy {
+                auto: policy.auto,
+                soft_limit_tokens: policy.soft_limit_tokens,
+                threshold_percent: policy.threshold_percent,
+                headroom_tokens: policy.headroom_tokens,
+                reserve_tokens: policy.reserve_tokens,
+                keep_recent_tokens: policy.keep_recent_tokens,
+            },
+            context_window,
+            info.and_then(|info| info.max_output_tokens),
+        );
+        context_snapshot_with_spec(session, budget, Some(&spec))
     }
 
     /// Composer-dock style readings placed at the bottom of the left chat
@@ -130,15 +166,17 @@ impl EmployeeView {
             );
         }
         if show_usage {
-            let mut label = format!("{} tok", format_tokens(stats.total_tokens()));
+            let mut label = format!("累计 {} tok", format_tokens(stats.total_tokens()));
             if let Some(percent) = stats.cache_hit_percent() {
                 label.push_str(&format!(" · 缓存命中 {percent}%"));
             }
+            let usage_tooltip =
+                format!("{label}（会话累计请求 token；系统提示与工具定义每步重复计入）");
             row = row.child(
                 Button::new("chat-stat-usage")
                     .ghost()
                     .xsmall()
-                    .tooltip(label.clone())
+                    .tooltip(usage_tooltip)
                     .child(
                         h_flex()
                             .items_center()
@@ -164,7 +202,11 @@ impl EmployeeView {
                 Button::new("chat-context-meter")
                     .ghost()
                     .xsmall()
-                    .tooltip(format!("上下文已用 {percent}%"))
+                    .tooltip(format!(
+                        "有效上下文已用 {percent}%（阈值 {} tokens，模型窗口 {}%）",
+                        snapshot.threshold_tokens,
+                        snapshot.provider_percent()
+                    ))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.chat.context_open = !view.chat.context_open;
                         cx.notify();
@@ -202,7 +244,8 @@ impl EmployeeView {
         let total = snapshot
             .system_tokens
             .saturating_add(snapshot.tools_tokens)
-            .saturating_add(snapshot.message_tokens);
+            .saturating_add(snapshot.message_tokens)
+            .saturating_add(snapshot.other_tokens);
         let filled = percent as f32 / 100.;
 
         let mut bar = div()
@@ -221,6 +264,7 @@ impl EmployeeView {
                 (snapshot.system_tokens, theme.primary),
                 (snapshot.tools_tokens, theme.warning),
                 (snapshot.message_tokens, theme.success),
+                (snapshot.other_tokens, theme.muted_foreground),
             ] {
                 let width = filled * tokens as f32 / total as f32;
                 if width > 0. {
@@ -233,6 +277,7 @@ impl EmployeeView {
             ("系统提示词", snapshot.system_tokens, theme.primary),
             ("工具定义", snapshot.tools_tokens, theme.warning),
             ("对话消息", snapshot.message_tokens, theme.success),
+            ("模板/其他", snapshot.other_tokens, theme.muted_foreground),
         ];
         let mut panel = v_flex()
             .id("chat-context-panel")
@@ -256,7 +301,7 @@ impl EmployeeView {
                         div()
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
-                            .child("上下文已用"),
+                            .child("有效上下文已用"),
                     )
                     .child(
                         div()
@@ -273,7 +318,7 @@ impl EmployeeView {
                             .child(format!(
                                 "~{} / {}",
                                 format_tokens(snapshot.projected_tokens),
-                                format_tokens(snapshot.context_window)
+                                format_tokens(snapshot.threshold_tokens)
                             )),
                     ),
             )
@@ -289,11 +334,44 @@ impl EmployeeView {
         panel = panel
             .child(div().w_full().h(px(1.)).bg(theme.border))
             .child(meter_row(
+                "有效窗口",
+                format!(
+                    "{} / {} ({}%)",
+                    format_tokens(snapshot.effective_window),
+                    format_tokens(snapshot.context_window),
+                    snapshot.provider_percent()
+                ),
+                None,
+                theme,
+            ))
+            .child(meter_row(
+                "压缩阈值 / 保留",
+                format!(
+                    "{} / {} tokens",
+                    format_tokens(snapshot.threshold_tokens),
+                    format_tokens(snapshot.retain_tokens)
+                ),
+                None,
+                theme,
+            ))
+            .child(meter_row(
+                "模型窗口占比",
+                format!(
+                    "~{} / {} ({}%)",
+                    format_tokens(snapshot.projected_tokens),
+                    format_tokens(snapshot.context_window),
+                    snapshot.provider_percent()
+                ),
+                None,
+                theme,
+            ))
+            .child(meter_row(
                 "本地裁剪预算",
                 format!(
-                    "{} / {} 字符",
+                    "{} / {} 字符 ({}%)",
                     format_tokens(snapshot.local_chars),
-                    format_tokens(snapshot.local_max_chars)
+                    format_tokens(snapshot.local_max_chars),
+                    snapshot.local_percent()
                 ),
                 None,
                 theme,

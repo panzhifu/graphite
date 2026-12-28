@@ -27,10 +27,30 @@ use recognizer::make_speech_state;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceInputEvent {
+    /// A voice session started; callers can snapshot their input baseline.
+    Started,
+    /// Live recognized text while speaking; callers replace their draft with
+    /// `compose_transcript(base, text)`.
+    Partial(String),
     /// Final recognized text ready to insert into the caller's input.
     Transcript(String),
+    /// The session was cancelled; callers should restore their baseline draft.
+    Cancelled,
     /// Recording or transcription failed; the message is display-ready.
     Error(String),
+}
+
+/// Join a draft baseline with a streaming transcript without duplicating spaces.
+pub fn compose_transcript(base: &str, transcript: &str) -> String {
+    let transcript = transcript.trim();
+    if transcript.is_empty() {
+        return base.to_owned();
+    }
+    if base.trim().is_empty() {
+        transcript.to_owned()
+    } else {
+        format!("{} {}", base.trim_end(), transcript)
+    }
 }
 
 pub struct VoiceInput {
@@ -63,10 +83,12 @@ impl VoiceInput {
             SpeechEvent::Started => {
                 this.live.clear();
                 this.error = None;
+                cx.emit(VoiceInputEvent::Started);
                 cx.notify();
             }
             SpeechEvent::Partial(text) => {
                 this.live = text.to_string();
+                cx.emit(VoiceInputEvent::Partial(this.live.clone()));
                 cx.notify();
             }
             SpeechEvent::Final(text) => {
@@ -85,6 +107,7 @@ impl VoiceInput {
             SpeechEvent::Cancelled => {
                 this.live.clear();
                 this.error = None;
+                cx.emit(VoiceInputEvent::Cancelled);
                 cx.notify();
             }
             SpeechEvent::Error(error) => {
@@ -224,4 +247,17 @@ pub fn voice_panel(input: &Entity<VoiceInput>, cx: &App) -> Option<AnyElement> {
         .read(cx)
         .panel_visible(cx)
         .then(|| VoicePanel::new(input).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compose_transcript;
+
+    #[test]
+    fn compose_transcript_preserves_baseline_and_spacing() {
+        assert_eq!(compose_transcript("", " 你好 "), "你好");
+        assert_eq!(compose_transcript("已有内容", "继续"), "已有内容 继续");
+        assert_eq!(compose_transcript("  已有  ", "继续"), "  已有 继续");
+        assert_eq!(compose_transcript("已有内容", " "), "已有内容");
+    }
 }

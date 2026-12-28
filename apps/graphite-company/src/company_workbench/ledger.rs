@@ -140,6 +140,19 @@ impl<R: TaskRepository> TaskLedger<R> {
         self.apply(id, |task| task.reassign(next))
     }
 
+    pub fn set_project(
+        &mut self,
+        id: TaskId,
+        expected_revision: u64,
+        next: Option<String>,
+    ) -> AppResult<Task> {
+        let before = self.repository.get(id)?;
+        if before.revision() != expected_revision {
+            return Err(conflict_error(id, expected_revision, before.revision()));
+        }
+        self.apply(id, |task| task.set_project(next))
+    }
+
     pub fn start<C: CanvasResolver>(&mut self, id: TaskId, resolver: &C) -> AppResult<Task> {
         self.apply(id, |task| task.start(resolver))
     }

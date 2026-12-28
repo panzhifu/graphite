@@ -1,0 +1,188 @@
+//! Adaptive context compaction and overflow retry helpers for AgentLoop.
+
+use super::*;
+
+impl AgentLoop {
+    pub(super) fn pressure_tokens(&self, session: &Session, spec: &crate::ContextSpec) -> usize {
+        let records: Vec<_> = session.records().collect();
+        if let Some(index) = records
+            .iter()
+            .rposition(|record| matches!(record.event, SessionEvent::Usage { .. }))
+        {
+            let compacted = records[index + 1..]
+                .iter()
+                .any(|record| matches!(record.event, SessionEvent::Compaction { .. }));
+            if !compacted && let SessionEvent::Usage { input_tokens, .. } = records[index].event {
+                let delta: usize = records[index + 1..]
+                    .iter()
+                    .map(|record| crate::token_meter::event_delta_tokens(&record.event))
+                    .sum();
+                return input_tokens.saturating_add(delta);
+            }
+        }
+        let messages =
+            crate::context::compress_session_with_spec(session, spec, &self.system_prompt);
+        let tools = self.tools.specs();
+        let breakdown = crate::token_meter::request_breakdown(&messages, &tools);
+        breakdown
+            .system_tokens
+            .saturating_add(breakdown.tools_tokens)
+            .saturating_add(breakdown.message_tokens)
+    }
+
+    pub(super) fn compact_if_needed(
+        &self,
+        session: &mut Session,
+        spec: &crate::ContextSpec,
+        cancellation: &CancellationToken,
+        force: bool,
+    ) -> AgentResult<()> {
+        if self.member.is_some() || (!spec.auto && !force) {
+            return Ok(());
+        }
+        let projected = self.pressure_tokens(session, spec);
+        if !force && projected <= spec.threshold_tokens {
+            return Ok(());
+        }
+        let Some((first_kept_seq, older)) =
+            crate::context::prepare_compaction(session, spec.retain_tokens)
+        else {
+            return Ok(());
+        };
+        if older.is_empty() {
+            return Ok(());
+        }
+        if cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let conversation = crate::context::serialize_for_summary(&older);
+        let request = ModelRequest {
+            messages: vec![Message::User {
+                text: format!(
+                    "# Conversation\n{conversation}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
+                ),
+            }],
+            tools: Vec::new(),
+        };
+        let summary = match self.model.complete(&request) {
+            Ok(response) => response
+                .actions
+                .into_iter()
+                .filter_map(|action| match action {
+                    ModelAction::Text(text) => Some(text),
+                    ModelAction::ToolCall { .. } => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_owned(),
+            Err(error) => {
+                log::warn!(target: "agent.compaction", "summary request failed: {error}");
+                String::new()
+            }
+        };
+        let summary = if summary.is_empty() {
+            crate::context::summarize_events(&older)
+        } else {
+            summary
+        };
+        if cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        session.append(SessionEvent::Compaction {
+            summary,
+            first_kept_seq,
+            tokens_before: projected,
+        });
+        Ok(())
+    }
+}
+
+pub(super) fn is_context_overflow_error(error: &AgentError) -> bool {
+    let text = match error {
+        AgentError::Http(message)
+        | AgentError::InvalidEvent(message)
+        | AgentError::InvalidArguments(message) => message.to_lowercase(),
+        _ => return false,
+    };
+    [
+        "context_length_exceeded",
+        "context length",
+        "maximum context",
+        "too many tokens",
+        "request_too_large",
+        "prompt is too long",
+        "context window",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+impl AgentLoop {
+    pub(super) fn build_request(&self, session: &Session) -> AgentResult<ModelRequest> {
+        let tools: Vec<_> = self
+            .tools
+            .specs()
+            .into_iter()
+            .filter(|spec| {
+                self.permission.decide(spec.risk) != PermissionDecision::Deny
+                    && self.tools.risk(&spec.name) == Some(spec.risk)
+            })
+            .collect();
+        let mut messages = if let Some(spec) = self.context_spec {
+            crate::context::compress_session_with_spec(session, &spec, &self.system_prompt)
+        } else {
+            crate::context::compress_session(session, self.context_budget, &self.system_prompt)
+        };
+        if let Some(knowledge) = &self.knowledge {
+            let ancestors = match &self.member {
+                Some(member) => member.ancestors(),
+                None => session.header.parent_session.iter().cloned().collect(),
+            };
+            let query = messages
+                .iter()
+                .rev()
+                .find_map(|message| match message {
+                    Message::User { text } | Message::UserWithImages { text, .. } => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if ancestors.len() == session.header.delegation_depth as usize
+                && let Some(text) = knowledge.context(
+                    session.id(),
+                    &ancestors,
+                    &tools,
+                    self.context_budget.max_chars / 2,
+                    query,
+                )?
+            {
+                messages.insert(1, Message::User { text });
+            }
+        }
+        if !self.turn_images.is_empty()
+            && let Some(index) = messages.iter().rposition(|message| {
+                matches!(
+                    message,
+                    Message::User { .. } | Message::UserWithImages { .. }
+                )
+            })
+        {
+            match &mut messages[index] {
+                Message::User { text } => {
+                    let text = text.clone();
+                    messages[index] = Message::UserWithImages {
+                        text,
+                        images: self.turn_images.clone(),
+                    };
+                }
+                Message::UserWithImages { images, .. } => {
+                    images.extend(self.turn_images.iter().cloned());
+                }
+                _ => {}
+            }
+        }
+        Ok(ModelRequest { messages, tools })
+    }
+}

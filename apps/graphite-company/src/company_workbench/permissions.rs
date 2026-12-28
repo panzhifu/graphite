@@ -14,6 +14,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::company_workbench::sqlite::error::sqlite;
 
+/// Sole top-level agent employee id. Display name is operator-chosen.
+pub const DEFAULT_BOSS_ID: &str = "GH-0000";
 pub const LEVEL_EMPLOYEE: u32 = 1;
 pub const LEVEL_DEPARTMENT_HEAD: u32 = 2;
 pub const LEVEL_BOSS: u32 = 3;
@@ -31,6 +33,10 @@ pub mod capabilities {
     pub const TASK_REVIEW: &str = "company.task.review";
     pub const TASK_CANCEL: &str = "company.task.cancel";
     pub const TASK_GITHUB: &str = "company.task.github";
+    pub const GITHUB_READ: &str = "company.github.read";
+    pub const GITHUB_WRITE: &str = "company.github.write";
+    pub const MCP_USE: &str = "company.mcp.use";
+    pub const PLUGIN_USE: &str = "company.plugin.use";
     pub const DOCUMENT_READ: &str = "company.document.read";
     pub const DOCUMENT_CREATE: &str = "company.document.create";
     pub const DOCUMENT_UPDATE: &str = "company.document.update";
@@ -167,6 +173,8 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
         TASK_READ,
         TASK_UPDATE_OWN,
         TASK_PROPOSE_OWN,
+        GITHUB_READ,
+        PLUGIN_USE,
         DOCUMENT_READ,
         DOCUMENT_CREATE,
         DOCUMENT_UPDATE,
@@ -184,6 +192,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             TASK_REVIEW,
             TASK_CANCEL,
             TASK_GITHUB,
+            GITHUB_WRITE,
             DOCUMENT_DELETE,
             MEMBER_READ_DEPARTMENT,
             MEMBER_UPDATE,
@@ -214,6 +223,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             WORKFLOW_RUN,
             MEMORY_ARCHIVE,
             MESSAGE_CROSS_DEPARTMENT,
+            MCP_USE,
         ]
         .into_iter()
         .map(str::to_owned),

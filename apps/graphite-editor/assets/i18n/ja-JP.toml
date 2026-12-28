@@ -250,10 +250,11 @@ plugin_source = "ソース"
 plugin_capabilities = "宣言された機能"
 plugin_capability_none = "なし"
 plugin_no_kinds = "ノード種類なし"
+plugin_tools = "ツール"
 plugin_install_hint = ".wasm ファイルを選択してインストール"
 plugin_status_failed = "読み込み失敗"
 plugin_none_installed = "プラグインがインストールされていません"
-plugin_capability_not_enforced = "機能は宣言のみで、まだ強制されていません。"
+plugin_capability_not_enforced = "機能はホスト側で強制されます（現在 network を強制）。"
 language = "言語"
 
 # --- ショートカットエディター: コンテキストとアクション名 ---

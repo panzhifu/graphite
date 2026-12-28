@@ -27,6 +27,7 @@ use pg_agent_core::{
     AgentError, AgentStreamEvent, CancellationToken, ModelProviderConfig, Session, SessionEvent,
     SessionId, SessionStore,
 };
+use pg_canvas_ui::scroll::floating_scrollbar;
 use pg_model::DocumentId;
 #[cfg(feature = "workflow")]
 use pg_workflow::WorkflowHost;
@@ -642,19 +643,26 @@ impl Workspace {
                         }),
                 )
                 .child(
-                    v_flex()
-                        .id("agent-log")
-                        .track_scroll(&panel.scroll)
+                    div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .gap_2()
-                        .children(
-                            panel
-                                .lines
-                                .iter()
-                                .map(|line| div().flex_shrink_0().child(line.clone())),
-                        ),
+                        .w_full()
+                        .child(
+                            v_flex()
+                                .id("agent-log")
+                                .track_scroll(&panel.scroll)
+                                .size_full()
+                                .overflow_y_scroll()
+                                .gap_2()
+                                .children(
+                                    panel
+                                        .lines
+                                        .iter()
+                                        .map(|line| div().flex_shrink_0().child(line.clone())),
+                                ),
+                        )
+                        .child(floating_scrollbar(&panel.scroll, cx)),
                 )
                 .child(controls)
                 .into_any_element(),

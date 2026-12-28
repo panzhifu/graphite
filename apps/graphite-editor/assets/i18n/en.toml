@@ -251,10 +251,11 @@ plugin_source = "Source"
 plugin_capabilities = "Declared capabilities"
 plugin_capability_none = "None"
 plugin_no_kinds = "No node kinds"
+plugin_tools = "Tools"
 plugin_install_hint = "Choose a .wasm file to install"
 plugin_status_failed = "Load failed"
 plugin_none_installed = "No plugins installed"
-plugin_capability_not_enforced = "Capabilities are declarations only; enforcement is not implemented yet."
+plugin_capability_not_enforced = "Capabilities are enforced by the host where supported (network access is enforced)."
 language = "Language"
 
 # --- Shortcut editor: context groups and action display names ---

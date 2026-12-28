@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use pg_error::{AppError, ErrorCode};
-use pg_model::KindId;
+use pg_model::{KindId, PluginToolDescriptor};
 use serde::{Deserialize, Serialize};
 
 use crate::HostResult;
@@ -33,8 +33,30 @@ pub struct PluginCapabilities {
     pub shell: bool,
 }
 
+fn default_tool_risk() -> String {
+    "read".into()
+}
+
+fn default_tool_parameters() -> serde_json::Value {
+    serde_json::json!({"type": "object"})
+}
+
+/// One Agent tool declared in the manifest and executed by the plugin module.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginToolManifest {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_tool_risk")]
+    pub risk: String,
+    #[serde(default = "default_tool_parameters")]
+    pub parameters: serde_json::Value,
+}
+
 /// Typed manifest after boundary validation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
     /// Stable dotted ID, e.g. `plugin.outline`.
     pub id: String,
@@ -52,6 +74,9 @@ pub struct PluginManifest {
     pub kinds: Vec<String>,
     #[serde(default)]
     pub capabilities: PluginCapabilities,
+    /// Standalone Agent tools executed through the module's `tool_call` export.
+    #[serde(default)]
+    pub tools: Vec<PluginToolManifest>,
 }
 
 fn default_version() -> String {
@@ -103,6 +128,38 @@ impl PluginManifest {
             .collect()
     }
 
+    /// Convert declared tools into registry descriptors with stable IDs.
+    pub fn tool_descriptors(&self) -> HostResult<Vec<PluginToolDescriptor>> {
+        self.tools
+            .iter()
+            .map(|tool| {
+                let label = if tool.label.trim().is_empty() {
+                    tool.name.clone()
+                } else {
+                    tool.label.clone()
+                };
+                let description = if tool.description.trim().is_empty() {
+                    label.clone()
+                } else {
+                    tool.description.clone()
+                };
+                let id = if self.id.starts_with("plugin.") {
+                    format!("{}.{}", self.id, tool.name)
+                } else {
+                    format!("plugin.{}.{}", self.id, tool.name)
+                };
+                Ok(PluginToolDescriptor {
+                    plugin_id: self.id.clone(),
+                    id,
+                    label,
+                    description,
+                    parameters: tool.parameters.clone(),
+                    risk: tool.risk.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// Absolute path of the WASM module relative to its plugin directory.
     pub fn module_path(&self, directory: &Path) -> HostResult<std::path::PathBuf> {
         let module = Path::new(&self.module);
@@ -148,6 +205,50 @@ impl PluginManifest {
         }
         // Validate declared kinds at the boundary too, not only at load time.
         self.kind_ids()?;
+        let mut names = std::collections::BTreeSet::new();
+        for tool in &self.tools {
+            let name = tool.name.as_str();
+            let valid_name = !name.is_empty()
+                && name.len() <= 64
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-')
+                })
+                && !name.starts_with('-');
+            if !valid_name {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "plugin tool name may only contain lowercase ASCII letters, digits, '_' and '-'",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("tool", name.to_string()));
+            }
+            if !names.insert(name) {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "duplicate plugin tool name",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("tool", name.to_string()));
+            }
+            if !matches!(tool.risk.as_str(), "read" | "write" | "network" | "shell") {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "plugin tool risk must be read, write, network or shell",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("tool", name.to_string()));
+            }
+            if !tool.parameters.is_object() {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "plugin tool parameters must be a JSON object",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("tool", name.to_string()));
+            }
+        }
         Ok(())
     }
 }
@@ -185,6 +286,34 @@ mod tests {
         let traversal = "id = \"p\"\nmodule = \"../evil.wasm\"\n";
         let parsed = PluginManifest::parse(traversal).unwrap();
         assert!(parsed.module_path(Path::new("/tmp/plugins/demo")).is_err());
+    }
+
+    #[test]
+    fn parses_declared_agent_tools() {
+        let text = format!(
+            "{}[capabilities]\nnetwork = true\n[[tools]]\nname = \"search\"\nlabel = \"Web search\"\ndescription = \"Search the web\"\nrisk = \"network\"\nparameters = {{ type = \"object\", properties = {{ query = {{ type = \"string\" }} }}, required = [\"query\"] }}\n",
+            manifest("plugin.web-search")
+        );
+        let parsed = PluginManifest::parse(&text).unwrap();
+        assert!(parsed.capabilities.network);
+        let tools = parsed.tool_descriptors().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].id, "plugin.web-search.search");
+        assert_eq!(tools[0].risk, "network");
+        assert_eq!(tools[0].parameters["required"][0], "query");
+    }
+
+    #[test]
+    fn rejects_bad_tool_declarations() {
+        for block in [
+            "[[tools]]\nname = \"Bad Name\"\nrisk = \"read\"\n",
+            "[[tools]]\nname = \"search\"\nrisk = \"admin\"\n",
+            "[[tools]]\nname = \"search\"\nparameters = [1, 2]\n",
+            "[[tools]]\nname = \"search\"\n[[tools]]\nname = \"search\"\n",
+        ] {
+            let text = format!("{}{}", manifest("plugin.demo"), block);
+            assert!(PluginManifest::parse(&text).is_err(), "{block}");
+        }
     }
 
     #[test]

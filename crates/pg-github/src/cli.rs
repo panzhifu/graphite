@@ -137,7 +137,7 @@ impl<R> GitHubClient<R> {
 pub type GhClient = GitHubClient<GhCli>;
 
 impl<R: GhRunner> GitHubClient<R> {
-    fn run(&self, args: Vec<String>) -> Result<String, GitHubError> {
+    pub(crate) fn run(&self, args: Vec<String>) -> Result<String, GitHubError> {
         self.runner.run(&args)
     }
 

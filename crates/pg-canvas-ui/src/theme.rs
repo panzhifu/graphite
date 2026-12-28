@@ -4,7 +4,7 @@
 
 use gpui_kit::{
     App, WindowAppearance,
-    component::{Theme, ThemeMode, ThemeRegistry},
+    component::{Theme, ThemeMode, ThemeRegistry, scroll::ScrollbarMode},
     hsla,
 };
 
@@ -59,6 +59,9 @@ pub fn apply_theme(variant: &str, mode: ThemeMode, cx: &mut App) {
     });
     Theme::change(mode, None, cx);
     tune_contrast(cx);
+    // Graphite uses one scrollbar behavior everywhere: reveal on scroll/drag,
+    // fade out when idle. Override platform hover/always defaults.
+    Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
 }
 
 /// Resolve the configured mode string ("light" / "dark" / otherwise system).

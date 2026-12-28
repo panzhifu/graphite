@@ -4,6 +4,7 @@ mod controls;
 mod runtime;
 mod tool_form;
 mod tool_form_args;
+mod voice_input;
 #[cfg(feature = "workflow")]
 mod workflow_executors;
 #[cfg(feature = "workflow")]
@@ -32,6 +33,7 @@ use pg_agent_core::{
     AgentError, AgentStreamEvent, CancellationToken, ModelProviderConfig, Session, SessionId,
     SessionStore,
 };
+use pg_canvas_ui::scroll::floating_scrollbar;
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, voice_panel};
 use pg_model::DocumentId;
 #[cfg(feature = "workflow")]
@@ -59,6 +61,7 @@ pub(super) struct Panel {
     version: u64,
     input: Entity<InputState>,
     voice: Entity<VoiceInput>,
+    voice_base: Option<String>,
     tool_form: Option<tool_form::ToolForm>,
     lines: Vec<String>,
     scroll: ScrollHandle,
@@ -170,26 +173,7 @@ impl Workspace {
                 &voice,
                 window,
                 |this, _, event: &VoiceInputEvent, window, cx| {
-                    if let Some(panel) = &mut this.agent {
-                        match event {
-                            VoiceInputEvent::Transcript(text) => {
-                                let current = panel.input.read(cx).value().to_string();
-                                let next = if current.trim().is_empty() {
-                                    text.clone()
-                                } else {
-                                    format!("{} {}", current.trim_end(), text)
-                                };
-                                panel
-                                    .input
-                                    .update(cx, |input, cx| input.set_value(next, window, cx));
-                                panel.input.focus_handle(cx).focus(window, cx);
-                            }
-                            VoiceInputEvent::Error(error) => {
-                                panel.lines.push(format!("语音输入失败 · {error}"));
-                            }
-                        }
-                        cx.notify();
-                    }
+                    voice_input::handle(this, event, window, cx);
                 },
             )
             .detach();
@@ -224,6 +208,7 @@ impl Workspace {
                 version: self.state.read(cx).engine.change_count(),
                 input,
                 voice,
+                voice_base: None,
                 tool_form: Some(form),
                 lines: vec![],
                 scroll: ScrollHandle::new(),
@@ -723,19 +708,26 @@ impl Workspace {
                         }),
                 )
                 .child(
-                    v_flex()
-                        .id("agent-log")
-                        .track_scroll(&panel.scroll)
+                    div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .overflow_scroll()
-                        .gap_2()
-                        .children(
-                            panel
-                                .lines
-                                .iter()
-                                .map(|line| div().w_full().whitespace_normal().flex_shrink_0().child(line.clone())),
-                        ),
+                        .w_full()
+                        .child(
+                            v_flex()
+                                .id("agent-log")
+                                .track_scroll(&panel.scroll)
+                                .size_full()
+                                .overflow_scroll()
+                                .gap_2()
+                                .children(
+                                    panel
+                                        .lines
+                                        .iter()
+                                        .map(|line| div().w_full().whitespace_normal().flex_shrink_0().child(line.clone())),
+                                ),
+                        )
+                        .child(floating_scrollbar(&panel.scroll, cx)),
                 )
                 .when_some(panel.activity.front(), |v, request| {
                     v.child(

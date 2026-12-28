@@ -17,6 +17,12 @@ fn seeds_three_cumulative_levels() {
     );
     assert!(levels[1].capabilities.contains(capabilities::TASK_GITHUB));
     assert!(!levels[0].capabilities.contains(capabilities::TASK_GITHUB));
+    assert!(levels[0].capabilities.contains(capabilities::GITHUB_READ));
+    assert!(levels[0].capabilities.contains(capabilities::PLUGIN_USE));
+    assert!(levels[1].capabilities.contains(capabilities::GITHUB_WRITE));
+    assert!(!levels[0].capabilities.contains(capabilities::GITHUB_WRITE));
+    assert!(levels[2].capabilities.contains(capabilities::MCP_USE));
+    assert!(!levels[1].capabilities.contains(capabilities::MCP_USE));
     assert_eq!(
         store.effective_capabilities("GH-0001").unwrap(),
         levels[0].capabilities

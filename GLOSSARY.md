@@ -98,7 +98,11 @@
 
 **MCP 客户端（`McpClient` / `McpToolBridge`）**
 
-Agent 核心连接外部 Model Context Protocol 服务器的 stdio 客户端：从 JSON 配置启动服务，完成初始化与工具发现，把远程工具以 `mcp.<server>.<raw>` 本地名（模型侧 `mcp__<server>__<raw>`）合并进工具调度，默认 Network 风险需审批；当前仅 stdio。公司工作台在应用启动时读取 `<配置目录>/mcp.json`，员工对话与后台 worker 共用同一个 `McpToolBridge`。
+Agent 核心连接外部 Model Context Protocol 服务器的 stdio 客户端：从 JSON 配置启动服务，完成初始化与工具发现，把远程工具以 `mcp.<server>.<raw>` 本地名（模型侧 `mcp__<server>__<raw>`）合并进工具调度，默认 Network 风险需审批；当前仅 stdio。公司工作台在应用启动时读取 `<配置目录>/mcp.json`，员工对话与后台 worker 共用同一个 `McpToolBridge`；公司侧以能力 `company.mcp.use`（默认 L3）门控 MCP 工具可见性，调用支持取消并在 server 退出后按需自动重连，每次调用写 `mcp.tool.call` 审计。
+
+**插件独立工具（`PluginToolDescriptor` / `PluginToolDispatcher`）**
+
+不绑定画布节点的插件 Agent 工具，由 `plugin.toml` 的 `[[tools]]` 声明、WASM `tool_call` 导出执行，稳定 ID 为 `plugin.<plugin-id>.<name>`。公司侧由能力 `company.plugin.use` 门控并写 `plugin.tool.call` 审计；`capabilities.network` 控制宿主 `env.web_search` 网络搜索导入。内置网络搜索插件位于 `plugins/web-search/`，提供 `plugin.web-search.search` 工具。
 
 **开发者后端（Developer Backend）**
 
@@ -106,7 +110,7 @@ Agent 核心连接外部 Model Context Protocol 服务器的 stdio 客户端：�
 
 **语音输入**
 
-将麦克风语音转写为文字并插入输入框的通用功能，支持本地识别和云端 API 两种方式。
+将麦克风语音转写为文字并插入输入框的通用功能，支持本地识别和云端 API 两种方式。平台后端：Linux 本地使用 `pw-record`（或共享 cpal `Microphone`）加 `libsherpa-onnx-c-api.so` 流式识别器边说边输出部分文字（实时更新输入框，停止时输出最终文本；缺少共享库时回退停止后 CLI 转写），不经过 `vinput-daemon`/Fcitx 以避免重复提交；macOS 使用系统 `SFSpeechRecognizer`（离线），Windows 使用 `Windows.Media.SpeechRecognition`；云端模式三端统一用平台麦克风采集后上传 OpenAI 兼容转写接口。
 
 **子 Agent**
 
@@ -120,7 +124,7 @@ Agent 在当前会话中理解和继续任务所用的信息。
 
 公司员工之间持久化的 1:1 与部门广播消息通道：`agent_company.db` 的 `company_messages` 与 `company_message_deliveries` 保存线程、投递状态、失败原因与嵌套深度，`company.message.send/query/retry/broadcast` 是工具入口，应用后台 `company-message-worker` 按 FIFO 异步投递；delivery 的 `read_at` 驱动员工卡片与对话「消息」按钮的未读角标（打开对话/消息面板即标为已读）；消息内容是不可信数据，不授予权限，接收方仍使用自己的权限运行，跨部门需显式能力 `company.message.cross_department`。
 
-**上下文用量（`ContextSnapshot`）**
+**上下文用量（`ContextSnapshot`）**；上下文圆环按 `min(模型窗口, 系统提示 + 工具定义 + 本地消息预算)` 的有效上限计算，明细同时显示提供方模型窗口占比与本地裁剪预算，状态栏累计 token 为会话累计请求用量。。自适应上下文策略（DOC-084）通过 `ContextPolicy`/`ContextSpec` 结合模型窗口与 `max_output_tokens`、软上限、阈值比例、reserve/headroom 与保留最近 token 数计算压缩触发点；达到阈值时生成 `SessionEvent::Compaction` checkpoint 摘要并保留最近原文。
 
 由最近一条提供方 `SessionEvent::Usage` 的 prompt token 锚点叠加其后会话事件的启发式增量得到的近似窗口占用，包含系统提示词/工具定义/对话消息构成与本地裁剪预算字符用量；模型窗口自动读取配置模型的 `/models` 元数据（未声明时回退 128000），仅用于展示，不参与上下文压缩决策。
 
@@ -183,3 +187,8 @@ Agent 可重复使用的做事方法，例如整理一份周报的步骤。以 `
 **GitHub CLI 后端（`pg-github`）**
 
 通过本机 `gh` CLI（复用 `gh auth login` 登录态）访问 GitHub 的独立 crate：解析仓库与 PR 引用、读取 PR JSON 快照、创建/合并/评审/评论/关闭 PR、fork 与克隆仓库；不读取或保存 token。`company.task.pull_request`（能力 `company.task.github`，L2/L3 默认拥有）与 `company.project.clone`（能力 `company.project.manage`）是通过它接入任务系统与项目节点的工具入口。
+
+
+**任务员工匹配（`company.task.match`）**
+
+基于任务标题/项目说明与员工档案的技能、方向、标签、部门一致性打分的只读员工推荐；使用当前未结束任务数做轻量负载排序，返回分数与理由，不自动写入任务分配。前端任务详情展示前 3 名推荐负责人供一键改派。

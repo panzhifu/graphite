@@ -3,8 +3,11 @@
 mod actions;
 mod detail;
 mod pr;
+mod relation;
 
-use self::actions::{TaskAction, TaskFilter, TaskSnapshot, execute, load_snapshot};
+use self::actions::{
+    AssigneeFilter, ProjectFilter, TaskAction, TaskFilter, TaskSnapshot, execute, load_snapshot,
+};
 use crate::company_workbench::model::{TaskId, TaskStatus};
 use crate::company_workbench::task::Task;
 use gpui_kit::{
@@ -31,6 +34,8 @@ pub(super) struct TaskPanel {
     notice: Option<Result<String, String>>,
     project_check: Option<Result<String, String>>,
     filter: TaskFilter,
+    assignee_filter: AssigneeFilter,
+    project_filter: ProjectFilter,
     show_rendered: bool,
     selected: Option<TaskId>,
     comment: gpui_kit::Entity<InputState>,
@@ -66,6 +71,8 @@ impl TaskPanel {
             notice: None,
             project_check: None,
             filter: TaskFilter::All,
+            assignee_filter: AssigneeFilter::All,
+            project_filter: ProjectFilter::All,
             show_rendered: false,
             selected: None,
             comment,
@@ -277,12 +284,47 @@ impl TaskPanel {
             .test_support()
     }
 
+    fn option_chip(
+        &self,
+        id: String,
+        label: String,
+        active: bool,
+        cx: &Context<Self>,
+        select: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id(ElementId::Name(id.into()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(24.))
+            .px(px(8.))
+            .rounded(px(7.))
+            .text_size(px(11.))
+            .cursor_pointer()
+            .when(active, |chip| {
+                chip.bg(theme.primary.alpha(0.14)).text_color(theme.primary)
+            })
+            .when(!active, |chip| {
+                chip.text_color(theme.muted_foreground)
+                    .hover(move |style| style.bg(theme.muted))
+            })
+            .child(label)
+            .on_click(cx.listener(move |panel, _, _, cx| select(panel, cx)))
+            .test_support()
+    }
+
     fn list_view(&self, snapshot: &TaskSnapshot, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme();
         let tasks: Vec<&Task> = snapshot
             .tasks
             .iter()
-            .filter(|task| self.filter.matches(task.status()))
+            .filter(|task| {
+                self.filter.matches(task.status())
+                    && self.assignee_filter.matches(task)
+                    && self.project_filter.matches(task)
+            })
             .collect();
         let mut list = v_flex().w_full().gap_2().p_3();
         if tasks.is_empty() {
@@ -306,9 +348,14 @@ impl TaskPanel {
                 TaskStatus::InProgress | TaskStatus::AwaitingDocumentReview => theme.primary,
                 _ => theme.muted_foreground,
             };
-            let assignee = task
-                .assignee_id()
-                .map_or_else(|| "未分派".to_owned(), ToString::to_string);
+            let assignee = task.assignee_id().map_or_else(
+                || "未分派".to_owned(),
+                |id| snapshot.employee_label(id.as_str()),
+            );
+            let project = task
+                .project_id()
+                .map(|id| format!(" · 项目 {id}"))
+                .unwrap_or_default();
             let pr = task
                 .pull_request()
                 .map(|link| {
@@ -361,7 +408,7 @@ impl TaskPanel {
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "{} · 负责人 {} · 文档 {} · 变更 {}{pr}",
+                                "{} · 负责人 {} · 文档 {} · 变更 {}{project}{pr}",
                                 task.id(),
                                 assignee,
                                 task.document_references().len(),
@@ -533,22 +580,79 @@ impl Render for TaskPanel {
                             .into_any_element()
                     }
                 } else {
-                    let mut column = v_flex().size_full().min_h_0().gap_0();
-                    column = column.child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap_1()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .children(
+                    let mut assignee_options: Vec<(AssigneeFilter, String)> = vec![
+                        (AssigneeFilter::All, "全部负责人".into()),
+                        (AssigneeFilter::Unassigned, "未分派".into()),
+                    ];
+                    for profile in &snapshot.employees {
+                        assignee_options.push((
+                            AssigneeFilter::Employee(profile.employee_id.clone()),
+                            format!("{} · {}", profile.employee_id, profile.name),
+                        ));
+                    }
+                    let mut project_options: Vec<(ProjectFilter, String)> = vec![
+                        (ProjectFilter::All, "全部项目".into()),
+                        (ProjectFilter::Unassigned, "无项目".into()),
+                    ];
+                    let mut project_ids: Vec<&String> = snapshot.projects.keys().collect();
+                    project_ids.sort();
+                    for project_id in project_ids {
+                        let name = &snapshot.projects[project_id].name;
+                        project_options.push((
+                            ProjectFilter::Project(project_id.clone()),
+                            format!("{project_id} · {name}"),
+                        ));
+                    }
+                    let mut filters = v_flex()
+                        .w_full()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex().w_full().flex_wrap().gap_1().children(
                                 TaskFilter::ALL
                                     .iter()
                                     .map(|filter| self.filter_chip(*filter, cx)),
                             ),
-                    );
+                        );
+                    let mut assignee_row = h_flex().w_full().flex_wrap().gap_1();
+                    for (filter, label) in assignee_options {
+                        let active = self.assignee_filter == filter;
+                        let selected = filter.clone();
+                        assignee_row = assignee_row.child(self.option_chip(
+                            format!("task-assignee-filter-{filter:?}"),
+                            label,
+                            active,
+                            cx,
+                            move |panel, cx| {
+                                panel.assignee_filter = selected.clone();
+                                panel.list_scroll.set_offset(Default::default());
+                                cx.notify();
+                            },
+                        ));
+                    }
+                    filters = filters.child(assignee_row);
+                    let mut project_row = h_flex().w_full().flex_wrap().gap_1();
+                    for (filter, label) in project_options {
+                        let active = self.project_filter == filter;
+                        let selected = filter.clone();
+                        project_row = project_row.child(self.option_chip(
+                            format!("task-project-filter-{filter:?}"),
+                            label,
+                            active,
+                            cx,
+                            move |panel, cx| {
+                                panel.project_filter = selected.clone();
+                                panel.list_scroll.set_offset(Default::default());
+                                cx.notify();
+                            },
+                        ));
+                    }
+                    filters = filters.child(project_row);
+                    let mut column = v_flex().size_full().min_h_0().gap_0();
+                    column = column.child(filters);
                     column
                         .child(self.list_view(snapshot, cx))
                         .into_any_element()

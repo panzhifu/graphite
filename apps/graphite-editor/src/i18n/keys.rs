@@ -320,6 +320,7 @@ keys! {
     plugin_capabilities;
     plugin_capability_none;
     plugin_no_kinds;
+    plugin_tools;
     plugin_install_hint;
     plugin_status_failed;
     plugin_none_installed;

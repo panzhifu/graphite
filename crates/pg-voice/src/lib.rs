@@ -11,6 +11,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod streaming;
+pub use streaming::{StreamEvent, StreamingSession, streaming_available};
+
 pub const VOICE_PROVIDER_LOCAL: &str = "local";
 pub const VOICE_PROVIDER_CLOUD: &str = "cloud";
 
@@ -137,16 +140,16 @@ struct CloudSession {
     api_key: String,
 }
 
-struct LocalModel {
-    tokens: PathBuf,
-    encoder: PathBuf,
-    decoder: Option<PathBuf>,
-    joiner: Option<PathBuf>,
-    zipformer_ctc: Option<PathBuf>,
+pub(crate) struct LocalModel {
+    pub(crate) tokens: PathBuf,
+    pub(crate) encoder: PathBuf,
+    pub(crate) decoder: Option<PathBuf>,
+    pub(crate) joiner: Option<PathBuf>,
+    pub(crate) zipformer_ctc: Option<PathBuf>,
 }
 
 impl LocalModel {
-    fn discover(config: &VoiceConfig) -> Result<Self, VoiceError> {
+    pub(crate) fn discover(config: &VoiceConfig) -> Result<Self, VoiceError> {
         let dir = if config.local_model_dir.trim().is_empty() {
             detect_local_model_dir()?
         } else {
@@ -313,7 +316,11 @@ fn transcribe_local(model: &LocalModel, wav: &[u8]) -> Result<String, VoiceError
         )));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_sherpa_text(&stdout)
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    match parse_sherpa_text(&stdout) {
+        Err(VoiceError::Empty) => parse_sherpa_text(&stderr),
+        result => result,
+    }
 }
 
 /// Parse the JSON objects emitted by sherpa-onnx; join all non-empty text
@@ -360,6 +367,17 @@ pub fn encode_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
         wav.extend_from_slice(&sample.to_le_bytes());
     }
     wav
+}
+
+/// Check that a local sherpa-onnx model directory is configured and complete.
+pub fn local_model_available(config: &VoiceConfig) -> Result<(), VoiceError> {
+    LocalModel::discover(config).map(|_| ())
+}
+
+/// Transcribe an in-memory WAV recording with the local sherpa-onnx model.
+pub fn transcribe_local_wav(config: &VoiceConfig, wav: &[u8]) -> Result<String, VoiceError> {
+    let model = LocalModel::discover(config)?;
+    transcribe_local(&model, wav)
 }
 
 /// Upload a recorded WAV buffer to the configured OpenAI-compatible cloud
@@ -498,6 +516,17 @@ mod tests {
         assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 6);
         assert_eq!(wav.len(), 50);
+    }
+
+    #[test]
+    fn local_model_availability_reports_missing_model_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = VoiceConfig {
+            local_model_dir: dir.path().to_string_lossy().into_owned(),
+            ..VoiceConfig::default()
+        };
+        assert!(local_model_available(&config).is_err());
+        assert!(transcribe_local_wav(&config, &encode_wav(&[0], 16_000)).is_err());
     }
 
     #[test]

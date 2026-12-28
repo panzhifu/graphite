@@ -252,10 +252,11 @@ plugin_source = "Origem"
 plugin_capabilities = "Capacidades declaradas"
 plugin_capability_none = "Nenhuma"
 plugin_no_kinds = "Nenhum tipo de nó"
+plugin_tools = "Ferramentas"
 plugin_install_hint = "Escolha um arquivo .wasm para instalar"
 plugin_status_failed = "Falha ao carregar"
 plugin_none_installed = "Nenhum plugin instalado"
-plugin_capability_not_enforced = "As capacidades são apenas declaradas e ainda não são aplicadas."
+plugin_capability_not_enforced = "As capacidades são aplicadas pelo host (network é aplicado)."
 language = "Idioma"
 
 # --- Editor de atalhos: contextos e nomes de ações ---

@@ -64,11 +64,12 @@ ResolvedCommand::SetAttribute { target, key, value }
 | 内置节点类型统一注册中心 | 已实现（`pg-app::node_registry`：内置 ID、显示名、默认尺寸、可创建列表；菜单、快捷键、创建、默认端口均从此读取） |
 | 插件可注册并在 UI 中创建新节点类型 | 已实现（`NodeTypeDescriptor` 投影到快捷创建面板、右键空白菜单、原生 Create 菜单、创建路径与搜索/命名；插件自定义面板 UI 未实现） |
 | 声明式渲染描述符 | 已实现（`RenderDescriptor`） |
-| WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas ABI） |
+| WASM 插件 | 已实现（`pg-wasm`：validate / render / schemas / tool_call ABI；manifest 声明独立工具；`network` 网络能力由宿主强制校验） |
 | `CommandEngine` 统一写入 | 已实现；`pg-app` 真实写路径已接入（`AppState.engine`） |
 | Agent 画布工具 | 已实现（见 [09-AGENT_CORE.md](09-AGENT_CORE.md)） |
 | 插件 manifest / host | 已实现（`pg-plugin-host`：discover / install / enable / registry） |
-| 插件管理设置页 / 面板 | 设置页已实现；插件面板未实现 |
+| 插件管理设置页 / 面板 | 设置页已实现（显示类型、工具、能力与加载失败原因）；插件面板未实现 |
+| 插件独立 Agent 工具 | 已实现（`PluginToolDescriptor` / `PluginRegistry::plugin_tools` / `call_plugin_tool`；公司员工对话与后台消息接入，`company.plugin.use` 门控并写审计；画布 Agent 仍只消费节点操作型工具） |
 
 ## 3. 开放节点类型模型 [已实现 + 设计中]
 
@@ -128,6 +129,9 @@ pub trait Plugin: Send + Sync {
     fn validate(&self, actor: ActorId, action: Action, command: &ResolvedCommand)
         -> Result<(), ValidationError>;
     fn render(&self, view: &NodeView) -> Option<RenderDescriptor>;
+    fn plugin_tools(&self) -> Vec<PluginToolDescriptor> { Vec::new() }
+    fn call_plugin_tool(&self, tool: &str, arguments: &Value)
+        -> Result<Value, ValidationError> { Err(...) }
 }
 ```
 
@@ -138,6 +142,7 @@ pub trait Plugin: Send + Sync {
 - `node_types()` 枚举描述符，`NodeOperationRegistry` 也提供 `node_types()` 与 `node_type(kind)`
 - 在 `CommandEngine::submit` 前逐命令调用 `validate`
 - 提供 `render` 查找
+- 汇总并校验插件独立工具：ID 必须以 `plugin.` 开头、属于声明插件、风险为 `read`/`write`/`network`/`shell`、参数为 JSON 对象；`call_plugin_tool` 按工具 ID 路由到所属插件
 
 约束：
 
@@ -227,6 +232,22 @@ plugin.<plugin_id>.<operation>
 
 `PluginRegistry::agent_tools()` 汇总描述符，`pg_agent_core::register_plugin_tools` 注册到 `ToolRegistry`。插件工具参数包含 `id` 与 `payload`，执行时转成 `ResolvedCommand::Custom`，仍经 `CommandEngine` 和 ABAC 校验。
 
+### 7.1 独立插件工具 [已实现]
+
+不依赖画布节点的插件工具通过 `manifest.tools` 声明（也可由原生插件实现 `Plugin::plugin_tools`），稳定 ID 为 `plugin.<plugin-id>.<name>`：
+
+```toml
+[[tools]]
+name = "search"
+risk = "network"
+parameters = { type = "object", properties = { query = { type = "string" } }, required = ["query"] }
+```
+
+- 宿主通过 `PluginRegistry::plugin_tools()` / `plugin_tool(id)` 发现，`call_plugin_tool(id, args)` 路由到声明插件执行。
+- 公司员工对话与后台消息使用 `PluginToolDispatcher` 包装现有 dispatcher：具备 `company.plugin.use` 能力的员工可见并调用这些工具；没有能力的员工不可见，直接调用返回能力错误。
+- 插件工具调用每次写入 `plugin.tool.call` 审计（工具名、`ok`/`error`，不记录参数正文）；`network` 等风险沿用 Agent 审批策略（Trust 模式询问、后台自动拒绝）。
+- 画布工作区 Agent 当前仍只消费节点操作型插件工具，独立插件工具暂未注入画布 Agent 面板。
+
 规则：
 
 - 工具参数使用 JSON schema 描述。
@@ -267,29 +288,45 @@ importers / exporters
 
 ## 9. WASM 插件 [已实现 + 未来增强]
 
-WASM 插件运行时已实现（`pg-wasm`，bincode ABI）。当前为第一阶段边界：
+WASM 插件运行时已实现（`pg-wasm`，bincode ABI），每次调用使用全新 `wasmi` store 隔离，插件陷入或状态污染不影响宿主。
 
-- 命令与事件 API 已稳定
-- 插件权限模型已测试
-- JSON 边界协议已定义
-- 编译期插件已有实际用例
+Guest ABI：
 
-实现路线：
+- `memory`、`alloc(size) -> ptr`
+- `render(ptr, len) -> out_len`：bincode `NodeView` → `RenderDescriptor`
+- `validate(ptr, len) -> out_len`：bincode `ValidationRequest`；0 表示放行，否则返回 bincode 错误字符串。**存在 `validate` 导出时，编码失败、陷入或返回畸形结果均 fail-closed 拒绝写入**；没有该导出则视为无校验钩子。
+- `schemas(ptr, len) -> out_len`：bincode `Vec<ComponentSchema>`
+- `tool_call(ptr, len) -> out_len`：bincode `PluginToolCallRequest { tool, arguments }`，输入参数为 JSON 字符串，输出 UTF-8 JSON；只允许声明过的插件工具 ID 调用。
 
-```text
-Host ←→ JSON messages ←→ WASM plugin
-```
+Host imports（模块 `env`）：
 
-不直接使用 Rust `cdylib` + 裸 `extern "C"` ABI。
+- `web_search(req_ptr, req_len, out_ptr, out_cap) -> out_len`：执行网络搜索并写入 UTF-8 JSON。只有 manifest `capabilities.network = true` 才允许发起网络请求，否则返回 `{"error":"plugin network capability is not enabled"}`。请求限 `query`（1–500 字符）、`limit`（1–10，默认 5）；Bing HTML 解析结果返回 `{provider, query, count, results:[{title,url,snippet}]}`；单次请求超时 10 秒并依次尝试 `www.bing.com` / `cn.bing.com`。
 
-### 9.1 插件管理设置页 [第一阶段]
+Manifest 扩展：
+
+- `[[tools]]` 声明独立 Agent 工具（`name` / `label` / `description` / `risk` / `parameters`）；插件无需再从 WASM 导出工具描述符。
+- 模块文件既可为 `.wasm` 二进制，也可为 `.wat` 文本源码（宿主用 `wat` 编译）。
+- `capabilities.network` 已由宿主强制校验；`read_graph`/`write_graph` 仍由宿主注册边界隔离（插件不直接获得写入命令），`register_panel` 面板/`shell` 尚未实现。
+
+### 9.1 插件目录与设置页 [第一阶段]
 
 设置 → 插件页面管理已安装插件：
 
-- `pg-plugin-host` 扫描插件目录、校验 `plugin.toml` manifest、复制 `.wasm` 安装、移除插件、持久化启用状态。
+- `pg-plugin-host` 扫描插件目录、校验 `plugin.toml` manifest、安装/移除插件、持久化启用状态。
 - 启用/禁用、安装、移除均立即重建 `PluginRegistry`，画布通过 `AppState` 观察自动刷新。
-- manifest 的 `capabilities` 仅作声明与展示，尚未强制执行；UI 明确标注。
-- manifest 字段均可缺省（未知字段忽略），模块路径禁止绝对路径与 `..` 逃逸。
+- 无法解析的 manifest 或损坏的模块在列表中显示为“加载失败”并附原因，不会阻止其他插件加载；`build_registry` 跳过失败插件。
+- manifest 字段均可缺省（未知字段忽略），模块路径禁止绝对路径与 `..` 逃逸；工具名、重复工具、风险与参数对象在 manifest 边界校验。
+- 设置页显示插件类型、独立工具 ID、能力与能力校验说明（当前 `network` 强制）。
+
+### 9.2 内置网络搜索插件 [已实现]
+
+仓库 `plugins/web-search/` 提供可直接复制到 `<配置目录>/plugins/web-search/` 的网络搜索插件：
+
+- manifest：`id = "plugin.web-search"`、`capabilities.network = true`、工具 `plugin.web-search.search`（`risk = "network"`，参数 `query` / `limit`）。
+- guest：`plugin.wat`，薄转发 `tool_call` → `env.web_search`，自身不解析网络响应。
+- 公司侧：员工对话与后台消息自动加载 `<配置目录>/plugins` 下的启用插件，通过 `PluginToolDispatcher` 暴露 `plugin.web-search.search`；需要 `company.plugin.use` 能力（L1/L2/L3 默认拥有），调用为 Network 风险需用户审批，写 `plugin.tool.call` 审计。未安装/禁用时零开销跳过。
+- 启用后可在员工对话中让智能体调用 `plugin.web-search.search`（例如 `{"query":"Rust 2026 新特性","limit":5}`）。
+- 测试：`pg-plugin-host` 实时 Bing 测试标记为 `#[ignore]`，需要时运行 `cargo test --package pg-plugin-host --test web_search_plugin -- --ignored --nocapture`。
 
 ## 10. 能力模型 [设计中]
 

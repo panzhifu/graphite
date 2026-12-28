@@ -153,7 +153,7 @@ impl Management {
                         cx,
                         move |_, _, c| c.emit(ManagementEvent::Employee(person_id.clone())),
                     ))
-                    .when(id != "GH-0001", |row| {
+                    .when(id != "GH-0000", |row| {
                         let id = id.clone();
                         let name = person.edit.name.clone();
                         row.child(self.button(

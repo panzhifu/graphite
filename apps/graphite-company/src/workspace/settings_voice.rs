@@ -47,6 +47,15 @@ impl Workspace {
     }
 
     pub(crate) fn voice_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
+        let local_label = if cfg!(target_os = "linux") {
+            "本地离线（sherpa-onnx 模型）"
+        } else if cfg!(target_os = "macos") {
+            "系统语音识别（macOS 离线）"
+        } else if cfg!(target_os = "windows") {
+            "系统语音识别（Windows 听写）"
+        } else {
+            "本地离线语音识别"
+        };
         let provider = dropdown_item(
             "识别方式",
             weak,
@@ -58,10 +67,7 @@ impl Workspace {
                 };
             },
             vec![
-                (
-                    pg_config::VOICE_PROVIDER_LOCAL.into(),
-                    "本地离线（系统 sherpa-onnx 模型）".into(),
-                ),
+                (pg_config::VOICE_PROVIDER_LOCAL.into(), local_label.into()),
                 (
                     pg_config::VOICE_PROVIDER_CLOUD.into(),
                     "云端 API（OpenAI 兼容转写）".into(),
@@ -100,7 +106,7 @@ impl Workspace {
                 .child(
                     div()
                         .text_xs()
-                        .child("留空自动使用本机 vinput 已安装的 sherpa-onnx 模型目录。"),
+                        .child("留空自动使用本机已安装的 sherpa-onnx 模型目录；Linux 本地识别会边说边显示文字（流式）。"),
                 )
                 .child(Input::new(&input))
                 .child(
@@ -204,13 +210,16 @@ impl Workspace {
         })
         .keywords(["语音 API Key", "语音凭据"]);
 
-        SettingPage::new("语音输入").groups([
-            SettingGroup::new().items([provider, language]),
-            SettingGroup::new().title("本地识别").item(local),
+        let mut groups = vec![SettingGroup::new().items([provider, language])];
+        if cfg!(target_os = "linux") {
+            groups.push(SettingGroup::new().title("本地识别").item(local));
+        }
+        groups.push(
             SettingGroup::new()
                 .title("云端识别")
                 .items([cloud, api_key]),
-        ])
+        );
+        SettingPage::new("语音输入").groups(groups)
     }
 
     fn save_voice_settings(&mut self, cx: &mut Context<Self>) {

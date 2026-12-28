@@ -251,10 +251,11 @@ plugin_source = "Kaynak"
 plugin_capabilities = "Bildirilen yetenekler"
 plugin_capability_none = "Yok"
 plugin_no_kinds = "Düğüm türü yok"
+plugin_tools = "Araçlar"
 plugin_install_hint = "Kurulum için bir .wasm dosyası seçin"
 plugin_status_failed = "Yükleme başarısız"
 plugin_none_installed = "Yüklü eklenti yok"
-plugin_capability_not_enforced = "Yetenekler yalnızca bildirilmiştir, henüz zorunlu kılınmamıştır."
+plugin_capability_not_enforced = "Yetenekler ana makine tarafından zorunlu kılınır (network zorunlu kılınmıştır)."
 language = "Dil"
 
 # --- Kısayol düzenleyici: bağlamlar ve eylem adları ---

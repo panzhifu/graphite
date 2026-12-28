@@ -1,17 +1,59 @@
-//! Shared floating scrollbar used by overlay panels.
+//! Unified floating scrollbars for Graphite.
+//!
+//! Scrollbar policy (enforced by [`crate::theme::apply_theme`] for component
+//! scrollbars as well): the scrollbar is hidden when idle and only fades in
+//! while scrolling or dragging; never use `Always` or hover-only modes.
+//!
+//! Any custom scroll container must use this pattern so all apps share the same
+//! appearance and behavior:
+//!
+//! ```ignore
+//! div()
+//!     .relative()
+//!     .child(
+//!         div()
+//!             .id("my-scroll")
+//!             .size_full()
+//!             .overflow_y_scroll()
+//!             .track_scroll(&self.scroll)
+//!             .child(content),
+//!     )
+//!     .child(floating_scrollbar(&self.scroll, cx))
+//! ```
 
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement, Styled,
     component::{
         ActiveTheme,
-        scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode},
+        scroll::{Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode},
     },
     div, px, transparent_black,
 };
 
-/// A slim, rounded scrollbar that floats over the scroll content and fades
-/// away when idle.
+/// Vertical floating scrollbar that appears only while scrolling/dragging and
+/// fades out when idle.
 pub fn floating_scrollbar<H: ScrollbarHandle + Clone>(handle: &H, cx: &App) -> AnyElement {
+    floating_scrollbar_axis(handle, ScrollbarAxis::Vertical, cx)
+}
+
+/// Horizontal floating scrollbar with the same auto-hide behavior.
+pub fn floating_scrollbar_horizontal<H: ScrollbarHandle + Clone>(
+    handle: &H,
+    cx: &App,
+) -> AnyElement {
+    floating_scrollbar_axis(handle, ScrollbarAxis::Horizontal, cx)
+}
+
+/// Both-axis floating scrollbars sharing the same auto-hide style.
+pub fn floating_scrollbar_both<H: ScrollbarHandle + Clone>(handle: &H, cx: &App) -> AnyElement {
+    floating_scrollbar_axis(handle, ScrollbarAxis::Both, cx)
+}
+
+fn floating_scrollbar_axis<H: ScrollbarHandle + Clone>(
+    handle: &H,
+    axis: ScrollbarAxis,
+    cx: &App,
+) -> AnyElement {
     let thumb = cx.theme().muted_foreground.alpha(0.28);
     let thumb_hover = cx.theme().muted_foreground.alpha(0.48);
     let thumb_active = cx.theme().primary.alpha(0.62);
@@ -19,7 +61,8 @@ pub fn floating_scrollbar<H: ScrollbarHandle + Clone>(handle: &H, cx: &App) -> A
         .absolute()
         .inset_0()
         .child(
-            Scrollbar::vertical(handle)
+            Scrollbar::new(handle)
+                .axis(axis)
                 .mode(ScrollbarMode::Scrolling)
                 .styles(|styles| {
                     styles

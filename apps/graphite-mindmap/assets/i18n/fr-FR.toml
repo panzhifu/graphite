@@ -254,10 +254,11 @@ plugin_source = "Source"
 plugin_capabilities = "Capacités déclarées"
 plugin_capability_none = "Aucune"
 plugin_no_kinds = "Aucun type de nœud"
+plugin_tools = "Outils"
 plugin_install_hint = "Choisissez un fichier .wasm à installer"
 plugin_status_failed = "Échec du chargement"
 plugin_none_installed = "Aucune extension installée"
-plugin_capability_not_enforced = "Les capacités sont déclarées mais pas encore appliquées."
+plugin_capability_not_enforced = "Les capacités sont appliquées par l'hôte (network est appliqué)."
 language = "Langue"
 
 # --- Éditeur de raccourcis : contextes et noms d'actions ---

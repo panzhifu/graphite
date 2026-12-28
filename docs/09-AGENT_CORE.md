@@ -272,3 +272,15 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
 ## 10. 后续范围
 
 后续可加入文档策略配置 UI、MCP、WASM Agent 工具 ABI、插件能力模型强制执行、会话删除/脱敏、并发任务队列与失败续跑。
+
+
+## 上下文预算与压缩 [已实现]
+
+- 模型元数据从 provider `/models` 解析 `context_window` 与 `max_output_tokens`（`ModelContextInfo`），`ContextWindowCache` 缓存完整元数据。
+- `ContextPolicy` / `ContextSpec` 计算有效窗口、压缩阈值与保留量：
+  `effectiveWindow = min(contextWindow, softLimitTokens)`；
+  `reserve = max(reserveTokens, maxOutputTokens + headroomTokens)`；
+  `threshold = min(effectiveWindow * thresholdPercent / 100, effectiveWindow - reserve)`；
+  `retain = min(keepRecentTokens, threshold / 2)`。
+- `AgentLoop::with_context_spec` 在每步模型请求前测量上下文（provider usage 锚点 + 尾部估算；压缩后回退投影估算），达到阈值时生成结构化 LLM checkpoint（Goal/Constraints/Progress/Key Decisions/Next Steps/Critical Context），写入 `SessionEvent::Compaction { summary, first_kept_seq, tokens_before }`；摘要失败回退确定性结构化摘要；工具结果按 8192/4096/1024 头尾裁剪，摘要输入工具结果截断 2000 字符；上下文溢出类错误最多强制压缩重试一次。
+- `compress_session` / `compress_session_with_spec` 优先使用最新 compaction 边界与 `<compacted-summary>`；`context_snapshot_with_spec` 用同一策略计算圆环百分比与明细。

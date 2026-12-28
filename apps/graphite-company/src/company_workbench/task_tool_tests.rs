@@ -182,3 +182,152 @@ fn task_assign_rejects_stale_revision_and_cancel_requires_reason() {
     assert_eq!(cancelled["task"]["status"], "Cancelled");
     let _ = (CompanyProfile::Boss, call);
 }
+
+#[test]
+fn task_project_can_be_set_unlinked_and_queried_with_filters() {
+    let (dir, runtime, _) = runtime_with_org();
+    let registry = runtime.registry.clone();
+    let mut ctx = CompanyRuntime::open_at(dir.path(), "GH-0001")
+        .unwrap()
+        .context;
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let company = DirectoryCompany::open_at(dir.path()).unwrap();
+    let project_id = company
+        .add_project("演示项目", &repo.to_string_lossy(), "", "Rust 服务")
+        .unwrap();
+    let task = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.create",
+        json!({"title": "绑定项目", "assignee_id": "GH-0001"}),
+    );
+    let task_id = task["task"]["id"].as_str().unwrap().to_owned();
+    let revision = task["task"]["revision"].as_u64().unwrap();
+    let bound = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.set_project",
+        json!({
+            "task_id": task_id,
+            "expected_revision": revision,
+            "project_id": project_id
+        }),
+    );
+    assert_eq!(bound["task"]["project_id"], project_id);
+    let next_revision = bound["task"]["revision"].as_u64().unwrap();
+    let filtered = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.query",
+        json!({
+            "action": "list",
+            "project_id": project_id,
+            "assignee_id": "GH-0001"
+        }),
+    );
+    let tasks = filtered["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["project_id"], project_id);
+    let none = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.query",
+        json!({"action": "list", "assignee_id": "GH-9999"}),
+    );
+    assert!(none["tasks"].as_array().unwrap().is_empty());
+    let token = pg_agent_core::CancellationToken::default();
+    let tool_call = ToolCall::new("s", "c", &token);
+    let stale = registry.runtime().execute(
+        &runtime.access,
+        "company.task.set_project",
+        &mut ctx,
+        &tool_call,
+        &json!({
+            "task_id": task_id,
+            "expected_revision": revision,
+            "project_id": null
+        }),
+    );
+    assert!(stale.is_err());
+    let unlinked = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.set_project",
+        json!({
+            "task_id": task_id,
+            "expected_revision": next_revision,
+            "project_id": null
+        }),
+    );
+    assert!(unlinked["task"]["project_id"].is_null());
+}
+
+#[test]
+fn task_match_ranks_employees_by_skills_and_direction() {
+    let (dir, runtime, _) = runtime_with_org();
+    let registry = runtime.registry.clone();
+    let mut ctx = CompanyRuntime::open_at(dir.path(), "GH-0001")
+        .unwrap()
+        .context;
+    let company = DirectoryCompany::open_at(dir.path()).unwrap();
+    let rust_id = company
+        .add_trial(&StaffEdit {
+            name: "Rust 工程师".into(),
+            direction: "后端".into(),
+            acting: None,
+            manager_id: None,
+            role_ids: Vec::new(),
+            skills: vec!["rust".into()],
+        })
+        .unwrap();
+    let _design_id = company
+        .add_trial(&StaffEdit {
+            name: "设计师".into(),
+            direction: "设计".into(),
+            acting: None,
+            manager_id: None,
+            role_ids: Vec::new(),
+            skills: vec!["figma".into()],
+        })
+        .unwrap();
+    let task = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.create",
+        json!({"title": "实现 Rust 后端 API"}),
+    );
+    let task_id = task["task"]["id"].as_str().unwrap().to_owned();
+    let matched = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.match",
+        json!({"task_id": task_id, "limit": 1}),
+    );
+    let candidates = matched["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["employee_id"], rust_id);
+    assert!(
+        candidates[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason.as_str().unwrap().contains("rust"))
+    );
+    let designed = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.match",
+        json!({"text": "负责产品设计稿", "limit": 2}),
+    );
+    assert_eq!(designed["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(designed["candidates"][0]["direction"], "设计");
+}

@@ -1,0 +1,15 @@
+id = "plugin.web-search"
+name = "网络搜索"
+version = "0.1.0"
+description = "使用 Bing 搜索网页，为 Agent 提供 plugin.web-search.search 工具。"
+module = "plugin.wat"
+
+[capabilities]
+network = true
+
+[[tools]]
+name = "search"
+label = "网络搜索"
+description = "Search the web with Bing. Returns titles, URLs and snippets. Network access requires user approval."
+risk = "network"
+parameters = { type = "object", properties = { query = { type = "string", description = "Search query" }, limit = { type = "integer", minimum = 1, maximum = 10, description = "Maximum results, default 5" } }, required = ["query"], additionalProperties = false }

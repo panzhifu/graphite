@@ -103,6 +103,12 @@ pub enum SessionEvent {
     System {
         text: String,
     },
+    /// Model-generated compaction checkpoint covering earlier history.
+    Compaction {
+        summary: String,
+        first_kept_seq: u64,
+        tokens_before: usize,
+    },
     /// An untrusted persistent message from another employee agent.
     PeerMessage {
         message_id: u64,

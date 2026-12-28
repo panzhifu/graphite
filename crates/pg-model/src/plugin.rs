@@ -104,6 +104,22 @@ fn default_agent_tool_risk() -> String {
     "write".into()
 }
 
+/// Agent-visible standalone plugin tool, not tied to a canvas node operation.
+///
+/// The plugin executes it through [`Plugin::call_plugin_tool`]. IDs are stable
+/// dotted names beginning with `plugin.` and owned by the declaring plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginToolDescriptor {
+    pub plugin_id: String,
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub parameters: Value,
+    /// Stable risk id consumed by `pg-agent-core`: `read`, `write`, `network`, `shell`.
+    #[serde(default = "default_agent_tool_risk")]
+    pub risk: String,
+}
+
 /// Read-only projection of a node handed to plugins. It intentionally omits
 /// parent links, revisions and version counters: those are host concerns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -181,6 +197,19 @@ pub trait Plugin: Send + Sync {
         None
     }
 
+    /// Standalone callable tools exposed to Agents, independent of canvas
+    /// nodes. Hosts route each call back through [`Plugin::call_plugin_tool`].
+    fn plugin_tools(&self) -> Vec<PluginToolDescriptor> {
+        Vec::new()
+    }
+
+    /// Execute one standalone tool declared by [`Plugin::plugin_tools`].
+    fn call_plugin_tool(&self, tool: &str, _arguments: &Value) -> Result<Value, ValidationError> {
+        Err(ValidationError {
+            reason: format!("plugin tool {tool} is not executable"),
+        })
+    }
+
     /// Tools exposed to the Agent. Defaults to one tool per declared node
     /// operation, using stable IDs of the form `plugin.<plugin_id>.<operation>`.
     fn agent_tools(&self) -> Vec<AgentToolDescriptor> {
@@ -217,6 +246,8 @@ pub struct PluginRegistry {
     plugins: Vec<Box<dyn Plugin>>,
     operations: NodeOperationRegistry,
     content_access: std::collections::BTreeMap<usize, Vec<KindId>>,
+    plugin_tools: Vec<PluginToolDescriptor>,
+    tool_owners: std::collections::BTreeMap<String, usize>,
 }
 
 impl PluginRegistry {
@@ -306,9 +337,43 @@ impl PluginRegistry {
         for operation in plugin.operations() {
             operations.register_operation_unique(operation)?;
         }
+        let plugin_id = plugin.id().to_string();
+        let tools = plugin.plugin_tools();
+        let mut tool_owners = self.tool_owners.clone();
+        for tool in &tools {
+            validate_plugin_tool(&plugin_id, tool)?;
+            if tool_owners.contains_key(&tool.id) {
+                return Err(ValidationError {
+                    reason: "duplicate plugin tool".into(),
+                });
+            }
+            tool_owners.insert(tool.id.clone(), self.plugins.len());
+        }
         self.operations = operations;
+        self.tool_owners = tool_owners;
+        self.plugin_tools.extend(tools);
         self.plugins.push(plugin);
         Ok(())
+    }
+
+    /// Standalone tools declared by all registered plugins.
+    pub fn plugin_tools(&self) -> &[PluginToolDescriptor] {
+        &self.plugin_tools
+    }
+
+    pub fn plugin_tool(&self, id: &str) -> Option<&PluginToolDescriptor> {
+        self.plugin_tools.iter().find(|tool| tool.id == id)
+    }
+
+    /// Route a standalone plugin tool call to its owning plugin.
+    pub fn call_plugin_tool(
+        &self,
+        tool_id: &str,
+        arguments: &Value,
+    ) -> Option<Result<Value, ValidationError>> {
+        let index = *self.tool_owners.get(tool_id)?;
+        let plugin = self.plugins.get(index)?;
+        Some(plugin.call_plugin_tool(tool_id, arguments))
     }
 
     pub fn len(&self) -> usize {
@@ -479,270 +544,43 @@ impl PluginRegistry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{AttrValue, ComponentId, NodeFlags};
-
-    struct ShapePlugin {
-        kind: KindId,
-        component: ComponentId,
+fn validate_plugin_tool(
+    plugin_id: &str,
+    tool: &PluginToolDescriptor,
+) -> Result<(), ValidationError> {
+    if tool.plugin_id != plugin_id {
+        return Err(ValidationError {
+            reason: "plugin tool owner mismatch".into(),
+        });
     }
-
-    impl Plugin for ShapePlugin {
-        fn id(&self) -> &str {
-            "shape"
-        }
-
-        fn node_kinds(&self) -> Vec<KindId> {
-            vec![self.kind]
-        }
-
-        fn component_schemas(&self) -> Vec<ComponentSchema> {
-            vec![ComponentSchema {
-                id: self.component,
-                kind: self.kind,
-                version: 1,
-                fields: vec![],
-            }]
-        }
-
-        fn render(&self, view: &NodeView) -> Option<RenderDescriptor> {
-            if view.kind != self.kind {
-                return None;
-            }
-            if let Some((_, values)) = view
-                .components
-                .iter()
-                .find(|(schema, _)| schema.id == self.component)
-                && let Some(label) = values.get("label").and_then(AttrValue::as_str)
-            {
-                return Some(RenderDescriptor::Text {
-                    body: label.to_string(),
-                    size: 14,
-                    color: Color::rgba(255, 255, 255, 255),
-                });
-            }
-            Some(RenderDescriptor::Rect {
-                corner_radius: 8,
-                fill: Some(Color::rgba(40, 80, 120, 255)),
-                stroke: None,
-            })
-        }
-
-        fn tool(&self, kind: KindId) -> Option<ToolDescriptor> {
-            (kind == self.kind).then(|| ToolDescriptor {
-                name: "move".into(),
-                handles: vec!["corner".into()],
-            })
-        }
+    let valid_id = tool.id.starts_with("plugin.")
+        && tool.id.len() <= 128
+        && tool.id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+        && !tool.id.contains("..")
+        && tool
+            .id
+            .strip_prefix("plugin.")
+            .is_some_and(|rest| !rest.is_empty());
+    if !valid_id {
+        return Err(ValidationError {
+            reason: "invalid plugin tool id".into(),
+        });
     }
-
-    fn view(kind: KindId, components: Vec<(ComponentSchema, Attributes)>) -> NodeView {
-        NodeView {
-            id: NodeId::from_u128(1),
-            kind,
-            transform: Transform2D::identity(),
-            hidden: false,
-            locked: NodeFlags::NONE.bits() != 0,
-            attributes: Attributes::new(),
-            content: Default::default(),
-            components,
-            tags: Vec::new(),
-        }
+    if !tool.parameters.is_object() {
+        return Err(ValidationError {
+            reason: "plugin tool parameters must be a JSON object".into(),
+        });
     }
-
-    #[test]
-    fn media_kinds_preserve_existing_wasm_descriptor_tags() {
-        let group = RenderDescriptor::Group {
-            child_ids: Vec::new(),
-        };
-        for (descriptor, tag) in [(group, 4_u32), (RenderDescriptor::Hidden, 5)] {
-            assert_eq!(
-                &bincode::serialize(&descriptor).unwrap()[..4],
-                &tag.to_le_bytes()
-            );
-        }
+    if !matches!(tool.risk.as_str(), "read" | "write" | "network" | "shell") {
+        return Err(ValidationError {
+            reason: "invalid plugin tool risk".into(),
+        });
     }
-
-    #[test]
-    fn plugin_provides_declarative_render_descriptor() {
-        let kind = KindId::from_u128(1);
-        let component = ComponentId::from_u128(2);
-        let mut registry = PluginRegistry::new();
-        registry.register(Box::new(ShapePlugin { kind, component }));
-
-        let descriptor = registry.render(&view(kind, vec![])).unwrap();
-        assert!(matches!(
-            descriptor,
-            RenderDescriptor::Rect {
-                corner_radius: 8,
-                ..
-            }
-        ));
-        assert_eq!(registry.kinds(), vec![kind]);
-        assert_eq!(registry.tool(kind).unwrap().name, "move");
-    }
-
-    #[test]
-    fn plugin_render_descriptor_is_serializable() {
-        let descriptor = RenderDescriptor::Text {
-            body: "hello".into(),
-            size: 14,
-            color: Color::rgba(0, 0, 0, 255),
-        };
-        let bytes = bincode::serialize(&descriptor).unwrap();
-        let restored: RenderDescriptor = bincode::deserialize(&bytes).unwrap();
-        assert_eq!(descriptor, restored);
-
-        for media in [
-            RenderDescriptor::Video {
-                asset_hash: "abc".into(),
-                mime: "video/mp4".into(),
-                poster_hash: "poster".into(),
-            },
-            RenderDescriptor::Audio {
-                asset_hash: "def".into(),
-                mime: "audio/mpeg".into(),
-            },
-        ] {
-            let bytes = bincode::serialize(&media).unwrap();
-            assert_eq!(
-                bincode::deserialize::<RenderDescriptor>(&bytes).unwrap(),
-                media
-            );
-        }
-    }
-
-    #[test]
-    fn validator_can_reject_command() {
-        struct Rejector;
-        impl Plugin for Rejector {
-            fn id(&self) -> &str {
-                "rejector"
-            }
-            fn node_kinds(&self) -> Vec<KindId> {
-                vec![]
-            }
-            fn component_schemas(&self) -> Vec<ComponentSchema> {
-                vec![]
-            }
-            fn validate(
-                &self,
-                _actor: ActorId,
-                _action: Action,
-                _command: &ResolvedCommand,
-            ) -> Result<(), ValidationError> {
-                Err(ValidationError {
-                    reason: "blocked".into(),
-                })
-            }
-        }
-
-        let mut registry = PluginRegistry::new();
-        registry.register(Box::new(Rejector));
-        let command = ResolvedCommand::RemoveNode {
-            id: NodeId::from_u128(1),
-        };
-        let error = registry
-            .validate(ActorId::from_u128(1), Action::Delete, &command)
-            .unwrap_err();
-        assert_eq!(error.reason, "blocked");
-    }
-
-    struct DescriptorPlugin {
-        node_types: Vec<NodeTypeDescriptor>,
-        per_kind: Vec<NodeTypeDescriptor>,
-        kinds: Vec<KindId>,
-    }
-
-    impl Plugin for DescriptorPlugin {
-        fn id(&self) -> &str {
-            "descriptor-plugin"
-        }
-        fn node_kinds(&self) -> Vec<KindId> {
-            self.kinds.clone()
-        }
-        fn node_types(&self) -> Vec<NodeTypeDescriptor> {
-            self.node_types.clone()
-        }
-        fn node_type(&self, kind: KindId) -> Option<NodeTypeDescriptor> {
-            self.per_kind.iter().find(|d| d.kind == kind).cloned()
-        }
-        fn component_schemas(&self) -> Vec<ComponentSchema> {
-            Vec::new()
-        }
-    }
-
-    fn descriptor(kind: u128, display_name: &str, default_size: (f64, f64)) -> NodeTypeDescriptor {
-        NodeTypeDescriptor {
-            kind: KindId::from_u128(kind),
-            display_name: display_name.into(),
-            icon: None,
-            default_size,
-            aliases: vec!["model".into()],
-            creatable: true,
-            ports: Some(vec![]),
-        }
-    }
-
-    #[test]
-    fn register_indexes_both_descriptor_sources_and_completes_defaults() {
-        let from_types = KindId::from_u128(0x1234_5678);
-        let from_kind = KindId::from_u128(0x1234_5679);
-        let mut registry = PluginRegistry::new();
-        registry.register(Box::new(DescriptorPlugin {
-            node_types: vec![NodeTypeDescriptor {
-                display_name: String::new(),
-                default_size: (0., 0.),
-                ..descriptor(from_types.get().as_u128(), "", (0., 0.))
-            }],
-            per_kind: vec![NodeTypeDescriptor {
-                aliases: vec!["per-kind".into()],
-                ..descriptor(from_kind.get().as_u128(), "", (0., 0.))
-            }],
-            kinds: vec![from_kind],
-        }));
-
-        let listed: Vec<_> = registry.node_types().collect();
-        assert_eq!(listed.len(), 2);
-        assert_eq!(
-            registry.node_type(from_types).unwrap().display_name,
-            "descriptor-plugin"
-        );
-        assert_eq!(
-            registry.node_type(from_types).unwrap().default_size,
-            (160., 100.)
-        );
-        assert_eq!(
-            registry.node_type(from_kind).unwrap().display_name,
-            "descriptor-plugin"
-        );
-        assert_eq!(
-            registry.node_type(from_kind).unwrap().default_size,
-            (160., 100.)
-        );
-        assert_eq!(
-            registry.node_type(from_kind).unwrap().aliases,
-            vec!["per-kind"]
-        );
-        assert_eq!(registry.node_type(KindId::from_u128(0x9999)), None);
-    }
-
-    #[test]
-    fn node_type_overrides_node_types_entry_for_the_same_kind() {
-        let kind = KindId::from_u128(0x1234_5678);
-        let mut registry = PluginRegistry::new();
-        registry.register(Box::new(DescriptorPlugin {
-            node_types: vec![descriptor(kind.get().as_u128(), "from-list", (100., 50.))],
-            per_kind: vec![descriptor(kind.get().as_u128(), "from-kind", (210., 90.))],
-            kinds: vec![kind],
-        }));
-
-        let listed: Vec<_> = registry.node_types().collect();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].display_name, "from-kind");
-        assert_eq!(listed[0].default_size, (210., 90.));
-        assert_eq!(registry.node_type(kind).unwrap().display_name, "from-kind");
-    }
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "plugin_tests.rs"]
+mod tests;

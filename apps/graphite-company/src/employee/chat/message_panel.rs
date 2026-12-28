@@ -13,6 +13,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use pg_canvas_ui::scroll::floating_scrollbar;
 use pg_employee::directory::compat::DirectoryCompany;
 use std::collections::{BTreeMap, HashMap};
 
@@ -210,13 +211,19 @@ impl EmployeeView {
             )
             .child(
                 div()
-                    .id("employee-chat-messages-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.chat.messages_scroll)
-                    .child(list),
+                    .child(
+                        div()
+                            .id("employee-chat-messages-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.chat.messages_scroll)
+                            .child(list),
+                    )
+                    .child(floating_scrollbar(&self.chat.messages_scroll, cx)),
             );
         Some(panel.into_any_element())
     }

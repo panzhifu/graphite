@@ -250,10 +250,11 @@ plugin_source = "출처"
 plugin_capabilities = "선언된 기능"
 plugin_capability_none = "없음"
 plugin_no_kinds = "노드 종류 없음"
+plugin_tools = "도구"
 plugin_install_hint = ".wasm 파일을 선택하여 설치"
 plugin_status_failed = "로드 실패"
 plugin_none_installed = "설치된 플러그인이 없습니다"
-plugin_capability_not_enforced = "기능은 선언만 되어 있으며 아직 강제되지 않습니다."
+plugin_capability_not_enforced = "기능은 호스트에서 강제됩니다(현재 network 강제)."
 language = "언어"
 
 # --- 단축키 편집기: 컨텍스트 및 동작 이름 ---

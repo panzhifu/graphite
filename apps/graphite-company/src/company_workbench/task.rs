@@ -265,6 +265,29 @@ impl Task {
         Ok(())
     }
 
+    pub(super) fn set_project(&mut self, next: Option<String>) -> AppResult<()> {
+        if !matches!(self.status, TaskStatus::Proposed | TaskStatus::Ready) {
+            return Err(self.illegal("set_project"));
+        }
+        if self.pull_request.is_some() {
+            return Err(invalid(
+                "cannot change project while a pull request is linked",
+            ));
+        }
+        if next
+            .as_deref()
+            .is_some_and(|project_id| project_id.trim().is_empty())
+        {
+            return Err(invalid("project_id must not be empty"));
+        }
+        if self.project_id == next {
+            return Err(invalid("task project is unchanged"));
+        }
+        self.bump_revision()?;
+        self.project_id = next;
+        Ok(())
+    }
+
     pub fn mark_ready(&mut self) -> AppResult<()> {
         self.ensure_status(&[TaskStatus::Proposed], "mark_ready")?;
         if self.document_references.is_empty() && self.project_id.is_none() {

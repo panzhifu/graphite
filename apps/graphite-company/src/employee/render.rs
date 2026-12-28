@@ -8,6 +8,57 @@ use gpui_kit::{
 };
 use std::time::Instant;
 
+const MIN_CHAT_WIDTH: f32 = 240.;
+const MIN_SIDE_WIDTH: f32 = 280.;
+const MIN_CANVAS_WIDTH: f32 = 260.;
+const RESIZE_HANDLE_WIDTH: f32 = 6.;
+
+/// Resolve persisted/default card widths while always keeping enough room for
+/// the employee canvas. Returns `(chat_width, side_width, canvas_width)`.
+fn panel_widths(
+    window_w: f32,
+    side_default: f32,
+    chat_default: f32,
+    side_visible: bool,
+    chat_visible: bool,
+    chat_pref: Option<f32>,
+    side_pref: Option<f32>,
+) -> (f32, f32, f32) {
+    let usable = (window_w - RAIL).max(1.);
+    let handles = if chat_visible {
+        RESIZE_HANDLE_WIDTH
+    } else {
+        0.
+    } + if side_visible {
+        RESIZE_HANDLE_WIDTH
+    } else {
+        0.
+    };
+    let budget = (usable - handles).max(1.);
+    let min_canvas = MIN_CANVAS_WIDTH.min(budget * 0.25);
+    let chat_floor = if chat_visible {
+        MIN_CHAT_WIDTH.min(budget * 0.25)
+    } else {
+        0.
+    };
+    let max_side = (budget - min_canvas - chat_floor).max(1.);
+    let side = if side_visible {
+        let desired = side_pref.unwrap_or(side_default).max(0.);
+        desired.clamp(MIN_SIDE_WIDTH.min(max_side), max_side)
+    } else {
+        0.
+    };
+    let max_chat = (budget - min_canvas - side).max(1.);
+    let chat = if chat_visible {
+        let desired = chat_pref.unwrap_or(chat_default).max(0.);
+        desired.clamp(MIN_CHAT_WIDTH.min(max_chat), max_chat)
+    } else {
+        0.
+    };
+    let canvas = (budget - side - chat).max(1.);
+    (chat, side, canvas)
+}
+
 impl EmployeeView {
     fn projects_root(
         &mut self,
@@ -60,6 +111,59 @@ impl EmployeeView {
     }
 }
 
+impl EmployeeView {
+    fn resize_handle(
+        &self,
+        id: &'static str,
+        target: ResizeTarget,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let theme = cx.theme().clone();
+        let active = self.resize_drag.is_some_and(|drag| drag.target == target);
+        let hover = theme.primary.alpha(0.28);
+        let active_color = theme.primary.alpha(0.45);
+        div()
+            .id(id)
+            .w(px(RESIZE_HANDLE_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .cursor(gpui_kit::CursorStyle::ResizeColumn)
+            .bg(if active {
+                active_color
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .hover(move |style| style.bg(hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &gpui_kit::MouseDownEvent, _, cx| {
+                    view.resize_drag = Some(PanelResize {
+                        target,
+                        start_x: event.position.x.as_f32(),
+                        start_width: width,
+                    });
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn finish_panel_resize(&mut self, cx: &mut Context<Self>) {
+        self.resize_drag = None;
+        let chat = self.config.company_ui.chat_width;
+        let side = self.config.company_ui.side_width;
+        let _ = pg_config::update(
+            &pg_config::FileConfigStore::with_default_directory(),
+            |config| {
+                config.company_ui.chat_width = chat;
+                config.company_ui.side_width = side;
+            },
+        );
+        cx.notify();
+    }
+}
+
 impl Render for EmployeeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.project_canvas.is_some() {
@@ -75,7 +179,8 @@ impl Render for EmployeeView {
         } else {
             self.pilot.as_ref().and_then(pilot::Pilot::drawer)
         };
-        let width = if side_panel_open {
+        self.last_window_width = window_w;
+        let side_default = if side_panel_open {
             (window_w * 0.38).clamp(
                 if narrow { 300. } else { 420. },
                 if narrow { 420. } else { 520. },
@@ -89,12 +194,21 @@ impl Render for EmployeeView {
         let chat_active = self.chat.active();
         #[cfg(not(feature = "agent"))]
         let chat_active = false;
-        let chat_width = if chat_active {
+        let chat_default = if chat_active {
             (window_w * 0.29).clamp(240., 340.)
         } else {
             0.
         };
-        let w = (window_w - RAIL - width - chat_width).max(1.);
+        let side_visible = side_panel_open || drawer.is_some();
+        let (chat_width, width, w) = panel_widths(
+            window_w,
+            side_default,
+            chat_default,
+            side_visible,
+            chat_active,
+            self.config.company_ui.chat_width.map(|value| value as f32),
+            self.config.company_ui.side_width.map(|value| value as f32),
+        );
         let h = (size.height.as_f32() - BAR).max(1.);
         if self.viewport != (w, h) {
             self.viewport = (w, h);
@@ -218,6 +332,48 @@ impl Render for EmployeeView {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .when(self.resize_drag.is_some(), |root| {
+                root.cursor(gpui_kit::CursorStyle::ResizeColumn)
+            })
+            .on_mouse_move(
+                cx.listener(|view, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                    let Some(drag) = view.resize_drag else {
+                        return;
+                    };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        view.finish_panel_resize(cx);
+                        return;
+                    }
+                    let delta = event.position.x.as_f32() - drag.start_x;
+                    let raw = match drag.target {
+                        ResizeTarget::Chat => drag.start_width + delta,
+                        ResizeTarget::Side => drag.start_width - delta,
+                    };
+                    let max = (view.last_window_width - RAIL - MIN_CANVAS_WIDTH).clamp(320., 1600.);
+                    let width = raw.clamp(180., max).round() as u32;
+                    match drag.target {
+                        ResizeTarget::Chat => view.config.company_ui.chat_width = Some(width),
+                        ResizeTarget::Side => view.config.company_ui.side_width = Some(width),
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    if view.resize_drag.is_some() {
+                        view.finish_panel_resize(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    if view.resize_drag.is_some() {
+                        view.finish_panel_resize(cx);
+                    }
+                }),
+            )
             .track_focus(&self.focus)
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -264,8 +420,22 @@ impl Render for EmployeeView {
                                 .pl(px(10.))
                                 .child(panel),
                         )
+                        .child(self.resize_handle(
+                            "employee-chat-resize",
+                            ResizeTarget::Chat,
+                            chat_width,
+                            cx,
+                        ))
                     })
                     .child(content)
+                    .when(side_visible, |row| {
+                        row.child(self.resize_handle(
+                            "employee-side-resize",
+                            ResizeTarget::Side,
+                            width,
+                            cx,
+                        ))
+                    })
                     .when_some(self.panel.as_ref(), |row, panel| {
                         row.child(
                             div()
@@ -316,5 +486,37 @@ impl Render for EmployeeView {
         } else {
             root.into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_widths_respect_preferences_and_keep_canvas_space() {
+        let (chat, side, canvas) = panel_widths(1400., 0., 0., false, false, None, None);
+        assert_eq!((chat, side), (0., 0.));
+        assert!(canvas > 1200.);
+
+        let (chat, side, canvas) =
+            panel_widths(1400., 420., 340., true, true, Some(520.), Some(460.));
+        assert_eq!(chat, 520.);
+        assert_eq!(side, 460.);
+        assert!(canvas >= MIN_CANVAS_WIDTH - 1.);
+
+        let (chat, side, canvas) =
+            panel_widths(1400., 420., 340., true, true, Some(9000.), Some(9000.));
+        assert!(chat >= MIN_CHAT_WIDTH.min(canvas));
+        assert!(side >= MIN_SIDE_WIDTH.min(canvas));
+        assert!(canvas >= 200.);
+    }
+
+    #[test]
+    fn narrow_window_shrinks_naturally_without_overflow() {
+        let (chat, side, canvas) =
+            panel_widths(820., 280., 240., true, true, Some(700.), Some(700.));
+        assert!(chat + side + canvas <= 820. - RAIL - 2. * RESIZE_HANDLE_WIDTH + 1.);
+        assert!(side > 0. && chat > 0. && canvas > 0.);
     }
 }

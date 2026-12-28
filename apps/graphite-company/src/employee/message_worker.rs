@@ -29,6 +29,7 @@ pub(super) struct WorkerConfig {
     model_config: ModelProviderConfig,
     model_label: String,
     budget: ContextBudget,
+    context_policy: pg_config::ContextPolicyConfig,
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
 }
 
@@ -131,13 +132,28 @@ fn process_job(
     }
     bus.mark_processing(job.message_id, &job.recipient_employee_id)
         .map_err(|error| error.to_string())?;
-    let context_window = context_windows.resolve(&config.model_config);
+    let model_info = context_windows.resolve(&config.model_config);
+    let policy = config
+        .context_policy
+        .for_model(&config.model_config.provider, &config.model_config.model);
+    let context_spec = pg_agent_core::resolve_context_spec(
+        pg_agent_core::ContextPolicy {
+            auto: policy.auto,
+            soft_limit_tokens: policy.soft_limit_tokens,
+            threshold_percent: policy.threshold_percent,
+            headroom_tokens: policy.headroom_tokens,
+            reserve_tokens: policy.reserve_tokens,
+            keep_recent_tokens: policy.keep_recent_tokens,
+        },
+        model_info.context_window,
+        model_info.max_output_tokens,
+    );
     let service = WorkerDeliveryService::new(
         config.root.clone(),
         config.model_config.clone(),
         config.model_label.clone(),
         config.budget,
-        context_window,
+        context_spec,
         CancellationToken::default(),
         busy.clone(),
         config.mcp.clone(),
@@ -238,10 +254,11 @@ impl EmployeeView {
     /// settings and the system credential store.
     pub(super) fn configure_message_worker(&mut self, cx: &mut Context<Self>) {
         let ai = self.config.ai.clone();
+        let context_policy = self.config.context.clone();
         let root = pg_config::FileConfigStore::default_directory();
         let needs_key = pg_config::ai_requires_api_key(&ai.provider, &ai.base_url);
         if !needs_key {
-            self.set_worker_config(root, ai, None);
+            self.set_worker_config(root, ai, None, context_policy);
             return;
         }
         let key = credential_key(&ai.provider);
@@ -253,7 +270,7 @@ impl EmployeeView {
                 _ => None,
             };
             let _ = weak.update(cx, |view, cx| {
-                view.set_worker_config(root, ai, api_key);
+                view.set_worker_config(root, ai, api_key, context_policy);
                 cx.notify();
             });
         })
@@ -265,6 +282,7 @@ impl EmployeeView {
         root: PathBuf,
         ai: pg_config::AiConfig,
         api_key: Option<String>,
+        context_policy: pg_config::ContextPolicyConfig,
     ) {
         if pg_config::ai_requires_api_key(&ai.provider, &ai.base_url) && api_key.is_none() {
             self.message_worker.clear();
@@ -286,6 +304,7 @@ impl EmployeeView {
             },
             model_label: ai.model,
             budget,
+            context_policy,
             mcp: self.mcp.clone(),
         });
     }

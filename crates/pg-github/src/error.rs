@@ -6,6 +6,7 @@ use std::fmt;
 pub enum GitHubError {
     InvalidRepository(String),
     InvalidReference(String),
+    InvalidArgument(String),
     InvalidResponse(String),
     Command { command: String, message: String },
     Io(String),
@@ -18,6 +19,7 @@ impl fmt::Display for GitHubError {
             Self::InvalidReference(message) => {
                 write!(f, "invalid pull request reference: {message}")
             }
+            Self::InvalidArgument(message) => write!(f, "invalid argument: {message}"),
             Self::InvalidResponse(message) => write!(f, "invalid GitHub response: {message}"),
             Self::Command { command, message } => {
                 if message.trim().is_empty() {

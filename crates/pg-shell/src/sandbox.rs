@@ -153,13 +153,16 @@ fn wrap_for_backend(
             let workspace = workspace.to_string_lossy().into_owned();
             let mut wrapped: Vec<OsString> = vec![
                 "--die-with-parent".into(),
+                // The root bind must come first: a later `--ro-bind / /`
+                // would shadow the fresh /dev and /proc mounts and make
+                // /dev/null unwritable inside the sandbox.
+                "--ro-bind".into(),
+                "/".into(),
+                "/".into(),
                 "--dev".into(),
                 "/dev".into(),
                 "--proc".into(),
                 "/proc".into(),
-                "--ro-bind".into(),
-                "/".into(),
-                "/".into(),
             ];
             if mode != SandboxMode::ReadOnly {
                 wrapped.extend([
@@ -252,6 +255,9 @@ mod tests {
             .collect();
         assert!(args.contains(&"/work/project".into()));
         assert!(args.contains(&"--tmpfs".into()));
+        let ro = args.iter().position(|arg| arg == "--ro-bind").unwrap();
+        let dev = args.iter().position(|arg| arg == "--dev").unwrap();
+        assert!(ro < dev, "root bind must not shadow /dev: {args:?}");
         assert_eq!(args.last().map(String::as_str), Some("echo hi"));
         let read_only = wrap_for_backend(
             SandboxBackend::Bwrap,

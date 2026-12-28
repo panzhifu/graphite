@@ -252,10 +252,11 @@ plugin_source = "來源"
 plugin_capabilities = "宣告的能力"
 plugin_capability_none = "無"
 plugin_no_kinds = "無節點類型"
+plugin_tools = "工具"
 plugin_install_hint = "選擇 .wasm 檔案安裝"
 plugin_status_failed = "載入失敗"
 plugin_none_installed = "未安裝外掛"
-plugin_capability_not_enforced = "能力僅為宣告，尚未強制執行。"
+plugin_capability_not_enforced = "能力由宿主強制校驗（目前已強制：network 網路存取）。"
 language = "語言"
 
 # --- 快捷鍵編輯器：場景分組與動作顯示名 ---

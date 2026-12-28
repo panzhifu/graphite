@@ -5,11 +5,18 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod compaction;
+mod repeat_guard;
+
+use compaction::is_context_overflow_error;
+
+use repeat_guard::RepeatGuard;
+
 use crate::{
     ApprovalRequest,
     cancel::CancellationToken,
     collaboration::{Collaboration, Member, Supervisor},
-    context::{ContextBudget, compress_session},
+    context::ContextBudget,
     error::{AgentError, AgentResult},
     permission::{ApprovalResolver, PermissionDecision, PermissionMode, PermissionPolicy},
     session::{Session, SessionEvent, ToolCallId},
@@ -17,6 +24,8 @@ use crate::{
     tool::{NoTools, ToolDispatcher, ToolInvocation, ToolSpec},
     vision::ModelImage,
 };
+
+const COMPACTION_INSTRUCTION: &str = "You are a compaction engine for an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint so another model can continue the work without missing essential context. Output ONLY Markdown with these sections in order:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nUse terse bullets and preserve exact file paths, commands, errors, identifiers and user preferences. Do not mention this summarization request and do not call tools.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
@@ -157,6 +166,7 @@ pub struct AgentLoop {
     member: Option<Member>,
     approval_timeout: Duration,
     context_budget: ContextBudget,
+    context_spec: Option<crate::ContextSpec>,
     knowledge: Option<crate::Knowledge>,
     turn_images: Vec<ModelImage>,
     input_images: Vec<ModelImage>,
@@ -181,6 +191,7 @@ impl AgentLoop {
             permission: PermissionPolicy::new(PermissionMode::Yolo),
             approval: None,
             context_budget: ContextBudget::default(),
+            context_spec: None,
             knowledge: None,
             turn_images: Vec::new(),
             input_images: Vec::new(),
@@ -247,6 +258,12 @@ impl AgentLoop {
 
     pub fn with_context_budget(mut self, budget: ContextBudget) -> Self {
         self.context_budget = budget.normalized();
+        self
+    }
+
+    /// Enable adaptive token-budget compaction for this agent loop.
+    pub fn with_context_spec(mut self, spec: crate::ContextSpec) -> Self {
+        self.context_spec = Some(spec);
         self
     }
 
@@ -410,6 +427,8 @@ impl AgentLoop {
             }
         }
         let mut step = 0usize;
+        let mut repeat_guard = RepeatGuard::new();
+        let mut overflow_retries = 0usize;
         loop {
             if self.step_limit.is_some_and(|limit| step >= limit) {
                 return Ok(TurnEndReason::MaxSteps);
@@ -421,13 +440,16 @@ impl AgentLoop {
             if let Some(member) = &self.member {
                 member.admit(session);
             }
+            if let Some(spec) = self.context_spec {
+                self.compact_if_needed(session, &spec, cancellation, false)?;
+            }
             let request = self.build_request(session)?;
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
             let request_started = Instant::now();
             let mut first_delta_at: Option<Instant> = None;
-            let response = self.model.complete_stream_with_cancel(
+            let response = match self.model.complete_stream_with_cancel(
                 &request,
                 &mut |event| {
                     if matches!(
@@ -451,7 +473,22 @@ impl AgentLoop {
                     Ok(())
                 },
                 cancellation,
-            )?;
+            ) {
+                Ok(response) => response,
+                Err(error)
+                    if overflow_retries == 0
+                        && self.member.is_none()
+                        && is_context_overflow_error(&error) =>
+                {
+                    if let Some(spec) = self.context_spec {
+                        self.compact_if_needed(session, &spec, cancellation, true)?;
+                        overflow_retries += 1;
+                        continue;
+                    }
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
             let response_finished = Instant::now();
             let decode_ms = response_finished
                 .duration_since(first_delta_at.unwrap_or(request_started))
@@ -468,6 +505,7 @@ impl AgentLoop {
                 &request.tools,
                 on_event,
                 cancellation,
+                &mut repeat_guard,
             )?;
             if used_tool {
                 step += 1;
@@ -508,6 +546,7 @@ impl AgentLoop {
         offered: &[ToolSpec],
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
+        repeat_guard: &mut RepeatGuard,
     ) -> AgentResult<bool> {
         let mut used_tool = false;
 
@@ -529,6 +568,12 @@ impl AgentLoop {
                     if self.member.is_some() && name.trim().is_empty() {
                         return Err(AgentError::InvalidArguments("empty tool name".into()));
                     }
+                    let repeat_name = name.clone();
+                    let repeat_reminder = if self.member.is_none() {
+                        repeat_guard.record(&repeat_name, &arguments)
+                    } else {
+                        None
+                    };
                     on_event(AgentStreamEvent::ToolCall {
                         name: name.clone(),
                         arguments: arguments.clone(),
@@ -577,6 +622,9 @@ impl AgentLoop {
                         output,
                         ok,
                     });
+                    if let Some(text) = repeat_reminder {
+                        session.append(SessionEvent::System { text });
+                    }
                     if cancellation.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
@@ -659,69 +707,6 @@ impl AgentLoop {
             tools_tokens: breakdown.tools_tokens,
             message_tokens: breakdown.message_tokens,
         });
-    }
-
-    fn build_request(&self, session: &Session) -> AgentResult<ModelRequest> {
-        let tools: Vec<_> = self
-            .tools
-            .specs()
-            .into_iter()
-            .filter(|spec| {
-                self.permission.decide(spec.risk) != PermissionDecision::Deny
-                    && self.tools.risk(&spec.name) == Some(spec.risk)
-            })
-            .collect();
-        let mut messages = compress_session(session, self.context_budget, &self.system_prompt);
-        if let Some(knowledge) = &self.knowledge {
-            let ancestors = match &self.member {
-                Some(member) => member.ancestors(),
-                None => session.header.parent_session.iter().cloned().collect(),
-            };
-            let query = messages
-                .iter()
-                .rev()
-                .find_map(|message| match message {
-                    Message::User { text } | Message::UserWithImages { text, .. } => {
-                        Some(text.as_str())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_default();
-            if ancestors.len() == session.header.delegation_depth as usize
-                && let Some(text) = knowledge.context(
-                    session.id(),
-                    &ancestors,
-                    &tools,
-                    self.context_budget.max_chars / 2,
-                    query,
-                )?
-            {
-                messages.insert(1, Message::User { text });
-            }
-        }
-        if !self.turn_images.is_empty()
-            && let Some(index) = messages.iter().rposition(|message| {
-                matches!(
-                    message,
-                    Message::User { .. } | Message::UserWithImages { .. }
-                )
-            })
-        {
-            match &mut messages[index] {
-                Message::User { text } => {
-                    let text = text.clone();
-                    messages[index] = Message::UserWithImages {
-                        text,
-                        images: self.turn_images.clone(),
-                    };
-                }
-                Message::UserWithImages { images, .. } => {
-                    images.extend(self.turn_images.iter().cloned());
-                }
-                _ => {}
-            }
-        }
-        Ok(ModelRequest { messages, tools })
     }
 }
 

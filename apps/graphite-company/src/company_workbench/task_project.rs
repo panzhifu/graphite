@@ -30,6 +30,26 @@ pub(crate) fn worktree_error(error: WorktreeError) -> AppError {
     }
 }
 
+pub fn validate_active_project(config_root: &Path, project_id: &str) -> AppResult<String> {
+    let key = project_id.trim();
+    if key.is_empty() {
+        return Err(invalid("project_id must not be empty"));
+    }
+    let company = DirectoryCompany::open_at(config_root).map_err(|error| {
+        AppError::new(
+            ErrorCode::CommandRejected,
+            format!("无法打开公司目录：{error}"),
+        )
+    })?;
+    let project = company
+        .project(key)
+        .map_err(|error| invalid(format!("unknown project_id: {error}")))?;
+    if project.status != "active" {
+        return Err(invalid("project must be active"));
+    }
+    Ok(project.project_id)
+}
+
 pub fn project_for_task(config_root: &Path, task: &Task) -> AppResult<TaskProject> {
     let project_id = task
         .project_id()

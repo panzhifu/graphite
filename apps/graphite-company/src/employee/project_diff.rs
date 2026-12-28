@@ -9,7 +9,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use pg_canvas_ui::scroll::floating_scrollbar;
+use pg_canvas_ui::scroll::{floating_scrollbar, floating_scrollbar_both};
 use pg_employee::directory::compat::Project;
 use pg_worktree::{DiffFile, WorkingDiff, WorktreeRepo};
 
@@ -360,7 +360,7 @@ impl ProjectDiffPanel {
                     .min_h_0()
                     .w_full()
                     .child(code)
-                    .child(floating_scrollbar(&self.diff_scroll, cx)),
+                    .child(floating_scrollbar_both(&self.diff_scroll, cx)),
             )
     }
 

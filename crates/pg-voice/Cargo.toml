@@ -9,3 +9,5 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile = "3.27"
 ureq.workspace = true
+async-channel = "2"
+libloading = "0.8"

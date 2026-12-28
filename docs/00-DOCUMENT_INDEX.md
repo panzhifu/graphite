@@ -61,6 +61,8 @@
 | DOC-079 | [`docs/25-TOOL_RUNTIME_TODO.md`](25-TOOL_RUNTIME_TODO.md) | 工具注册统一与公司权限 TODO | 进行中 |
 | DOC-082 | [`docs/26-DEVELOPER_TOOLS_TODO.md`](26-DEVELOPER_TOOLS_TODO.md) | 原生编程工具与 Shell 工具 TODO | 进行中 |
 | DOC-083 | [`docs/27-GITHUB-PR.md`](27-GITHUB-PR.md) | GitHub Pull Request 集成 | 已实现 |
+| DOC-084 | [`docs/28-CONTEXT-POLICY-TODO.md`](28-CONTEXT-POLICY-TODO.md) | 上下文预算策略改造 TODO | 进行中 |
+| DOC-085 | [`docs/29-UNIFIED-TASK-DEPARTMENT-TODO.md`](29-UNIFIED-TASK-DEPARTMENT-TODO.md) | 部门系统与统一任务系统 TODO | 设计中 |
 | DOC-060 | `docs/15-WORKFLOW_RUNTIME.md` | 图工作流运行时 | 已实现 |
 
 ## 应用

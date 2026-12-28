@@ -5,13 +5,12 @@
 //! flow. Selecting a tool or starting a new session resets them.
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Focusable, Window,
+    AnyElement, App, Context, Entity, Focusable, ScrollHandle, Window,
     component::{
         ActiveTheme,
         button::Button,
         h_flex,
         input::{Input, InputState},
-        scroll::ScrollableElement,
         v_flex,
     },
     div,
@@ -19,6 +18,7 @@ use gpui_kit::{
     px,
 };
 use pg_agent_core::ToolSpec;
+use pg_canvas_ui::scroll::floating_scrollbar;
 
 use super::Panel;
 use super::tool_form_args::{ConnectNodesInput, command_preview, connect_nodes_arguments};
@@ -60,6 +60,7 @@ pub(super) struct ToolForm {
     source_port: Entity<InputState>,
     target_port: Entity<InputState>,
     use_ports: bool,
+    scroll: ScrollHandle,
 }
 
 impl ToolForm {
@@ -83,6 +84,7 @@ impl ToolForm {
             source_port,
             target_port,
             use_ports: false,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -181,7 +183,21 @@ impl Panel {
         let mut view = v_flex()
             .gap_1()
             .child("结构化工具参数（只生成命令文本，不执行）")
-            .child(div().max_h(px(88.)).overflow_y_scrollbar().child(list));
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_h(px(88.))
+                    .child(
+                        div()
+                            .id("agent-tool-list-scroll")
+                            .max_h(px(88.))
+                            .overflow_y_scroll()
+                            .track_scroll(&form.scroll)
+                            .child(list),
+                    )
+                    .child(floating_scrollbar(&form.scroll, cx)),
+            );
         if form.selected() == Some(ToolFormKind::ConnectNodes) {
             view = view.child(
                 v_flex()

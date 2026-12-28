@@ -251,10 +251,11 @@ plugin_source = "Источник"
 plugin_capabilities = "Заявленные возможности"
 plugin_capability_none = "Нет"
 plugin_no_kinds = "Нет типов узлов"
+plugin_tools = "Инструменты"
 plugin_install_hint = "Выберите файл .wasm для установки"
 plugin_status_failed = "Ошибка загрузки"
 plugin_none_installed = "Плагины не установлены"
-plugin_capability_not_enforced = "Возможности только объявлены, пока не применяются."
+plugin_capability_not_enforced = "Возможности проверяются хостом (network уже проверяется)."
 language = "Язык"
 
 # --- Редактор сочетаний клавиш: контексты и названия действий ---

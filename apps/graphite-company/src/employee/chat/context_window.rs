@@ -1,4 +1,4 @@
-//! Per-process cache of model context windows.
+//! Per-process cache of model context metadata.
 //!
 //! The provider `/models` endpoint is queried once per distinct
 //! provider/api/base_url/model route; successful answers (including a
@@ -8,13 +8,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use pg_agent_core::{
-    AgentResult, DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, ModelProviderConfig,
-    resolve_model_context_window,
+    AgentResult, DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, ModelContextInfo, ModelProviderConfig,
+    resolve_model_context_info,
 };
 
 #[derive(Clone, Default)]
 pub(crate) struct ContextWindowCache {
-    entries: Arc<Mutex<HashMap<String, Option<usize>>>>,
+    entries: Arc<Mutex<HashMap<String, Option<ModelContextInfo>>>>,
 }
 
 fn cache_key(config: &ModelProviderConfig) -> String {
@@ -27,14 +27,32 @@ fn cache_key(config: &ModelProviderConfig) -> String {
     )
 }
 
+fn default_info() -> ModelContextInfo {
+    ModelContextInfo {
+        context_window: DEFAULT_CONTEXT_WINDOW.max(MIN_CONTEXT_WINDOW),
+        max_output_tokens: None,
+    }
+}
+
 impl ContextWindowCache {
-    pub(crate) fn resolve(&self, config: &ModelProviderConfig) -> usize {
-        self.resolve_with(config, resolve_model_context_window)
+    pub(crate) fn resolve(&self, config: &ModelProviderConfig) -> ModelContextInfo {
+        self.resolve_with(config, resolve_model_context_info)
     }
 
-    fn resolve_with<F>(&self, config: &ModelProviderConfig, fetch: F) -> usize
+    /// Return cached metadata without triggering a network request.
+    pub(crate) fn peek(&self, config: &ModelProviderConfig) -> Option<ModelContextInfo> {
+        let key = cache_key(config);
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+            .copied()
+            .flatten()
+    }
+
+    fn resolve_with<F>(&self, config: &ModelProviderConfig, fetch: F) -> ModelContextInfo
     where
-        F: FnOnce(&ModelProviderConfig) -> AgentResult<Option<usize>>,
+        F: FnOnce(&ModelProviderConfig) -> AgentResult<Option<ModelContextInfo>>,
     {
         let key = cache_key(config);
         if let Some(cached) = self
@@ -45,8 +63,11 @@ impl ContextWindowCache {
             .copied()
         {
             return cached
-                .unwrap_or(DEFAULT_CONTEXT_WINDOW)
-                .max(MIN_CONTEXT_WINDOW);
+                .map(|info| ModelContextInfo {
+                    context_window: info.context_window.max(MIN_CONTEXT_WINDOW),
+                    max_output_tokens: info.max_output_tokens,
+                })
+                .unwrap_or_else(default_info);
         }
         match fetch(config) {
             Ok(value) => {
@@ -55,16 +76,19 @@ impl ContextWindowCache {
                     .unwrap_or_else(|error| error.into_inner())
                     .insert(key, value);
                 value
-                    .unwrap_or(DEFAULT_CONTEXT_WINDOW)
-                    .max(MIN_CONTEXT_WINDOW)
+                    .map(|info| ModelContextInfo {
+                        context_window: info.context_window.max(MIN_CONTEXT_WINDOW),
+                        max_output_tokens: info.max_output_tokens,
+                    })
+                    .unwrap_or_else(default_info)
             }
             Err(error) => {
                 log::warn!(
                     target: "employee.chat",
-                    "failed to resolve context window for {}: {error}",
+                    "failed to resolve context metadata for {}: {error}",
                     config.model
                 );
-                DEFAULT_CONTEXT_WINDOW
+                default_info()
             }
         }
     }
@@ -85,20 +109,28 @@ mod tests {
         }
     }
 
+    fn info(window: usize, output: Option<usize>) -> ModelContextInfo {
+        ModelContextInfo {
+            context_window: window,
+            max_output_tokens: output,
+        }
+    }
+
     #[test]
     fn caches_success_and_missing_capacity_per_model_route() {
         let cache = ContextWindowCache::default();
         let mut calls = 0;
         let first = cache.resolve_with(&config("a"), |_| {
             calls += 1;
-            Ok(Some(1_000_000))
+            Ok(Some(info(1_000_000, Some(32_768))))
         });
         let second = cache.resolve_with(&config("a"), |_| {
             calls += 1;
-            Ok(Some(8_000))
+            Ok(Some(info(8_000, None)))
         });
-        assert_eq!(first, 1_000_000);
-        assert_eq!(second, 1_000_000);
+        assert_eq!(first.context_window, 1_000_000);
+        assert_eq!(first.max_output_tokens, Some(32_768));
+        assert_eq!(second, first);
         assert_eq!(calls, 1);
 
         let missing = cache.resolve_with(&config("b"), |_| {
@@ -109,15 +141,16 @@ mod tests {
             calls += 1;
             Ok(None)
         });
-        assert_eq!(missing, DEFAULT_CONTEXT_WINDOW);
-        assert_eq!(missing_again, DEFAULT_CONTEXT_WINDOW);
+        assert_eq!(missing.context_window, DEFAULT_CONTEXT_WINDOW);
+        assert_eq!(missing_again, missing);
         assert_eq!(calls, 2);
 
         let changed = cache.resolve_with(&config("c"), |_| {
             calls += 1;
-            Ok(Some(262_144))
+            Ok(Some(info(262_144, Some(16_384))))
         });
-        assert_eq!(changed, 262_144);
+        assert_eq!(changed.context_window, 262_144);
+        assert_eq!(changed.max_output_tokens, Some(16_384));
         assert_eq!(calls, 3);
     }
 
@@ -131,10 +164,10 @@ mod tests {
         });
         let second = cache.resolve_with(&config("a"), |_| {
             calls += 1;
-            Ok(Some(500_000))
+            Ok(Some(info(500_000, None)))
         });
-        assert_eq!(first, DEFAULT_CONTEXT_WINDOW);
-        assert_eq!(second, 500_000);
+        assert_eq!(first.context_window, DEFAULT_CONTEXT_WINDOW);
+        assert_eq!(second.context_window, 500_000);
         assert_eq!(calls, 2);
     }
 }

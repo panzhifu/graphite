@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use pg_config::FileConfigStore;
+use pg_employee::directory::compat::{DirectoryCompany, Profile};
 use pg_github::{GhCli, GitHubClient};
 
 use crate::company_workbench::{
@@ -61,10 +62,48 @@ impl TaskFilter {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AssigneeFilter {
+    All,
+    Unassigned,
+    Employee(String),
+}
+
+impl AssigneeFilter {
+    pub(super) fn matches(&self, task: &Task) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unassigned => task.assignee_id().is_none(),
+            Self::Employee(id) => task
+                .assignee_id()
+                .is_some_and(|assignee| assignee.as_str() == id),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ProjectFilter {
+    All,
+    Unassigned,
+    Project(String),
+}
+
+impl ProjectFilter {
+    pub(super) fn matches(&self, task: &Task) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unassigned => task.project_id().is_none(),
+            Self::Project(id) => task.project_id() == Some(id.as_str()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ProjectInfo {
     pub(super) name: String,
     pub(super) root_path: String,
+    pub(super) description: String,
+    pub(super) status: String,
     pub(super) github_base: Option<String>,
     pub(super) github_head: Option<String>,
 }
@@ -74,6 +113,7 @@ pub(super) struct TaskSnapshot {
     pub(super) tasks: Vec<Task>,
     pub(super) titles: HashMap<String, String>,
     pub(super) projects: HashMap<String, ProjectInfo>,
+    pub(super) employees: Vec<Profile>,
 }
 
 impl TaskSnapshot {
@@ -82,6 +122,25 @@ impl TaskSnapshot {
             .get(&reference.node_id.to_string())
             .cloned()
             .unwrap_or_else(|| format!("文档 {}", reference.node_id))
+    }
+
+    pub(super) fn employee_label(&self, id: &str) -> String {
+        self.employees
+            .iter()
+            .find(|profile| profile.employee_id == id)
+            .map(|profile| format!("{id} · {}", profile.name))
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    pub(super) fn project_choices(&self) -> Vec<(&str, &ProjectInfo)> {
+        let mut choices: Vec<_> = self
+            .projects
+            .iter()
+            .filter(|(_, project)| project.status == "active")
+            .map(|(id, project)| (id.as_str(), project))
+            .collect();
+        choices.sort_by(|a, b| a.0.cmp(b.0));
+        choices
     }
 }
 
@@ -96,6 +155,8 @@ pub(super) enum TaskAction {
     MergeProject(TaskId),
     CreatePullRequest(TaskId),
     SyncPullRequest(TaskId),
+    Assign(TaskId, u64, Option<String>),
+    SetProject(TaskId, u64, Option<String>),
 }
 
 fn workspace() -> CompanyWorkspace {
@@ -127,34 +188,40 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
-    let projects =
-        pg_employee::directory::compat::DirectoryCompany::open_at(&workspace.config_root)
-            .ok()
-            .and_then(|company| company.projects().ok())
-            .map(|projects| {
-                projects
-                    .into_iter()
-                    .map(|project| {
-                        let github = pg_worktree::WorktreeRepo::open(&project.root_path)
-                            .ok()
-                            .and_then(|repo| github_flow::resolve_github_target(&repo).ok())
-                            .map(|target| {
-                                (Some(target.base.full_name()), Some(target.head.full_name()))
-                            })
-                            .unwrap_or((None, None));
-                        (
-                            project.project_id,
-                            ProjectInfo {
-                                name: project.name,
-                                root_path: project.root_path,
-                                github_base: github.0,
-                                github_head: github.1,
-                            },
-                        )
-                    })
-                    .collect::<HashMap<_, _>>()
-            })
-            .unwrap_or_default();
+    let company = DirectoryCompany::open_at(&workspace.config_root).ok();
+    let employees = company
+        .as_ref()
+        .and_then(|company| company.profiles().ok())
+        .unwrap_or_default();
+    let projects = company
+        .as_ref()
+        .and_then(|company| company.projects().ok())
+        .map(|projects| {
+            projects
+                .into_iter()
+                .map(|project| {
+                    let github = pg_worktree::WorktreeRepo::open(&project.root_path)
+                        .ok()
+                        .and_then(|repo| github_flow::resolve_github_target(&repo).ok())
+                        .map(|target| {
+                            (Some(target.base.full_name()), Some(target.head.full_name()))
+                        })
+                        .unwrap_or((None, None));
+                    (
+                        project.project_id,
+                        ProjectInfo {
+                            name: project.name,
+                            root_path: project.root_path,
+                            description: project.description,
+                            status: project.status,
+                            github_base: github.0,
+                            github_head: github.1,
+                        },
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+        })
+        .unwrap_or_default();
     let path = workspace
         .database_path()
         .map_err(|error| error.to_string())?;
@@ -163,6 +230,7 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
             tasks: Vec::new(),
             titles,
             projects,
+            employees,
         });
     }
     let repository = SqliteTaskRepository::open(&path).map_err(|error| error.to_string())?;
@@ -173,6 +241,7 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
         tasks,
         titles,
         projects,
+        employees,
     })
 }
 
@@ -284,6 +353,35 @@ pub(super) fn execute(action: TaskAction) -> Result<Task, String> {
         TaskAction::SyncPullRequest(id) => {
             github_flow::sync_pull_request(&root, id).map_err(|error| error.to_string())
         }
+        TaskAction::Assign(id, expected, next) => {
+            let next = match next {
+                Some(raw) => {
+                    let employee = EmployeeId::new(raw).map_err(|error| error.to_string())?;
+                    let company = DirectoryCompany::open_at(&root)
+                        .map_err(|error| format!("无法打开公司目录：{error}"))?;
+                    company
+                        .profile(employee.as_str(), false)
+                        .map_err(|error| format!("无效负责人：{error}"))?;
+                    Some(employee)
+                }
+                None => None,
+            };
+            ledger
+                .reassign(id, expected, next)
+                .map_err(|error| error.to_string())
+        }
+        TaskAction::SetProject(id, expected, project_id) => {
+            let project_id = match project_id {
+                Some(project_id) => Some(
+                    task_project::validate_active_project(&root, &project_id)
+                        .map_err(|error| error.to_string())?,
+                ),
+                None => None,
+            };
+            ledger
+                .set_project(id, expected, project_id)
+                .map_err(|error| error.to_string())
+        }
     }
 }
 
@@ -322,5 +420,25 @@ mod tests {
         assert!(TaskFilter::Review.matches(TaskStatus::AwaitingDocumentReview));
         assert!(TaskFilter::Done.matches(TaskStatus::Completed));
         assert!(TaskFilter::Cancelled.matches(TaskStatus::Cancelled));
+    }
+
+    #[test]
+    fn relation_filters_match_assignee_and_project() {
+        let unassigned = Task::new("未分派", None, None, Vec::new()).unwrap();
+        let assigned = Task::new(
+            "已分派",
+            None,
+            Some(EmployeeId::new("GH-0002").unwrap()),
+            Vec::new(),
+        )
+        .unwrap()
+        .with_project(Some("PRJ-0001".into()));
+        assert!(AssigneeFilter::All.matches(&assigned));
+        assert!(AssigneeFilter::Unassigned.matches(&unassigned));
+        assert!(AssigneeFilter::Employee("GH-0002".into()).matches(&assigned));
+        assert!(!AssigneeFilter::Employee("GH-0003".into()).matches(&assigned));
+        assert!(ProjectFilter::Unassigned.matches(&unassigned));
+        assert!(ProjectFilter::Project("PRJ-0001".into()).matches(&assigned));
+        assert!(!ProjectFilter::Project("PRJ-0002".into()).matches(&assigned));
     }
 }

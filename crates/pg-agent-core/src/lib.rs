@@ -5,6 +5,7 @@ mod cancel;
 mod chat_wire;
 mod collaboration;
 mod context;
+mod context_policy;
 mod deepseek;
 mod error;
 mod google;
@@ -32,6 +33,7 @@ pub use collaboration::{
 };
 
 pub use context::{ContextBudget, compress_session};
+pub use context_policy::{ContextPolicy, ContextSpec, resolve_context_spec};
 pub use deepseek::{DeepSeekAdapter, DeepSeekConfig};
 pub use error::{AgentError, AgentResult};
 pub use google::{GoogleGenerativeAiAdapter, GoogleGenerativeAiConfig};
@@ -48,7 +50,10 @@ pub use mcp::{
     McpClient, McpConfig, McpRemoteTool, McpServerConfig, McpToolBridge, McpToolDispatcher,
     public_tool_name,
 };
-pub use model_info::{DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, resolve_model_context_window};
+pub use model_info::{
+    DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, ModelContextInfo, resolve_model_context_info,
+    resolve_model_context_window,
+};
 pub use openai_compatible::{OpenAiCompatibleAdapter, OpenAiCompatibleConfig};
 pub use openai_responses::{OpenAiResponsesAdapter, OpenAiResponsesConfig};
 pub use permission::{
@@ -65,6 +70,8 @@ pub use streaming::{AgentStreamEvent, ModelStreamEvent, ToolCallDelta};
 pub use subagent::{
     LocalSubAgentSpawner, SubAgentKind, SubAgentRequest, SubAgentResult, SubAgentSpawner,
 };
-pub use token_meter::{ContextBreakdown, ContextSnapshot, context_snapshot};
+pub use token_meter::{
+    ContextBreakdown, ContextSnapshot, context_snapshot, context_snapshot_with_spec,
+};
 pub use tool::{NoTools, ToolDispatcher, ToolInvocation};
 pub use vision::ModelImage;

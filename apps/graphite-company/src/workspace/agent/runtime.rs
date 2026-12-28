@@ -331,9 +331,9 @@ impl Default for Turn {
             config: None,
             mode: Mode::default(),
             permission_mode: "ask".into(),
-            context_max_events: 64,
-            context_max_chars: 24_000,
-            context_keep_recent: 12,
+            context_max_events: 200,
+            context_max_chars: 100_000,
+            context_keep_recent: 30,
             plugin_tools: Vec::new(),
             #[cfg(feature = "workflow")]
             workflow_host: None,

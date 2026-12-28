@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::permission_policy::OrganizationPolicy;
 use super::permission_tool::CompanyPermissionContext;
-use super::permissions::{DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
+use super::permissions::{DEFAULT_BOSS_ID, DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberOp {
@@ -59,7 +59,7 @@ impl MemberOp {
                 "Atomically update an active employee's profile fields (display_number, name, direction, acting, manager, department, roles, skills). Only provided fields change; requires company.member.update and authority over a lower-level subordinate/department employee (cannot edit self)."
             }
             Self::Dismiss => {
-                "Soft-dismiss an active employee (辞退): keep the node, GH id, avatar, memories, tags and history, mark the employee departed, hide them from active rosters, and block further agent runtime for that employee. Cannot dismiss GH-0001 or yourself. Requires company.member.manage."
+                "Soft-dismiss an active employee (辞退): keep the node, GH id, avatar, memories, tags and history, mark the employee departed, hide them from active rosters, and block further agent runtime for that employee. Cannot dismiss GH-0000, yourself, or a same/higher-level manager. Requires company.member.manage."
             }
         }
     }
@@ -410,7 +410,7 @@ fn dismiss(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> A
         .employee_level(&employee_id)
         .map_err(tool_error)?
         .unwrap_or(DEFAULT_LEVEL);
-    if employee_id == "GH-0000" || employee_id == "GH-0001" || level >= LEVEL_BOSS {
+    if employee_id == DEFAULT_BOSS_ID || level >= LEVEL_BOSS {
         return Err(tool_error(AppError::new(
             ErrorCode::PermissionDenied,
             "不能辞退总智能体或同级管理角色",

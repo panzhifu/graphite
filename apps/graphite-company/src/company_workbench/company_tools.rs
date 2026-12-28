@@ -19,6 +19,7 @@ use crate::workspace::agent::worktree_tool::WorktreeTool;
 use super::avatar_tool::AvatarTool;
 use super::code_tool::CodeTool;
 use super::document_tool::DocumentTool;
+use super::github_tool::{GithubQueryTool, GithubWriteTool};
 use super::member_tool::MemberTool;
 use super::memory_tool::MemoryTool;
 use super::permission_policy::{OrganizationPolicy, PermissionAccess};
@@ -121,9 +122,47 @@ fn is_subagent_tool(name: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CompanyToolMode {
+    /// Hide low-frequency admin tools from the model while keeping core
+    /// development, project/task/GitHub, document, permission and memory query.
+    #[default]
+    Standard,
+    /// Expose every tool permitted by the employee profile and capabilities.
+    Full,
+}
+
+impl CompanyToolMode {
+    pub fn parse(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("full") {
+            Self::Full
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn allows(self, name: &str) -> bool {
+        if self == Self::Full {
+            return true;
+        }
+        !matches!(
+            name,
+            "company.memory.review"
+                | "company.memory.supersede"
+                | "company.memory.disable"
+                | "company.memory.forget"
+                | "company.memory.archive"
+        ) && !name.starts_with("company.avatar.")
+            && !name.starts_with("company.member.")
+            && !name.starts_with("company.message.")
+            && !name.starts_with("developer.terminal.")
+    }
+}
+
 /// Company tool registry backed by the single generic runtime registry.
 pub struct CompanyToolRegistry {
     runtime: ToolRegistry<CompanyPermissionContext, PermissionAccess>,
+    mode: CompanyToolMode,
 }
 
 impl Default for CompanyToolRegistry {
@@ -134,6 +173,10 @@ impl Default for CompanyToolRegistry {
 
 impl CompanyToolRegistry {
     pub fn new() -> Self {
+        Self::with_mode(CompanyToolMode::Full)
+    }
+
+    pub fn with_mode(mode: CompanyToolMode) -> Self {
         let mut runtime = ToolRegistry::<CompanyPermissionContext, PermissionAccess>::new()
             .with_authorizer(|_, _, _| true)
             .with_capability_gate(|access, capability| access.allows(capability));
@@ -159,6 +202,8 @@ impl CompanyToolRegistry {
         for tool in ProjectTool::all() {
             let _ = runtime.register(tool);
         }
+        let _ = runtime.register(GithubQueryTool);
+        let _ = runtime.register(GithubWriteTool);
         for tool in TaskTool::all() {
             let _ = runtime.register(tool);
         }
@@ -174,7 +219,7 @@ impl CompanyToolRegistry {
             let _ = runtime.register(tool);
         }
         let _ = runtime.register(WorktreeTool::new());
-        Self { runtime }
+        Self { runtime, mode }
     }
 
     pub fn runtime(&self) -> &ToolRegistry<CompanyPermissionContext, PermissionAccess> {
@@ -188,7 +233,7 @@ impl CompanyToolRegistry {
             .into_iter()
             .filter(|spec| {
                 let capability = self.runtime.capability(&spec.name);
-                profile.allows_tool(&spec.name, capability.as_ref())
+                self.mode.allows(&spec.name) && profile.allows_tool(&spec.name, capability.as_ref())
             })
             .map(|spec| spec.name)
             .collect::<Vec<_>>();
@@ -259,6 +304,18 @@ impl CompanyToolRegistry {
     }
 }
 
+fn load_tool_mode(config_root: &Path) -> CompanyToolMode {
+    use pg_config::ConfigStore as _;
+    let store = pg_config::FileConfigStore::new(config_root);
+    if !store.path().exists() {
+        return CompanyToolMode::Full;
+    }
+    store
+        .load()
+        .map(|config| CompanyToolMode::parse(&config.ai.tool_mode))
+        .unwrap_or_default()
+}
+
 /// Runtime bundle for one employee agent conversation.
 pub struct CompanyRuntime {
     pub profile: CompanyProfile,
@@ -268,21 +325,12 @@ pub struct CompanyRuntime {
     pub level: u32,
 }
 
-/// Default top-level agent employee id (`King` / `GH-0000`).
-pub const DEFAULT_BOSS_ID: &str = "GH-0000";
+pub use super::permissions::DEFAULT_BOSS_ID;
 
-fn employee_exists(root: &Path, employee_id: &str) -> bool {
-    let Ok(id) = graphite_company_model::EmployeeId::parse(employee_id) else {
-        return false;
-    };
-    EmployeeDirectory::open_at(root)
-        .ok()
-        .and_then(|directory| directory.snapshot().ok())
-        .is_some_and(|snapshot| snapshot.employee(&id).is_some())
-}
-
-/// Bootstrap the default top-level agent (`GH-0000`) to L3 at application
-/// startup when it exists and has no explicit permission level yet.
+/// Bootstrap the default top-level agent (`GH-0000`) at startup. In an empty
+/// company it is created with its employee id as the initial display name (the
+/// operator can rename it later); existing employees without a default boss
+/// are left untouched; an existing `GH-0000` gets L3 when missing.
 pub fn ensure_default_boss(config_root: &Path) -> Result<(), String> {
     let data_dir = config_root.join("agent-company");
     std::fs::create_dir_all(&data_dir).map_err(|error| format!("无法创建公司数据目录：{error}"))?;
@@ -296,8 +344,11 @@ pub fn ensure_default_boss(config_root: &Path) -> Result<(), String> {
     let id = graphite_company_model::EmployeeId::parse(DEFAULT_BOSS_ID)
         .map_err(|error| error.to_string())?;
     if snapshot.employee(&id).is_none() {
+        if !snapshot.employees.is_empty() {
+            return Ok(());
+        }
         let edit = pg_employee::directory::EmployeeEdit {
-            name: "King".into(),
+            name: DEFAULT_BOSS_ID.to_owned(),
             direction: "总控".into(),
             acting: None,
             manager_id: None,
@@ -395,7 +446,7 @@ impl CompanyRuntime {
             message_depth,
             session_events: None,
         };
-        let registry = Arc::new(CompanyToolRegistry::new());
+        let registry = Arc::new(CompanyToolRegistry::with_mode(load_tool_mode(config_root)));
         Ok(Self {
             profile,
             access,
@@ -403,6 +454,12 @@ impl CompanyRuntime {
             registry,
             level,
         })
+    }
+
+    pub fn has_capability(&self, capability: &str) -> bool {
+        self.access.is_operator
+            || ToolCapability::parse(capability)
+                .is_ok_and(|capability| self.access.capabilities.contains(&capability))
     }
 
     pub fn into_dispatcher(self) -> CompanyDispatcher {

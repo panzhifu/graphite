@@ -12,8 +12,8 @@ use pg_error::{AppError, AppResult, ErrorCode};
 use pg_tool_api::ToolCapability;
 
 use super::permissions::{
-    CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE,
-    OverrideEffect, capabilities,
+    CompanyPermissions, DEFAULT_BOSS_ID, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD,
+    LEVEL_EMPLOYEE, OverrideEffect, capabilities,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +271,9 @@ pub fn set_employee_level(
     target: &str,
     level: u32,
 ) -> AppResult<()> {
+    if level >= LEVEL_BOSS && target != DEFAULT_BOSS_ID && org.member(DEFAULT_BOSS_ID).is_some() {
+        return Err(denied("公司只能有一个总智能体（GH-0000）"));
+    }
     let operator = authorize_manage(store, org, actor, target, Some(level))?;
     let level_spec = store
         .level(level)?
@@ -441,6 +444,29 @@ mod tests {
         set_employee_level(&mut store, &org, "operator", "GH-0004", LEVEL_EMPLOYEE).unwrap();
         set_department_supervisor(&mut store, &org, "operator", 1, Some("GH-0002")).unwrap();
         (store, org)
+    }
+
+    #[test]
+    fn only_default_boss_can_hold_boss_level_when_it_exists() {
+        let mut store = CompanyPermissions::in_memory().unwrap();
+        let org = OrganizationPolicy::new().with_members([
+            OrgMember {
+                id: "GH-0000".into(),
+                manager_id: None,
+                department_id: None,
+            },
+            OrgMember {
+                id: "GH-0001".into(),
+                manager_id: Some("GH-0000".into()),
+                department_id: None,
+            },
+        ]);
+        set_employee_level(&mut store, &org, "operator", "GH-0000", LEVEL_BOSS).unwrap();
+        let error =
+            set_employee_level(&mut store, &org, "operator", "GH-0001", LEVEL_BOSS).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert!(error.message.contains("只能有一个总智能体"));
+        assert_eq!(store.employee_level("GH-0001").unwrap(), None);
     }
 
     #[test]

@@ -252,10 +252,11 @@ plugin_source = "Quelle"
 plugin_capabilities = "Deklarierte Fähigkeiten"
 plugin_capability_none = "Keine"
 plugin_no_kinds = "Keine Knotentypen"
+plugin_tools = "Werkzeuge"
 plugin_install_hint = ".wasm-Datei zum Installieren wählen"
 plugin_status_failed = "Ladefehler"
 plugin_none_installed = "Keine Plugins installiert"
-plugin_capability_not_enforced = "Fähigkeiten sind nur deklariert und werden noch nicht erzwungen."
+plugin_capability_not_enforced = "Fähigkeiten werden vom Host durchgesetzt (network wird durchgesetzt)."
 language = "Sprache"
 
 # --- Kürzel-Editor: Kontexte und Aktionsnamen ---

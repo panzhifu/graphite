@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.graphite.editor</string>
+  <key>CFBundleName</key>
+  <string>Graphite</string>
+  <key>CFBundleDisplayName</key>
+  <string>Graphite</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Graphite 使用麦克风进行语音输入。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Graphite 使用系统语音识别将语音转写为文字。</string>
+</dict>
+</plist>

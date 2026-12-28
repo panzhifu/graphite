@@ -83,6 +83,11 @@ fn plugin_row(weak: &WeakEntity<Workspace>, plugin: &InstalledPlugin, _cx: &App)
     } else {
         plugin.manifest.kinds.join(", ")
     };
+    let tools = if plugin.tools.is_empty() {
+        String::new()
+    } else {
+        format!("{}: {}", ui.plugin_tools, plugin.tools.join(", "))
+    };
     let capabilities = capability_summary(&plugin.manifest.capabilities);
     let enabled = plugin.status.is_enabled();
     // gpui element ids accept integer components, not owned strings.
@@ -162,7 +167,16 @@ fn plugin_row(weak: &WeakEntity<Workspace>, plugin: &InstalledPlugin, _cx: &App)
                 .child(format!("{}: {}", ui.plugin_capabilities, capabilities)),
         )
         .child(div().text_xs().child(plugin_capability_notice()))
-        .child(div().text_xs().child(kinds))
+        .when(!kinds.is_empty(), |el| {
+            el.child(div().text_xs().child(kinds))
+        })
+        .when(!tools.is_empty(), |el| {
+            el.child(div().text_xs().child(tools))
+        })
+        .when(
+            plugin.manifest.kinds.is_empty() && plugin.tools.is_empty(),
+            |el| el.child(div().text_xs().child(ui.plugin_no_kinds)),
+        )
         .into_any_element()
 }
 

@@ -13,8 +13,24 @@ use crate::{AgentError, AgentResult, provider::ModelProviderConfig};
 pub const DEFAULT_CONTEXT_WINDOW: usize = 128_000;
 pub const MIN_CONTEXT_WINDOW: usize = 1_024;
 
+/// Capacity metadata declared by a provider/model route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelContextInfo {
+    pub context_window: usize,
+    pub max_output_tokens: Option<usize>,
+}
+
 const MODELS_TIMEOUT: Duration = Duration::from_secs(5);
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+const MAX_OUTPUT_KEYS: [&str; 6] = [
+    "max_output_tokens",
+    "maxTokens",
+    "defaultMaxTokens",
+    "max_completion_tokens",
+    "max_output",
+    "outputTokenLimit",
+];
 
 const WINDOW_KEYS: [&str; 11] = [
     "context_window",
@@ -124,7 +140,7 @@ fn lookup_window(value: &Value) -> Option<usize> {
     None
 }
 
-pub(crate) fn extract_context_window(body: &Value, model: &str) -> Option<usize> {
+pub(crate) fn extract_model_context_info(body: &Value, model: &str) -> Option<ModelContextInfo> {
     let entries = body
         .get("data")
         .and_then(Value::as_array)
@@ -138,14 +154,51 @@ pub(crate) fn extract_context_window(body: &Value, model: &str) -> Option<usize>
             .or_else(|| entry.get("name").and_then(Value::as_str))?
             .trim();
         let id = id.strip_prefix("models/").unwrap_or(id);
-        (id == wanted).then(|| lookup_window(entry)).flatten()
+        if id != wanted {
+            return None;
+        }
+        let context_window = lookup_window(entry)?;
+        Some(ModelContextInfo {
+            context_window,
+            max_output_tokens: lookup_output_limit(entry),
+        })
     })
+}
+
+#[cfg(test)]
+pub(crate) fn extract_context_window(body: &Value, model: &str) -> Option<usize> {
+    extract_model_context_info(body, model).map(|info| info.context_window)
+}
+
+fn lookup_output_limit(value: &Value) -> Option<usize> {
+    let object = value.as_object()?;
+    for key in MAX_OUTPUT_KEYS {
+        if let Some(limit) = object.get(key).and_then(parse_window) {
+            return Some(limit);
+        }
+    }
+    for child in object.values() {
+        if child.is_object()
+            && let Some(limit) = lookup_output_limit(child)
+        {
+            return Some(limit);
+        }
+    }
+    None
 }
 
 /// Read the configured model's declared context window from its provider's
 /// model list endpoint. Returns `Ok(None)` when the model is absent or the
 /// endpoint does not advertise capacity metadata.
 pub fn resolve_model_context_window(config: &ModelProviderConfig) -> AgentResult<Option<usize>> {
+    Ok(resolve_model_context_info(config)?.map(|info| info.context_window))
+}
+
+/// Resolve both the context window and output reservation declared by the
+/// provider's model list endpoint.
+pub fn resolve_model_context_info(
+    config: &ModelProviderConfig,
+) -> AgentResult<Option<ModelContextInfo>> {
     if config.model.trim().is_empty() {
         return Err(AgentError::InvalidArguments(
             "model must not be empty".into(),
@@ -192,7 +245,7 @@ pub fn resolve_model_context_window(config: &ModelProviderConfig) -> AgentResult
         .into_string()
         .map_err(|error| AgentError::Http(error.to_string()))?;
     let body: Value = serde_json::from_str(&body)?;
-    Ok(extract_context_window(&body, &config.model))
+    Ok(extract_model_context_info(&body, &config.model))
 }
 
 #[cfg(test)]
@@ -319,5 +372,18 @@ mod tests {
         cfg.api_key = Some("sk-test".into());
         assert_eq!(resolve_model_context_window(&cfg).unwrap(), Some(524_288));
         server.join().unwrap();
+    }
+    #[test]
+    fn extracts_max_output_tokens_from_model_metadata() {
+        let body = serde_json::json!({
+            "data": [{
+                "id": "qwenwork/deepseek-flash",
+                "context_window": 1_000_000,
+                "max_output_tokens": 32_768
+            }]
+        });
+        let info = extract_model_context_info(&body, "qwenwork/deepseek-flash").unwrap();
+        assert_eq!(info.context_window, 1_000_000);
+        assert_eq!(info.max_output_tokens, Some(32_768));
     }
 }

@@ -14,6 +14,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use pg_canvas_ui::scroll::floating_scrollbar;
 
 fn status_color(status: TaskStatus, theme: &gpui_kit::component::Theme) -> gpui_kit::Hsla {
     match status {
@@ -42,9 +43,10 @@ impl TaskPanel {
         let theme = cx.theme().clone();
         let status = task.status();
         let color = status_color(status, &theme);
-        let assignee = task
-            .assignee_id()
-            .map_or_else(|| "未分派".to_owned(), ToString::to_string);
+        let assignee = task.assignee_id().map_or_else(
+            || "未分派".to_owned(),
+            |id| snapshot.employee_label(id.as_str()),
+        );
         let department = task
             .department_id()
             .map_or_else(|| "未设置".to_owned(), ToString::to_string);
@@ -141,6 +143,7 @@ impl TaskPanel {
         }
 
         body = body.child(self.action_bar(task, cx));
+        body = body.child(self.relation_section(task, snapshot, cx));
 
         let task_id = task.id();
         if let Some(project_id) = task.project_id() {
@@ -481,13 +484,19 @@ impl TaskPanel {
         body = body.child(timeline);
 
         v_flex()
-            .id("company-task-detail-scroll")
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.detail_scroll)
-            .child(body)
+            .child(
+                v_flex()
+                    .id("company-task-detail-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.detail_scroll)
+                    .child(body),
+            )
+            .child(floating_scrollbar(&self.detail_scroll, cx))
             .into_any_element()
     }
 

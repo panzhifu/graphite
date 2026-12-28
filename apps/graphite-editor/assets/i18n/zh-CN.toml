@@ -250,10 +250,11 @@ plugin_source = "来源"
 plugin_capabilities = "声明的能力"
 plugin_capability_none = "无"
 plugin_no_kinds = "无节点类型"
+plugin_tools = "工具"
 plugin_install_hint = "选择 .wasm 文件安装"
 plugin_status_failed = "加载失败"
 plugin_none_installed = "未安装插件"
-plugin_capability_not_enforced = "能力仅为声明，尚未强制执行。"
+plugin_capability_not_enforced = "能力由宿主强制校验（当前已强制：network 网络访问）。"
 language = "语言"
 
 # --- 快捷键编辑器：场景分组与动作显示名 ---

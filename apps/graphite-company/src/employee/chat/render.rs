@@ -1,7 +1,7 @@
 //! Employee chat panel frame and composer rendering.
 
 use super::super::{EmployeeView, HistoryNext, HistoryPrevious};
-use super::approval::{Role, ToolCallStatus, truncate_chars};
+use super::approval::truncate_chars;
 use super::images;
 use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled,
@@ -42,21 +42,6 @@ impl EmployeeView {
                     .child(scroll),
             )
             .child(floating_scrollbar(&self.chat.scroll, cx));
-        let thinking = self.chat.streaming
-            && self.chat.messages.last().is_some_and(|message| {
-                message.role == Role::Assistant
-                    && message.text.trim().is_empty()
-                    && !message.reasoning.trim().is_empty()
-                    && message.tools.is_empty()
-            });
-        let tool_running = self.chat.streaming
-            && self.chat.messages.last().is_some_and(|message| {
-                message.role == Role::Assistant
-                    && message
-                        .tools
-                        .iter()
-                        .any(|tool| tool.status == ToolCallStatus::Running)
-            });
         let mut panel = v_flex()
             .id("employee-chat-panel")
             .relative()
@@ -123,13 +108,7 @@ impl EmployeeView {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(theme.primary)
-                                .child(if tool_running {
-                                    "调用工具中…"
-                                } else if thinking {
-                                    "思考中…"
-                                } else {
-                                    "回复中…"
-                                }),
+                                .child("回复中…"),
                         )
                     })
                     .when(!self.chat.streaming, |row| {

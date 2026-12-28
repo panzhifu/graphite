@@ -4,6 +4,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use graphite_mindmap_model as mindmap;
+
+#[cfg(target_os = "macos")]
+#[used]
+#[unsafe(link_section = "__TEXT,__info_plist")]
+static INFO_PLIST: [u8; include_bytes!("../../../assets/macos/Info.plist").len()] =
+    *include_bytes!("../../../assets/macos/Info.plist");
 mod actions;
 mod app_state;
 mod app_state_event_feed;

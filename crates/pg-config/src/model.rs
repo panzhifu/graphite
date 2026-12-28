@@ -76,6 +76,113 @@ pub struct AppConfig {
     pub ai: AiConfig,
     #[serde(default)]
     pub voice: VoiceConfig,
+    /// Company workbench layout preferences (persisted card widths).
+    #[serde(default)]
+    pub company_ui: CompanyUiConfig,
+    /// Adaptive context compression budget policy.
+    #[serde(default)]
+    pub context: ContextPolicyConfig,
+}
+
+/// Persisted card widths for the company workbench employee view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompanyUiConfig {
+    /// Left employee-chat panel width in logical pixels.
+    pub chat_width: Option<u32>,
+    /// Right side panel / profile drawer width in logical pixels.
+    pub side_width: Option<u32>,
+}
+
+/// Adaptive context compression configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContextPolicyConfig {
+    pub auto: bool,
+    /// Soft cap for the effective window; `0` disables the cap.
+    pub soft_limit_tokens: usize,
+    pub threshold_percent: u32,
+    pub headroom_tokens: usize,
+    pub reserve_tokens: usize,
+    pub keep_recent_tokens: usize,
+    #[serde(default)]
+    pub model_overrides: Vec<ContextModelOverride>,
+}
+
+impl Default for ContextPolicyConfig {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            soft_limit_tokens: 128_000,
+            threshold_percent: 80,
+            headroom_tokens: 8_192,
+            reserve_tokens: 16_384,
+            keep_recent_tokens: 20_000,
+            model_overrides: Vec::new(),
+        }
+    }
+}
+
+/// Exact provider/model overrides for context policy fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextModelOverride {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub auto: Option<bool>,
+    #[serde(default)]
+    pub soft_limit_tokens: Option<usize>,
+    #[serde(default)]
+    pub threshold_percent: Option<u32>,
+    #[serde(default)]
+    pub headroom_tokens: Option<usize>,
+    #[serde(default)]
+    pub reserve_tokens: Option<usize>,
+    #[serde(default)]
+    pub keep_recent_tokens: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedContextPolicy {
+    pub auto: bool,
+    pub soft_limit_tokens: usize,
+    pub threshold_percent: u32,
+    pub headroom_tokens: usize,
+    pub reserve_tokens: usize,
+    pub keep_recent_tokens: usize,
+}
+
+impl ContextPolicyConfig {
+    /// Resolve exact provider/model override over global defaults.
+    pub fn for_model(&self, provider: &str, model: &str) -> ResolvedContextPolicy {
+        let provider = provider.trim();
+        let model = model.trim();
+        let override_entry = self
+            .model_overrides
+            .iter()
+            .find(|entry| entry.provider.trim() == provider && entry.model.trim() == model);
+        ResolvedContextPolicy {
+            auto: override_entry
+                .and_then(|entry| entry.auto)
+                .unwrap_or(self.auto),
+            soft_limit_tokens: override_entry
+                .and_then(|entry| entry.soft_limit_tokens)
+                .unwrap_or(self.soft_limit_tokens),
+            threshold_percent: override_entry
+                .and_then(|entry| entry.threshold_percent)
+                .unwrap_or(self.threshold_percent),
+            headroom_tokens: override_entry
+                .and_then(|entry| entry.headroom_tokens)
+                .unwrap_or(self.headroom_tokens),
+            reserve_tokens: override_entry
+                .and_then(|entry| entry.reserve_tokens)
+                .unwrap_or(self.reserve_tokens),
+            keep_recent_tokens: override_entry
+                .and_then(|entry| entry.keep_recent_tokens)
+                .unwrap_or(self.keep_recent_tokens),
+        }
+    }
 }
 
 /// General voice-input configuration shared by all apps.
@@ -125,6 +232,10 @@ pub struct AiConfig {
     pub context_max_chars: usize,
     #[serde(default = "default_context_keep_recent")]
     pub context_keep_recent: usize,
+    /// Company tool visibility: `standard` hides low-frequency admin tools,
+    /// `full` exposes every permitted tool.
+    #[serde(default = "default_tool_mode")]
+    pub tool_mode: String,
 }
 
 fn default_ai_api() -> String {
@@ -132,15 +243,19 @@ fn default_ai_api() -> String {
 }
 
 fn default_context_max_events() -> usize {
-    64
+    200
 }
 
 fn default_context_max_chars() -> usize {
-    24_000
+    100_000
 }
 
 fn default_context_keep_recent() -> usize {
-    12
+    30
+}
+
+fn default_tool_mode() -> String {
+    "standard".into()
 }
 
 impl Default for AiConfig {
@@ -223,6 +338,7 @@ impl AiConfig {
             context_max_events: default_context_max_events(),
             context_max_chars: default_context_max_chars(),
             context_keep_recent: default_context_keep_recent(),
+            tool_mode: default_tool_mode(),
         }
     }
 }
@@ -266,6 +382,8 @@ impl Default for AppConfig {
             plugins: Default::default(),
             ai: AiConfig::default(),
             voice: VoiceConfig::default(),
+            company_ui: CompanyUiConfig::default(),
+            context: ContextPolicyConfig::default(),
         }
     }
 }
@@ -556,145 +674,5 @@ impl AppConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_is_complete() {
-        let config = AppConfig::default();
-        assert_eq!(config.version, CONFIG_VERSION);
-        assert_eq!(config.log.level, "Info");
-        assert_eq!(config.appearance.font_size, 14);
-        assert_eq!(config.appearance.theme_variant, "Default");
-        assert_eq!(config.ai.provider, "deepseek");
-        assert_eq!(config.ai.api, "openai-completions");
-        assert_eq!(config.ai.model, "deepseek-v4-flash");
-        assert_eq!(config.ai.permission_mode, "ask");
-        assert_eq!(config.ai.context_max_events, 64);
-        assert_eq!(config.ai.context_max_chars, 24_000);
-        assert_eq!(config.ai.context_keep_recent, 12);
-        assert_eq!(config.voice.provider, "local");
-        assert_eq!(config.voice.language, "zh");
-        assert!(config.editor.grid_visible);
-        assert!(!config.sync.enabled);
-        assert!(
-            config.update.manifest_url.starts_with(
-                "https://github.com/panzhifu/graphite/releases/latest/download/latest-"
-            )
-        );
-        assert!(!config.update.public_key.is_empty());
-    }
-
-    #[test]
-    fn local_ai_endpoints_do_not_require_api_key() {
-        assert!(!ai_requires_api_key(
-            "openai-compatible",
-            "http://127.0.0.1:3425/v1"
-        ));
-        assert!(!ai_requires_api_key(
-            "openai-compatible",
-            "http://localhost:11434/v1"
-        ));
-        assert!(!ai_requires_api_key(
-            "openai-compatible",
-            "http://[::1]:8080/v1"
-        ));
-        assert!(!ai_requires_api_key("ollama", "https://example.com/v1"));
-        assert!(ai_requires_api_key(
-            "openai-compatible",
-            "https://api.openai.com/v1"
-        ));
-        assert!(ai_requires_api_key("deepseek", "https://api.deepseek.com"));
-    }
-
-    #[test]
-    fn update_manifest_url_uses_target_key() {
-        assert_eq!(
-            default_update_manifest_url("windows-x86_64"),
-            "https://github.com/panzhifu/graphite/releases/latest/download/latest-windows-x86_64.json"
-        );
-        assert_eq!(
-            default_update_manifest_url("linux-x86_64"),
-            "https://github.com/panzhifu/graphite/releases/latest/download/latest-linux-x86_64.json"
-        );
-    }
-
-    #[test]
-    fn provider_defaults_are_reasonable() {
-        let openai = AiConfig::default_for_provider(AI_PROVIDER_OPENAI_COMPATIBLE);
-        assert_eq!(openai.provider, AI_PROVIDER_OPENAI_COMPATIBLE);
-        assert_eq!(openai.api, AI_API_OPENAI_COMPLETIONS);
-        assert_eq!(openai.base_url, "https://api.openai.com/v1");
-        assert_eq!(openai.model, "gpt-4o-mini");
-
-        let ollama = AiConfig::default_for_provider(AI_PROVIDER_OLLAMA);
-        assert_eq!(ollama.provider, AI_PROVIDER_OLLAMA);
-        assert_eq!(ollama.base_url, "http://localhost:11434/v1");
-        assert_eq!(ollama.model, "llama3.1");
-
-        let deepseek = AiConfig::default_for_provider(AI_PROVIDER_DEEPSEEK);
-        assert_eq!(deepseek, AiConfig::default());
-
-        let custom = AiConfig {
-            permission_mode: "yolo".into(),
-            context_max_events: 128,
-            ..AiConfig::default()
-        };
-        let switched = AiConfig {
-            permission_mode: custom.permission_mode.clone(),
-            context_max_events: custom.context_max_events,
-            ..AiConfig::default_for_provider(AI_PROVIDER_OLLAMA)
-        };
-        assert_eq!(switched.permission_mode, "yolo");
-        assert_eq!(switched.context_max_events, 128);
-    }
-
-    #[test]
-    fn optional_fields_use_defaults_with_explicit_version() {
-        let config: AppConfig =
-            serde_json::from_str(r#"{"version":1,"appearance":{"theme":"light"}}"#).unwrap();
-        assert_eq!(config.appearance.theme, "light");
-        assert_eq!(config.appearance.theme_variant, "Default");
-        assert_eq!(config.appearance.font_size, 14);
-        assert_eq!(config.editor.autosave_interval_secs, 30);
-        assert!(config.editor.autosave_enabled);
-        assert_eq!(config.editor.collision_strategy, "push");
-        assert_eq!(config.ai.api, "openai-completions");
-        assert_eq!(config.ai.base_url, "https://api.deepseek.com");
-        assert_eq!(config.ai.context_max_events, 64);
-        assert_eq!(config.ai.context_max_chars, 24_000);
-        assert_eq!(config.ai.context_keep_recent, 12);
-        assert_eq!(config.version, CONFIG_VERSION);
-    }
-
-    #[test]
-    fn json_round_trip() {
-        let config = AppConfig::default();
-        let json = serde_json::to_string(&config).unwrap();
-        assert_eq!(serde_json::from_str::<AppConfig>(&json).unwrap(), config);
-    }
-
-    #[test]
-    fn recent_list_keeps_favorites_and_updates_count_without_duplicates() {
-        let mut config = AppConfig::default();
-        config.workspace.recent_limit = 1;
-        let entry = |name: &str, favorite: bool| RecentProjectRef {
-            id: name.into(),
-            name: name.into(),
-            path: name.into(),
-            last_opened: 1,
-            canvases: 1,
-            favorite,
-        };
-        config.remember(entry("star", true));
-        config.remember(entry("other", false));
-        config.remember(entry("new", false));
-        assert_eq!(config.recent_projects.len(), 2);
-        let mut updated = entry("star", false);
-        updated.canvases = 8;
-        config.remember(updated);
-        assert_eq!(config.recent_projects.len(), 2);
-        assert!(config.recent_projects[0].favorite);
-        assert_eq!(config.recent_projects[0].canvases, 8);
-    }
-}
+#[path = "model_tests.rs"]
+mod tests;
