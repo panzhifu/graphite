@@ -9,6 +9,7 @@ use pg_tool_api::{ToolCapability, ToolOutputSpec};
 use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Map, Value, json};
 
+use super::canvas_task_repository::CanvasTaskRepository;
 use super::document_adapter::EngineCanvasResolver;
 use super::ledger::TaskLedger;
 use super::model::{
@@ -16,7 +17,6 @@ use super::model::{
 };
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::{LEVEL_BOSS, capabilities};
-use super::sqlite_task_repository::SqliteTaskRepository;
 use super::task::Task;
 use super::workspace_store::parse_document_id;
 use super::{github_flow, task_project};
@@ -508,17 +508,8 @@ fn cancel(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     Ok(json!({"task": task_json(&task)?}))
 }
 
-fn open_ledger(ctx: &CompanyPermissionContext) -> AgentResult<TaskLedger<SqliteTaskRepository>> {
-    let path = ctx.workspace.database_path().map_err(tool_error)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            tool_error(
-                AppError::new(ErrorCode::StorageIoError, "无法创建公司数据库目录")
-                    .with_source(error),
-            )
-        })?;
-    }
-    let repository = SqliteTaskRepository::open(&path).map_err(tool_error)?;
+fn open_ledger(ctx: &CompanyPermissionContext) -> AgentResult<TaskLedger<CanvasTaskRepository>> {
+    let repository = CanvasTaskRepository::open_in_workspace(&ctx.workspace).map_err(tool_error)?;
     Ok(TaskLedger::new(repository))
 }
 

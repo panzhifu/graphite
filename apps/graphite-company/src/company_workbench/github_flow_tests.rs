@@ -10,9 +10,9 @@ use pg_employee::directory::compat::DirectoryCompany;
 use pg_github::{CheckSummary, GitHubError, GitHubRepo};
 use tempfile::TempDir;
 
+use crate::company_workbench::canvas_task_repository::CanvasTaskRepository;
 use crate::company_workbench::ledger::TaskLedger;
 use crate::company_workbench::model::{EmployeeId, ReviewerKind, TaskPullRequestState, TaskStatus};
-use crate::company_workbench::sqlite_task_repository::SqliteTaskRepository;
 use crate::company_workbench::task::Task;
 
 #[derive(Default)]
@@ -187,7 +187,7 @@ fn prepare_task(
     config_root: &Path,
     repo_root: &Path,
     awaiting_review: bool,
-) -> (TaskId, TaskLedger<SqliteTaskRepository>) {
+) -> (TaskId, TaskLedger<CanvasTaskRepository>) {
     let company = DirectoryCompany::open_at(config_root).unwrap();
     let project_id = company
         .add_project(
@@ -199,8 +199,9 @@ fn prepare_task(
         .unwrap();
     let data_dir = config_root.join("agent-company");
     std::fs::create_dir_all(&data_dir).unwrap();
-    let mut ledger =
-        TaskLedger::new(SqliteTaskRepository::open(&data_dir.join("agent_company.db")).unwrap());
+    let mut ledger = TaskLedger::new(
+        CanvasTaskRepository::open(data_dir.join("company_tasks.graphite")).unwrap(),
+    );
     let task = Task::new("Implement PR flow", None, None, Vec::new())
         .unwrap()
         .with_project(Some(project_id));
@@ -249,7 +250,7 @@ fn god_auth() -> ReviewAuthorization {
 }
 
 fn link_open_pr(
-    ledger: &mut TaskLedger<SqliteTaskRepository>,
+    ledger: &mut TaskLedger<CanvasTaskRepository>,
     task_id: TaskId,
     branch: &str,
 ) -> TaskPullRequest {

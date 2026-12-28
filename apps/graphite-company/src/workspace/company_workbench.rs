@@ -2,9 +2,9 @@
 use super::Workspace;
 use crate::company_workbench::{
     assignment_ui::Desk,
+    canvas_task_repository::CanvasTaskRepository,
     document_adapter::{DocumentWorkbenchService, default_document_transform},
     model::{EmployeeId, ReviewOutcome, TaskId, TaskStatus},
-    sqlite_task_repository::SqliteTaskRepository,
     task::Task,
 };
 use gpui_kit::{
@@ -88,7 +88,9 @@ impl Panel {
         std::fs::create_dir_all(&dir).map_err(|e| {
             AppError::new(ErrorCode::StorageIoError, "无法创建工作台目录").with_source(e)
         })?;
-        Desk::new(SqliteTaskRepository::open(&dir.join("agent_company.db"))?)
+        Desk::new(CanvasTaskRepository::open(
+            dir.join("company_tasks.graphite"),
+        )?)
     }
 
     fn new(

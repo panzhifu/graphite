@@ -7,11 +7,11 @@ use pg_employee::directory::compat::{DirectoryCompany, Profile};
 use pg_github::{GhCli, GitHubClient};
 
 use crate::company_workbench::{
+    canvas_task_repository::CanvasTaskRepository,
     document_adapter::EngineCanvasResolver,
     github_flow::{self, CreatePullRequestInput},
     ledger::TaskLedger,
     model::{EmployeeId, ReviewAuthorization, ReviewOutcome, ReviewerKind, TaskId, TaskStatus},
-    sqlite_task_repository::SqliteTaskRepository,
     task::Task,
     task_project,
     workspace_store::CompanyWorkspace,
@@ -163,15 +163,10 @@ fn workspace() -> CompanyWorkspace {
     CompanyWorkspace::new(FileConfigStore::default_directory())
 }
 
-fn open_ledger() -> Result<TaskLedger<SqliteTaskRepository>, String> {
+fn open_ledger() -> Result<TaskLedger<CanvasTaskRepository>, String> {
     let workspace = workspace();
-    let path = workspace
-        .database_path()
-        .map_err(|error| error.to_string())?;
-    if !path.exists() {
-        return Err("任务数据库尚未创建".into());
-    }
-    let repository = SqliteTaskRepository::open(&path).map_err(|error| error.to_string())?;
+    let repository =
+        CanvasTaskRepository::open_in_workspace(&workspace).map_err(|error| error.to_string())?;
     Ok(TaskLedger::new(repository))
 }
 
@@ -222,18 +217,8 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
-    let path = workspace
-        .database_path()
-        .map_err(|error| error.to_string())?;
-    if !path.exists() {
-        return Ok(TaskSnapshot {
-            tasks: Vec::new(),
-            titles,
-            projects,
-            employees,
-        });
-    }
-    let repository = SqliteTaskRepository::open(&path).map_err(|error| error.to_string())?;
+    let repository =
+        CanvasTaskRepository::open_in_workspace(&workspace).map_err(|error| error.to_string())?;
     let tasks = TaskLedger::new(repository)
         .list()
         .map_err(|error| error.to_string())?;

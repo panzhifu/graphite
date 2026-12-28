@@ -7,9 +7,9 @@ use pg_tool_api::{ToolCapability, ToolOutputSpec};
 use pg_tool_runtime::{Tool, ToolCall};
 use serde_json::{Map, Value, json};
 
+use super::canvas_task_repository::CanvasTaskRepository;
 use super::ledger::TaskLedger;
 use super::permission_tool::CompanyPermissionContext;
-use super::sqlite_task_repository::SqliteTaskRepository;
 use super::workspace_store::{CompanyDocument, CompanyDocuments, parse_document_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,11 +250,8 @@ fn ensure_not_referenced(
     ctx: &CompanyPermissionContext,
     reference: graphite_company_model::CanvasRef,
 ) -> AgentResult<()> {
-    let path = ctx.workspace.database_path().map_err(tool_error)?;
-    if !path.exists() {
-        return Ok(());
-    }
-    let ledger = TaskLedger::new(SqliteTaskRepository::open(&path).map_err(tool_error)?);
+    let repository = CanvasTaskRepository::open_in_workspace(&ctx.workspace).map_err(tool_error)?;
+    let ledger = TaskLedger::new(repository);
     for task in ledger.list().map_err(tool_error)? {
         if !task.status().is_terminal() && task.document_references().contains(&reference) {
             return Err(tool_error(

@@ -50,6 +50,10 @@ impl CompanyWorkspace {
         Ok(self.data_dir()?.join("company_documents.graphite"))
     }
 
+    pub fn tasks_path(&self) -> AppResult<PathBuf> {
+        Ok(self.data_dir()?.join("company_tasks.graphite"))
+    }
+
     pub fn open_documents(&self) -> AppResult<CompanyDocuments> {
         let path = self.documents_path()?;
         if let Some(parent) = path.parent() {

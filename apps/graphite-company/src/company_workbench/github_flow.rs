@@ -15,9 +15,9 @@ use pg_github::{
 };
 use pg_worktree::WorktreeRepo;
 
+use super::canvas_task_repository::CanvasTaskRepository;
 use super::ledger::TaskLedger;
 use super::model::{ReviewAuthorization, ReviewOutcome, TaskId, TaskPullRequest};
-use super::sqlite_task_repository::SqliteTaskRepository;
 use super::task::Task;
 use super::task_project;
 
@@ -57,12 +57,9 @@ fn default_client() -> GitHubClient<GhCli> {
     GitHubClient::new(GhCli::new())
 }
 
-fn open_ledger(config_root: &Path) -> AppResult<TaskLedger<SqliteTaskRepository>> {
-    let data_dir = config_root.join("agent-company");
-    std::fs::create_dir_all(&data_dir).map_err(|error| {
-        AppError::new(ErrorCode::StorageIoError, "无法创建公司数据库目录").with_source(error)
-    })?;
-    let repository = SqliteTaskRepository::open(&data_dir.join("agent_company.db"))?;
+fn open_ledger(config_root: &Path) -> AppResult<TaskLedger<CanvasTaskRepository>> {
+    let workspace = super::workspace_store::CompanyWorkspace::new(config_root);
+    let repository = CanvasTaskRepository::open_in_workspace(&workspace)?;
     Ok(TaskLedger::new(repository))
 }
 

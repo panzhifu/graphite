@@ -60,7 +60,7 @@ fn fixture() -> (
         .unwrap();
     let mut state = test_state();
     state.open_scratch_canvas();
-    let repository = SqliteTaskRepository::open(&root.path().join("test.sqlite")).unwrap();
+    let repository = CanvasTaskRepository::open(root.path().join("test_tasks.graphite")).unwrap();
     let mut desk = Desk::new(repository).unwrap();
     let id = desk
         .host
@@ -158,8 +158,9 @@ fn no_implicit_access_from_local_actor_or_roster_and_revocation_applies_on_repla
 #[test]
 fn conflict_refreshes_selected_row_and_preserves_history() {
     let (home, mut state, id, _, _) = fixture();
-    let mut other =
-        TaskLedger::new(SqliteTaskRepository::open(&home.path().join("test.sqlite")).unwrap());
+    let mut other = TaskLedger::new(
+        CanvasTaskRepository::open(home.path().join("test_tasks.graphite")).unwrap(),
+    );
     assign(&mut state, id, 0, "GH-9901").unwrap();
     assert_eq!(other.get(id).unwrap().revision(), 1);
     other.cancel(id, "closed").unwrap();
@@ -224,8 +225,9 @@ fn stale_panel_revision_and_inactive_canvas_do_not_write() {
         ErrorCode::NoOpenCanvas
     );
     state.show_welcome = false;
-    let mut other =
-        TaskLedger::new(SqliteTaskRepository::open(&home.path().join("test.sqlite")).unwrap());
+    let mut other = TaskLedger::new(
+        CanvasTaskRepository::open(home.path().join("test_tasks.graphite")).unwrap(),
+    );
     other.block(id, "test").unwrap();
     assert_eq!(
         assign(&mut state, id, 0, "GH-9901").unwrap_err().code,

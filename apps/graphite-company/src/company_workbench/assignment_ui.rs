@@ -6,17 +6,17 @@ use pg_history::{BusinessRejection, HistoryDirection, HistoryError};
 use pg_model::{ActorId, DocumentId};
 
 use super::{
+    canvas_task_repository::CanvasTaskRepository,
     host::{CompanyWorkbenchHost, NoReviewerAuthority},
     ledger::{TaskLedger, assignment::assignment_change},
     model::{EmployeeId, TaskId},
-    sqlite_task_repository::SqliteTaskRepository,
     task::Task,
     workspace_canvas_engines::CachedWorkspaceCanvasEngines,
 };
 use crate::app_state::AppState;
 
 type Host =
-    CompanyWorkbenchHost<SqliteTaskRepository, CachedWorkspaceCanvasEngines, NoReviewerAuthority>;
+    CompanyWorkbenchHost<CanvasTaskRepository, CachedWorkspaceCanvasEngines, NoReviewerAuthority>;
 
 pub(crate) trait AssignmentAuthority {
     fn permits(
@@ -70,7 +70,7 @@ pub(crate) struct Desk {
 }
 
 impl Desk {
-    pub(crate) fn new(repository: SqliteTaskRepository) -> AppResult<Self> {
+    pub(crate) fn new(repository: CanvasTaskRepository) -> AppResult<Self> {
         let host = CompanyWorkbenchHost::new(
             TaskLedger::new(repository),
             CachedWorkspaceCanvasEngines::new(),
