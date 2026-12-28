@@ -60,7 +60,7 @@ fn fixture() -> Fixture {
     );
     pg_employee::directory::compat::DirectoryCompany::open_at(config.path())
         .unwrap()
-        .add_project("demo", "git_repo", &repo_str, "", "")
+        .add_project("demo", &repo_str, "", "")
         .unwrap();
     let CompanyRuntime {
         profile,
@@ -283,15 +283,30 @@ fn writes_create_and_require_read_before_overwrite() {
         fs::read_to_string(fixture.file("file.txt")).unwrap(),
         "replaced\n"
     );
-    let root = fixture.call(
+    let root = fixture.ok(
         "developer.file.write",
         json!({
             "workspace": fixture.repo,
             "path": "root.txt",
-            "content": "no"
+            "content": "written at project root"
         }),
     );
-    assert!(root.unwrap_err().to_string().contains("linked worktrees"));
+    assert_eq!(root["created"], true);
+    assert_eq!(
+        fs::read_to_string(Path::new(&fixture.repo).join("root.txt")).unwrap(),
+        "written at project root"
+    );
+    fixture.ok(
+        "developer.apply_patch",
+        json!({
+            "workspace": fixture.repo,
+            "patch": "*** Begin Patch\n*** Add File: notes.md\n+# Notes\n+root patch\n*** End Patch"
+        }),
+    );
+    assert_eq!(
+        fs::read_to_string(Path::new(&fixture.repo).join("notes.md")).unwrap(),
+        "# Notes\nroot patch\n"
+    );
 }
 
 #[test]

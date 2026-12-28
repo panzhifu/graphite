@@ -1,30 +1,26 @@
 //! Windows restricted-token sandbox: per-workspace capability SID + ACL grant,
-//! per-launch private desktop and temporary directory with a session SID, and
-//! `CreateProcessAsUserW` with explicit stdio pipes.
+//! per-launch temporary directory with a session SID, and `CreateProcessAsUserW`
+//! with explicit stdio pipes. Child processes run hidden on the interactive
+//! `WinSta0\Default` desktop because private desktops break MSYS2/Git DLL init
+//! (`STATUS_DLL_INIT_FAILED`).
 
 mod winsec;
 
 use std::{
-    collections::HashMap,
     ffi::{OsString, c_void},
     io::{Read, Write},
     mem::size_of,
     os::windows::io::FromRawHandle,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, WAIT_TIMEOUT},
-    Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, WAIT_TIMEOUT},
     Storage::FileSystem::CreateFileW,
     System::{
         Pipes::CreatePipe,
-        StationsAndDesktops::{CloseDesktop, CreateDesktopW, HDESK},
         Threading::{
             CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetExitCodeProcess, INFINITE,
             PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess,
@@ -34,15 +30,14 @@ use windows_sys::Win32::{
 };
 
 use crate::{SandboxMode, ShellError};
-use winsec::{
-    TokenGuard, grant_directory_write, random_sid_string, user_sid_string, workspace_capability_sid,
-};
+use winsec::{TokenGuard, grant_directory_write, random_sid_string, workspace_capability_sid};
 
 const DISABLE_MAX_PRIVILEGE: u32 = 0x01;
 const LUA_TOKEN: u32 = 0x04;
 const WRITE_RESTRICTED: u32 = 0x08;
 const WAIT_OBJECT_0: u32 = 0;
-const DETACHED_PROCESS: u32 = 0x0000_0008;
+const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+const SW_HIDE: u16 = 0;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const GENERIC_EXECUTE: u32 = 0x2000_0000;
@@ -55,17 +50,9 @@ const MODIFY_MASK: u32 = 0x0013_01BF;
 const OBJECT_INHERIT_ACE: u32 = 0x1;
 const CONTAINER_INHERIT_ACE: u32 = 0x2;
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
-const DESKTOP_PARTICIPANT_ACCESS: u32 =
-    DESKTOP_ALL_ACCESS & !(0x0004_0000 | 0x0008_0000 | 0x0001_0000);
 const SE_FILE_OBJECT: i32 = 1;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-fn desktop_names() -> &'static Mutex<HashMap<usize, String>> {
-    static NAMES: OnceLock<Mutex<HashMap<usize, String>>> = OnceLock::new();
-    NAMES.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 type ChildIo = (
     Option<Box<dyn Write + Send>>,
@@ -83,7 +70,6 @@ pub(crate) struct SandboxedSpawn {
 pub(crate) struct WindowsChild {
     process: HANDLE,
     pub pid: u32,
-    desktop: Option<HDESK>,
     cleanup_dir: Option<PathBuf>,
 }
 
@@ -97,14 +83,6 @@ impl Drop for WindowsChild {
             // SAFETY: valid owned process handle.
             unsafe {
                 CloseHandle(self.process);
-            }
-        }
-        if let Some(desktop) = self.desktop.take()
-            && !desktop.is_null()
-        {
-            // SAFETY: valid owned desktop handle, closed after the process ends.
-            unsafe {
-                CloseDesktop(desktop);
             }
         }
         if let Some(dir) = self.cleanup_dir.take() {
@@ -178,25 +156,15 @@ pub(crate) fn spawn(spec: &WindowsSpawnSpec<'_>) -> Result<SandboxedSpawn, Shell
     }
     let env_block = make_env_block(&temp_dir, spec.mode);
     let token = TokenGuard::create(spec.mode, &workspace_cap, &session_sid)?;
-    let desktop = PrivateDesktop::create(&session_sid)?;
-    let result = launch(spec, token.0, &env_block, temp_dir, &desktop);
-    match result {
-        Ok((mut child, (stdin, stdout, stderr))) => {
-            child.desktop = Some(desktop.0);
-            child.cleanup_dir = Some(cleanup.0.clone());
-            std::mem::forget(cleanup);
-            Ok(SandboxedSpawn {
-                child,
-                stdin,
-                stdout,
-                stderr,
-            })
-        }
-        Err(error) => {
-            drop(desktop);
-            Err(error)
-        }
-    }
+    let (mut child, (stdin, stdout, stderr)) = launch(spec, token.0, &env_block, temp_dir)?;
+    child.cleanup_dir = Some(cleanup.0.clone());
+    std::mem::forget(cleanup);
+    Ok(SandboxedSpawn {
+        child,
+        stdin,
+        stdout,
+        stderr,
+    })
 }
 
 struct TempCleanup(PathBuf);
@@ -207,103 +175,11 @@ impl Drop for TempCleanup {
     }
 }
 
-struct PrivateDesktop(HDESK);
-
-impl PrivateDesktop {
-    fn create(session_sid: &str) -> Result<Self, ShellError> {
-        let user_sid = user_sid_string()?;
-        let sddl = format!(
-            "D:P(A;;0x{DESKTOP_ALL_ACCESS:x};;;{user_sid})(A;;0x{DESKTOP_PARTICIPANT_ACCESS:x};;;{session_sid})"
-        );
-        let sddl_wide = wide(&sddl);
-        let mut descriptor = null_mut();
-        // SAFETY: valid SDDL string and out pointer.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl_wide.as_ptr(),
-                1,
-                &mut descriptor,
-                null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(ShellError::Io(format!(
-                "ConvertStringSecurityDescriptor failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let name = format!(
-            "GraphiteSandboxDesktop-{}-{}",
-            std::process::id(),
-            NEXT_ID.fetch_add(1, Ordering::Relaxed)
-        );
-        let name_wide = wide(&name);
-        let attributes = windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
-            nLength: size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor,
-            bInheritHandle: 0,
-        };
-        // SAFETY: valid name, attributes and descriptor.
-        let desktop = unsafe {
-            CreateDesktopW(
-                name_wide.as_ptr(),
-                null(),
-                null_mut(),
-                0,
-                DESKTOP_ALL_ACCESS,
-                &attributes,
-            )
-        };
-        // SAFETY: descriptor allocated by ConvertStringSecurityDescriptor.
-        unsafe {
-            LocalFree(descriptor as HLOCAL);
-        }
-        if desktop.is_null() {
-            return Err(ShellError::Io(format!(
-                "CreateDesktopW failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        // Keep the name alongside the handle in a thread-local side table not
-        // needed: `launch` rebuilds the name via a clone stored in a static map.
-        desktop_names()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(desktop as usize, name);
-        Ok(Self(desktop))
-    }
-}
-
-impl Drop for PrivateDesktop {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: valid desktop handle.
-            unsafe {
-                CloseDesktop(self.0);
-            }
-            desktop_names()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&(self.0 as usize));
-        }
-    }
-}
-
-fn desktop_name(desktop: HDESK) -> String {
-    desktop_names()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&(desktop as usize))
-        .cloned()
-        .unwrap_or_default()
-}
-
 fn launch(
     spec: &WindowsSpawnSpec<'_>,
     token: HANDLE,
     env_block: &[u16],
     temp_dir: PathBuf,
-    desktop: &PrivateDesktop,
 ) -> Result<(WindowsChild, ChildIo), ShellError> {
     let inherit_sa = security_attributes(true);
     let (stdin_child, stdin_parent) = if spec.stdin_pipe {
@@ -330,11 +206,12 @@ fn launch(
     let command_line = argv_to_command_line(&argv);
     let mut cmdline = wide(&command_line);
     let cwd_wide = wide(&spec.cwd.to_string_lossy());
-    let desktop_wide = wide(&format!("WinSta0\\{}", desktop_name(desktop.0)));
+    let desktop_wide = wide("WinSta0\\Default");
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = size_of::<STARTUPINFOW>() as u32;
     startup.lpDesktop = desktop_wide.as_ptr() as *mut u16;
-    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
     startup.hStdInput = stdin_child;
     startup.hStdOutput = stdout_child;
     startup.hStdError = stderr_child;
@@ -348,7 +225,7 @@ fn launch(
             null(),
             null(),
             1,
-            DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+            CREATE_UNICODE_ENVIRONMENT,
             env_block.as_ptr() as *const c_void,
             cwd_wide.as_ptr(),
             &startup,
@@ -404,7 +281,6 @@ fn launch(
         WindowsChild {
             process: info.hProcess,
             pid: info.dwProcessId,
-            desktop: None,
             cleanup_dir: None,
         },
         (stdin, stdout, stderr),

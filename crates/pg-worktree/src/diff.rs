@@ -1,11 +1,7 @@
 //! Working-tree diff extraction for project inspection UI.
 
-use super::{WorktreeError, WorktreeRepo, git_error, git_in};
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Stdio},
-};
+use super::{WorktreeError, WorktreeRepo, git_command, git_error, git_in};
+use std::{fs, path::Path, process::Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffFile {
@@ -66,7 +62,7 @@ impl WorktreeRepo {
 }
 
 fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, WorktreeError> {
-    let output = Command::new("git")
+    let output = git_command()
         .arg("-C")
         .arg(root)
         .args(args)

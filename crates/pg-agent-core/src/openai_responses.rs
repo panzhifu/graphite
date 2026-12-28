@@ -161,9 +161,18 @@ impl OpenAiResponsesAdapter {
                 _ => {}
             }
         }
-        let usage = response.usage.map(|usage| TokenUsage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
+        let usage = response.usage.map(|usage| {
+            let cache_read_tokens = usage
+                .input_tokens_details
+                .and_then(|details| details.cached_tokens)
+                .unwrap_or(0)
+                .min(usage.input_tokens);
+            TokenUsage {
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cache_read_tokens,
+                cache_write_tokens: 0,
+            }
         });
         Ok(ModelResponse { actions, usage })
     }
@@ -227,6 +236,14 @@ struct ResponsesUsage {
     input_tokens: usize,
     #[serde(default)]
     output_tokens: usize,
+    #[serde(default)]
+    input_tokens_details: Option<ResponsesInputTokensDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResponsesInputTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<usize>,
 }
 
 #[cfg(test)]

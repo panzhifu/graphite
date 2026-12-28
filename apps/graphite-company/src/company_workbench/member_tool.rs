@@ -410,7 +410,7 @@ fn dismiss(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> A
         .employee_level(&employee_id)
         .map_err(tool_error)?
         .unwrap_or(DEFAULT_LEVEL);
-    if employee_id == "GH-0001" || level >= LEVEL_BOSS {
+    if employee_id == "GH-0000" || employee_id == "GH-0001" || level >= LEVEL_BOSS {
         return Err(tool_error(AppError::new(
             ErrorCode::PermissionDenied,
             "不能辞退总智能体或同级管理角色",

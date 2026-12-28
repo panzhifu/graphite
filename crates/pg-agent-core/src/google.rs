@@ -138,6 +138,10 @@ impl GoogleGenerativeAiAdapter {
         let usage = response.usage_metadata.map(|usage| TokenUsage {
             input_tokens: usage.prompt_token_count,
             output_tokens: usage.candidates_token_count,
+            cache_read_tokens: usage
+                .cached_content_token_count
+                .min(usage.prompt_token_count),
+            cache_write_tokens: 0,
         });
         Ok(ModelResponse { actions, usage })
     }
@@ -212,6 +216,8 @@ struct GeminiUsage {
     prompt_token_count: usize,
     #[serde(rename = "candidatesTokenCount", default)]
     candidates_token_count: usize,
+    #[serde(rename = "cachedContentTokenCount", default)]
+    cached_content_token_count: usize,
 }
 
 #[cfg(test)]

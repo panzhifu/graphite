@@ -13,9 +13,8 @@ use windows_sys::Win32::{
     Security::{
         ACL, ACL_SIZE_INFORMATION, AdjustTokenPrivileges,
         Authorization::{
-            ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-            GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
-            TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+            ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
+            SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
         },
         CreateRestrictedToken, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
         GetTokenInformation, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES,
@@ -341,46 +340,6 @@ fn copy_sid_from(buffer: &[u8], offset: usize) -> Result<Vec<u8>, ShellError> {
         return Err(ShellError::Io("invalid SID size".into()));
     }
     Ok(buffer[offset..offset + length].to_vec())
-}
-
-fn sid_to_string(sid: *mut c_void) -> Result<String, ShellError> {
-    let mut raw: *mut u16 = null_mut();
-    // SAFETY: valid SID and out pointer.
-    if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
-        return Err(ShellError::Io(format!(
-            "ConvertSidToStringSidW failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    let mut length = 0usize;
-    // SAFETY: NUL-terminated string returned by ConvertSidToStringSidW.
-    while unsafe { *raw.add(length) } != 0 {
-        length += 1;
-    }
-    let slice = unsafe { std::slice::from_raw_parts(raw, length) };
-    let text = String::from_utf16_lossy(slice);
-    // SAFETY: buffer allocated by ConvertSidToStringSidW.
-    unsafe {
-        LocalFree(raw as HLOCAL);
-    }
-    Ok(text)
-}
-
-pub(super) fn user_sid_string() -> Result<String, ShellError> {
-    let mut base: HANDLE = null_mut();
-    // SAFETY: current process pseudo-handle.
-    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut base) };
-    if ok == 0 {
-        return Err(ShellError::Io("OpenProcessToken failed".into()));
-    }
-    let bytes = user_sid_bytes(base);
-    // SAFETY: token handle owned.
-    unsafe {
-        CloseHandle(base);
-    }
-    let bytes = bytes?;
-    let mut copy = bytes.clone();
-    sid_to_string(copy.as_mut_ptr() as *mut c_void)
 }
 
 pub(super) fn workspace_capability_sid(workspace: &Path) -> String {

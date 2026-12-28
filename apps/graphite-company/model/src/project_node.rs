@@ -1,15 +1,16 @@
 //! Project node payload stored on the company overview canvas.
 //!
-//! A project node binds a stable `PRJ-xxxx` id to a real local directory (Git
-//! repository, Graphite project folder or plain folder) so employees, tasks
-//! and Agent tools can resolve the project without hard-coded paths.
+//! A project node binds a stable `PRJ-xxxx` id to a real local directory so
+//! employees, tasks and Agent tools can resolve the project without hard-coded
+//! paths. Git features are enabled automatically when the directory is a Git
+//! repository; there is no separate project kind.
 
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const PROJECT_NODE_VERSION: u32 = 1;
+pub const PROJECT_NODE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProjectId(String);
@@ -80,41 +81,6 @@ impl<'de> Deserialize<'de> for ProjectId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProjectKind {
-    GitRepo,
-    GraphiteProject,
-    Folder,
-}
-
-impl ProjectKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::GitRepo => "git_repo",
-            Self::GraphiteProject => "graphite_project",
-            Self::Folder => "folder",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim() {
-            "git_repo" => Some(Self::GitRepo),
-            "graphite_project" => Some(Self::GraphiteProject),
-            "folder" => Some(Self::Folder),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::GitRepo => "Git 仓库",
-            Self::GraphiteProject => "Graphite 项目",
-            Self::Folder => "目录",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ProjectStatus {
     Active,
     Archived,
@@ -142,7 +108,6 @@ pub struct ProjectNode {
     pub schema_version: u32,
     pub project_id: ProjectId,
     pub name: String,
-    pub kind: ProjectKind,
     /// Absolute path to the real project directory.
     pub root_path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -154,11 +119,9 @@ pub struct ProjectNode {
 }
 
 impl ProjectNode {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         project_id: ProjectId,
         name: impl Into<String>,
-        kind: ProjectKind,
         root_path: impl Into<String>,
         default_branch: impl Into<String>,
         description: impl Into<String>,
@@ -168,7 +131,6 @@ impl ProjectNode {
             schema_version: PROJECT_NODE_VERSION,
             project_id,
             name: name.into(),
-            kind,
             root_path: root_path.into(),
             default_branch: default_branch.into(),
             description: description.into(),
@@ -197,7 +159,6 @@ mod tests {
         let node = ProjectNode::new(
             "PRJ-0001".parse().unwrap(),
             "Graphite",
-            ProjectKind::GitRepo,
             "/tmp/graphite",
             "main",
             "",
@@ -208,6 +169,6 @@ mod tests {
         let back: ProjectNode = serde_json::from_str(&json).unwrap();
         assert_eq!(back, node);
         assert_eq!(ProjectStatus::Archived.as_str(), "archived");
-        assert_eq!(ProjectKind::GraphiteProject.label(), "Graphite 项目");
+        assert!(!json.contains("kind"));
     }
 }

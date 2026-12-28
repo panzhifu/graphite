@@ -23,7 +23,6 @@ impl ProjectCanvas {
         let archive_id = project.project_id.clone();
         let delete_id = project.project_id.clone();
         let archived = project.status == "archived";
-        let (kind_icon, kind_accent, kind_bg) = self.kind_badge(&project.kind, theme);
         let card_id = ElementId::named_usize("project-node", index);
         let hover_border = if archived {
             theme.border
@@ -77,13 +76,15 @@ impl ProjectCanvas {
                             .bg(if archived {
                                 theme.muted.alpha(0.45)
                             } else {
-                                kind_bg
+                                theme.primary.alpha(0.12)
                             })
-                            .child(Icon::new(kind_icon).size(px(15.)).text_color(if archived {
-                                theme.muted_foreground
-                            } else {
-                                kind_accent
-                            })),
+                            .child(Icon::new(IconName::FolderKanban).size(px(15.)).text_color(
+                                if archived {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.primary
+                                },
+                            )),
                     )
                     .child(
                         v_flex()
@@ -94,7 +95,7 @@ impl ProjectCanvas {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(theme.muted_foreground)
-                                    .child(kind_label(&project.kind)),
+                                    .child("项目"),
                             )
                             .child(
                                 div()
@@ -167,30 +168,27 @@ impl ProjectCanvas {
                 v_flex()
                     .w_full()
                     .gap(px(4.))
-                    .when(
-                        project.kind == "git_repo" && !project.default_branch.trim().is_empty(),
-                        |meta| {
-                            meta.child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .text_size(px(10.5))
-                                    .text_color(theme.muted_foreground)
-                                    .child(
-                                        Icon::new(IconName::GitBranch)
-                                            .size(px(11.))
-                                            .text_color(theme.primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(theme.mono_font_family.clone())
-                                            .truncate()
-                                            .child(project.default_branch.clone()),
-                                    ),
-                            )
-                        },
-                    )
+                    .when(!project.default_branch.trim().is_empty(), |meta| {
+                        meta.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_size(px(10.5))
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    Icon::new(IconName::GitBranch)
+                                        .size(px(11.))
+                                        .text_color(theme.primary),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .truncate()
+                                        .child(project.default_branch.clone()),
+                                ),
+                        )
+                    })
                     .child(
                         h_flex()
                             .w_full()
@@ -234,10 +232,8 @@ impl ProjectCanvas {
                         .truncate()
                         .child(if archived {
                             "已归档项目".to_owned()
-                        } else if project.kind == "git_repo" {
-                            "查看 Git Diff".to_owned()
                         } else {
-                            "查看项目详情".to_owned()
+                            "打开项目".to_owned()
                         }),
                 )
                 .child(

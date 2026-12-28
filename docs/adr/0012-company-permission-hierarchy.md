@@ -26,7 +26,7 @@
    - `PermissionAccess::for_employee` 将有效能力转换为 `ToolCapability` 集合；`operator()` 全允许；
    - `CompanyToolRegistry` 基于唯一 `pg-tool-runtime`：capability gate 实时检查有效能力，profile（`boss`/`department_head`/`employee`/`workspace_agent`）只做额外上限限制，不授予能力；
    - 所有公司 profile 排除 `spawn_agent/list_agents/send_message/wait_agent/interrupt_agent`；
-   - 总智能体（`GH-0001`）在首次无显式等级时由运行时初始化为 L3，默认拥有公司全部能力；
+   - 软件首次启动自动创建默认总智能体 `GH-0000` 并初始化为 L3，默认拥有公司全部能力；无 `GH-0000` 时保留 `GH-0001` 单智能体回退；其他员工默认 L1 并由 L3 创建/管理；
    - `CompanyPermissionTool`（`company.permission`）支持 `list_levels/employee/set_level/grant/revoke/clear_override/set_supervisor/audit`，actor 只从宿主上下文获取，不能由模型参数伪造。
 6. **审批分层**：工具层负责能力可见性与参数级授权；`AgentLoop` 保留 `PermissionPolicy` + `ApprovalResolver`。员工对话使用 `PermissionMode::Trust`（ReadOnly/Write 自动，Shell/Network 需询问）；`developer.worktree` 的 create/list/review/prepare 自动，merge/discard 询问；公司写操作默认自动。失败/拒绝作为结构化结果回给模型继续。
 7. **最小 UI 入口**：公司工作台设置页展示权限等级与最近审计摘要；完整权限编辑 UI、消息总线与 Skill 运行时不在本轮范围。

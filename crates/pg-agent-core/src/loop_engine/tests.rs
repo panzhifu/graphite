@@ -160,6 +160,8 @@ impl ModelAdapter for UsageAdapter {
             usage: Some(TokenUsage {
                 input_tokens: 120,
                 output_tokens: 15,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             }),
         })
     }
@@ -187,6 +189,7 @@ fn usage_samples_are_recorded_when_context_window_is_configured() {
                 system_tokens,
                 tools_tokens,
                 message_tokens,
+                ..
             } => Some((
                 model.clone(),
                 *context_window,
@@ -195,6 +198,7 @@ fn usage_samples_are_recorded_when_context_window_is_configured() {
                 *system_tokens,
                 *tools_tokens,
                 *message_tokens,
+                ..,
             )),
             _ => None,
         })

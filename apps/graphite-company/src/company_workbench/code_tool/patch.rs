@@ -72,7 +72,7 @@ pub(super) fn apply_patch(
         return Err(sandbox::denied("read-only mode forbids patch application"));
     }
     check_keys(object, &["workspace", "patch"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?, true)?;
+    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
     let patch = required_str(object, "patch")?;
     let ops = parse(patch)?;
     if ops.is_empty() {

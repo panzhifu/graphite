@@ -199,6 +199,7 @@ pub fn context_snapshot(session: &Session, budget: ContextBudget) -> Option<Cont
         system_tokens,
         tools_tokens,
         message_tokens,
+        ..
     } = &records[usage_index].event
     else {
         return None;
@@ -238,6 +239,9 @@ mod tests {
             context_window: 1_000,
             input_tokens: 200,
             output_tokens: 30,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            decode_ms: 0,
             system_tokens: 25,
             tools_tokens: 40,
             message_tokens: 80,
@@ -291,6 +295,9 @@ mod tests {
             context_window: 100,
             input_tokens: 300,
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            decode_ms: 0,
             system_tokens: 0,
             tools_tokens: 0,
             message_tokens: 0,

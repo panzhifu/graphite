@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use graphite_company_model::{ProjectId, ProjectKind, ProjectNode, ProjectStatus};
+use graphite_company_model::{ProjectId, ProjectNode, ProjectStatus};
 
 use super::edit::EditSession;
 use super::validate::field;
@@ -14,7 +14,6 @@ use super::{DirectoryError, EmployeeDirectory, NodeBinding};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectEdit {
     pub name: String,
-    pub kind: ProjectKind,
     pub root_path: String,
     pub default_branch: String,
     pub description: String,
@@ -40,8 +39,19 @@ fn validate_branch(branch: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn git_command() -> Command {
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn detected_branch(root: &Path) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = git_command()
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -87,24 +97,12 @@ fn normalize_edit(edit: &ProjectEdit) -> Result<(String, String, String, String)
     }
     let mut branch = edit.default_branch.trim().to_owned();
     validate_branch(&branch)?;
-    match edit.kind {
-        ProjectKind::GitRepo => {
-            if !canonical.join(".git").exists() {
-                return Err("所选目录不是 Git 仓库（缺少 .git）".into());
-            }
-            if branch.is_empty() {
-                branch = detected_branch(&canonical)?;
-            }
+    if canonical.join(".git").exists() {
+        if branch.is_empty() {
+            branch = detected_branch(&canonical)?;
         }
-        ProjectKind::GraphiteProject => {
-            if !canonical.join("project.json").is_file() || !canonical.join("canvases").is_dir() {
-                return Err("所选目录不是 Graphite 项目（需要 project.json 和 canvases/）".into());
-            }
-            branch.clear();
-        }
-        ProjectKind::Folder => {
-            branch.clear();
-        }
+    } else {
+        branch.clear();
     }
     Ok((name, root_path, branch, description))
 }
@@ -150,7 +148,6 @@ impl EmployeeDirectory {
         let node = ProjectNode::new(
             id.clone(),
             name,
-            edit.kind,
             root_path,
             default_branch,
             description,
@@ -176,7 +173,6 @@ impl EmployeeDirectory {
         check_unique(&session, Some(id), &name, &root_path)?;
         let node = ProjectNode {
             name,
-            kind: edit.kind,
             root_path,
             default_branch,
             description,

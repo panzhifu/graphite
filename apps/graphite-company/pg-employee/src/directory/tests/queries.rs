@@ -450,7 +450,7 @@ fn disabled_memories_are_retained_but_not_recalled() {
 #[test]
 fn project_nodes_are_managed_on_the_overview_canvas() {
     use crate::directory::ProjectEdit;
-    use graphite_company_model::{ProjectKind, ProjectStatus};
+    use graphite_company_model::ProjectStatus;
     let fixture = Fixture::new();
     let directory = fixture.open();
     let base = fixture.config.parent().unwrap();
@@ -458,7 +458,6 @@ fn project_nodes_are_managed_on_the_overview_canvas() {
     std::fs::create_dir(&folder).unwrap();
     let edit = ProjectEdit {
         name: "真实项目".into(),
-        kind: ProjectKind::Folder,
         root_path: folder.to_string_lossy().into_owned(),
         default_branch: String::new(),
         description: "资料与文档".into(),
@@ -494,41 +493,41 @@ fn project_nodes_are_managed_on_the_overview_canvas() {
         ProjectStatus::Active
     );
 
-    let graphite = base.join("graphite-project");
-    std::fs::create_dir_all(graphite.join("canvases")).unwrap();
-    std::fs::write(graphite.join("project.json"), "{}").unwrap();
-    let graphite_id = directory
+    let repo = base.join("git-project");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let git_id = directory
         .add_project(&ProjectEdit {
-            name: "Graphite 项目".into(),
-            kind: ProjectKind::GraphiteProject,
-            root_path: graphite.to_string_lossy().into_owned(),
-            default_branch: "ignored".into(),
+            name: "Git 项目".into(),
+            root_path: repo.to_string_lossy().into_owned(),
+            default_branch: String::new(),
             description: String::new(),
         })
         .unwrap();
-    assert_eq!(graphite_id.to_string(), "PRJ-0002");
-    assert!(
+    assert_eq!(git_id.to_string(), "PRJ-0002");
+    assert_eq!(
         directory
             .snapshot()
             .unwrap()
-            .project(&graphite_id)
+            .project(&git_id)
             .unwrap()
-            .default_branch
-            .is_empty()
+            .default_branch,
+        "main"
     );
-
-    let bad = base.join("not-graphite");
-    std::fs::create_dir(&bad).unwrap();
-    assert!(matches!(
-        directory.add_project(&ProjectEdit {
-            name: "错误类型".into(),
-            kind: ProjectKind::GraphiteProject,
-            root_path: bad.to_string_lossy().into_owned(),
-            default_branch: String::new(),
-            description: String::new(),
-        }),
-        Err(DirectoryError::Invalid(_))
-    ));
 
     directory.delete_project(&id).unwrap();
     assert!(directory.snapshot().unwrap().project(&id).is_none());

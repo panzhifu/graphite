@@ -55,10 +55,17 @@ pub struct PeerMessageInput {
     pub body: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
+    /// Total prompt-side input tokens, including cached tokens.
     pub input_tokens: usize,
     pub output_tokens: usize,
+    /// Prompt tokens served from provider cache (subset of `input_tokens`).
+    #[serde(default)]
+    pub cache_read_tokens: usize,
+    /// Prompt tokens written to provider cache.
+    #[serde(default)]
+    pub cache_write_tokens: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -418,9 +425,20 @@ impl AgentLoop {
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
+            let request_started = Instant::now();
+            let mut first_delta_at: Option<Instant> = None;
             let response = self.model.complete_stream_with_cancel(
                 &request,
                 &mut |event| {
+                    if matches!(
+                        event,
+                        ModelStreamEvent::TextDelta(_)
+                            | ModelStreamEvent::ReasoningDelta(_)
+                            | ModelStreamEvent::ToolCallDelta(_)
+                    ) && first_delta_at.is_none()
+                    {
+                        first_delta_at = Some(Instant::now());
+                    }
                     match event {
                         ModelStreamEvent::TextDelta(delta) => {
                             on_event(AgentStreamEvent::TextDelta(delta))?;
@@ -434,11 +452,15 @@ impl AgentLoop {
                 },
                 cancellation,
             )?;
+            let response_finished = Instant::now();
+            let decode_ms = response_finished
+                .duration_since(first_delta_at.unwrap_or(request_started))
+                .as_millis() as u64;
 
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            self.record_usage(session, &request, &response);
+            self.record_usage(session, &request, &response, decode_ms);
 
             let used_tool = self.apply_response_with_cancel(
                 session,
@@ -612,6 +634,7 @@ impl AgentLoop {
         session: &mut Session,
         request: &ModelRequest,
         response: &ModelResponse,
+        decode_ms: u64,
     ) {
         if self.context_window == 0 {
             return;
@@ -629,6 +652,9 @@ impl AgentLoop {
             context_window: self.context_window,
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            decode_ms,
             system_tokens: breakdown.system_tokens,
             tools_tokens: breakdown.tools_tokens,
             message_tokens: breakdown.message_tokens,

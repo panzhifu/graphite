@@ -37,7 +37,24 @@ enum Inner {
     Sandbox(crate::windows_sandbox::WindowsChild),
 }
 
-pub(crate) fn spawn(spec: SpawnSpec) -> Result<SpawnedChild, ShellError> {
+fn normalize_cwd(path: &std::path::Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+pub(crate) fn spawn(mut spec: SpawnSpec) -> Result<SpawnedChild, ShellError> {
+    // Windows shells such as cmd.exe reject extended-length `\\?\` paths as
+    // their working directory and silently fall back to the Windows directory.
+    spec.cwd = normalize_cwd(&spec.cwd);
     #[cfg(windows)]
     if let Some((mode, workspace)) = &spec.sandbox
         && *mode != SandboxMode::DangerFullAccess
@@ -178,4 +195,26 @@ fn normalize_std_status(status: std::process::ExitStatus) -> i32 {
         }
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn normalizes_windows_extended_length_cwd() {
+        assert_eq!(
+            normalize_cwd(std::path::Path::new(r"\\?\C:\projects\demo")),
+            PathBuf::from(r"C:\projects\demo")
+        );
+        assert_eq!(
+            normalize_cwd(std::path::Path::new(r"\\?\UNC\server\share\demo")),
+            PathBuf::from(r"\\server\share\demo")
+        );
+        assert_eq!(
+            normalize_cwd(std::path::Path::new(r"C:\projects\demo")),
+            PathBuf::from(r"C:\projects\demo")
+        );
+    }
 }

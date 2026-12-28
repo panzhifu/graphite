@@ -158,6 +158,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
     let l1: BTreeSet<String> = [
         MEMBER_READ,
         PROJECT_READ,
+        PROJECT_MANAGE,
         MEMORY_READ,
         MEMORY_PROPOSE,
         MESSAGE_READ,

@@ -266,10 +266,68 @@ pub struct CompanyRuntime {
     pub level: u32,
 }
 
+/// Default top-level agent employee id (`King` / `GH-0000`).
+pub const DEFAULT_BOSS_ID: &str = "GH-0000";
+
+fn employee_exists(root: &Path, employee_id: &str) -> bool {
+    let Ok(id) = graphite_company_model::EmployeeId::parse(employee_id) else {
+        return false;
+    };
+    EmployeeDirectory::open_at(root)
+        .ok()
+        .and_then(|directory| directory.snapshot().ok())
+        .is_some_and(|snapshot| snapshot.employee(&id).is_some())
+}
+
+/// Bootstrap the default top-level agent (`GH-0000`) to L3 at application
+/// startup when it exists and has no explicit permission level yet.
+pub fn ensure_default_boss(config_root: &Path) -> Result<(), String> {
+    let data_dir = config_root.join("agent-company");
+    std::fs::create_dir_all(&data_dir).map_err(|error| format!("无法创建公司数据目录：{error}"))?;
+    let mut permissions = CompanyPermissions::open(&data_dir.join("agent_company.db"))
+        .map_err(|error| format!("无法打开公司权限库：{error}"))?;
+    let directory = EmployeeDirectory::open_at(config_root)
+        .map_err(|error| format!("无法打开员工总览：{error}"))?;
+    let snapshot = directory
+        .snapshot()
+        .map_err(|error| format!("无法读取员工总览：{error}"))?;
+    let id = graphite_company_model::EmployeeId::parse(DEFAULT_BOSS_ID)
+        .map_err(|error| error.to_string())?;
+    if snapshot.employee(&id).is_none() {
+        let edit = pg_employee::directory::EmployeeEdit {
+            name: "King".into(),
+            direction: "总控".into(),
+            acting: None,
+            manager_id: None,
+            role_ids: Vec::new(),
+            skills: Vec::new(),
+        };
+        directory
+            .add_employee(
+                &id,
+                graphite_company_model::EmploymentStatus::Active,
+                None,
+                &edit,
+            )
+            .map_err(|error| format!("无法创建默认总智能体 {DEFAULT_BOSS_ID}：{error}"))?;
+    }
+    let has_level = permissions
+        .employee_level(DEFAULT_BOSS_ID)
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if !has_level {
+        permissions
+            .set_employee_level("operator", DEFAULT_BOSS_ID, LEVEL_BOSS)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 impl CompanyRuntime {
     /// Open the company database and overview snapshot for `employee_id`.
-    /// The boss (GH-0001) is bootstrapped to L3 when no explicit level exists
-    /// yet, matching "总智能体默认拥有公司全部能力".
+    /// `GH-0000` (the default top-level agent) is bootstrapped to L3 when no
+    /// explicit level exists yet. A company without `GH-0000` keeps the legacy
+    /// single-agent bootstrap for `GH-0001`; every other employee defaults to L1.
     pub fn open_at(config_root: &Path, employee_id: &str) -> Result<Self, String> {
         Self::open_at_with_message_depth(config_root, employee_id, 0)
     }
@@ -284,21 +342,31 @@ impl CompanyRuntime {
             .map_err(|error| format!("无法创建公司数据目录：{error}"))?;
         let mut permissions = CompanyPermissions::open(&data_dir.join("agent_company.db"))
             .map_err(|error| format!("无法打开公司权限库：{error}"))?;
-        if employee_id == "GH-0001"
-            && permissions
-                .employee_level(employee_id)
-                .map_err(|error| error.to_string())?
-                .is_none()
-        {
-            permissions
-                .set_employee_level("operator", employee_id, LEVEL_BOSS)
-                .map_err(|error| error.to_string())?;
-        }
         let directory = EmployeeDirectory::open_at(config_root)
             .map_err(|error| format!("无法打开员工总览：{error}"))?;
         let snapshot = directory
             .snapshot()
             .map_err(|error| format!("无法读取员工总览：{error}"))?;
+        let has_explicit_level = permissions
+            .employee_level(employee_id)
+            .map_err(|error| error.to_string())?
+            .is_some();
+        if !has_explicit_level {
+            let default_boss_known = graphite_company_model::EmployeeId::parse(DEFAULT_BOSS_ID)
+                .ok()
+                .is_some_and(|id| snapshot.employee(&id).is_some())
+                || permissions
+                    .employee_level(DEFAULT_BOSS_ID)
+                    .map_err(|error| error.to_string())?
+                    .is_some();
+            let is_default_boss = employee_id == DEFAULT_BOSS_ID;
+            let legacy_single_agent = employee_id == "GH-0001" && !default_boss_known;
+            if is_default_boss || legacy_single_agent {
+                permissions
+                    .set_employee_level("operator", employee_id, LEVEL_BOSS)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
         if let Ok(id) = graphite_company_model::EmployeeId::parse(employee_id)
             && let Some(node) = snapshot.employee(&id)
             && !pg_employee::directory::is_canvas_visible(node.profile.status)

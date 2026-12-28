@@ -5,10 +5,12 @@
 //! window is read from the configured model's provider metadata.
 
 use super::super::EmployeeView;
+use super::stats::{ChatStats, format_speed, format_tokens};
 use gpui_kit::{
     AnyElement, Context, Hsla, IntoElement, ParentElement, Styled,
+    assets::IconName,
     component::{
-        ActiveTheme, Sizable as _, Theme,
+        ActiveTheme, Icon, Sizable as _, Theme,
         button::{Button, ButtonVariants as _},
         h_flex,
         progress::ProgressCircle,
@@ -19,29 +21,6 @@ use gpui_kit::{
     px, relative,
 };
 use pg_agent_core::{ContextBudget, ContextSnapshot};
-
-fn scaled(value: f64) -> String {
-    if value >= 100. {
-        format!("{value:.0}")
-    } else {
-        let rounded = (value * 10.).round() / 10.;
-        if (rounded - rounded.trunc()).abs() < 0.05 {
-            format!("{rounded:.0}")
-        } else {
-            format!("{rounded:.1}")
-        }
-    }
-}
-
-fn format_tokens(value: usize) -> String {
-    if value < 1_000 {
-        value.to_string()
-    } else if value < 1_000_000 {
-        format!("{}K", scaled(value as f64 / 1_000.))
-    } else {
-        format!("{}M", scaled(value as f64 / 1_000_000.))
-    }
-}
 
 fn meter_color(percent: u32, theme: &Theme) -> Hsla {
     if percent >= 95 {
@@ -98,18 +77,90 @@ impl EmployeeView {
         pg_agent_core::context_snapshot(&self.chat.session, budget)
     }
 
-    pub(super) fn context_meter_status(
+    /// Composer-dock style readings placed at the bottom of the left chat
+    /// panel: activity (turns/steps/speed), token usage (total/cache hit) and
+    /// the context-occupancy ring.
+    pub(super) fn chat_status_dock(
         &self,
-        snapshot: &ContextSnapshot,
+        snapshot: Option<&ContextSnapshot>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let theme = cx.theme();
-        let percent = snapshot.percent();
-        let color = meter_color(percent, theme);
-        h_flex()
+        let stats = ChatStats::from_session(&self.chat.session);
+        let show_activity = stats.steps > 0;
+        let show_usage = stats.total_tokens() > 0;
+        if !show_activity && !show_usage && snapshot.is_none() {
+            return None;
+        }
+        let mut row = h_flex()
             .w_full()
+            .flex_wrap()
             .items_center()
-            .child(
+            .gap_x(px(2.))
+            .gap_y(px(2.))
+            .px(px(6.))
+            .py(px(3.));
+        if show_activity {
+            let mut label = format!("{} 轮 {} 步", stats.turns, stats.steps);
+            if let Some(speed) = stats.tokens_per_second() {
+                label.push_str(" · ");
+                label.push_str(&format_speed(speed));
+            }
+            row = row.child(
+                Button::new("chat-stat-activity")
+                    .ghost()
+                    .xsmall()
+                    .tooltip(label.clone())
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                Icon::new(IconName::Gauge)
+                                    .size(px(13.))
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.muted_foreground)
+                                    .child(label),
+                            ),
+                    ),
+            );
+        }
+        if show_usage {
+            let mut label = format!("{} tok", format_tokens(stats.total_tokens()));
+            if let Some(percent) = stats.cache_hit_percent() {
+                label.push_str(&format!(" · 缓存命中 {percent}%"));
+            }
+            row = row.child(
+                Button::new("chat-stat-usage")
+                    .ghost()
+                    .xsmall()
+                    .tooltip(label.clone())
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                Icon::new(IconName::Database)
+                                    .size(px(13.))
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.muted_foreground)
+                                    .child(label),
+                            ),
+                    ),
+            );
+        }
+        if let Some(snapshot) = snapshot {
+            let percent = snapshot.percent();
+            let color = meter_color(percent, theme);
+            row = row.child(
                 Button::new("chat-context-meter")
                     .ghost()
                     .xsmall()
@@ -121,22 +172,23 @@ impl EmployeeView {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(5.))
+                            .gap(px(4.))
                             .child(
                                 ProgressCircle::new("chat-context-ring")
                                     .value(percent as f32)
                                     .color(color)
-                                    .with_size(px(20.)),
+                                    .with_size(px(16.)),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(10.5))
                                     .text_color(color)
                                     .child(format!("{percent}%")),
                             ),
                     ),
-            )
-            .into_any_element()
+            );
+        }
+        Some(row.into_any_element())
     }
 
     pub(super) fn context_meter_panel(
@@ -248,18 +300,5 @@ impl EmployeeView {
             ))
             .child(meter_row("模型", snapshot.model.clone(), None, theme));
         panel.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::format_tokens;
-
-    #[test]
-    fn formats_compact_token_counts() {
-        assert_eq!(format_tokens(950), "950");
-        assert_eq!(format_tokens(32_000), "32K");
-        assert_eq!(format_tokens(18_200), "18.2K");
-        assert_eq!(format_tokens(1_200_000), "1.2M");
     }
 }

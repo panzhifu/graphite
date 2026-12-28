@@ -146,8 +146,9 @@ impl TaskPanel {
         if let Some(project_id) = task.project_id() {
             let project = snapshot.projects.get(project_id);
             let project_name = project.map(|p| p.name.as_str()).unwrap_or(project_id);
-            let project_kind = project.map(|p| p.kind.as_str()).unwrap_or("unknown");
             let project_root = project.map(|p| p.root_path.as_str()).unwrap_or("");
+            let is_git =
+                project.is_some_and(|p| std::path::Path::new(&p.root_path).join(".git").exists());
             let mut section = v_flex()
                 .w_full()
                 .gap_2()
@@ -165,7 +166,7 @@ impl TaskPanel {
                     div()
                         .text_size(px(11.))
                         .text_color(theme.muted_foreground)
-                        .child(format!("{project_kind} · {project_root}")),
+                        .child(project_root.to_owned()),
                 )
                 .child(
                     h_flex()
@@ -179,7 +180,7 @@ impl TaskPanel {
                             cx,
                             move |panel, cx| panel.run_project_check(task_id, cx),
                         ))
-                        .when(project.is_some_and(|p| p.kind == "git_repo"), |row| {
+                        .when(is_git, |row| {
                             row.child(self.action_button(
                                 "task-project-merge",
                                 "合并项目",

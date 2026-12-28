@@ -65,7 +65,6 @@ fn project_nodes_are_registered_updated_archived_and_deleted_as_tools() {
         "company.project.register",
         json!({
             "name": "真实项目",
-            "kind": "folder",
             "root_path": root.to_string_lossy(),
             "description": "演示项目目录"
         }),
@@ -154,6 +153,41 @@ fn project_nodes_are_registered_updated_archived_and_deleted_as_tools() {
 }
 
 #[test]
+fn register_creates_missing_directory_only_when_requested() {
+    let (dir, registry, mut ctx) = setup();
+    let boss = PermissionAccess::for_employee(&ctx.permissions, "GH-0001").unwrap();
+    let missing = dir.path().join("nested").join("new-project");
+    let error = call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.project.register",
+        json!({
+            "name": "新建项目",
+            "root_path": missing.to_string_lossy(),
+        }),
+    )
+    .unwrap_err();
+    assert!(!missing.exists());
+    assert!(error.to_string().contains("不存在"));
+    let created = call(
+        registry.runtime(),
+        &boss,
+        &mut ctx,
+        "company.project.register",
+        json!({
+            "name": "新建项目",
+            "root_path": missing.to_string_lossy(),
+            "create_dir": true,
+            "description": "由智能体创建"
+        }),
+    )
+    .unwrap();
+    assert_eq!(created["project_id"], "PRJ-0001");
+    assert!(missing.is_dir());
+}
+
+#[test]
 fn project_tools_follow_profile_capabilities_and_risks() {
     let (dir, registry, _ctx) = setup();
     let employee = CompanyRuntime::open_at(dir.path(), "GH-0099").unwrap();
@@ -175,7 +209,7 @@ fn project_tools_follow_profile_capabilities_and_risks() {
             .any(|name| name == "company.project.query")
     );
     assert!(
-        !employee_names
+        employee_names
             .iter()
             .any(|name| name == "company.project.register")
     );

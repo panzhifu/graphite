@@ -1,7 +1,10 @@
 //! Persistent per-employee chat sessions stored as JSONL under
 //! `agent-company/employee-sessions/<employee_id>/`.
 
-use super::approval::{ChatMessage, Role};
+use super::approval::{
+    ChatMessage, ChatToolCall, Role, assistant_message_mut, mark_unfinished_tools,
+    record_tool_result,
+};
 use super::images;
 use pg_agent_core::{Session, SessionEvent, SessionStore};
 use std::path::{Path, PathBuf};
@@ -52,8 +55,8 @@ pub(super) fn save_at(root: &Path, employee_id: &str, session: &Session) -> Resu
     store.persist(session).map_err(|error| error.to_string())
 }
 
-/// Rebuild the visible chat bubbles from stored session events. Tool calls
-/// and results remain part of the model context but stay hidden in the UI.
+/// Rebuild the visible chat bubbles from stored session events, including
+/// each tool call's arguments, status and output.
 pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
     let mut messages: Vec<ChatMessage> = Vec::new();
     for event in session.events() {
@@ -64,6 +67,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 reasoning: String::new(),
                 images: Vec::new(),
                 peer_from: None,
+                tools: Vec::new(),
             }),
             SessionEvent::UserWithImages {
                 text,
@@ -77,6 +81,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                     .filter_map(|model| images::from_model(model).ok())
                     .collect(),
                 peer_from: None,
+                tools: Vec::new(),
             }),
             SessionEvent::Assistant { text } => {
                 if text.trim().is_empty() {
@@ -96,6 +101,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                         reasoning: String::new(),
                         images: Vec::new(),
                         peer_from: None,
+                        tools: Vec::new(),
                     });
                 }
             }
@@ -107,10 +113,26 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 reasoning: String::new(),
                 images: Vec::new(),
                 peer_from: Some(sender_name.clone()),
+                tools: Vec::new(),
             }),
+            SessionEvent::ToolCall {
+                name, arguments, ..
+            } => {
+                let message = assistant_message_mut(&mut messages);
+                message
+                    .tools
+                    .push(ChatToolCall::new(name.clone(), arguments));
+            }
+            SessionEvent::ToolResult {
+                name, output, ok, ..
+            } => {
+                let message = assistant_message_mut(&mut messages);
+                record_tool_result(message, name, *ok, output.clone());
+            }
             _ => {}
         }
     }
+    mark_unfinished_tools(&mut messages, "未完成（回复已中断）");
     messages
 }
 
@@ -118,6 +140,62 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
 mod tests {
     use super::*;
     use pg_agent_core::SessionId;
+
+    #[test]
+    fn replays_tool_calls_with_status_arguments_and_output() {
+        let mut session = Session::new(SessionId::new("tools"));
+        session.append(SessionEvent::User {
+            text: "查看".into(),
+        });
+        let call_id = pg_agent_core::ToolCallId::new("call-1");
+        session.append(SessionEvent::ToolCall {
+            id: call_id.clone(),
+            name: "developer.shell".into(),
+            arguments: serde_json::json!({"command": "git status", "workdir": "repo"}),
+        });
+        session.append(SessionEvent::ToolResult {
+            call_id,
+            name: "developer.shell".into(),
+            output: "clean".into(),
+            ok: true,
+        });
+        session.append(SessionEvent::Assistant {
+            text: "工作区干净".into(),
+        });
+        let messages = messages(&session);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, Role::User);
+        let assistant = &messages[1];
+        assert_eq!(assistant.role, Role::Assistant);
+        assert_eq!(assistant.text, "工作区干净");
+        assert_eq!(assistant.tools.len(), 1);
+        assert_eq!(assistant.tools[0].name, "developer.shell");
+        assert_eq!(assistant.tools[0].summary, "git status  @ repo");
+        assert_eq!(
+            assistant.tools[0].status,
+            super::super::approval::ToolCallStatus::Succeeded
+        );
+        assert_eq!(assistant.tools[0].output, "clean");
+    }
+
+    #[test]
+    fn replays_interrupted_tool_call_as_failed() {
+        let mut session = Session::new(SessionId::new("interrupted"));
+        session.append(SessionEvent::ToolCall {
+            id: pg_agent_core::ToolCallId::new("call-1"),
+            name: "developer.shell".into(),
+            arguments: serde_json::json!({"command": "ls"}),
+        });
+        let messages = messages(&session);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "");
+        assert_eq!(messages[0].tools.len(), 1);
+        assert_eq!(
+            messages[0].tools[0].status,
+            super::super::approval::ToolCallStatus::Failed
+        );
+        assert!(messages[0].tools[0].output.contains("未完成"));
+    }
 
     #[test]
     fn saves_and_loads_latest_session_per_employee() {

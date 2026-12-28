@@ -10,6 +10,7 @@ export const agent = {
   dir: "~/.config/graphite",
   config: "~/.config/graphite/config.json",
   format: "json",
+  // Magpie writes the selected gateway model id (e.g. qwenwork/deepseek-flash).
   model: "ai.model",
   notice: "重新打开 Graphite 的 Agent 面板或重启 Graphite 后生效。",
 };
@@ -18,10 +19,11 @@ export function connect({ gateway }) {
   if (!gateway || typeof gateway.v1 !== "string" || !gateway.v1.trim()) {
     throw new Error("Graphite: Magpie gateway URL is missing");
   }
+  const baseUrl = gateway.v1.trim().replace(/\/+$/, "");
   return {
     "ai.provider": "openai-compatible",
     "ai.api": "openai-completions",
-    "ai.base_url": gateway.v1,
+    "ai.base_url": baseUrl,
   };
 }
 

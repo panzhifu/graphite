@@ -35,7 +35,7 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
 - **数据形状**：新增无 UI、无文档依赖的 `crates/pg-shell`，提供 `ShellRequest`、`ShellOutput`、`ShellError` 与本地执行器 `LocalShell`；同步 API，适配 `pg-tool-runtime::Tool::execute`。
 - **执行契约**：每次调用启动全新 shell 进程；POSIX 使用 `bash -c`（回退 `sh -c`），Windows 优先 Git Bash（`bash.exe -c`），否则 PowerShell（`pwsh.exe` / `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`），最后 `cmd /C`。超时/取消终止整个进程树。
 - **输出**：合并 stdout/stderr；内存只保留尾部，默认上限 2000 行 / 50KB（双上限先到先截断）；超过上限时把完整输出写入临时文件，返回 `full_output_path` 并保留到调用结束（不自动删除，供后续读取）；未截断时不保留临时文件。
-- **工作区约束**：`developer.shell` 的 `workspace` 必须是已注册的 active 项目根路径或该仓库的 linked worktree（复用 `code_tool` 的工作区解析）；`workdir` 为工作区内相对路径。shell 本身不做路径 jail，修改类命令应优先在 linked worktree 中执行。
+- **工作区约束**：`developer.shell` 的 `workspace` 必须是已注册的 active 项目根路径或该仓库的 linked worktree（复用 `code_tool` 的工作区解析）；`workdir` 为工作区内相对路径。shell 本身不做路径 jail；已登记 active 项目根目录和 linked worktree 都作为可开发项目目录；Git 项目可用 worktree 做分支隔离。
 - **权限**：新增能力 `developer.shell`，默认仅 L3 总智能体拥有，可按能力覆盖授予；风险为 `ToolRisk::Shell`，`PermissionMode::Trust` 下自动进入 `ChatApproval` 人工确认；不加入 `auto_permitted` 自动放行列表。
 - **审计**：每次执行写入 `company_permission_audit`（actor、`workspace:<path>`、`shell.exec`、能力 `developer.shell`、命令摘要 + 退出码 + 是否截断）。
 - **不做兼容层**：直接注册进 `CompanyToolRegistry`；不引入后台 job、PTY、沙箱或命令自动放行，留待后续阶段。
@@ -111,10 +111,10 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
 
 ### 阶段 10：Windows 原生沙箱后端（已实现）
 
-- [x] 受限令牌 + capability SID + ACL + 私有桌面（`crates/pg-shell/src/windows_sandbox.rs`）：
+- [x] 受限令牌 + capability SID + ACL + `WinSta0\Default` 交互桌面（`crates/pg-shell/src/windows_sandbox.rs`）：
   - **工作区 capability SID**：由规范化工作区路径哈希生成确定性 `S-1-5-21-…`；`workspace-write` 模式下用 Win32 ACL API 给工作区根目录授予 `Modify`（`(OI)(CI)` 继承，已有文件自动传播），并放入 restricting SIDs；`read-only` 不授予也不放入该 SID
   - **每会话 SID 与私有临时目录**：每次启动生成随机会话 SID，创建私有临时目录并授予该 SID 写权限（仅 `workspace-write`；`read-only` 不授予，仅保留可读环境），`TEMP/TMP/TMPDIR` 指向该目录；`read-only` 额外设置 `GIT_OPTIONAL_LOCKS=0`
-  - **私有桌面**：每次启动用 `CreateDesktopW` + SDDL DACL 创建 `GraphiteSandboxDesktop-*`（当前用户 full + 会话 SID `DESKTOP_PARTICIPANT_ACCESS`），`STARTUPINFOW.lpDesktop` 指向 `WinSta0\<name>`，进程结束后在 `Drop` 中关闭桌面并删除临时目录
+  - **桌面**：早期使用 `CreateDesktopW` 私有桌面，但会令 `git.exe`/MSYS2 在受限令牌下 `STATUS_DLL_INIT_FAILED (0xC0000142)`；现改为 `STARTUPINFOW.lpDesktop = WinSta0\Default` 并 `SW_HIDE` 隐藏窗口，限制仍由受限令牌/capability SID/ACL/临时目录保障，进程结束后删除临时目录
   - **受限令牌**：`CreateRestrictedToken` flags `DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED`；restricting SIDs = 工作区 capability SID（仅 workspace-write）+ 会话 SID + logon SID + Everyone + BUILTIN\Users；开启 `SeChangeNotifyPrivilege`，默认 DACL 授予当前用户/logon/Everyone 读写执行
   - **启动**：`CreateProcessAsUserW` + `DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT` + NUL/管道句柄 + 自建 UTF-16 环境块（`CREATE_NO_WINDOW` 在受限令牌下会导致 `STATUS_DLL_INIT_FAILED`，改用 `DETACHED_PROCESS`）；`CreateProcessAsUserW` 失败返回结构化错误并回滚临时目录
   - **Shell 选择**：Windows 受限沙箱下经 `LocalShell::for_sandbox` 选择 `cmd.exe /C`（Git Bash 需要 Cygwin 共享内存、PowerShell 在受限令牌下 DLL 初始化失败，均无法在沙箱内启动）；`cmd` 持久终端用 `/Q /V:ON` + `set __graphite_rc=!errorlevel!` 标记帧支持（阶段 9 的 bash/PowerShell 持久终端保持可用）
@@ -139,7 +139,7 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
 
 - 2026-12-28：阶段 10 调研与评估：查阅 `codex-rs/windows-sandbox-rs`（约 3 万行）的受限令牌/capability SID/私有桌面/ACL/ConPTY 实现，并在 `pg-shell` 做了最小受限令牌启动实验；确认缺少私有桌面 ACL 与 capability SID ACL 时无法既启动进程又限制写入，实验代码已回退到 `policy-only`，保留阶段 10 待实现。验证：`cargo fmt --all -- --check`、`python -I scripts/check_file_lines.py`、pg-shell / graphite-company clippy 与测试通过（pg-shell 27、graphite-company 412）。
 
-- 2026-12-28：完成阶段 10（Windows 原生沙箱）：实现工作区 capability SID + ACL 继承授权、每次启动私有桌面 DACL、会话 SID 私有临时目录、`CreateRestrictedToken(WRITE_RESTRICTED)` + `CreateProcessAsUserW`，Windows 沙箱 shell 使用 `cmd.exe`（Git Bash/PowerShell 在受限令牌下无法启动），新增 cmd 持久终端标记帧；`developer.sandbox.get` 在 Windows 报告 `backend=windows-restricted-token`。验证：`cargo fmt --all -- --check`、`python -I scripts/check_file_lines.py`（721 文件）、pg-shell / graphite-company clippy 通过；`cargo test --locked --package pg-shell` 28 通过（含 Windows 受限令牌沙箱与 cmd 持久终端）；`cargo test --locked --package graphite-company` 412 通过 / 0 失败 / 3 忽略。
+- 2026-12-28：完成阶段 10（Windows 原生沙箱）：实现工作区 capability SID + ACL 继承授权、每次启动私有桌面 DACL、会话 SID 私有临时目录、`CreateRestrictedToken(WRITE_RESTRICTED)` + `CreateProcessAsUserW`，Windows 沙箱 shell 默认使用 `cmd.exe`，新增 cmd 持久终端标记帧；`developer.sandbox.get` 在 Windows 报告 `backend=windows-restricted-token`。验证：`cargo fmt --all -- --check`、`python -I scripts/check_file_lines.py`（721 文件）、pg-shell / graphite-company clippy 通过；`cargo test --locked --package pg-shell` 28 通过（含 Windows 受限令牌沙箱与 cmd 持久终端）；`cargo test --locked --package graphite-company` 412 通过 / 0 失败 / 3 忽略。
 
 - 2026-12-28：移除 `developer.pi` 工具与 `crates/pg-developer`（Pi 后端适配层），同步删除 `developer.pi` 能力、注册与测试断言，更新 `docs/adr/0010`（标记废弃）、`docs/17`、`docs/25`、`GLOSSARY` 与权限测试；`developer.*` 现全部为仓内原生工具。
 

@@ -86,7 +86,7 @@ impl Tool<CompanyPermissionContext> for ShellTool {
         let description = optional_str(object, "description")?.unwrap_or_default();
         let timeout_secs = timeout_secs(object)?;
         let background = optional_bool(object, "run_in_background", false)?;
-        let workspace = resolve_workspace(ctx, workspace_arg, false)?;
+        let workspace = resolve_workspace(ctx, workspace_arg)?;
         let workdir = object.get("workdir").and_then(Value::as_str).unwrap_or("");
         let (dir, _) = jailed_path(&workspace, workdir, false)
             .map_err(|error| invalid(&format!("invalid workdir: {error}")))?;

@@ -1,7 +1,7 @@
 //! Employee chat panel frame and composer rendering.
 
 use super::super::{EmployeeView, HistoryNext, HistoryPrevious};
-use super::approval::{Role, truncate_chars};
+use super::approval::{Role, ToolCallStatus, truncate_chars};
 use super::images;
 use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled,
@@ -21,9 +21,12 @@ use pg_canvas_ui::{scroll::floating_scrollbar, voice::voice_panel};
 
 impl EmployeeView {
     pub(crate) fn chat_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.chat.visible {
+            return None;
+        }
         let target = self.chat.target.as_ref()?;
         let scroll = self.chat_messages(target, cx);
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let unread = self.unread_count(&target.id);
         let scroll_area = div()
             .relative()
@@ -44,6 +47,15 @@ impl EmployeeView {
                 message.role == Role::Assistant
                     && message.text.trim().is_empty()
                     && !message.reasoning.trim().is_empty()
+                    && message.tools.is_empty()
+            });
+        let tool_running = self.chat.streaming
+            && self.chat.messages.last().is_some_and(|message| {
+                message.role == Role::Assistant
+                    && message
+                        .tools
+                        .iter()
+                        .any(|tool| tool.status == ToolCallStatus::Running)
             });
         let mut panel = v_flex()
             .id("employee-chat-panel")
@@ -111,7 +123,9 @@ impl EmployeeView {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(theme.primary)
-                                .child(if thinking {
+                                .child(if tool_running {
+                                    "调用工具中…"
+                                } else if thinking {
                                     "思考中…"
                                 } else {
                                     "回复中…"
@@ -128,6 +142,29 @@ impl EmployeeView {
                     }),
             )
             .child(scroll_area);
+        let snapshot = self.context_meter_snapshot();
+        let dock = self.chat_status_dock(snapshot.as_ref(), cx);
+        if let Some(dock) = dock {
+            let mut footer = v_flex()
+                .relative()
+                .w_full()
+                .border_t_1()
+                .border_color(theme.border.alpha(0.6))
+                .child(dock);
+            if self.chat.context_open
+                && let Some(snapshot) = &snapshot
+            {
+                footer = footer.child(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .right(px(8.))
+                        .bottom(px(34.))
+                        .child(self.context_meter_panel(snapshot, cx)),
+                );
+            }
+            panel = panel.child(footer);
+        }
         if let Some(error) = &self.chat.error {
             panel = panel.child(
                 div()
@@ -189,6 +226,9 @@ impl EmployeeView {
     }
 
     pub(crate) fn chat_composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.chat.visible {
+            return None;
+        }
         let input = self.chat.input.clone()?;
         let voice = self.chat.voice.clone()?;
         let theme = cx.theme();
@@ -253,42 +293,6 @@ impl EmployeeView {
             column = column.child(strip);
         }
         column = column.child(row);
-        let snapshot = if self.chat.streaming {
-            None
-        } else {
-            self.context_meter_snapshot()
-        };
-        let Some(snapshot) = snapshot else {
-            return Some(column.into_any_element());
-        };
-        let status = self.context_meter_status(&snapshot, cx);
-        let panel = self
-            .chat
-            .context_open
-            .then(|| self.context_meter_panel(&snapshot, cx));
-        let mut stack = v_flex()
-            .relative()
-            .w_full()
-            .gap_1()
-            .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && view.chat.context_open {
-                    view.chat.context_open = false;
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(column)
-            .child(status);
-        if let Some(panel) = panel {
-            stack = stack.child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .bottom(px(32.))
-                    .w_full()
-                    .child(panel),
-            );
-        }
-        Some(stack.into_any_element())
+        Some(column.into_any_element())
     }
 }

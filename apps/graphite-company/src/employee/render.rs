@@ -222,6 +222,10 @@ impl Render for EmployeeView {
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
+                        if view.close_context_panel(cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
                         if view.settings_open {
                             view.close_settings(cx);
                             cx.stop_propagation();

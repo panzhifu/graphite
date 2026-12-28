@@ -133,10 +133,7 @@ impl OpenAiCompatibleAdapter {
             }
         }
 
-        let usage = response.usage.map(|usage| TokenUsage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-        });
+        let usage = response.usage.map(OpenAiUsage::into_token_usage);
         Ok(ModelResponse { actions, usage })
     }
 
@@ -174,10 +171,7 @@ impl OpenAiCompatibleAdapter {
 
             let chunk: OpenAiStreamChunk = serde_json::from_str(data).map_err(AgentError::Json)?;
             if let Some(chunk_usage) = chunk.usage {
-                usage = Some(TokenUsage {
-                    input_tokens: chunk_usage.prompt_tokens,
-                    output_tokens: chunk_usage.completion_tokens,
-                });
+                usage = Some(chunk_usage.into_token_usage());
             }
 
             let Some(choice) = chunk.choices.first() else {
@@ -368,6 +362,33 @@ struct OpenAiFunctionDelta {
 struct OpenAiUsage {
     prompt_tokens: usize,
     completion_tokens: usize,
+    #[serde(default)]
+    prompt_tokens_details: Option<OpenAiPromptTokensDetails>,
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiPromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<usize>,
+}
+
+impl OpenAiUsage {
+    fn into_token_usage(self) -> TokenUsage {
+        let cache_read_tokens = self
+            .prompt_tokens_details
+            .and_then(|details| details.cached_tokens)
+            .or(self.prompt_cache_hit_tokens)
+            .unwrap_or(0)
+            .min(self.prompt_tokens);
+        TokenUsage {
+            input_tokens: self.prompt_tokens,
+            output_tokens: self.completion_tokens,
+            cache_read_tokens,
+            cache_write_tokens: 0,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -471,7 +492,9 @@ mod tests {
             response.usage,
             Some(TokenUsage {
                 input_tokens: 2,
-                output_tokens: 4
+                output_tokens: 4,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })
         );
     }
@@ -501,10 +524,30 @@ mod tests {
             response.usage,
             Some(TokenUsage {
                 input_tokens: 1,
-                output_tokens: 2
+                output_tokens: 2,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })
         );
         assert!(matches!(events.last(), Some(ModelStreamEvent::Done(_))));
+    }
+
+    #[test]
+    fn parses_cached_prompt_tokens_from_openai_and_deepseek_fields() {
+        let openai = r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":80}}}"#;
+        let usage = OpenAiCompatibleAdapter::parse_response_body(openai)
+            .unwrap()
+            .usage
+            .unwrap();
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.cache_read_tokens, 80);
+
+        let deepseek = r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_cache_hit_tokens":75}}"#;
+        let usage = OpenAiCompatibleAdapter::parse_response_body(deepseek)
+            .unwrap()
+            .usage
+            .unwrap();
+        assert_eq!(usage.cache_read_tokens, 75);
     }
 
     #[test]

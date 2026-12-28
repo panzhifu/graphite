@@ -17,9 +17,14 @@ pub(super) enum ProjectDiffPanelEvent {
     Close,
 }
 
+enum DiffOutcome {
+    Loaded(Result<WorkingDiff, String>),
+    NotGit,
+}
+
 pub(super) struct ProjectDiffPanel {
     project: Project,
-    diff: Option<Result<WorkingDiff, String>>,
+    diff: Option<DiffOutcome>,
     loading: bool,
     focus: FocusHandle,
     selected_file: usize,
@@ -92,17 +97,18 @@ impl ProjectDiffPanel {
         self.file_scroll.set_offset(Default::default());
         self.diff_scroll.set_offset(Default::default());
         cx.notify();
-        let kind = self.project.kind.clone();
         let root = self.project.root_path.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    if kind != "git_repo" {
-                        return Err("该项目节点不是 Git 仓库，无法查看 Git Diff".to_owned());
+                    if !std::path::Path::new(&root).join(".git").exists() {
+                        return DiffOutcome::NotGit;
                     }
-                    let repo = WorktreeRepo::open(&root).map_err(|error| error.to_string())?;
-                    repo.working_diff().map_err(|error| error.to_string())
+                    let loaded = WorktreeRepo::open(&root)
+                        .and_then(|repo| repo.working_diff())
+                        .map_err(|error| error.to_string());
+                    DiffOutcome::Loaded(loaded)
                 })
                 .await;
             let _ = this.update(cx, |panel, cx| {
@@ -367,14 +373,39 @@ impl ProjectDiffPanel {
                 .text_color(theme.muted_foreground)
                 .child("正在读取 Git Diff…")
                 .into_any_element(),
-            Some(Err(error)) => div()
+            Some(DiffOutcome::NotGit) => v_flex()
+                .flex_1()
+                .min_h_0()
+                .p(px(22.))
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child("该项目不是 Git 仓库"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("项目目录：{}", self.project.root_path)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child("普通项目目录没有 Git 分支与 Diff；可直接在左侧对话中让智能体在项目根目录读写文件。"),
+                )
+                .into_any_element(),
+            Some(DiffOutcome::Loaded(Err(error))) => div()
                 .flex_1()
                 .p(px(22.))
                 .text_size(px(12.))
                 .text_color(theme.danger)
                 .child(format!("读取 Git Diff 失败 · {error}"))
                 .into_any_element(),
-            Some(Ok(diff)) if diff.files.is_empty() => div()
+            Some(DiffOutcome::Loaded(Ok(diff))) if diff.files.is_empty() => div()
                 .flex_1()
                 .p(px(22.))
                 .text_size(px(12.))
@@ -384,7 +415,7 @@ impl ProjectDiffPanel {
                     diff.branch
                 ))
                 .into_any_element(),
-            Some(Ok(diff)) => {
+            Some(DiffOutcome::Loaded(Ok(diff))) => {
                 let index = self.selected_file.min(diff.files.len() - 1);
                 let file = &diff.files[index];
                 h_flex()
@@ -402,6 +433,7 @@ impl ProjectDiffPanel {
 impl Render for ProjectDiffPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let not_git = matches!(self.diff, Some(DiffOutcome::NotGit));
         let header = h_flex()
             .w_full()
             .h(px(64.))
@@ -424,9 +456,13 @@ impl Render for ProjectDiffPanel {
                     .border_1()
                     .border_color(theme.primary.alpha(0.18))
                     .child(
-                        Icon::new(IconName::GitBranch)
-                            .size(px(16.))
-                            .text_color(theme.primary),
+                        Icon::new(if not_git {
+                            IconName::FolderKanban
+                        } else {
+                            IconName::GitBranch
+                        })
+                        .size(px(16.))
+                        .text_color(theme.primary),
                     ),
             )
             .child(
@@ -446,7 +482,7 @@ impl Render for ProjectDiffPanel {
                             .truncate()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} · Git 工作区差异", self.project.project_id)),
+                            .child(format!("{} · 项目工作区差异", self.project.project_id)),
                     ),
             )
             .child(self.button(

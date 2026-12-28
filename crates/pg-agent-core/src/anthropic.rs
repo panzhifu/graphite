@@ -170,9 +170,18 @@ impl AnthropicMessagesAdapter {
                 _ => {}
             }
         }
-        let usage = response.usage.map(|usage| TokenUsage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
+        let usage = response.usage.map(|usage| {
+            let cache_write_tokens = usage.cache_creation_input_tokens;
+            let cache_read_tokens = usage.cache_read_input_tokens;
+            TokenUsage {
+                input_tokens: usage
+                    .input_tokens
+                    .saturating_add(cache_read_tokens)
+                    .saturating_add(cache_write_tokens),
+                output_tokens: usage.output_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+            }
         });
         Ok(ModelResponse { actions, usage })
     }
@@ -230,6 +239,10 @@ struct AnthropicUsage {
     input_tokens: usize,
     #[serde(default)]
     output_tokens: usize,
+    #[serde(default)]
+    cache_read_input_tokens: usize,
+    #[serde(default)]
+    cache_creation_input_tokens: usize,
 }
 
 #[cfg(test)]

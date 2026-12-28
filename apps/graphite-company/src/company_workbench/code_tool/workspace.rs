@@ -78,7 +78,6 @@ pub(super) fn positive_usize(
 pub(crate) fn resolve_workspace(
     ctx: &CompanyPermissionContext,
     workspace: &str,
-    write: bool,
 ) -> AgentResult<PathBuf> {
     let requested = Path::new(workspace)
         .canonicalize()
@@ -89,7 +88,6 @@ pub(crate) fn resolve_workspace(
     let projects = company
         .projects()
         .map_err(|error| invalid(format!("cannot list projects: {error}")))?;
-    let mut project_root_match = false;
     for project in projects
         .into_iter()
         .filter(|project| project.status == "active")
@@ -99,8 +97,7 @@ pub(crate) fn resolve_workspace(
             Err(_) => continue,
         };
         if requested == root {
-            project_root_match = true;
-            continue;
+            return Ok(requested);
         }
         if let Ok(repo) = pg_worktree::WorktreeRepo::open(&root)
             && let Ok(worktrees) = repo.list_worktrees()
@@ -111,14 +108,6 @@ pub(crate) fn resolve_workspace(
         {
             return Ok(requested);
         }
-    }
-    if project_root_match {
-        if write {
-            return Err(invalid(
-                "write/edit tools are restricted to linked worktrees, not the main project root",
-            ));
-        }
-        return Ok(requested);
     }
     Err(invalid(
         "workspace is not a registered active project root or linked worktree",

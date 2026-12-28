@@ -1,7 +1,7 @@
 use super::super::*;
 use super::{ButtonKind, ButtonStyle};
 use gpui_kit::{
-    Context, ElementId, FontWeight, Hsla, IntoElement, TestSupportExt as _, Window,
+    Context, ElementId, FontWeight, IntoElement, TestSupportExt as _, Window,
     assets::IconName,
     component::{ActiveTheme, Icon, h_flex, input::Input, v_flex},
     div,
@@ -165,82 +165,6 @@ impl ProjectCanvas {
             .test_support()
     }
 
-    pub(super) fn kind_badge(
-        &self,
-        kind: &str,
-        theme: &gpui_kit::component::Theme,
-    ) -> (IconName, Hsla, Hsla) {
-        match kind {
-            "git_repo" => (
-                IconName::GitBranch,
-                theme.primary,
-                theme.primary.alpha(0.12),
-            ),
-            "graphite_project" => (
-                IconName::FolderKanban,
-                theme.success,
-                theme.success.alpha(0.12),
-            ),
-            _ => (IconName::Folder, theme.warning, theme.warning.alpha(0.12)),
-        }
-    }
-
-    pub(super) fn kind_chip(
-        &self,
-        kind: &'static str,
-        label: &'static str,
-        icon: IconName,
-        form: &Form,
-        theme: &gpui_kit::component::Theme,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let active = form.kind == kind;
-        let index = match kind {
-            "git_repo" => 0_usize,
-            "graphite_project" => 1,
-            _ => 2,
-        };
-        h_flex()
-            .id(("project-kind", index))
-            .flex_1()
-            .min_w(px(108.))
-            .items_center()
-            .justify_center()
-            .gap(px(7.))
-            .h(px(34.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if active {
-                theme.primary.alpha(0.45)
-            } else {
-                theme.transparent
-            })
-            .when(active, |el| {
-                el.bg(theme.background)
-                    .text_color(theme.foreground)
-                    .shadow_sm()
-            })
-            .when(!active, |el| {
-                el.text_color(theme.muted_foreground)
-                    .hover(move |style| style.text_color(theme.foreground))
-            })
-            .text_size(px(12.))
-            .cursor_pointer()
-            .child(Icon::new(icon).size(px(14.)).text_color(if active {
-                theme.primary
-            } else {
-                theme.muted_foreground
-            }))
-            .child(label)
-            .on_click(cx.listener(move |canvas, _, _, cx| {
-                if let Some(form) = &mut canvas.form {
-                    form.kind = kind.to_owned();
-                }
-                cx.notify();
-            }))
-            .test_support()
-    }
-
     pub(super) fn field(
         &self,
         label: &'static str,
@@ -361,46 +285,6 @@ impl ProjectCanvas {
                     .w_full()
                     .gap(px(16.))
                     .p(px(18.))
-                    .child(
-                        self.field(
-                            "节点类型",
-                            Some("选择项目目录的组织方式"),
-                            theme,
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap(px(4.))
-                                .p(px(4.))
-                                .rounded(px(11.))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.muted.alpha(0.25))
-                                .child(self.kind_chip(
-                                    "git_repo",
-                                    "Git 仓库",
-                                    IconName::GitBranch,
-                                    form,
-                                    theme,
-                                    cx,
-                                ))
-                                .child(self.kind_chip(
-                                    "graphite_project",
-                                    "Graphite 项目",
-                                    IconName::FolderKanban,
-                                    form,
-                                    theme,
-                                    cx,
-                                ))
-                                .child(self.kind_chip(
-                                    "folder",
-                                    "普通目录",
-                                    IconName::Folder,
-                                    form,
-                                    theme,
-                                    cx,
-                                )),
-                        ),
-                    )
                     .child(self.field(
                         "项目名称",
                         None,
@@ -409,14 +293,12 @@ impl ProjectCanvas {
                     ))
                     .child(directory_field),
             );
-        if form.kind == "git_repo" {
-            body = body.child(div().px(px(18.)).pb(px(16.)).child(self.field(
-                "默认基线分支",
-                Some("留空自动识别当前分支"),
-                theme,
-                div().w_full().child(Input::new(&form.branch)),
-            )));
-        }
+        body = body.child(div().px(px(18.)).pb(px(16.)).child(self.field(
+            "默认基线分支",
+            Some("Git 仓库留空自动识别当前分支；普通目录忽略"),
+            theme,
+            div().w_full().child(Input::new(&form.branch)),
+        )));
         body = body.child(div().w_full().px(px(18.)).pb(px(16.)).child(self.field(
             "项目说明",
             Some("可选"),

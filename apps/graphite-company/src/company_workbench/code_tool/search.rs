@@ -30,7 +30,7 @@ pub(super) fn search(
             "max_results",
         ],
     )?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?, false)?;
+    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
     let pattern = required_str(object, "pattern")?;
     if pattern.is_empty() {
         return Err(invalid("pattern must not be empty"));

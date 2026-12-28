@@ -185,10 +185,7 @@ impl DeepSeekAdapter {
             }
         }
 
-        let usage = response.usage.map(|usage| TokenUsage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-        });
+        let usage = response.usage.map(DeepSeekUsage::into_token_usage);
 
         Ok(ModelResponse { actions, usage })
     }
@@ -314,10 +311,7 @@ impl DeepSeekAdapter {
             let chunk: DeepSeekStreamChunk =
                 serde_json::from_str(data).map_err(AgentError::Json)?;
             if let Some(chunk_usage) = chunk.usage {
-                usage = Some(TokenUsage {
-                    input_tokens: chunk_usage.prompt_tokens,
-                    output_tokens: chunk_usage.completion_tokens,
-                });
+                usage = Some(chunk_usage.into_token_usage());
             }
 
             let Some(choice) = chunk.choices.first() else {
@@ -425,6 +419,22 @@ struct StreamToolCallAccumulator {
 struct DeepSeekUsage {
     prompt_tokens: usize,
     completion_tokens: usize,
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<usize>,
+}
+
+impl DeepSeekUsage {
+    fn into_token_usage(self) -> TokenUsage {
+        TokenUsage {
+            input_tokens: self.prompt_tokens,
+            output_tokens: self.completion_tokens,
+            cache_read_tokens: self
+                .prompt_cache_hit_tokens
+                .unwrap_or(0)
+                .min(self.prompt_tokens),
+            cache_write_tokens: 0,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -480,6 +490,8 @@ mod tests {
             Some(TokenUsage {
                 input_tokens: 3,
                 output_tokens: 5,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })
         );
     }

@@ -23,6 +23,6 @@ pub use markdown::{
     markdown_to_composite, parse_markdown, render_markdown,
 };
 pub use project_node::{
-    InvalidProjectId, PROJECT_NODE_VERSION, ProjectId, ProjectKind, ProjectNode, ProjectStatus,
+    InvalidProjectId, PROJECT_NODE_VERSION, ProjectId, ProjectNode, ProjectStatus,
 };
 pub use task_node::{AssigneeId, InvalidAssigneeId, TASK_NODE_VERSION, TaskNode, TaskNodeStatus};

@@ -57,10 +57,10 @@ impl ProjectOp {
     fn description(self) -> &'static str {
         match self {
             Self::Query => {
-                "List registered company project nodes or inspect one project node by PRJ id/name. Project nodes store the absolute root path, kind (git_repo/graphite_project/folder), default branch and description used by developer tools."
+                "List registered company project nodes or inspect one project node by PRJ id/name. Project nodes store the absolute root path, default branch (auto-detected when the directory is a Git repository) and description used by developer tools."
             }
             Self::Register => {
-                "Register a real local project directory as a project node (PRJ-xxxx) on the company overview canvas. Validates the absolute path and detects the Git branch when omitted. Requires company.project.manage."
+                "Register a real local project directory as a project node (PRJ-xxxx) on the company overview canvas. Validates the absolute path and detects the Git branch when it is a Git repository. Set create_dir=true to create the directory when it does not exist yet. Requires company.project.manage."
             }
             Self::Update => {
                 "Update fields of a project node. Omitted fields stay unchanged; default_branch/description may be cleared with an empty string. Requires company.project.manage."
@@ -89,12 +89,12 @@ impl ProjectOp {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["git_repo", "graphite_project", "folder"]},
                     "root_path": {"type": "string", "description": "Absolute path to the real project directory."},
-                    "default_branch": {"type": "string", "description": "Optional Git base branch; detected when omitted for git_repo."},
+                    "create_dir": {"type": "boolean", "description": "Create the directory (recursively) before registering when it does not exist."},
+                    "default_branch": {"type": "string", "description": "Optional Git base branch; detected when omitted for a Git repository."},
                     "description": {"type": "string"}
                 },
-                "required": ["name", "kind", "root_path"],
+                "required": ["name", "root_path"],
                 "additionalProperties": false
             }),
             Self::Update => json!({
@@ -102,7 +102,6 @@ impl ProjectOp {
                 "properties": {
                     "project_id": {"type": "string"},
                     "name": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["git_repo", "graphite_project", "folder"]},
                     "root_path": {"type": "string"},
                     "default_branch": {"type": "string"},
                     "description": {"type": "string"}
@@ -208,23 +207,39 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
 fn register(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
     check_keys(
         object,
-        &["name", "kind", "root_path", "default_branch", "description"],
+        &[
+            "name",
+            "root_path",
+            "create_dir",
+            "default_branch",
+            "description",
+        ],
     )?;
-    require_keys(object, &["name", "kind", "root_path"])?;
+    require_keys(object, &["name", "root_path"])?;
     let name = required_str(object, "name")?;
-    let kind = required_str(object, "kind")?;
     let root = required_str(object, "root_path")?;
+    let create_dir = optional_bool(object, "create_dir")?.unwrap_or(false);
+    if create_dir {
+        let path = std::path::Path::new(root.trim());
+        if !path.is_absolute() {
+            return Err(invalid("project root_path must be absolute"));
+        }
+        if !path.exists() {
+            std::fs::create_dir_all(path)
+                .map_err(|error| invalid(&format!("create project directory failed: {error}")))?;
+        }
+    }
     let branch = optional_str(object, "default_branch")?.unwrap_or("");
     let description = optional_str(object, "description")?.unwrap_or("");
     let company = open_company(ctx)?;
     let id = company
-        .add_project(name, kind, root, branch, description)
+        .add_project(name, root, branch, description)
         .map_err(tool_error)?;
     audit(
         ctx,
         &id,
         "project.create",
-        Some(&format!("name={name} kind={kind} root={root}")),
+        Some(&format!("name={name} root={root}")),
     )?;
     let project = company.project(&id).map_err(tool_error)?;
     Ok(json!({"project_id": id, "project": project}))
@@ -236,7 +251,6 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
         &[
             "project_id",
             "name",
-            "kind",
             "root_path",
             "default_branch",
             "description",
@@ -247,18 +261,18 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
     let company = open_company(ctx)?;
     let current = company.project(&id).map_err(tool_error)?;
     let name = optional_str(object, "name")?.unwrap_or(&current.name);
-    let kind = optional_str(object, "kind")?.unwrap_or(&current.kind);
+
     let root = optional_str(object, "root_path")?.unwrap_or(&current.root_path);
     let branch = optional_str(object, "default_branch")?.unwrap_or(&current.default_branch);
     let description = optional_str(object, "description")?.unwrap_or(&current.description);
     company
-        .update_project(&current.project_id, name, kind, root, branch, description)
+        .update_project(&current.project_id, name, root, branch, description)
         .map_err(tool_error)?;
     audit(
         ctx,
         &current.project_id,
         "project.update",
-        Some(&format!("name={name} kind={kind} root={root}")),
+        Some(&format!("name={name} root={root}")),
     )?;
     let project = company.project(&current.project_id).map_err(tool_error)?;
     Ok(json!({"project": project}))
@@ -356,6 +370,16 @@ fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
+}
+
+fn optional_bool(object: &Map<String, Value>, key: &str) -> AgentResult<Option<bool>> {
+    match object.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| invalid(&format!("{key} must be a boolean"))),
+    }
 }
 
 fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {

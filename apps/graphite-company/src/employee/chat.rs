@@ -12,13 +12,15 @@ mod messages;
 mod peer;
 mod render;
 mod session;
+mod stats;
+mod tools;
 mod vision;
 
 use super::EmployeeView;
 use crate::company_workbench::company_tools::CompanyRuntime;
 use approval::{
-    ChatApproval, ChatEvent, ChatMessage, ChatTarget, PendingApproval, Role, VOICE_CREDENTIAL_KEY,
-    ai_credential_key, error_message, system_prompt,
+    ChatApproval, ChatEvent, ChatMessage, ChatTarget, ChatToolCall, PendingApproval, Role,
+    VOICE_CREDENTIAL_KEY, ai_credential_key, error_message, system_prompt,
 };
 pub(super) use context_window::ContextWindowCache;
 use gpui_kit::{
@@ -36,6 +38,7 @@ use pg_agent_core::{
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent};
 
 pub(super) struct ChatState {
+    visible: bool,
     target: Option<ChatTarget>,
     input: Option<Entity<TextareaState>>,
     voice: Option<Entity<VoiceInput>>,
@@ -52,6 +55,7 @@ pub(super) struct ChatState {
     attachments: Vec<ChatImage>,
     context_open: bool,
     messages_open: bool,
+    expanded_tools: std::collections::HashSet<(usize, usize)>,
     message_entries: Vec<crate::company_workbench::message_bus::MessageRecord>,
     messages_scroll: ScrollHandle,
 }
@@ -59,6 +63,7 @@ pub(super) struct ChatState {
 impl Default for ChatState {
     fn default() -> Self {
         Self {
+            visible: false,
             target: None,
             input: None,
             voice: None,
@@ -75,6 +80,7 @@ impl Default for ChatState {
             attachments: Vec::new(),
             context_open: false,
             messages_open: false,
+            expanded_tools: std::collections::HashSet::new(),
             message_entries: Vec::new(),
             messages_scroll: ScrollHandle::new(),
         }
@@ -83,7 +89,7 @@ impl Default for ChatState {
 
 impl ChatState {
     pub(super) fn active(&self) -> bool {
-        self.target.is_some()
+        self.target.is_some() && self.visible
     }
 }
 
@@ -129,10 +135,22 @@ impl EmployeeView {
             .is_some_and(|current| current.id == target.id)
         {
             self.chat.target = Some(target);
+            self.chat.visible = true;
+            if let Some(input) = &self.chat.input {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if self.chat.streaming {
+            // Never abort an in-flight reply by leaving or switching the focused
+            // character view; keep the current conversation attached until the
+            // user explicitly cancels it or the turn finishes.
             return;
         }
         self.chat.cancel.cancel();
         self.chat = ChatState::default();
+        self.chat.visible = true;
         self.restore_chat_session(&target.id);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -204,10 +222,22 @@ impl EmployeeView {
         cx.notify();
     }
 
-    pub(super) fn close_chat(&mut self, _cx: &mut Context<Self>) {
-        self.chat.cancel.cancel();
-        self.chat.task = None;
-        self.chat = ChatState::default();
+    /// Leaving the focused character view hides the chat panel but keeps an
+    /// in-flight reply running; only the explicit cancel button aborts it.
+    pub(super) fn detach_chat(&mut self, cx: &mut Context<Self>) {
+        if self.chat.visible {
+            self.chat.visible = false;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn close_context_panel(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.chat.context_open {
+            return false;
+        }
+        self.chat.context_open = false;
+        cx.notify();
+        true
     }
 
     pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,6 +283,7 @@ impl EmployeeView {
             reasoning: String::new(),
             images: attachments,
             peer_from: None,
+            tools: Vec::new(),
         });
         self.chat.messages.push(ChatMessage {
             role: Role::Assistant,
@@ -260,7 +291,9 @@ impl EmployeeView {
             reasoning: String::new(),
             images: Vec::new(),
             peer_from: None,
+            tools: Vec::new(),
         });
+        self.chat.expanded_tools.clear();
         self.chat.streaming = true;
         self.chat.generation = self.chat.generation.wrapping_add(1);
         let generation = self.chat.generation;
@@ -411,6 +444,19 @@ impl EmployeeView {
                                         AgentStreamEvent::ReasoningDelta(delta) => {
                                             let _ = tx.send_blocking(ChatEvent::Reasoning(delta));
                                         }
+                                        AgentStreamEvent::ToolCall { name, arguments } => {
+                                            let _ = tx.send_blocking(ChatEvent::ToolCall {
+                                                name,
+                                                arguments,
+                                            });
+                                        }
+                                        AgentStreamEvent::ToolResult { name, ok, output } => {
+                                            let _ = tx.send_blocking(ChatEvent::ToolResult {
+                                                name,
+                                                ok,
+                                                output,
+                                            });
+                                        }
                                         _ => {}
                                     }
                                     Ok(())
@@ -507,6 +553,24 @@ impl EmployeeView {
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
             }
+            ChatEvent::ToolCall { name, arguments } => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                let message = approval::assistant_message_mut(&mut self.chat.messages);
+                message.tools.push(ChatToolCall::new(name, &arguments));
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::ToolResult { name, ok, output } => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                let message = approval::assistant_message_mut(&mut self.chat.messages);
+                approval::record_tool_result(message, &name, ok, output);
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
             ChatEvent::Approval {
                 id,
                 agent,
@@ -543,6 +607,10 @@ impl EmployeeView {
                 self.chat.session = *session;
                 self.chat.streaming = false;
                 self.chat.approval = None;
+                approval::mark_unfinished_tools(
+                    &mut self.chat.messages,
+                    "未完成（回复已结束或被取消）",
+                );
                 if members_changed && !self.chat.cancel.is_cancelled() {
                     self.refresh_employees_in_place(cx);
                 }
@@ -581,12 +649,10 @@ impl EmployeeView {
     fn chat_failed(&mut self, message: String, cx: &mut Context<Self>) {
         self.chat.streaming = false;
         self.chat.error = Some(message);
-        if self
-            .chat
-            .messages
-            .last()
-            .is_some_and(|last| last.role == Role::Assistant && last.text.trim().is_empty())
-        {
+        approval::mark_unfinished_tools(&mut self.chat.messages, "未完成（回复失败或被取消）");
+        if self.chat.messages.last().is_some_and(|last| {
+            last.role == Role::Assistant && last.text.trim().is_empty() && last.tools.is_empty()
+        }) {
             self.chat.messages.pop();
         }
         cx.notify();

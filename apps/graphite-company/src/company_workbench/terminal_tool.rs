@@ -178,7 +178,7 @@ fn open(
     check_keys(object, &["workspace", "workdir", "description"])?;
     let workspace_arg = required_str(object, "workspace")?;
     let description = optional_str(object, "description")?.unwrap_or_default();
-    let workspace = resolve_workspace(ctx, workspace_arg, false)?;
+    let workspace = resolve_workspace(ctx, workspace_arg)?;
     let workdir = object.get("workdir").and_then(Value::as_str).unwrap_or("");
     let (dir, _) = jailed_path(&workspace, workdir, false)
         .map_err(|error| invalid(&format!("invalid workdir: {error}")))?;

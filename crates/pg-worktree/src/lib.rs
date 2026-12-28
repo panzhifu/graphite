@@ -14,6 +14,20 @@ mod diff;
 
 pub use diff::{DiffFile, WorkingDiff};
 
+/// Build a Git command with console-window suppression on Windows so GUI
+/// callers (project registration, Git Diff panel, worktree tools) never flash
+/// or accumulate console windows for each Git invocation.
+pub(crate) fn git_command() -> Command {
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 pub const BRANCH_PREFIX: &str = "company/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,7 +222,7 @@ impl WorktreeRepo {
             fs::create_dir_all(parent)?;
         }
         let path_text = worktree_path.to_string_lossy().into_owned();
-        let output = Command::new("git")
+        let output = git_command()
             .args([
                 "-C",
                 &self.root.to_string_lossy(),
@@ -276,7 +290,7 @@ impl WorktreeRepo {
         git_in(&worktree.path, &["add", "-A"])?;
         let staged = git_in(&worktree.path, &["status", "--porcelain"])?;
         if !staged.trim().is_empty() {
-            let output = Command::new("git")
+            let output = git_command()
                 .args([
                     "-C",
                     &worktree.path.to_string_lossy(),
@@ -319,7 +333,7 @@ impl WorktreeRepo {
                 "worktree branch has no new commit to merge".into(),
             ));
         }
-        let tree = Command::new("git")
+        let tree = git_command()
             .args([
                 "-C",
                 &self.root.to_string_lossy(),
@@ -342,7 +356,7 @@ impl WorktreeRepo {
             }
             return Err(git_error("merge-tree", &tree));
         }
-        let merge = Command::new("git")
+        let merge = git_command()
             .args([
                 "-C",
                 &self.root.to_string_lossy(),
@@ -453,7 +467,7 @@ impl WorktreeRepo {
     }
 
     fn resolve_commit(&self, reference: &str) -> Result<String, WorktreeError> {
-        let output = Command::new("git")
+        let output = git_command()
             .args([
                 "-C",
                 &self.root.to_string_lossy(),
@@ -469,7 +483,7 @@ impl WorktreeRepo {
     }
 
     fn remove_worktree(&self, path: &Path) -> Result<(), WorktreeError> {
-        let output = Command::new("git")
+        let output = git_command()
             .args([
                 "-C",
                 &self.root.to_string_lossy(),
@@ -487,7 +501,7 @@ impl WorktreeRepo {
     }
 
     fn delete_branch(&self, branch: &str) -> Result<(), WorktreeError> {
-        let output = Command::new("git")
+        let output = git_command()
             .args(["-C", &self.root.to_string_lossy(), "branch", "-D", branch])
             .output()?;
         if output.status.success() {
@@ -522,7 +536,7 @@ fn validate_branch(branch: &str) -> Result<(), WorktreeError> {
             "branch name is invalid".into(),
         ));
     }
-    let status = Command::new("git")
+    let status = git_command()
         .args(["check-ref-format", "--branch", branch])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -537,7 +551,7 @@ fn validate_branch(branch: &str) -> Result<(), WorktreeError> {
 }
 
 fn branch_exists(root: &Path, branch: &str) -> Result<bool, WorktreeError> {
-    let status = Command::new("git")
+    let status = git_command()
         .args([
             "-C",
             &root.to_string_lossy(),
@@ -576,11 +590,7 @@ fn parse_status(output: &str) -> Vec<ChangedFile> {
 }
 
 fn git_in(root: &Path, args: &[&str]) -> Result<String, WorktreeError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()?;
+    let output = git_command().arg("-C").arg(root).args(args).output()?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -603,7 +613,7 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = git_command()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -625,6 +635,7 @@ mod tests {
         git(&root, &["init", "-b", "main"]);
         git(&root, &["config", "user.email", "test@example.com"]);
         git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
         fs::write(root.join("note.txt"), "base\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "initial"]);

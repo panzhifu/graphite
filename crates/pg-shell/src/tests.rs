@@ -385,6 +385,28 @@ fn powershell_persistent_terminal_keeps_state() {
 
 #[cfg(windows)]
 #[test]
+fn windows_sandbox_can_run_git_version() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/pg-shell-sandbox-git-test");
+    let workspace = root.join(unique_session("ws"));
+    std::fs::create_dir_all(&workspace).unwrap();
+    let shell = LocalShell::with_shell("cmd.exe", ["/C"], ShellKind::Cmd)
+        .with_sandbox(SandboxMode::WorkspaceWrite, &workspace);
+    let request =
+        ShellRequest::new("git --version", &workspace).with_timeout(Some(Duration::from_secs(10)));
+    let result = shell.run(&request, &|| false);
+    let _ = std::fs::remove_dir_all(&root);
+    let output = result.expect("git version should run in sandbox");
+    assert_eq!(output.exit_code, Some(0), "output: {:?}", output.output);
+    assert!(
+        output.output.contains("git version"),
+        "output: {:?}",
+        output.output
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_restricted_token_sandbox_enforces_writes() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/pg-shell-sandbox-test");

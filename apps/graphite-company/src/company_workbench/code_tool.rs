@@ -1,8 +1,8 @@
 //! Native programming tools restricted to registered project workspaces.
 //!
-//! Reads allow project roots and linked worktrees; mutations are only allowed
-//! inside linked worktrees. Edits and writes enforce read-before-write and
-//! version freshness per agent session.
+//! Both registered active project roots and linked worktrees are writable
+//! project directories. Edits and writes enforce read-before-write and version
+//! freshness per agent session.
 
 mod files;
 mod observe;
@@ -86,16 +86,16 @@ impl CodeOp {
                 "Search file contents with a regular expression (or literal text when literal=true) across a registered project root or linked worktree; supports context lines and spills the full match list to a file when truncated. Requires developer.fs.read."
             }
             Self::Edit => {
-                "Replace exact text in an existing file inside a linked worktree (never the main project root). The file must have been read in this session and be unchanged since then. Fails unless old_text matches exactly once unless replace_all=true. Requires developer.fs.write."
+                "Replace exact text in an existing file inside a registered project root or linked worktree. The file must have been read in this session and be unchanged since then. Fails unless old_text matches exactly once unless replace_all=true. Requires developer.fs.write."
             }
             Self::Write => {
-                "Create or overwrite a UTF-8 file inside a linked worktree (never the main project root); parent directories are created. Existing files must have been read in this session and require overwrite=true. Requires developer.fs.write."
+                "Create or overwrite a UTF-8 file inside a registered project root or linked worktree; parent directories are created. Existing files must have been read in this session and require overwrite=true. Requires developer.fs.write."
             }
             Self::Diff => {
                 "Return the working-tree diff (branch, changed files, additions/deletions, patch) for a registered project root or linked worktree. Requires developer.fs.read."
             }
             Self::ApplyPatch => {
-                "Apply a Codex-style multi-file patch (`*** Begin Patch` ... `*** End Patch` with Add/Update/Delete/Move File) inside a linked worktree. Modified or deleted files must have been read in this session and be unchanged; all operations are preflighted before any write. Requires developer.fs.write."
+                "Apply a Codex-style multi-file patch (`*** Begin Patch` ... `*** End Patch` with Add/Update/Delete/Move File) inside a registered project root or linked worktree. Modified or deleted files must have been read in this session and be unchanged; all operations are preflighted before any write. Requires developer.fs.write."
             }
         }
     }

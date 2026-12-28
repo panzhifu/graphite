@@ -20,7 +20,7 @@ pub(super) fn list(
     object: &Map<String, Value>,
 ) -> AgentResult<Value> {
     check_keys(object, &["workspace", "path", "depth"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?, false)?;
+    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
     let relative = object.get("path").and_then(Value::as_str).unwrap_or("");
     let (root, _) = jailed_path(&workspace, relative, false)?;
     if !root.is_dir() {
@@ -62,7 +62,7 @@ pub(super) fn read(
     object: &Map<String, Value>,
 ) -> AgentResult<Value> {
     check_keys(object, &["workspace", "path", "start_line", "end_line"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?, false)?;
+    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
     let (path, _) = jailed_path(&workspace, required_str(object, "path")?, false)?;
     let (text, version) = read_utf8_versioned(&path)?;
     observe::record_present(session_id, &path, version);
@@ -117,7 +117,7 @@ pub(super) fn edit(
         object,
         &["workspace", "path", "old_text", "new_text", "replace_all"],
     )?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?, true)?;
+    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
     let relative = required_str(object, "path")?;
     if relative.trim().is_empty() {
         return Err(invalid("path must not be empty"));
@@ -184,7 +184,7 @@ pub(super) fn write(
         return Err(sandbox::denied("read-only mode forbids file writes"));
     }
     check_keys(object, &["workspace", "path", "content", "overwrite"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?, true)?;
+    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
     let relative_arg = required_str(object, "path")?;
     if relative_arg.trim().is_empty() {
         return Err(invalid("path must not be empty"));
@@ -232,7 +232,7 @@ pub(super) fn diff(
     object: &Map<String, Value>,
 ) -> AgentResult<Value> {
     check_keys(object, &["workspace"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?, false)?;
+    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
     let repo = pg_worktree::WorktreeRepo::open(&workspace)
         .map_err(|error| invalid(format!("not a git repository: {error}")))?;
     let diff = repo

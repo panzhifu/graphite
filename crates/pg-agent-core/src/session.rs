@@ -122,6 +122,12 @@ pub enum SessionEvent {
         context_window: usize,
         input_tokens: usize,
         output_tokens: usize,
+        #[serde(default)]
+        cache_read_tokens: usize,
+        #[serde(default)]
+        cache_write_tokens: usize,
+        #[serde(default)]
+        decode_ms: u64,
         system_tokens: usize,
         tools_tokens: usize,
         message_tokens: usize,

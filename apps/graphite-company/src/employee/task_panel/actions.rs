@@ -60,7 +60,6 @@ impl TaskFilter {
 #[derive(Clone, Debug)]
 pub(super) struct ProjectInfo {
     pub(super) name: String,
-    pub(super) kind: String,
     pub(super) root_path: String,
     pub(super) default_branch: String,
 }
@@ -133,7 +132,6 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
                             project.project_id,
                             ProjectInfo {
                                 name: project.name,
-                                kind: project.kind,
                                 root_path: project.root_path,
                                 default_branch: project.default_branch,
                             },
@@ -260,13 +258,15 @@ fn project_for_task(task: &Task) -> Result<(ProjectInfo, String), String> {
     let project = company
         .project(&project_id)
         .map_err(|error| error.to_string())?;
-    if project.kind != "git_repo" {
-        return Err("项目节点不是 Git 仓库，无法创建/检查/合并 worktree".into());
+    if !std::path::Path::new(&project.root_path)
+        .join(".git")
+        .exists()
+    {
+        return Err("项目目录不是 Git 仓库，无法创建/检查/合并 worktree".into());
     }
     Ok((
         ProjectInfo {
             name: project.name,
-            kind: project.kind,
             root_path: project.root_path,
             default_branch: project.default_branch,
         },

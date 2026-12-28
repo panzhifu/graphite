@@ -1,6 +1,6 @@
 //! Project node DTO and compatibility methods on `DirectoryCompany`.
 
-use graphite_company_model::{ProjectId, ProjectKind, ProjectNode};
+use graphite_company_model::{ProjectId, ProjectNode};
 
 use super::DirectoryError;
 use super::compat::DirectoryCompany;
@@ -14,7 +14,6 @@ fn err(error: DirectoryError) -> String {
 pub struct Project {
     pub project_id: String,
     pub name: String,
-    pub kind: String,
     pub root_path: String,
     pub default_branch: String,
     pub description: String,
@@ -26,18 +25,12 @@ fn project_of(project: &ProjectNode) -> Project {
     Project {
         project_id: project.project_id.to_string(),
         name: project.name.clone(),
-        kind: project.kind.as_str().to_owned(),
         root_path: project.root_path.clone(),
         default_branch: project.default_branch.clone(),
         description: project.description.clone(),
         status: project.status.as_str().to_owned(),
         created_at: project.created_at,
     }
-}
-
-fn parse_project_kind(value: &str) -> Result<ProjectKind, String> {
-    ProjectKind::parse(value)
-        .ok_or_else(|| "项目类型须为 git_repo、graphite_project 或 folder".to_owned())
 }
 
 fn parse_project_id(value: &str) -> Result<ProjectId, String> {
@@ -73,7 +66,6 @@ impl DirectoryCompany {
     pub fn add_project(
         &self,
         name: &str,
-        kind: &str,
         root_path: &str,
         default_branch: &str,
         description: &str,
@@ -82,7 +74,6 @@ impl DirectoryCompany {
             .directory()
             .add_project(&crate::directory::ProjectEdit {
                 name: name.to_owned(),
-                kind: parse_project_kind(kind)?,
                 root_path: root_path.to_owned(),
                 default_branch: default_branch.to_owned(),
                 description: description.to_owned(),
@@ -95,7 +86,6 @@ impl DirectoryCompany {
         &self,
         project_id: &str,
         name: &str,
-        kind: &str,
         root_path: &str,
         default_branch: &str,
         description: &str,
@@ -106,7 +96,6 @@ impl DirectoryCompany {
                 &id,
                 &crate::directory::ProjectEdit {
                     name: name.to_owned(),
-                    kind: parse_project_kind(kind)?,
                     root_path: root_path.to_owned(),
                     default_branch: default_branch.to_owned(),
                     description: description.to_owned(),

@@ -6,7 +6,6 @@ use gpui_kit::{
     ScrollHandle, Window, component::input::InputState,
 };
 use pg_employee::directory::compat::Project;
-use std::path::Path;
 
 mod render;
 
@@ -59,7 +58,6 @@ enum FormMode {
 
 struct Form {
     mode: FormMode,
-    kind: String,
     name: Entity<InputState>,
     root: Entity<InputState>,
     branch: Entity<InputState>,
@@ -69,7 +67,6 @@ struct Form {
 enum Save {
     Create {
         name: String,
-        kind: String,
         root: String,
         branch: String,
         description: String,
@@ -77,7 +74,6 @@ enum Save {
     Update {
         id: String,
         name: String,
-        kind: String,
         root: String,
         branch: String,
         description: String,
@@ -96,23 +92,21 @@ impl Save {
         Ok(match self {
             Self::Create {
                 name,
-                kind,
                 root,
                 branch,
                 description,
             } => {
-                let id = store.add_project(&name, &kind, &root, &branch, &description)?;
+                let id = store.add_project(&name, &root, &branch, &description)?;
                 format!("已创建项目节点 {id} · {name}")
             }
             Self::Update {
                 id,
                 name,
-                kind,
                 root,
                 branch,
                 description,
             } => {
-                store.update_project(&id, &name, &kind, &root, &branch, &description)?;
+                store.update_project(&id, &name, &root, &branch, &description)?;
                 format!("已更新项目节点 {id}")
             }
             Self::Archive { id, archived } => {
@@ -150,28 +144,10 @@ fn value(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().trim().to_owned()
 }
 
-fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "git_repo" => "Git 仓库",
-        "graphite_project" => "Graphite 项目",
-        _ => "普通目录",
-    }
-}
-
 fn status_label(status: &str) -> &'static str {
     match status {
         "archived" => "已归档",
         _ => "进行中",
-    }
-}
-
-fn detected_kind(root: &Path) -> &'static str {
-    if root.join(".git").exists() {
-        "git_repo"
-    } else if root.join("project.json").is_file() && root.join("canvases").is_dir() {
-        "graphite_project"
-    } else {
-        "folder"
     }
 }
 
@@ -274,7 +250,6 @@ impl ProjectCanvas {
         self.scroll.set_offset(Default::default());
         self.form = Some(Form {
             mode: FormMode::Create,
-            kind: "git_repo".into(),
             name: input("", "项目名称", window, cx),
             root: input("", "真实项目目录绝对路径", window, cx),
             branch: input("", "默认基线分支（Git 仓库留空自动识别）", window, cx),
@@ -289,10 +264,14 @@ impl ProjectCanvas {
         self.scroll.set_offset(Default::default());
         self.form = Some(Form {
             mode: FormMode::Edit(project.clone()),
-            kind: project.kind.clone(),
             name: input(&project.name, "项目名称", window, cx),
             root: input(&project.root_path, "真实项目目录绝对路径", window, cx),
-            branch: input(&project.default_branch, "默认基线分支", window, cx),
+            branch: input(
+                &project.default_branch,
+                "默认基线分支（Git 仓库留空自动识别）",
+                window,
+                cx,
+            ),
             description: input(&project.description, "项目说明（可选）", window, cx),
         });
         cx.notify();
@@ -312,13 +291,11 @@ impl ProjectCanvas {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let kind = detected_kind(&path).to_owned();
             let root = path.to_string_lossy().into_owned();
             let _ = this.update_in(cx, |canvas, window, cx| {
                 let Some(form) = &mut canvas.form else {
                     return;
                 };
-                form.kind = kind;
                 form.root
                     .update(cx, |input, cx| input.set_value(root, window, cx));
                 form.branch
@@ -335,14 +312,12 @@ impl ProjectCanvas {
             return;
         };
         let name = value(&form.name, cx);
-        let kind = form.kind.clone();
         let root = value(&form.root, cx);
         let branch = value(&form.branch, cx);
         let description = value(&form.description, cx);
         let save = match &form.mode {
             FormMode::Create => Save::Create {
                 name,
-                kind,
                 root,
                 branch,
                 description,
@@ -350,7 +325,6 @@ impl ProjectCanvas {
             FormMode::Edit(project) => Save::Update {
                 id: project.project_id.clone(),
                 name,
-                kind,
                 root,
                 branch,
                 description,

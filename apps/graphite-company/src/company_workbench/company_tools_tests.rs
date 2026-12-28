@@ -238,6 +238,44 @@ fn runtime_bootstraps_boss_and_selects_profile_by_level() {
 }
 
 #[test]
+fn gh_0000_bootstraps_to_boss_and_other_employees_stay_employee() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::company_workbench::company_tools::ensure_default_boss(dir.path()).unwrap();
+    let directory = EmployeeDirectory::open_at(dir.path()).unwrap();
+    let snapshot = directory.snapshot().unwrap();
+    let boss_id = graphite_company_model::EmployeeId::parse("GH-0000").unwrap();
+    let boss_node = snapshot.employee(&boss_id).unwrap();
+    assert_eq!(boss_node.profile.name, "King");
+    assert_eq!(
+        boss_node.profile.status,
+        graphite_company_model::EmploymentStatus::Active
+    );
+    assert_eq!(
+        CompanyPermissions::open(&dir.path().join("agent-company").join("agent_company.db"))
+            .unwrap()
+            .employee_level("GH-0000")
+            .unwrap(),
+        Some(LEVEL_BOSS)
+    );
+    crate::company_workbench::company_tools::ensure_default_boss(dir.path()).unwrap();
+    assert_eq!(
+        EmployeeDirectory::open_at(dir.path())
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .employees
+            .len(),
+        1
+    );
+
+    let boss = CompanyRuntime::open_at(dir.path(), "GH-0000").unwrap();
+    assert_eq!(boss.level, LEVEL_BOSS);
+    assert_eq!(boss.profile, CompanyProfile::Boss);
+    let employee = CompanyRuntime::open_at(dir.path(), "GH-0001").unwrap();
+    assert_eq!(employee.level, LEVEL_EMPLOYEE);
+}
+
+#[test]
 fn agent_loop_runs_boss_permission_tool_and_denies_employee_tool_calls() {
     use pg_agent_core::{
         AgentLoop, MockModelAdapter, ModelResponse, PermissionMode, Session, SessionEvent,

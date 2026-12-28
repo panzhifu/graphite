@@ -24,7 +24,6 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
     fn add_project(
         &self,
         name: &str,
-        kind: &str,
         root_path: &str,
         default_branch: &str,
         description: &str,
@@ -33,7 +32,6 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
         &self,
         project_id: &str,
         name: &str,
-        kind: &str,
         root_path: &str,
         default_branch: &str,
         description: &str,
@@ -188,19 +186,18 @@ impl EmployeeStore for DirectoryStore {
     fn add_project(
         &self,
         name: &str,
-        kind: &str,
         root_path: &str,
         default_branch: &str,
         description: &str,
     ) -> Result<String, String> {
         let id = self
             .company
-            .add_project(name, kind, root_path, default_branch, description)?;
+            .add_project(name, root_path, default_branch, description)?;
         self.audit(
             &id,
             "project.create",
             "company.project.manage",
-            &format!("name={name} kind={kind} root={root_path}"),
+            &format!("name={name} root={root_path}"),
         )?;
         Ok(id)
     }
@@ -208,24 +205,17 @@ impl EmployeeStore for DirectoryStore {
         &self,
         project_id: &str,
         name: &str,
-        kind: &str,
         root_path: &str,
         default_branch: &str,
         description: &str,
     ) -> Result<(), String> {
-        self.company.update_project(
-            project_id,
-            name,
-            kind,
-            root_path,
-            default_branch,
-            description,
-        )?;
+        self.company
+            .update_project(project_id, name, root_path, default_branch, description)?;
         self.audit(
             project_id,
             "project.update",
             "company.project.manage",
-            &format!("name={name} kind={kind} root={root_path}"),
+            &format!("name={name} root={root_path}"),
         )
     }
     fn set_project_archived(&self, project_id: &str, archived: bool) -> Result<(), String> {

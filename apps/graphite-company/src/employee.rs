@@ -50,6 +50,11 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
 
 fn open_gallery(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
     window.set_window_title("Graphite · 公司工作台");
+    if let Err(error) = crate::company_workbench::company_tools::ensure_default_boss(
+        &pg_config::FileConfigStore::default_directory(),
+    ) {
+        log::warn!(target: "employee", "failed to bootstrap default boss level: {error}");
+    }
     let view = cx.new(|cx| EmployeeView::new(window, cx));
     view.read(cx).focus.clone().focus(window, cx);
     view
@@ -272,7 +277,7 @@ impl EmployeeView {
                             if let Some(pilot) = &mut view.pilot {
                                 pilot.close();
                             }
-                            view.close_chat(cx);
+                            view.detach_chat(cx);
                         }
                     }
                 }
@@ -303,7 +308,7 @@ impl EmployeeView {
         self.project_canvas = None;
         self.project_diff = None;
         #[cfg(feature = "agent")]
-        self.close_chat(cx);
+        self.detach_chat(cx);
         self.refresh_id += 1;
         if let Some(pilot) = &mut self.pilot {
             pilot.close();
@@ -359,7 +364,7 @@ impl EmployeeView {
         self.project_canvas = None;
         self.project_diff = None;
         #[cfg(feature = "agent")]
-        self.close_chat(cx);
+        self.detach_chat(cx);
         self.refresh_id += 1;
         if let Some(pilot) = &mut self.pilot {
             pilot.close();
@@ -446,7 +451,7 @@ impl EmployeeView {
                         view.open_chat(index, window, cx);
                     } else {
                         #[cfg(feature = "agent")]
-                        view.close_chat(cx);
+                        view.detach_chat(cx);
                     }
                     if let Some(pilot) = &mut view.pilot {
                         pilot.show(view.scene.focused().map(|i| &view.employees[i]), window, cx);
