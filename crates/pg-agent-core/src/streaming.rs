@@ -1,4 +1,5 @@
 use crate::loop_engine::{ModelResponse, TurnEndReason};
+use crate::pending::{InputId, UserInput};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCallDelta {
@@ -27,6 +28,11 @@ pub enum AgentStreamEvent {
         name: String,
         ok: bool,
         output: String,
+    },
+    /// A queued user message reached a step boundary and joined the turn.
+    InputInjected {
+        id: InputId,
+        input: UserInput,
     },
     TurnEnd(TurnEndReason),
     WorkflowEvent {

@@ -9,8 +9,8 @@ use pg_model::{
 use super::ledger::{MemoryTaskRepository, TaskLedger, TaskRepository};
 use super::model::TaskStatus;
 use super::model::{
-    AiSuggestion, DepartmentId, EmployeeId, ReviewAuthorization, ReviewOutcome, ReviewerAuthority,
-    ReviewerKind, TaskPullRequest, TaskPullRequestState,
+    AiSuggestion, DepartmentId, EmployeeId, Priority, ReviewAuthorization, ReviewOutcome,
+    ReviewerAuthority, ReviewerKind, TaskPullRequest, TaskPullRequestState,
 };
 use super::task::Task;
 use pg_error::{AppError, ErrorCode as DecisionCode};
@@ -455,8 +455,17 @@ fn task_serializes_through_json() {
     let mut task = make_task(vec![reference(&document, node)]);
     task.mark_ready().unwrap();
     let json = serde_json::to_string(&task).unwrap();
+    assert!(!json.contains("\"priority\""));
     let restored: Task = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.priority(), Priority::Normal);
     assert_eq!(restored, task);
+
+    let urgent = task.with_priority(Priority::Urgent);
+    let json = serde_json::to_string(&urgent).unwrap();
+    assert!(json.contains("\"priority\":\"urgent\""));
+    let restored: Task = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.priority(), Priority::Urgent);
+    assert_eq!(restored, urgent);
 }
 
 fn pull_request_link(number: u64, state: TaskPullRequestState) -> TaskPullRequest {

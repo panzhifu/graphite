@@ -66,12 +66,14 @@ fn project_nodes_are_registered_updated_archived_and_deleted_as_tools() {
         json!({
             "name": "真实项目",
             "root_path": root.to_string_lossy(),
-            "description": "演示项目目录"
+            "description": "演示项目目录",
+            "priority": "high"
         }),
     )
     .unwrap();
     assert_eq!(created["project_id"], "PRJ-0001");
     assert_eq!(created["project"]["status"], "active");
+    assert_eq!(created["project"]["priority"], "high");
 
     let listed = call(
         registry.runtime(),
@@ -89,11 +91,12 @@ fn project_nodes_are_registered_updated_archived_and_deleted_as_tools() {
         &boss,
         &mut ctx,
         "company.project.update",
-        json!({"project_id":"PRJ-0001","name":"真实项目更新","description":"新说明"}),
+        json!({"project_id":"PRJ-0001","name":"真实项目更新","description":"新说明","priority":"urgent"}),
     )
     .unwrap();
     assert_eq!(updated["project"]["name"], "真实项目更新");
     assert_eq!(updated["project"]["description"], "新说明");
+    assert_eq!(updated["project"]["priority"], "urgent");
 
     let archived = call(
         registry.runtime(),

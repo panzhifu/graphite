@@ -12,8 +12,9 @@ use std::collections::BTreeSet;
 
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{
-    Action, ActorId, ComponentSchema, KindId, NodeView, Plugin, PluginToolDescriptor,
-    RenderDescriptor, ResolvedCommand, ValidationError,
+    Action, ActorId, ComponentSchema, KindId, NodeView, PanelDescriptor, PanelRequest, Plugin,
+    PluginPanelDescriptor, PluginToolDescriptor, RenderDescriptor, ResolvedCommand,
+    ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use wasmi::{Caller, Engine, Extern, Linker, Module, Store};
@@ -59,6 +60,9 @@ pub fn compile_wasm_or_wat(id: &str, bytes: &[u8]) -> AppResult<Vec<u8>> {
 ///   absent export means no schemas)
 /// - `tool_call(ptr: i32, len: i32) -> out_len: i32` (bincode
 ///   `PluginToolCallRequest`; writes UTF-8 JSON result at `ptr`)
+/// - `panel(ptr: i32, len: i32) -> out_len: i32` (bincode `PanelRequest`;
+///   writes UTF-8 JSON `PanelDescriptor` at `ptr`; required when manifest
+///   declares panels)
 ///
 /// Host imports:
 /// - `env.web_search(req_ptr, req_len, out_ptr, out_cap) -> out_len` (network
@@ -68,6 +72,7 @@ pub struct WasmPlugin {
     module_bytes: Vec<u8>,
     kinds: Vec<KindId>,
     tools: Vec<PluginToolDescriptor>,
+    panels: Vec<PluginPanelDescriptor>,
     network: bool,
     exports: BTreeSet<String>,
 }
@@ -84,6 +89,17 @@ impl WasmPlugin {
         tools: Vec<PluginToolDescriptor>,
         network: bool,
     ) -> AppResult<Self> {
+        Self::from_wasm_with_tools_and_panels(id, wasm, kinds, tools, Vec::new(), network)
+    }
+
+    pub fn from_wasm_with_tools_and_panels(
+        id: impl Into<String>,
+        wasm: &[u8],
+        kinds: Vec<KindId>,
+        tools: Vec<PluginToolDescriptor>,
+        panels: Vec<PluginPanelDescriptor>,
+        network: bool,
+    ) -> AppResult<Self> {
         let id = id.into();
         let module_bytes = compile_wasm_or_wat(&id, wasm)?;
         let engine = Engine::default();
@@ -92,15 +108,23 @@ impl WasmPlugin {
                 .with_source(error)
                 .with_field("plugin", &id)
         })?;
-        let exports = module
+        let exports: BTreeSet<String> = module
             .exports()
             .map(|export| export.name().to_owned())
             .collect();
+        if !panels.is_empty() && !exports.contains("panel") {
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "plugin declares panels but the module does not export panel(ptr,len)->i32",
+            )
+            .with_field("plugin", id));
+        }
         Ok(Self {
             id,
             module_bytes,
             kinds,
             tools,
+            panels,
             network,
             exports,
         })
@@ -369,6 +393,47 @@ impl Plugin for WasmPlugin {
             });
         }
         Ok(value)
+    }
+
+    fn plugin_panels(&self) -> Vec<PluginPanelDescriptor> {
+        self.panels.clone()
+    }
+
+    fn call_panel(
+        &self,
+        panel: &str,
+        request: &PanelRequest,
+    ) -> Result<PanelDescriptor, ValidationError> {
+        if !self.panels.iter().any(|item| item.id == panel) {
+            return Err(ValidationError {
+                reason: format!("unknown plugin panel {panel}"),
+            });
+        }
+        if !self.exports.contains("panel") {
+            return Err(ValidationError {
+                reason: format!("plugin {} does not export panel", self.id),
+            });
+        }
+        let input = bincode::serialize(request).map_err(|error| ValidationError {
+            reason: format!("cannot encode panel request: {error}"),
+        })?;
+        let output = match self.call_guest("panel", &input) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                return Err(ValidationError {
+                    reason: format!("plugin panel {panel} returned no result"),
+                });
+            }
+            Err(error) => {
+                log::error!(target: "pg_wasm", "plugin '{}' panel '{}' failed: {}", self.id, panel, error);
+                return Err(ValidationError {
+                    reason: format!("plugin panel {panel} failed"),
+                });
+            }
+        };
+        serde_json::from_slice::<PanelDescriptor>(&output).map_err(|error| ValidationError {
+            reason: format!("plugin panel {panel} returned invalid JSON: {error}"),
+        })
     }
 }
 

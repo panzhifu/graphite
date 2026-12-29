@@ -34,6 +34,7 @@ graphite/
 │   ├── pg-shortcuts/          # 快捷键 keymap 与解析
 │   ├── pg-error/              # 统一错误码与结构化错误
 │   ├── pg-log/                # 文件日志与脱敏
+│   ├── pg-notify/             # 平台无关通知契约与投递端口
 │   ├── pg-config/           # 应用配置（JSON）读写
 │   ├── pg-tool-api/         # 工具描述、风险与目录元数据
 │   ├── pg-agent-core/       # Agent 执行循环、模型适配与工具调用

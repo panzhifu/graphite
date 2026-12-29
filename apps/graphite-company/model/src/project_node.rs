@@ -10,7 +10,9 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const PROJECT_NODE_VERSION: u32 = 2;
+use crate::Priority;
+
+pub const PROJECT_NODE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProjectId(String);
@@ -114,6 +116,8 @@ pub struct ProjectNode {
     pub default_branch: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Priority::is_normal")]
+    pub priority: Priority,
     pub status: ProjectStatus,
     pub created_at: i64,
 }
@@ -134,9 +138,15 @@ impl ProjectNode {
             root_path: root_path.into(),
             default_branch: default_branch.into(),
             description: description.into(),
+            priority: Priority::Normal,
             status: ProjectStatus::Active,
             created_at,
         }
+    }
+
+    pub fn with_priority(mut self, priority: Priority) -> Self {
+        self.priority = priority;
+        self
     }
 }
 
@@ -170,5 +180,12 @@ mod tests {
         assert_eq!(back, node);
         assert_eq!(ProjectStatus::Archived.as_str(), "archived");
         assert!(!json.contains("kind"));
+        assert!(!json.contains("priority"));
+
+        let urgent = node.with_priority(Priority::Urgent);
+        let json = serde_json::to_string(&urgent).unwrap();
+        assert!(json.contains("\"priority\":\"urgent\""));
+        let back: ProjectNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, urgent);
     }
 }

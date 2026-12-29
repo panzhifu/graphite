@@ -20,6 +20,7 @@ use crate::company_workbench::permissions::{CompanyPermissions, capabilities};
 use gpui_kit::Context;
 use pg_agent_core::{CancellationToken, ContextBudget, ModelProviderConfig};
 use pg_employee::directory::compat::DirectoryCompany;
+use pg_notify::{Notification, NotificationLevel, NotificationSink};
 
 const LOG_TARGET: &str = "company.message_worker";
 
@@ -31,6 +32,7 @@ pub(super) struct WorkerConfig {
     budget: ContextBudget,
     context_policy: pg_config::ContextPolicyConfig,
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
+    notifications: Arc<dyn NotificationSink>,
 }
 
 pub(crate) struct MessageWorker {
@@ -162,9 +164,9 @@ fn process_job(
         message_id: job.message_id,
         thread_id: job.thread_id,
         sender_employee_id: job.sender_employee_id.clone(),
-        sender_name,
+        sender_name: sender_name.clone(),
         recipient_employee_id: job.recipient_employee_id.clone(),
-        recipient_name,
+        recipient_name: recipient_name.clone(),
         body: job.body.clone(),
         depth: job.depth,
     };
@@ -180,6 +182,12 @@ fn process_job(
                 job.thread_id,
                 reply_id,
             );
+            config.notifications.notify(reply_notification(
+                job.thread_id,
+                &sender_name,
+                &recipient_name,
+                &reply,
+            ));
         }
         Err(error) => {
             if error.contains("正在处理其他回合") {
@@ -240,6 +248,24 @@ fn record_reply_audit(
     ) {
         log::warn!(target: LOG_TARGET, "reply audit failed: {error}");
     }
+}
+
+const NOTIFICATION_PREVIEW_CHARS: usize = 120;
+
+fn reply_notification(
+    thread_id: i64,
+    sender_name: &str,
+    recipient_name: &str,
+    reply: &str,
+) -> Notification {
+    let compact = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut body: String = compact.chars().take(NOTIFICATION_PREVIEW_CHARS).collect();
+    if compact.chars().count() > NOTIFICATION_PREVIEW_CHARS {
+        body.push('…');
+    }
+    Notification::new(format!("{recipient_name} 回复了 {sender_name}"), body)
+        .with_level(NotificationLevel::Info)
+        .with_tag(format!("company-message-thread:{thread_id}"))
 }
 
 fn credential_key(provider: &str) -> String {
@@ -306,6 +332,40 @@ impl EmployeeView {
             budget,
             context_policy,
             mcp: self.mcp.clone(),
+            notifications: Arc::new(self.notifications.clone()),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_notification_flattens_and_truncates_body() {
+        let reply = format!("第一行\n\n  {}", "长".repeat(200));
+        let notification = reply_notification(7, "甲", "乙", &reply);
+        assert_eq!(notification.title, "乙 回复了 甲");
+        assert_eq!(notification.level, NotificationLevel::Info);
+        assert_eq!(
+            notification.tag.as_deref(),
+            Some("company-message-thread:7")
+        );
+        assert!(!notification.body.contains('\n'));
+        assert_eq!(
+            notification.body.chars().count(),
+            NOTIFICATION_PREVIEW_CHARS + 1
+        );
+        assert!(notification.body.ends_with('…'));
+    }
+
+    #[test]
+    fn reply_notification_keeps_short_body() {
+        let notification = reply_notification(3, "sender", "recipient", "好的，已完成");
+        assert_eq!(notification.body, "好的，已完成");
+        assert_eq!(
+            notification.tag.as_deref(),
+            Some("company-message-thread:3")
+        );
     }
 }

@@ -2,6 +2,7 @@ use super::*;
 use serde_json::Value;
 
 use crate::company_workbench::company_tools::{CompanyProfile, CompanyRuntime};
+use crate::company_workbench::model::Priority;
 use crate::company_workbench::permission_policy::PermissionAccess;
 use pg_employee::directory::compat::{DirectoryCompany, StaffEdit};
 use pg_tool_runtime::ToolRegistry;
@@ -195,7 +196,13 @@ fn task_project_can_be_set_unlinked_and_queried_with_filters() {
     std::fs::create_dir(&repo).unwrap();
     let company = DirectoryCompany::open_at(dir.path()).unwrap();
     let project_id = company
-        .add_project("演示项目", &repo.to_string_lossy(), "", "Rust 服务")
+        .add_project(
+            "演示项目",
+            &repo.to_string_lossy(),
+            "",
+            "Rust 服务",
+            Priority::Normal,
+        )
         .unwrap();
     let task = call(
         &runtime,
@@ -423,4 +430,94 @@ fn cross_department_assignment_is_rejected_and_match_stays_in_department() {
     );
     assert_eq!(filtered["tasks"].as_array().unwrap().len(), 1);
     let _ = market;
+}
+
+#[test]
+fn task_priority_can_be_created_filtered_and_changed_before_terminal() {
+    let (dir, runtime, _) = runtime_with_org();
+    let registry = runtime.registry.clone();
+    let mut ctx = CompanyRuntime::open_at(dir.path(), "GH-0001")
+        .unwrap()
+        .context;
+    let urgent = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.create",
+        json!({
+            "title": "紧急任务",
+            "department_id": 1,
+            "priority": "urgent"
+        }),
+    );
+    let urgent_id = urgent["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(urgent["task"]["priority"], "urgent");
+    let normal = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.create",
+        json!({"title": "普通任务", "department_id": 1}),
+    );
+    let normal_id = normal["task"]["id"].as_str().unwrap().to_owned();
+    let filtered = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.query",
+        json!({"action": "list", "priority": "urgent"}),
+    );
+    let filtered = filtered["tasks"].as_array().unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0]["task_id"], urgent_id);
+    assert_eq!(filtered[0]["priority"], "urgent");
+
+    let revision = urgent["task"]["revision"].as_u64().unwrap();
+    let updated = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.set_priority",
+        json!({
+            "task_id": urgent_id,
+            "expected_revision": revision,
+            "priority": "high"
+        }),
+    );
+    assert_eq!(updated["task"]["priority"], "high");
+    assert_eq!(updated["task"]["revision"], revision + 1);
+
+    let revision = updated["task"]["revision"].as_u64().unwrap();
+    let cancelled = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.cancel",
+        json!({"task_id": normal_id, "reason": "不再需要"}),
+    );
+    assert_eq!(cancelled["task"]["status"], "Cancelled");
+    let terminal_revision = cancelled["task"]["revision"].as_u64().unwrap();
+    let token = pg_agent_core::CancellationToken::default();
+    let tool_call = ToolCall::new("s", "c", &token);
+    let rejected = registry.runtime().execute(
+        &runtime.access,
+        "company.task.set_priority",
+        &mut ctx,
+        &tool_call,
+        &json!({
+            "task_id": normal_id,
+            "expected_revision": terminal_revision,
+            "priority": "urgent"
+        }),
+    );
+    assert!(rejected.is_err());
+    let still_high = call(
+        &runtime,
+        registry.runtime(),
+        &mut ctx,
+        "company.task.query",
+        json!({"action": "list", "priority": "high"}),
+    );
+    assert_eq!(still_high["tasks"].as_array().unwrap().len(), 1);
+    let _ = revision;
 }

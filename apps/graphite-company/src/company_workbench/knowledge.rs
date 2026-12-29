@@ -138,11 +138,15 @@ impl EmployeeKnowledgeStore {
                 .with_source(format!("skill-document:{skill}"))
                 .with_attribute("skill_id", skill.clone())
                 .with_attribute("document_id", document.document_id.to_string());
+            let summary = format!(
+                "技能文档「{}」（skill_id: {skill}）。需要完整说明时调用 company.skill.load(skill_id=\"{skill}\")。",
+                document.title
+            );
             items.insert(
                 key.clone(),
                 KnowledgeItem {
                     key,
-                    text: document.markdown,
+                    text: summary,
                     required_tools: Vec::new(),
                     enabled: true,
                     metadata,
@@ -230,6 +234,7 @@ pub fn knowledge_for_employee(config_root: &Path, employee_id: &str) -> Knowledg
         },
         |_, _, action| matches!(action, KnowledgeAction::Read),
     )
+    .with_context_query_filter(true)
 }
 
 #[cfg(test)]
@@ -311,7 +316,10 @@ mod tests {
         let agent = AgentLoop::without_tools(Box::new(Capture(seen.clone())))
             .with_knowledge(knowledge_for_employee(dir.path(), "GH-0001"));
         agent
-            .run_turn(&mut Session::new(SessionId::new("chat-1")), "回忆一下")
+            .run_turn(
+                &mut Session::new(SessionId::new("chat-1")),
+                "请回忆已核实结论",
+            )
             .unwrap();
         let request = seen.lock().unwrap()[0].clone();
         let injected = request
@@ -408,7 +416,36 @@ mod tests {
             item.metadata.attributes.get("skill_id").map(String::as_str),
             Some("rust-best-practices")
         );
-        assert!(item.text.contains("纯函数"));
+        assert!(item.text.contains("Rust 工程实践"));
+        assert!(item.text.contains("company.skill.load"));
+        assert!(!item.text.contains("纯函数"));
+    }
+
+    #[test]
+    fn simple_greeting_does_not_inject_unmatched_knowledge() {
+        let dir = setup();
+        let company = DirectoryCompany::open_at(dir.path()).unwrap();
+        let memory = company
+            .remember("GH-0001", "graphite", "memory", "已核实结论", "证据一")
+            .unwrap();
+        company.verify_memory("GH-0001", memory).unwrap();
+        let _document = super::super::skill_store::ensure_document(
+            dir.path(),
+            "rust-best-practices",
+            Some("Rust 工程实践"),
+        )
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let agent = AgentLoop::without_tools(Box::new(Capture(seen.clone())))
+            .with_knowledge(knowledge_for_employee(dir.path(), "GH-0001"));
+        agent
+            .run_turn(&mut Session::new(SessionId::new("greeting")), "你好")
+            .unwrap();
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(!request.messages.iter().any(|message| matches!(
+            message,
+            pg_agent_core::Message::User { text } if text.starts_with("Reference data")
+        )));
     }
 
     #[test]

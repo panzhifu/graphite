@@ -141,6 +141,7 @@ fn start_logging(config: &pg_config::AppConfig) -> bool {
 }
 
 fn main() {
+    pg_shell::inherit_system_proxy();
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
     if mode.as_deref() == Some(std::ffi::OsStr::new("--employee-avatar")) {
@@ -178,6 +179,7 @@ fn launch(
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            cx.set_app_identity("com.graphite.company", "Graphite Company");
             #[cfg(feature = "agent")]
             cx.bind_keys([
                 KeyBinding::new(

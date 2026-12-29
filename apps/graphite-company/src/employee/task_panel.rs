@@ -6,10 +6,10 @@ mod pr;
 mod relation;
 
 use self::actions::{
-    AssigneeFilter, DepartmentFilter, ProjectFilter, TaskAction, TaskFilter, TaskSnapshot, execute,
-    load_snapshot,
+    AssigneeFilter, DepartmentFilter, PriorityFilter, ProjectFilter, TaskAction, TaskFilter,
+    TaskSnapshot, execute, load_snapshot, sort_tasks,
 };
-use crate::company_workbench::model::{TaskId, TaskStatus};
+use crate::company_workbench::model::{Priority, TaskId, TaskStatus};
 use crate::company_workbench::task::Task;
 use gpui_kit::{
     App, Context, ElementId, EventEmitter, FocusHandle, FontWeight, IntoElement, Render,
@@ -37,6 +37,7 @@ pub(super) struct TaskPanel {
     filter: TaskFilter,
     assignee_filter: AssigneeFilter,
     project_filter: ProjectFilter,
+    priority_filter: PriorityFilter,
     department_filter: DepartmentFilter,
     show_rendered: bool,
     selected: Option<TaskId>,
@@ -47,6 +48,18 @@ pub(super) struct TaskPanel {
 }
 
 impl EventEmitter<TaskPanelEvent> for TaskPanel {}
+
+pub(super) fn priority_color(
+    priority: Priority,
+    theme: &gpui_kit::component::Theme,
+) -> gpui_kit::Hsla {
+    match priority {
+        Priority::Urgent => theme.danger,
+        Priority::High => theme.warning,
+        Priority::Normal => theme.primary,
+        Priority::Low => theme.muted_foreground,
+    }
+}
 
 pub(super) fn status_label(status: TaskStatus) -> &'static str {
     match status {
@@ -75,6 +88,7 @@ impl TaskPanel {
             filter: TaskFilter::All,
             assignee_filter: AssigneeFilter::All,
             project_filter: ProjectFilter::All,
+            priority_filter: PriorityFilter::All,
             department_filter: DepartmentFilter::All,
             show_rendered: false,
             selected: None,
@@ -320,16 +334,18 @@ impl TaskPanel {
 
     fn list_view(&self, snapshot: &TaskSnapshot, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme();
-        let tasks: Vec<&Task> = snapshot
+        let mut tasks: Vec<&Task> = snapshot
             .tasks
             .iter()
             .filter(|task| {
                 self.filter.matches(task.status())
                     && self.assignee_filter.matches(task)
                     && self.project_filter.matches(task)
+                    && self.priority_filter.matches(task)
                     && self.department_filter.matches(task)
             })
             .collect();
+        sort_tasks(&mut tasks);
         let mut list = v_flex().w_full().gap_2().p_3();
         if tasks.is_empty() {
             list = list.child(
@@ -346,6 +362,8 @@ impl TaskPanel {
         for task in tasks {
             let id = task.id();
             let status = task.status();
+            let priority = task.priority();
+            let priority_tone = priority_color(priority, theme);
             let color = match status {
                 TaskStatus::Completed => theme.success,
                 TaskStatus::Blocked | TaskStatus::Cancelled => theme.danger,
@@ -394,6 +412,18 @@ impl TaskPanel {
                                     .truncate()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(task.title().to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .rounded(px(6.))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(priority_tone)
+                                    .bg(priority_tone.alpha(0.12))
+                                    .child(priority.label()),
                             )
                             .child(
                                 div()
@@ -621,6 +651,28 @@ impl Render for TaskPanel {
                                     .map(|filter| self.filter_chip(*filter, cx)),
                             ),
                         );
+                    let mut priority_row = h_flex().w_full().flex_wrap().gap_1();
+                    for filter in std::iter::once(PriorityFilter::All)
+                        .chain(Priority::ALL.into_iter().rev().map(PriorityFilter::Only))
+                    {
+                        let active = self.priority_filter == filter;
+                        let label = match filter {
+                            PriorityFilter::All => "全部优先级".to_owned(),
+                            PriorityFilter::Only(priority) => priority.label().to_owned(),
+                        };
+                        priority_row = priority_row.child(self.option_chip(
+                            format!("task-priority-filter-{filter:?}"),
+                            label,
+                            active,
+                            cx,
+                            move |panel, cx| {
+                                panel.priority_filter = filter;
+                                panel.list_scroll.set_offset(Default::default());
+                                cx.notify();
+                            },
+                        ));
+                    }
+                    filters = filters.child(priority_row);
                     let mut assignee_row = h_flex().w_full().flex_wrap().gap_1();
                     for (filter, label) in assignee_options {
                         let active = self.assignee_filter == filter;

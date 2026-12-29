@@ -4,7 +4,7 @@ use super::{
     TaskPanel,
     actions::{TaskAction, TaskSnapshot},
 };
-use crate::company_workbench::model::TaskStatus;
+use crate::company_workbench::model::{Priority, TaskStatus};
 use crate::company_workbench::task::Task;
 use crate::company_workbench::task_matching::{self, MatchRequest};
 use gpui_kit::{
@@ -47,7 +47,7 @@ impl TaskPanel {
                 div()
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("负责人 / 项目"),
+                    .child("负责人 / 项目 / 优先级"),
             );
 
         let current_department = department_id
@@ -100,6 +100,44 @@ impl TaskPanel {
                             TaskAction::SetDepartment(task_id, revision, Some(id.clone())),
                             cx,
                         );
+                    },
+                ));
+            }
+            card = card.child(row);
+        }
+
+        let priority = task.priority();
+        card = card.child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("当前优先级 · {}", priority.label())),
+                )
+                .when(terminal, |row| {
+                    row.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .child("任务已结束，不能变更优先级"),
+                    )
+                }),
+        );
+        if !terminal {
+            let mut row = h_flex().w_full().flex_wrap().gap_1();
+            for next in Priority::ALL.into_iter().rev() {
+                let active = priority == next;
+                row = row.child(self.option_chip(
+                    format!("task-set-priority-{}", next.as_str()),
+                    next.label().to_owned(),
+                    active,
+                    cx,
+                    move |panel, cx| {
+                        panel.run_action(TaskAction::SetPriority(task_id, revision, next), cx);
                     },
                 ));
             }

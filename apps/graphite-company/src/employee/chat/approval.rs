@@ -2,7 +2,8 @@
 
 use super::images::ChatImage;
 use pg_agent_core::{
-    AgentError, AgentResult, ApprovalResolver, CancellationToken, Session, TurnEndReason,
+    AgentError, AgentResult, ApprovalResolver, CancellationToken, InputId, Session, TurnEndReason,
+    UserInput,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -181,6 +182,10 @@ pub(super) enum ChatEvent {
         name: String,
         ok: bool,
         output: String,
+    },
+    Injected {
+        id: InputId,
+        input: UserInput,
     },
     Approval {
         id: u64,

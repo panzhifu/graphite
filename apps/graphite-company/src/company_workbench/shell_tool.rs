@@ -37,7 +37,7 @@ impl Tool<CompanyPermissionContext> for ShellTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NAME.into(),
-            description: "Run one shell command in a registered project root or linked worktree. Each call starts a fresh shell (bash on POSIX; Git Bash unsandboxed on Windows, or cmd.exe inside the Windows restricted-token sandbox); pass workdir instead of using cd. Safe read-only commands allowed by the shell policy run without approval; other commands require user approval. Output is truncated to the last 2000 lines or 50KB; the full log path is returned when truncated. With run_in_background=true returns {job_id,status} and is read/killed via developer.job.*. Requires developer.shell.".into(),
+            description: "Run one shell command in a registered project root or linked worktree. Each call starts a fresh shell (bash on POSIX; PowerShell/pwsh inside the Windows restricted-token sandbox, Git Bash only with danger-full-access); pass workdir instead of using cd. Safe read-only commands allowed by the shell policy run without approval; other commands require user approval. Non-zero exits may include a diagnosis hint for known sandbox/network limits; follow it instead of retrying with different arguments. Output is truncated to the last 2000 lines or 50KB; the full log path is returned when truncated. With run_in_background=true returns {job_id,status} and is read/killed via developer.job.*. Requires developer.shell.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -188,6 +188,12 @@ impl Tool<CompanyPermissionContext> for ShellTool {
                 );
                 let mut message = format!("command timed out after {}s", timeout.as_secs_f64());
                 append_output(&mut message, &output);
+                if let Some(diagnosis) = pg_shell::diagnose_failure(&output.output) {
+                    message.push_str(&format!(
+                        "\ndiagnosis[{}]: {}",
+                        diagnosis.kind, diagnosis.hint
+                    ));
+                }
                 Err(failed(message))
             }
             Err(ShellError::EmptyCommand) => Err(invalid("command must be a non-empty string")),
@@ -307,14 +313,17 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
                 let output = jobs::output(job_id, call.session_id)
                     .map_err(|error| failed(error.to_string()))?;
                 let (status, exit_code) = job_status(output.status);
-                json!({
+                let output_text = output.output;
+                let mut value = json!({
                     "job_id": output.job_id,
                     "status": status,
                     "exit_code": exit_code,
-                    "output": output.output,
+                    "output": output_text,
                     "truncated": output.truncated,
                     "full_output_path": output.full_output_path.as_ref().map(|path| path.display().to_string())
-                })
+                });
+                attach_diagnosis(&mut value, exit_code, &output_text);
+                value
             }
             JobOp::List => {
                 check_keys(object, &[])?;
@@ -383,13 +392,26 @@ fn timeout_secs(object: &Map<String, Value>) -> AgentResult<u64> {
 }
 
 fn success_json(output: &ShellOutput) -> Value {
-    json!({
+    let mut value = json!({
         "exit_code": output.exit_code,
         "output": output.output,
         "truncated": output.truncated,
         "full_output_path": output.full_output_path.as_ref().map(|path| path.display().to_string()),
         "wall_time_seconds": output.wall_time_secs
-    })
+    });
+    attach_diagnosis(&mut value, output.exit_code, &output.output);
+    value
+}
+
+/// Adds a structured environment/policy failure fact when the command exited
+/// non-zero and its output matches a known sandbox or network signature.
+fn attach_diagnosis(value: &mut Value, exit_code: Option<i32>, output: &str) {
+    if exit_code == Some(0) {
+        return;
+    }
+    if let Some(diagnosis) = pg_shell::diagnose_failure(output) {
+        value["diagnosis"] = json!({"kind": diagnosis.kind, "hint": diagnosis.hint});
+    }
 }
 
 pub(super) fn append_output(message: &mut String, output: &ShellOutput) {

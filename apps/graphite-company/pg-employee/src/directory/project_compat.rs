@@ -1,6 +1,6 @@
 //! Project node DTO and compatibility methods on `DirectoryCompany`.
 
-use graphite_company_model::{ProjectId, ProjectNode};
+use graphite_company_model::{Priority, ProjectId, ProjectNode};
 
 use super::DirectoryError;
 use super::compat::DirectoryCompany;
@@ -17,6 +17,7 @@ pub struct Project {
     pub root_path: String,
     pub default_branch: String,
     pub description: String,
+    pub priority: Priority,
     pub status: String,
     pub created_at: i64,
 }
@@ -28,6 +29,7 @@ fn project_of(project: &ProjectNode) -> Project {
         root_path: project.root_path.clone(),
         default_branch: project.default_branch.clone(),
         description: project.description.clone(),
+        priority: project.priority,
         status: project.status.as_str().to_owned(),
         created_at: project.created_at,
     }
@@ -69,6 +71,7 @@ impl DirectoryCompany {
         root_path: &str,
         default_branch: &str,
         description: &str,
+        priority: Priority,
     ) -> Result<String, String> {
         let id = self
             .directory()
@@ -77,6 +80,7 @@ impl DirectoryCompany {
                 root_path: root_path.to_owned(),
                 default_branch: default_branch.to_owned(),
                 description: description.to_owned(),
+                priority,
             })
             .map_err(err)?;
         Ok(id.to_string())
@@ -89,6 +93,7 @@ impl DirectoryCompany {
         root_path: &str,
         default_branch: &str,
         description: &str,
+        priority: Priority,
     ) -> Result<(), String> {
         let id = parse_project_id(project_id)?;
         self.directory()
@@ -99,6 +104,7 @@ impl DirectoryCompany {
                     root_path: root_path.to_owned(),
                     default_branch: default_branch.to_owned(),
                     description: description.to_owned(),
+                    priority,
                 },
             )
             .map(|_| ())

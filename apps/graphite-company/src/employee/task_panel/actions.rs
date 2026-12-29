@@ -12,8 +12,8 @@ use crate::company_workbench::{
     github_flow::{self, CreatePullRequestInput},
     ledger::TaskLedger,
     model::{
-        DepartmentId, EmployeeId, ReviewAuthorization, ReviewOutcome, ReviewerKind, TaskId,
-        TaskStatus,
+        DepartmentId, EmployeeId, Priority, ReviewAuthorization, ReviewOutcome, ReviewerKind,
+        TaskId, TaskStatus,
     },
     task::Task,
     task_project,
@@ -97,6 +97,21 @@ impl ProjectFilter {
             Self::All => true,
             Self::Unassigned => task.project_id().is_none(),
             Self::Project(id) => task.project_id() == Some(id.as_str()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PriorityFilter {
+    All,
+    Only(Priority),
+}
+
+impl PriorityFilter {
+    pub(super) fn matches(self, task: &Task) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(priority) => task.priority() == priority,
         }
     }
 }
@@ -213,6 +228,7 @@ pub(super) enum TaskAction {
     Assign(TaskId, u64, Option<String>),
     SetProject(TaskId, u64, Option<String>),
     SetDepartment(TaskId, u64, Option<String>),
+    SetPriority(TaskId, u64, Priority),
 }
 
 fn workspace() -> CompanyWorkspace {
@@ -224,6 +240,14 @@ fn open_ledger() -> Result<TaskLedger<CanvasTaskRepository>, String> {
     let repository =
         CanvasTaskRepository::open_in_workspace(&workspace).map_err(|error| error.to_string())?;
     Ok(TaskLedger::new(repository))
+}
+
+pub(super) fn sort_tasks(tasks: &mut [&Task]) {
+    tasks.sort_by(|a, b| {
+        b.priority()
+            .cmp(&a.priority())
+            .then_with(|| a.id().cmp(&b.id()))
+    });
 }
 
 pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
@@ -446,6 +470,9 @@ pub(super) fn execute(action: TaskAction) -> Result<Task, String> {
                 .set_project(id, expected, project_id)
                 .map_err(|error| error.to_string())
         }
+        TaskAction::SetPriority(id, expected, priority) => ledger
+            .set_priority(id, expected, priority)
+            .map_err(|error| error.to_string()),
         TaskAction::SetDepartment(id, expected, department_id) => {
             let department = match department_id {
                 Some(raw) => {
@@ -528,5 +555,35 @@ mod tests {
         assert!(ProjectFilter::Unassigned.matches(&unassigned));
         assert!(ProjectFilter::Project("PRJ-0001".into()).matches(&assigned));
         assert!(!ProjectFilter::Project("PRJ-0002".into()).matches(&assigned));
+    }
+
+    #[test]
+    fn priority_filter_matches_task_priority() {
+        let normal = Task::new("普通任务", None, None, Vec::new()).unwrap();
+        let urgent = Task::new("紧急任务", None, None, Vec::new())
+            .unwrap()
+            .with_priority(Priority::Urgent);
+        assert!(PriorityFilter::All.matches(&normal));
+        assert!(PriorityFilter::Only(Priority::Normal).matches(&normal));
+        assert!(!PriorityFilter::Only(Priority::High).matches(&normal));
+        assert!(PriorityFilter::Only(Priority::Urgent).matches(&urgent));
+    }
+
+    #[test]
+    fn tasks_sort_by_priority_descending() {
+        let low = Task::new("低", None, None, Vec::new())
+            .unwrap()
+            .with_priority(Priority::Low);
+        let urgent = Task::new("紧急", None, None, Vec::new())
+            .unwrap()
+            .with_priority(Priority::Urgent);
+        let high = Task::new("高", None, None, Vec::new())
+            .unwrap()
+            .with_priority(Priority::High);
+        let normal = Task::new("普通", None, None, Vec::new()).unwrap();
+        let mut tasks = vec![&low, &normal, &urgent, &high];
+        sort_tasks(&mut tasks);
+        let titles: Vec<&str> = tasks.iter().map(|task| task.title()).collect();
+        assert_eq!(titles, ["紧急", "高", "普通", "低"]);
     }
 }

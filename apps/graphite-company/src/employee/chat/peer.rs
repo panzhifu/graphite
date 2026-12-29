@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use super::approval::{ChatTarget, auto_permitted};
 use super::prompt;
 use super::session;
-use super::vision;
 use crate::company_workbench::company_tools::CompanyRuntime;
 use crate::company_workbench::message_bus::{MAX_AUTO_DEPTH, PeerDelivery, PeerTurnRequest};
 use pg_agent_core::{
@@ -149,7 +148,6 @@ impl PeerDelivery for WorkerDeliveryService {
             .map(|spec| spec.name)
             .collect();
         let mcp_tools = !bridge.specs().is_empty();
-        let own_avatar = vision::own_avatar_images(root, &target.id);
         let knowledge =
             crate::company_workbench::knowledge::knowledge_for_employee(root, &target.id);
         let mut prompt = prompt::system_prompt(&target, &visible_tools, plugin_allowed, mcp_tools);
@@ -179,7 +177,6 @@ impl PeerDelivery for WorkerDeliveryService {
             .with_model_label(self.model_label.clone())
             .with_permission(PermissionMode::Trust)
             .with_approval(Box::new(AutoDenyApproval))
-            .with_turn_images(own_avatar)
             .with_knowledge(knowledge);
         let before = session.len();
         let result = agent.run_peer_message_stream_with_cancel(

@@ -184,11 +184,3 @@ pub(super) enum WriteIntent {
     Create,
     Replace,
 }
-
-#[cfg(test)]
-pub(super) fn clear_all() {
-    store()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-}

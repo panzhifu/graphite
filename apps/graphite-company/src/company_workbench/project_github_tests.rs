@@ -134,12 +134,14 @@ fn fork_clone_registers_project_and_sets_upstream_remote() {
             name: Some("Forked Project"),
             description: Some("third-party fork"),
             default_branch: None,
+            priority: Priority::High,
         },
     )
     .unwrap();
     assert_eq!(cloned.project.name, "Forked Project");
     assert_eq!(cloned.project.default_branch, "main");
     assert_eq!(cloned.project.description, "third-party fork");
+    assert_eq!(cloned.project.priority, Priority::High);
     assert_eq!(cloned.repository.full_name(), "owner/project");
     assert_eq!(cloned.target_repository.full_name(), "me/project");
     assert!(cloned.fork);

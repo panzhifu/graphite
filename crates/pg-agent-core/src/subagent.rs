@@ -54,7 +54,8 @@ pub struct LocalSubAgentSpawner {
 impl LocalSubAgentSpawner {
     pub fn new(loop_engine: AgentLoop, max_depth: u32) -> Self {
         Self {
-            loop_engine,
+            // A child turn must never drain the host's pending input.
+            loop_engine: loop_engine.without_pending_input(),
             max_depth,
         }
     }

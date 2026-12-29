@@ -409,3 +409,35 @@ fn metadata_validation_rejects_oversized_or_empty_fields() {
             .is_err()
     );
 }
+
+#[test]
+fn query_filtered_context_skips_unmatched_and_follows_current_user() {
+    let k = Knowledge::new(
+        "project",
+        Arc::new(KnowledgeArchive::default()),
+        budget(),
+        |_, _, _| true,
+    )
+    .with_context_query_filter(true);
+    k.propose_memory(&admin(), "guide", 0, "匹配内容说明")
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let agent = AgentLoop::without_tools(Box::new(Observe(seen.clone())))
+        .with_step_limit(Some(1))
+        .with_knowledge(k);
+    agent.run_turn(&mut Session::new(admin()), "你好").unwrap();
+    assert!(references(&seen.lock().unwrap()[0]).is_empty());
+    agent
+        .run_turn(&mut Session::new(admin()), "请查看匹配内容")
+        .unwrap();
+    let request = seen.lock().unwrap().last().cloned().unwrap();
+    assert!(references(&request).contains("匹配内容说明"));
+    assert!(matches!(
+        request.messages.last(),
+        Some(Message::User { text }) if text.starts_with("Reference data")
+    ));
+    assert!(matches!(
+        request.messages.first(),
+        Some(Message::System { .. })
+    ));
+}

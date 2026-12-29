@@ -134,7 +134,7 @@ impl AgentLoop {
         } else {
             crate::context::compress_session(session, self.context_budget, &self.system_prompt)
         };
-        if let Some(knowledge) = &self.knowledge {
+        let knowledge_context = if let Some(knowledge) = &self.knowledge {
             let ancestors = match &self.member {
                 Some(member) => member.ancestors(),
                 None => session.header.parent_session.iter().cloned().collect(),
@@ -149,18 +149,20 @@ impl AgentLoop {
                     _ => None,
                 })
                 .unwrap_or_default();
-            if ancestors.len() == session.header.delegation_depth as usize
-                && let Some(text) = knowledge.context(
+            if ancestors.len() == session.header.delegation_depth as usize {
+                knowledge.context(
                     session.id(),
                     &ancestors,
                     &tools,
                     self.context_budget.max_chars / 2,
                     query,
                 )?
-            {
-                messages.insert(1, Message::User { text });
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
         if !self.turn_images.is_empty()
             && let Some(index) = messages.iter().rposition(|message| {
                 matches!(
@@ -181,6 +183,18 @@ impl AgentLoop {
                     images.extend(self.turn_images.iter().cloned());
                 }
                 _ => {}
+            }
+        }
+        if let Some(text) = knowledge_context {
+            if let Some(index) = messages.iter().rposition(|message| {
+                matches!(
+                    message,
+                    Message::User { .. } | Message::UserWithImages { .. }
+                )
+            }) {
+                messages.insert(index + 1, Message::User { text });
+            } else {
+                messages.push(Message::User { text });
             }
         }
         Ok(ModelRequest { messages, tools })

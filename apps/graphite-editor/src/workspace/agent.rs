@@ -365,6 +365,7 @@ impl Workspace {
                 }
             }
             Event::Stream(AgentStreamEvent::ReasoningDelta(_)) => {}
+            Event::Stream(AgentStreamEvent::InputInjected { .. }) => {}
             Event::Stream(AgentStreamEvent::TurnEnd(_)) => (),
             Event::Stream(AgentStreamEvent::WorkflowEvent { run_id, event }) => {
                 #[cfg(feature = "workflow")]

@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use graphite_company_model::{
-    CanvasRef, CanvasResolver, DocumentPinService, PinStatus, PinnedDocState,
+    CanvasRef, CanvasResolver, DocumentPinService, PinStatus, PinnedDocState, Priority,
 };
 use pg_error::{AppError, AppResult, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,8 @@ pub struct Task {
     assignee_id: Option<EmployeeId>,
     document_references: Vec<CanvasRef>,
     status: TaskStatus,
+    #[serde(default, skip_serializing_if = "Priority::is_normal")]
+    priority: Priority,
     baseline_pins: Vec<PinnedDocState>,
     candidate_pins: Vec<PinnedDocState>,
     #[serde(default)]
@@ -83,6 +85,7 @@ impl Task {
             assignee_id,
             document_references,
             status: TaskStatus::Proposed,
+            priority: Priority::Normal,
             baseline_pins: Vec::new(),
             candidate_pins: Vec::new(),
             baseline_markdown: Vec::new(),
@@ -128,6 +131,27 @@ impl Task {
 
     pub fn status(&self) -> TaskStatus {
         self.status
+    }
+
+    pub fn priority(&self) -> Priority {
+        self.priority
+    }
+
+    pub fn with_priority(mut self, priority: Priority) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub(super) fn set_priority(&mut self, next: Priority) -> AppResult<()> {
+        if self.status.is_terminal() {
+            return Err(self.illegal("set_priority"));
+        }
+        if self.priority == next {
+            return Err(invalid("task priority is unchanged"));
+        }
+        self.bump_revision()?;
+        self.priority = next;
+        Ok(())
     }
 
     pub fn baseline_pins(&self) -> &[PinnedDocState] {

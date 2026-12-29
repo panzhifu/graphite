@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use pg_error::{AppError, ErrorCode};
-use pg_model::{KindId, PluginToolDescriptor};
+use pg_model::{KindId, PluginPanelDescriptor, PluginToolDescriptor};
 use serde::{Deserialize, Serialize};
 
 use crate::HostResult;
@@ -55,6 +55,16 @@ pub struct PluginToolManifest {
     pub parameters: serde_json::Value,
 }
 
+/// One host-rendered panel declared in the manifest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginPanelManifest {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// Typed manifest after boundary validation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -77,6 +87,9 @@ pub struct PluginManifest {
     /// Standalone Agent tools executed through the module's `tool_call` export.
     #[serde(default)]
     pub tools: Vec<PluginToolManifest>,
+    /// Host-rendered panels executed through the module's `panel` export.
+    #[serde(default)]
+    pub panels: Vec<PluginPanelManifest>,
 }
 
 fn default_version() -> String {
@@ -155,6 +168,34 @@ impl PluginManifest {
                     description,
                     parameters: tool.parameters.clone(),
                     risk: tool.risk.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Convert declared panels into registry descriptors with stable IDs.
+    pub fn panel_descriptors(&self) -> HostResult<Vec<PluginPanelDescriptor>> {
+        if !self.panels.is_empty() && !self.capabilities.register_panel {
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "plugin declares panels without capabilities.register_panel = true",
+            )
+            .with_field("plugin", self.id.clone()));
+        }
+        self.panels
+            .iter()
+            .map(|panel| {
+                let id = format!("{}.panel.{}", self.id, panel.id);
+                let title = if panel.title.trim().is_empty() {
+                    panel.id.clone()
+                } else {
+                    panel.title.clone()
+                };
+                Ok(PluginPanelDescriptor {
+                    plugin_id: self.id.clone(),
+                    id,
+                    title,
+                    description: panel.description.clone(),
                 })
             })
             .collect()
@@ -249,6 +290,41 @@ impl PluginManifest {
                 .with_field("tool", name.to_string()));
             }
         }
+        if !self.panels.is_empty() && !self.capabilities.register_panel {
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "plugin declares panels without capabilities.register_panel = true",
+            )
+            .with_field("plugin", self.id.clone()));
+        }
+        let mut panel_ids = std::collections::BTreeSet::new();
+        for panel in &self.panels {
+            let id = panel.id.as_str();
+            let valid = !id.is_empty()
+                && id.len() <= 64
+                && id.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-')
+                })
+                && !id.starts_with('-');
+            if !valid {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "plugin panel id may only contain lowercase ASCII letters, digits, '_' and '-'",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("panel", id.to_string()));
+            }
+            if !panel_ids.insert(id) {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "duplicate plugin panel id",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("panel", id.to_string()));
+            }
+        }
         Ok(())
     }
 }
@@ -261,6 +337,28 @@ mod tests {
         format!(
             "id = \"{id}\"\nname = \"Demo\"\nmodule = \"plugin.wasm\"\nkinds = [\"00000000-0000-0000-0000-000000000001\"]\n"
         )
+    }
+
+    #[test]
+    fn panels_require_register_panel_capability_and_unique_ids() {
+        let missing_cap = format!(
+            "{}[[panels]]\nid = \"main\"\ntitle = \"Main\"\n",
+            manifest("plugin.demo")
+        );
+        assert!(PluginManifest::parse(&missing_cap).is_err());
+        let duplicate = format!(
+            "{}[capabilities]\nregister_panel = true\n[[panels]]\nid = \"main\"\n[[panels]]\nid = \"main\"\n",
+            manifest("plugin.demo")
+        );
+        assert!(PluginManifest::parse(&duplicate).is_err());
+        let valid = format!(
+            "{}[capabilities]\nregister_panel = true\n[[panels]]\nid = \"main\"\ntitle = \"Main\"\n",
+            manifest("plugin.demo")
+        );
+        let parsed = PluginManifest::parse(&valid).unwrap();
+        let panels = parsed.panel_descriptors().unwrap();
+        assert_eq!(panels.len(), 1);
+        assert_eq!(panels[0].id, "plugin.demo.panel.main");
     }
 
     #[test]

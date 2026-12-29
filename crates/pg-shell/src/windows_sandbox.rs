@@ -33,14 +33,12 @@ use crate::{SandboxMode, ShellError};
 use winsec::{TokenGuard, grant_directory_write, random_sid_string, workspace_capability_sid};
 
 const DISABLE_MAX_PRIVILEGE: u32 = 0x01;
-const LUA_TOKEN: u32 = 0x04;
 const WRITE_RESTRICTED: u32 = 0x08;
 const WAIT_OBJECT_0: u32 = 0;
 const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
 const SW_HIDE: u16 = 0;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
-const GENERIC_EXECUTE: u32 = 0x2000_0000;
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_WRITE: u32 = 0x2;
 const OPEN_EXISTING: u32 = 3;
@@ -312,6 +310,8 @@ fn make_env_block(temp_dir: &Path, mode: SandboxMode) -> Vec<u16> {
     if mode == SandboxMode::ReadOnly {
         entries.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
     }
+    let openssh = native_openssh_path();
+    apply_git_env_defaults(&mut entries, openssh.as_deref(), ssh_configured());
     entries.sort_by(|left, right| {
         left.0
             .to_uppercase()
@@ -328,6 +328,76 @@ fn make_env_block(temp_dir: &Path, mode: SandboxMode) -> Vec<u16> {
     }
     block.push(0);
     block
+}
+
+fn native_openssh_path() -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot")?;
+    let candidate = PathBuf::from(root)
+        .join("System32")
+        .join("OpenSSH")
+        .join("ssh.exe");
+    candidate.is_file().then_some(candidate)
+}
+
+fn ssh_configured() -> bool {
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return false;
+    };
+    let ssh = PathBuf::from(profile).join(".ssh");
+    if ssh.join("config").is_file() {
+        return true;
+    }
+    std::fs::read_dir(ssh).ok().is_some_and(|mut entries| {
+        entries.any(|entry| {
+            entry
+                .ok()
+                .is_some_and(|entry| entry.file_name().to_string_lossy().starts_with("id_"))
+        })
+    })
+}
+
+/// Sandboxed Git cannot use Schannel (restricted token has no crypto
+/// credentials) or MSYS `sh` (Cygwin shared memory fails under the token).
+/// Use bundled OpenSSL for HTTPS and native OpenSSH for GitHub remotes, with
+/// the HTTPS→SSH rewrite only when the user already has SSH configured.
+fn apply_git_env_defaults(
+    entries: &mut Vec<(String, String)>,
+    openssh: Option<&Path>,
+    ssh_configured: bool,
+) {
+    let has_ssh = entries.iter().any(|(key, _)| {
+        key.eq_ignore_ascii_case("GIT_SSH") || key.eq_ignore_ascii_case("GIT_SSH_COMMAND")
+    });
+    if !has_ssh && let Some(ssh) = openssh {
+        entries.push(("GIT_SSH".into(), ssh.to_string_lossy().into_owned()));
+    }
+    let mut overrides = vec![("http.sslBackend", "openssl")];
+    if openssh.is_some() && ssh_configured {
+        overrides.push(("url.git@github.com:.insteadOf", "https://github.com/"));
+    }
+    append_git_config(entries, &overrides);
+}
+
+fn append_git_config(entries: &mut Vec<(String, String)>, overrides: &[(&str, &str)]) {
+    if overrides.is_empty() {
+        return;
+    }
+    let existing = entries
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("GIT_CONFIG_COUNT"))
+        .map(|(_, value)| value.trim().parse::<usize>());
+    let mut index = match existing {
+        None => 0,
+        Some(Ok(count)) => count,
+        Some(Err(_)) => return,
+    };
+    entries.retain(|(key, _)| !key.eq_ignore_ascii_case("GIT_CONFIG_COUNT"));
+    for (key, value) in overrides {
+        entries.push((format!("GIT_CONFIG_KEY_{index}"), (*key).into()));
+        entries.push((format!("GIT_CONFIG_VALUE_{index}"), (*value).into()));
+        index += 1;
+    }
+    entries.push(("GIT_CONFIG_COUNT".into(), index.to_string()));
 }
 
 fn security_attributes(inherit: bool) -> windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
@@ -456,4 +526,62 @@ fn quote_arg(arg: &str) -> String {
     quoted.push_str(&"\\".repeat(backslashes * 2));
     quoted.push('"');
     quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value<'a>(entries: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        entries
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn git_env_defaults_use_native_ssh_and_openssl() {
+        let mut entries = vec![("PATH".to_owned(), "C:/bin".to_owned())];
+        apply_git_env_defaults(
+            &mut entries,
+            Some(Path::new("C:/Windows/System32/OpenSSH/ssh.exe")),
+            true,
+        );
+        assert_eq!(
+            value(&entries, "GIT_SSH"),
+            Some("C:/Windows/System32/OpenSSH/ssh.exe")
+        );
+        assert_eq!(value(&entries, "GIT_CONFIG_COUNT"), Some("2"));
+        assert_eq!(value(&entries, "GIT_CONFIG_KEY_0"), Some("http.sslBackend"));
+        assert_eq!(value(&entries, "GIT_CONFIG_VALUE_0"), Some("openssl"));
+        assert_eq!(
+            value(&entries, "GIT_CONFIG_KEY_1"),
+            Some("url.git@github.com:.insteadOf")
+        );
+        assert_eq!(
+            value(&entries, "GIT_CONFIG_VALUE_1"),
+            Some("https://github.com/")
+        );
+    }
+
+    #[test]
+    fn git_env_defaults_preserve_existing_config_and_ssh() {
+        let mut entries = vec![
+            ("GIT_SSH".to_owned(), "C:/custom/ssh.exe".to_owned()),
+            ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
+            ("GIT_CONFIG_KEY_0".to_owned(), "user.name".to_owned()),
+            ("GIT_CONFIG_VALUE_0".to_owned(), "tester".to_owned()),
+        ];
+        apply_git_env_defaults(
+            &mut entries,
+            Some(Path::new("C:/Windows/System32/OpenSSH/ssh.exe")),
+            false,
+        );
+        assert_eq!(value(&entries, "GIT_SSH"), Some("C:/custom/ssh.exe"));
+        assert_eq!(value(&entries, "GIT_CONFIG_COUNT"), Some("2"));
+        assert_eq!(value(&entries, "GIT_CONFIG_KEY_0"), Some("user.name"));
+        assert_eq!(value(&entries, "GIT_CONFIG_KEY_1"), Some("http.sslBackend"));
+        assert_eq!(value(&entries, "GIT_CONFIG_VALUE_1"), Some("openssl"));
+        assert!(value(&entries, "GIT_CONFIG_KEY_2").is_none());
+    }
 }

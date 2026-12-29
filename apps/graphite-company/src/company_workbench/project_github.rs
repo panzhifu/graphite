@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use graphite_company_model::Priority;
 use pg_employee::directory::compat::{DirectoryCompany, Project};
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_github::{GhCli, GitHubClient, GitHubOps, GitHubRepo};
@@ -18,6 +19,7 @@ pub struct CloneProjectInput<'a> {
     pub name: Option<&'a str>,
     pub description: Option<&'a str>,
     pub default_branch: Option<&'a str>,
+    pub priority: Priority,
 }
 
 #[derive(Debug)]
@@ -105,7 +107,7 @@ pub fn clone_project_with<G: GitHubOps>(
     })?;
     let root_text = root.to_string_lossy();
     let id = company
-        .add_project(&name, &root_text, &branch, description)
+        .add_project(&name, &root_text, &branch, description, input.priority)
         .map_err(|error| invalid(format!("登记项目失败：{error}")))?;
     let project = company
         .project(&id)

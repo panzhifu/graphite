@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use graphite_company_model::{ProjectId, ProjectNode, ProjectStatus};
+use graphite_company_model::{Priority, ProjectId, ProjectNode, ProjectStatus};
 
 use super::project_store::ProjectCanvasStore;
 use super::validate::field;
@@ -17,6 +17,7 @@ pub struct ProjectEdit {
     pub root_path: String,
     pub default_branch: String,
     pub description: String,
+    pub priority: Priority,
 }
 
 fn now_secs() -> i64 {
@@ -154,7 +155,8 @@ impl EmployeeDirectory {
             default_branch,
             description,
             now_secs(),
-        );
+        )
+        .with_priority(edit.priority);
         ProjectCanvasStore::new(self.config_root()).insert(node)?;
         Ok(id)
     }
@@ -180,6 +182,7 @@ impl EmployeeDirectory {
             root_path,
             default_branch,
             description,
+            priority: edit.priority,
             ..current
         };
         if canvas_projects

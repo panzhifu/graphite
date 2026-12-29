@@ -2,6 +2,7 @@
 //! 具体实现 `DirectoryStore` 只转调 `EmployeeDirectory` 的兼容适配器，
 //! 不接触目录存储细节。
 
+use graphite_company_model::Priority;
 use pg_employee::{
     directory::Employee,
     directory::compat::{
@@ -27,6 +28,7 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
         root_path: &str,
         default_branch: &str,
         description: &str,
+        priority: Priority,
     ) -> Result<String, String>;
     fn update_project(
         &self,
@@ -35,6 +37,7 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
         root_path: &str,
         default_branch: &str,
         description: &str,
+        priority: Priority,
     ) -> Result<(), String>;
     fn set_project_archived(&self, project_id: &str, archived: bool) -> Result<(), String>;
     fn delete_project(&self, project_id: &str) -> Result<(), String>;
@@ -194,15 +197,19 @@ impl EmployeeStore for DirectoryStore {
         root_path: &str,
         default_branch: &str,
         description: &str,
+        priority: Priority,
     ) -> Result<String, String> {
-        let id = self
-            .company
-            .add_project(name, root_path, default_branch, description)?;
+        let id =
+            self.company
+                .add_project(name, root_path, default_branch, description, priority)?;
         self.audit(
             &id,
             "project.create",
             "company.project.manage",
-            &format!("name={name} root={root_path}"),
+            &format!(
+                "name={name} root={root_path} priority={}",
+                priority.as_str()
+            ),
         )?;
         Ok(id)
     }
@@ -213,14 +220,24 @@ impl EmployeeStore for DirectoryStore {
         root_path: &str,
         default_branch: &str,
         description: &str,
+        priority: Priority,
     ) -> Result<(), String> {
-        self.company
-            .update_project(project_id, name, root_path, default_branch, description)?;
+        self.company.update_project(
+            project_id,
+            name,
+            root_path,
+            default_branch,
+            description,
+            priority,
+        )?;
         self.audit(
             project_id,
             "project.update",
             "company.project.manage",
-            &format!("name={name} root={root_path}"),
+            &format!(
+                "name={name} root={root_path} priority={}",
+                priority.as_str()
+            ),
         )
     }
     fn set_project_archived(&self, project_id: &str, archived: bool) -> Result<(), String> {

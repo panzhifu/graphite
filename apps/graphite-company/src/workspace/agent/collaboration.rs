@@ -193,7 +193,9 @@ impl Streams {
                     AgentStreamEvent::WorkflowEvent { run_id, event } => {
                         lines.push(format!("{} · 工作流 · {run_id} · {event}", label(&agent)));
                     }
-                    AgentStreamEvent::ReasoningDelta(_) | AgentStreamEvent::TurnEnd(_) => {}
+                    AgentStreamEvent::ReasoningDelta(_)
+                    | AgentStreamEvent::InputInjected { .. }
+                    | AgentStreamEvent::TurnEnd(_) => {}
                 }
             }
         }

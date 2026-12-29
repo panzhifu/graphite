@@ -12,6 +12,18 @@ use pg_canvas_ui::scroll::floating_scrollbar;
 mod card;
 mod controls;
 
+pub(super) fn priority_color(
+    priority: Priority,
+    theme: &gpui_kit::component::Theme,
+) -> gpui_kit::Hsla {
+    match priority {
+        Priority::Urgent => theme.danger,
+        Priority::High => theme.warning,
+        Priority::Normal => theme.primary,
+        Priority::Low => theme.muted_foreground,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonKind {
     Primary,
@@ -132,14 +144,6 @@ impl Render for ProjectCanvas {
                 |canvas, window, cx| canvas.begin_create(window, cx),
             ));
         let mut content = v_flex().w_full().max_w(px(1280.)).gap(px(14.));
-        if let Some(form) = &self.form {
-            content = content.child(
-                h_flex()
-                    .w_full()
-                    .justify_center()
-                    .child(self.form_view(form, &theme, cx)),
-            );
-        }
         if let Some(feedback) = &self.feedback {
             let ok = feedback.is_ok();
             let message = match feedback {
@@ -268,15 +272,25 @@ impl Render for ProjectCanvas {
                 );
             }
             Some(Ok(all_projects)) if all_projects.is_empty() => {
-                if self.form.is_none() {
-                    content = content.child(self.empty_state(&theme, cx));
-                }
+                content = content.child(self.empty_state(&theme, cx));
             }
             Some(Ok(all_projects)) => {
-                let visible: Vec<&Project> = all_projects
+                let mut visible: Vec<&Project> = all_projects
                     .iter()
-                    .filter(|project| self.filter.matches(&project.status))
+                    .filter(|project| {
+                        self.filter.matches(&project.status)
+                            && self
+                                .priority_filter
+                                .is_none_or(|priority| project.priority == priority)
+                    })
                     .collect();
+                sort_projects(&mut visible);
+                let mut priority_row = h_flex().flex_wrap().gap_1();
+                for priority in
+                    std::iter::once(None).chain(Priority::ALL.into_iter().rev().map(Some))
+                {
+                    priority_row = priority_row.child(self.priority_filter_chip(priority, cx));
+                }
                 let toolbar = h_flex()
                     .w_full()
                     .flex_wrap()
@@ -284,12 +298,25 @@ impl Render for ProjectCanvas {
                     .justify_between()
                     .gap_2()
                     .child(
-                        h_flex()
-                            .flex_wrap()
+                        v_flex()
                             .gap_1()
-                            .child(self.filter_chip(ProjectFilter::All, total_count, cx))
-                            .child(self.filter_chip(ProjectFilter::Active, active_count, cx))
-                            .child(self.filter_chip(ProjectFilter::Archived, archived_count, cx)),
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(self.filter_chip(ProjectFilter::All, total_count, cx))
+                                    .child(self.filter_chip(
+                                        ProjectFilter::Active,
+                                        active_count,
+                                        cx,
+                                    ))
+                                    .child(self.filter_chip(
+                                        ProjectFilter::Archived,
+                                        archived_count,
+                                        cx,
+                                    )),
+                            )
+                            .child(priority_row),
                     )
                     .child(
                         h_flex()
@@ -312,7 +339,8 @@ impl Render for ProjectCanvas {
                 }
             }
         }
-        v_flex()
+        let root = v_flex()
+            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -340,6 +368,11 @@ impl Render for ProjectCanvas {
                             ),
                     )
                     .child(floating_scrollbar(&self.scroll, cx)),
-            )
+            );
+        if let Some(form) = &self.form {
+            root.child(self.form_overlay(form, &theme, cx))
+        } else {
+            root
+        }
     }
 }

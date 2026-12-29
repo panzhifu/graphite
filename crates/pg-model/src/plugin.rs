@@ -120,6 +120,74 @@ pub struct PluginToolDescriptor {
     pub risk: String,
 }
 
+/// Metadata for one host-rendered panel contributed by a plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginPanelDescriptor {
+    pub plugin_id: String,
+    /// Stable dotted id: `plugin.<plugin-id>.panel.<local-id>`.
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Input for one plugin panel request (initial load or an action).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PanelRequest {
+    pub panel: String,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub payload: Option<String>,
+}
+
+/// Declarative panel content rendered by the host UI.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PanelDescriptor {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub blocks: Vec<PanelBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PanelKeyValue {
+    pub key: String,
+    pub value: String,
+}
+
+/// One declarative block in a plugin panel. The host owns all rendering;
+/// buttons send an action back through [`Plugin::call_panel`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PanelBlock {
+    Heading {
+        text: String,
+    },
+    Text {
+        text: String,
+    },
+    List {
+        items: Vec<String>,
+    },
+    Table {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    KeyValue {
+        items: Vec<PanelKeyValue>,
+    },
+    Divider,
+    Button {
+        id: String,
+        label: String,
+        #[serde(default)]
+        payload: Option<String>,
+    },
+}
+
 /// Read-only projection of a node handed to plugins. It intentionally omits
 /// parent links, revisions and version counters: those are host concerns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -210,6 +278,22 @@ pub trait Plugin: Send + Sync {
         })
     }
 
+    /// Host-rendered panels declared by this plugin.
+    fn plugin_panels(&self) -> Vec<PluginPanelDescriptor> {
+        Vec::new()
+    }
+
+    /// Load or handle an action for one declared panel.
+    fn call_panel(
+        &self,
+        panel: &str,
+        _request: &PanelRequest,
+    ) -> Result<PanelDescriptor, ValidationError> {
+        Err(ValidationError {
+            reason: format!("plugin panel {panel} is not executable"),
+        })
+    }
+
     /// Tools exposed to the Agent. Defaults to one tool per declared node
     /// operation, using stable IDs of the form `plugin.<plugin_id>.<operation>`.
     fn agent_tools(&self) -> Vec<AgentToolDescriptor> {
@@ -248,6 +332,8 @@ pub struct PluginRegistry {
     content_access: std::collections::BTreeMap<usize, Vec<KindId>>,
     plugin_tools: Vec<PluginToolDescriptor>,
     tool_owners: std::collections::BTreeMap<String, usize>,
+    plugin_panels: Vec<PluginPanelDescriptor>,
+    panel_owners: std::collections::BTreeMap<String, usize>,
 }
 
 impl PluginRegistry {
@@ -349,9 +435,22 @@ impl PluginRegistry {
             }
             tool_owners.insert(tool.id.clone(), self.plugins.len());
         }
+        let panels = plugin.plugin_panels();
+        let mut panel_owners = self.panel_owners.clone();
+        for panel in &panels {
+            validate_plugin_panel(&plugin_id, panel)?;
+            if panel_owners.contains_key(&panel.id) {
+                return Err(ValidationError {
+                    reason: "duplicate plugin panel".into(),
+                });
+            }
+            panel_owners.insert(panel.id.clone(), self.plugins.len());
+        }
         self.operations = operations;
         self.tool_owners = tool_owners;
         self.plugin_tools.extend(tools);
+        self.panel_owners = panel_owners;
+        self.plugin_panels.extend(panels);
         self.plugins.push(plugin);
         Ok(())
     }
@@ -374,6 +473,26 @@ impl PluginRegistry {
         let index = *self.tool_owners.get(tool_id)?;
         let plugin = self.plugins.get(index)?;
         Some(plugin.call_plugin_tool(tool_id, arguments))
+    }
+
+    /// Panels declared by all registered plugins.
+    pub fn plugin_panels(&self) -> &[PluginPanelDescriptor] {
+        &self.plugin_panels
+    }
+
+    pub fn plugin_panel(&self, id: &str) -> Option<&PluginPanelDescriptor> {
+        self.plugin_panels.iter().find(|panel| panel.id == id)
+    }
+
+    /// Route a panel request to its owning plugin.
+    pub fn call_panel(
+        &self,
+        panel_id: &str,
+        request: &PanelRequest,
+    ) -> Option<Result<PanelDescriptor, ValidationError>> {
+        let index = *self.panel_owners.get(panel_id)?;
+        let plugin = self.plugins.get(index)?;
+        Some(plugin.call_panel(panel_id, request))
     }
 
     pub fn len(&self) -> usize {
@@ -542,6 +661,33 @@ impl PluginRegistry {
             plugin.invoke(kind, operation, payload, visible)
         })
     }
+}
+
+fn validate_plugin_panel(
+    plugin_id: &str,
+    panel: &PluginPanelDescriptor,
+) -> Result<(), ValidationError> {
+    if panel.plugin_id != plugin_id {
+        return Err(ValidationError {
+            reason: "plugin panel owner mismatch".into(),
+        });
+    }
+    let valid_id = panel.id.starts_with("plugin.")
+        && panel.id.len() <= 128
+        && panel.id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+        && !panel.id.contains("..")
+        && panel
+            .id
+            .strip_prefix("plugin.")
+            .is_some_and(|rest| !rest.is_empty());
+    if !valid_id {
+        return Err(ValidationError {
+            reason: "invalid plugin panel id".into(),
+        });
+    }
+    Ok(())
 }
 
 fn validate_plugin_tool(

@@ -12,7 +12,11 @@ use pg_agent_core::{
 };
 use pg_tool_api::ToolCapability;
 use pg_tool_runtime::{ResolvedToolSet, ToolCall, ToolRegistry, ToolRestriction};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use super::tool_search::{
+    TOOL_SEARCH_NAME, description_preview, is_deferred_tool, tool_search_spec,
+};
 
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
@@ -26,6 +30,7 @@ use super::memory_tool::MemoryTool;
 use super::permission_policy::{OrganizationPolicy, PermissionAccess};
 use super::permission_tool::{CompanyPermissionContext, CompanyPermissionTool};
 use super::permissions::{CompanyPermissions, DEFAULT_LEVEL, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD};
+use super::plugin_install_tool::PluginInstallTool;
 use super::project_tool::ProjectTool;
 use super::sandbox_tool::SandboxModeTool;
 use super::shell_tool::{ShellJobTool, ShellTool};
@@ -125,8 +130,8 @@ fn is_subagent_tool(name: &str) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CompanyToolMode {
-    /// Hide low-frequency admin tools from the model while keeping core
-    /// development, project/task/GitHub, document, permission and memory query.
+    /// Hide low-frequency admin tools and defer bulkier low-frequency tools
+    /// behind `company.tool.search` while keeping core read/write tools.
     #[default]
     Standard,
     /// Expose every tool permitted by the employee profile and capabilities.
@@ -157,6 +162,14 @@ impl CompanyToolMode {
             && !name.starts_with("company.member.")
             && !name.starts_with("company.message.")
             && !name.starts_with("developer.terminal.")
+    }
+
+    fn deferred(self, name: &str) -> bool {
+        self == Self::Standard && is_deferred_tool(name)
+    }
+
+    fn visible(self, name: &str, loaded: &[String]) -> bool {
+        self.allows(name) && (!self.deferred(name) || loaded.iter().any(|item| item == name))
     }
 }
 
@@ -212,6 +225,8 @@ impl CompanyToolRegistry {
             let _ = runtime.register(tool);
         }
         let _ = runtime.register(TaskPullRequestTool);
+        let _ = runtime.register(super::skill_tool::SkillLoadTool);
+        let _ = runtime.register(PluginInstallTool);
         let _ = runtime.register(ShellTool);
         for tool in ShellJobTool::all() {
             let _ = runtime.register(tool);
@@ -250,7 +265,16 @@ impl CompanyToolRegistry {
 
     pub fn discover(&self, profile: CompanyProfile, access: &PermissionAccess) -> Vec<ToolSpec> {
         let restriction = self.restriction(profile);
-        self.runtime.discover_restricted(access, &restriction)
+        let all = self.runtime.discover_restricted(access, &restriction);
+        let has_deferred = all.iter().any(|spec| self.mode.deferred(&spec.name));
+        let mut specs: Vec<ToolSpec> = all
+            .into_iter()
+            .filter(|spec| self.mode.visible(&spec.name, &[]))
+            .collect();
+        if has_deferred {
+            specs.push(tool_search_spec());
+        }
+        specs
     }
 
     pub fn resolve(&self, profile: CompanyProfile, access: &PermissionAccess) -> ResolvedToolSet {
@@ -303,6 +327,7 @@ impl CompanyToolRegistry {
             profile,
             access,
             resolved,
+            loaded: Mutex::new(Vec::new()),
             ctx: Mutex::new(ctx),
         }
     }
@@ -478,6 +503,7 @@ pub struct CompanyDispatcher {
     profile: CompanyProfile,
     access: PermissionAccess,
     resolved: ResolvedToolSet,
+    loaded: Mutex<Vec<String>>,
     ctx: Mutex<CompanyPermissionContext>,
 }
 
@@ -490,12 +516,185 @@ impl CompanyDispatcher {
         &self.resolved
     }
 
+    fn deferred_specs(&self) -> Vec<ToolSpec> {
+        self.resolved
+            .specs()
+            .iter()
+            .filter(|spec| {
+                self.registry.mode.allows(&spec.name) && self.registry.mode.deferred(&spec.name)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn loaded_names(&self) -> Vec<String> {
+        self.loaded
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn visible_specs(&self) -> Vec<ToolSpec> {
+        let loaded = self.loaded_names();
+        let mut specs: Vec<ToolSpec> = self
+            .resolved
+            .specs()
+            .iter()
+            .filter(|spec| {
+                self.registry.mode.allows(&spec.name) && !self.registry.mode.deferred(&spec.name)
+            })
+            .cloned()
+            .collect();
+        let deferred = self.deferred_specs();
+        if deferred.is_empty() {
+            return specs;
+        }
+        specs.push(tool_search_spec());
+        for name in loaded {
+            if let Some(spec) = deferred.iter().find(|spec| spec.name == name) {
+                specs.push(spec.clone());
+            }
+        }
+        specs
+    }
+
+    fn execute_tool_search(&self, arguments: &Value) -> AgentResult<String> {
+        let object = arguments
+            .as_object()
+            .ok_or_else(|| AgentError::InvalidArguments("arguments must be an object".into()))?;
+        if let Some(key) = object
+            .keys()
+            .find(|key| !matches!(key.as_str(), "action" | "query" | "tools"))
+        {
+            return Err(AgentError::InvalidArguments(format!(
+                "unknown argument {key}"
+            )));
+        }
+        let action = object
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+            .ok_or_else(|| AgentError::InvalidArguments("action is required".into()))?;
+        let deferred = self.deferred_specs();
+        if deferred.is_empty() {
+            return Err(AgentError::UnknownTool(TOOL_SEARCH_NAME.into()));
+        }
+        let value = match action {
+            "search" => {
+                let query = object
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let needle = query.to_lowercase();
+                let mut matches: Vec<_> = deferred
+                    .iter()
+                    .filter(|spec| {
+                        needle.is_empty()
+                            || spec.name.to_lowercase().contains(&needle)
+                            || spec.description.to_lowercase().contains(&needle)
+                    })
+                    .collect();
+                matches.sort_by(|left, right| left.name.cmp(&right.name));
+                let tools: Vec<_> = matches
+                    .into_iter()
+                    .map(|spec| {
+                        json!({
+                            "name": spec.name,
+                            "description": description_preview(&spec.description),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "tools": tools,
+                    "hint": "Use action=load with exact tool names."
+                })
+            }
+            "load" => {
+                let requested = object
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        AgentError::InvalidArguments("tools must be a non-empty array".into())
+                    })?;
+                if requested.is_empty() {
+                    return Err(AgentError::InvalidArguments(
+                        "tools must be a non-empty array".into(),
+                    ));
+                }
+                let mut names = Vec::new();
+                for value in requested {
+                    let name = value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .ok_or_else(|| {
+                            AgentError::InvalidArguments(
+                                "tools entries must be non-empty strings".into(),
+                            )
+                        })?;
+                    if !deferred.iter().any(|spec| spec.name == name) {
+                        return Err(AgentError::InvalidArguments(format!(
+                            "unknown or non-deferred tool {name}"
+                        )));
+                    }
+                    if !names.iter().any(|existing| existing == name) {
+                        names.push(name.to_owned());
+                    }
+                }
+                {
+                    let mut loaded = self
+                        .loaded
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    for name in &names {
+                        if !loaded.contains(name) {
+                            loaded.push(name.clone());
+                        }
+                    }
+                }
+                let tools: Vec<_> = names
+                    .iter()
+                    .filter_map(|name| deferred.iter().find(|spec| &spec.name == name))
+                    .map(|spec| {
+                        json!({
+                            "name": spec.name,
+                            "description": description_preview(&spec.description),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "loaded": names,
+                    "tools": tools,
+                    "hint": "Loaded tools are callable on the next step."
+                })
+            }
+            other => {
+                return Err(AgentError::InvalidArguments(format!(
+                    "unsupported action {other}"
+                )));
+            }
+        };
+        serde_json::to_string(&value)
+            .map_err(|error| AgentError::InvalidArguments(format!("serialize result: {error}")))
+    }
+
     fn execute_call(
         &self,
         name: &str,
         arguments: &Value,
         call: &ToolCall<'_>,
     ) -> AgentResult<String> {
+        if name == TOOL_SEARCH_NAME {
+            if self.deferred_specs().is_empty() {
+                return Err(AgentError::UnknownTool(name.into()));
+            }
+            return self.execute_tool_search(arguments);
+        }
+        if !self.visible_specs().iter().any(|spec| spec.name == name) {
+            return Err(AgentError::UnknownTool(name.into()));
+        }
         let mut ctx = self.ctx.lock().map_err(|_| AgentError::ToolFailed {
             name: name.into(),
             message: "company tool context unavailable".into(),
@@ -514,19 +713,24 @@ impl CompanyDispatcher {
 
 impl ToolDispatcher for CompanyDispatcher {
     fn specs(&self) -> Vec<ToolSpec> {
-        self.resolved.specs().to_vec()
+        self.visible_specs()
     }
 
     fn risk(&self, name: &str) -> Option<ToolRisk> {
-        self.resolved
-            .specs()
-            .iter()
+        if name == TOOL_SEARCH_NAME {
+            return (!self.deferred_specs().is_empty()).then_some(ToolRisk::ReadOnly);
+        }
+        self.visible_specs()
+            .into_iter()
             .find(|spec| spec.name == name)
             .map(|spec| spec.risk)
     }
 
     fn allows(&self, name: &str, arguments: &Value) -> bool {
-        if !self.resolved.contains(name) {
+        if name == TOOL_SEARCH_NAME {
+            return !self.deferred_specs().is_empty();
+        }
+        if !self.visible_specs().iter().any(|spec| spec.name == name) {
             return false;
         }
         let Ok(ctx) = self.ctx.lock() else {

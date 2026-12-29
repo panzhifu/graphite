@@ -1,16 +1,17 @@
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod compaction;
+mod mock;
+mod pending_input;
 mod repeat_guard;
 
 use compaction::is_context_overflow_error;
-
-use repeat_guard::RepeatGuard;
+pub use mock::MockModelAdapter;
+use repeat_guard::LoopGuards;
 
 use crate::{
     ApprovalRequest,
@@ -18,6 +19,7 @@ use crate::{
     collaboration::{Collaboration, Member, Supervisor},
     context::ContextBudget,
     error::{AgentError, AgentResult},
+    pending::PendingInput,
     permission::{ApprovalResolver, PermissionDecision, PermissionMode, PermissionPolicy},
     session::{Session, SessionEvent, ToolCallId},
     streaming::{AgentStreamEvent, ModelStreamEvent},
@@ -151,7 +153,6 @@ pub enum TurnEndReason {
     Cancelled,
 }
 
-#[derive(Clone)]
 pub struct AgentLoop {
     model: Arc<dyn ModelAdapter>,
     tools: Arc<dyn ToolDispatcher>,
@@ -170,8 +171,36 @@ pub struct AgentLoop {
     knowledge: Option<crate::Knowledge>,
     turn_images: Vec<ModelImage>,
     input_images: Vec<ModelImage>,
+    pending_input: Option<PendingInput>,
     context_window: usize,
     model_label: Option<String>,
+}
+
+/// Cloning copies the loop configuration but never the host's pending input:
+/// the queue belongs to the turn the host started, so collaboration members
+/// and subagents built from a clone cannot drain it.
+impl Clone for AgentLoop {
+    fn clone(&self) -> Self {
+        Self {
+            model: self.model.clone(),
+            tools: self.tools.clone(),
+            step_limit: self.step_limit,
+            system_prompt: self.system_prompt.clone(),
+            permission: self.permission,
+            approval: self.approval.clone(),
+            collaboration: self.collaboration.clone(),
+            member: self.member.clone(),
+            approval_timeout: self.approval_timeout,
+            context_budget: self.context_budget,
+            context_spec: self.context_spec,
+            knowledge: self.knowledge.clone(),
+            turn_images: self.turn_images.clone(),
+            input_images: self.input_images.clone(),
+            pending_input: None,
+            context_window: self.context_window,
+            model_label: self.model_label.clone(),
+        }
+    }
 }
 
 impl AgentLoop {
@@ -195,6 +224,7 @@ impl AgentLoop {
             knowledge: None,
             turn_images: Vec::new(),
             input_images: Vec::new(),
+            pending_input: None,
             context_window: 0,
             model_label: None,
         }
@@ -202,6 +232,13 @@ impl AgentLoop {
 
     pub fn without_tools(model: Box<dyn ModelAdapter>) -> Self {
         Self::new(model, NoTools)
+    }
+
+    /// Drops the host's pending input while keeping the loop configuration, for
+    /// derived loops such as subagents that must not drain the parent's queue.
+    pub(crate) fn without_pending_input(mut self) -> Self {
+        self.pending_input = None;
+        self
     }
 
     /// Opt into an explicit step cap. Normal agent turns have no built-in
@@ -253,6 +290,15 @@ impl AgentLoop {
     /// the session alongside the user message.
     pub fn with_input_images(mut self, images: Vec<ModelImage>) -> Self {
         self.input_images = images;
+        self
+    }
+
+    /// Deliver queued user input into this turn at the next step boundary
+    /// instead of ending it. The host keeps the same handle to queue, cancel
+    /// and reclaim input while the loop runs. Derived loops (cloned for
+    /// collaboration members or subagents) never inherit the handle.
+    pub fn with_pending_input(mut self, pending: PendingInput) -> Self {
+        self.pending_input = Some(pending);
         self
     }
 
@@ -403,6 +449,7 @@ impl AgentLoop {
         cancellation: &CancellationToken,
     ) -> AgentResult<TurnEndReason> {
         self.tools = Arc::new(tools);
+        self.pending_input = None;
         let result = self
             .bind(member)
             .run_steps(session, None, on_event, cancellation);
@@ -427,7 +474,7 @@ impl AgentLoop {
             }
         }
         let mut step = 0usize;
-        let mut repeat_guard = RepeatGuard::new();
+        let mut guards = LoopGuards::new();
         let mut overflow_retries = 0usize;
         loop {
             if self.step_limit.is_some_and(|limit| step >= limit) {
@@ -443,6 +490,7 @@ impl AgentLoop {
             if let Some(spec) = self.context_spec {
                 self.compact_if_needed(session, &spec, cancellation, false)?;
             }
+            pending_input::inject(self.pending_input.as_ref(), session, on_event)?;
             let request = self.build_request(session)?;
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
@@ -505,7 +553,7 @@ impl AgentLoop {
                 &request.tools,
                 on_event,
                 cancellation,
-                &mut repeat_guard,
+                &mut guards,
             )?;
             if used_tool {
                 step += 1;
@@ -517,6 +565,16 @@ impl AgentLoop {
                     step += 1;
                     continue;
                 }
+            }
+            // Input queued while the final request was in flight keeps the turn
+            // open instead of waiting for the host to start another one.
+            if self
+                .pending_input
+                .as_ref()
+                .is_some_and(PendingInput::has_items)
+            {
+                step += 1;
+                continue;
             }
             return Ok(TurnEndReason::Completed);
         }
@@ -546,7 +604,7 @@ impl AgentLoop {
         offered: &[ToolSpec],
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
-        repeat_guard: &mut RepeatGuard,
+        guards: &mut LoopGuards,
     ) -> AgentResult<bool> {
         let mut used_tool = false;
 
@@ -570,7 +628,7 @@ impl AgentLoop {
                     }
                     let repeat_name = name.clone();
                     let repeat_reminder = if self.member.is_none() {
-                        repeat_guard.record(&repeat_name, &arguments)
+                        guards.repeat.record(&repeat_name, &arguments)
                     } else {
                         None
                     };
@@ -606,6 +664,12 @@ impl AgentLoop {
                     } else {
                         ("permission denied".into(), false)
                     };
+                    let failure_reminder = if self.member.is_none() {
+                        let failed = !ok || repeat_guard::output_reports_diagnosis(&output);
+                        guards.failures.record(&name, failed)
+                    } else {
+                        None
+                    };
                     session.append(SessionEvent::ToolCall {
                         id: call_id.clone(),
                         name: name.clone(),
@@ -622,6 +686,9 @@ impl AgentLoop {
                         output,
                         ok,
                     });
+                    if let Some(text) = failure_reminder {
+                        session.append(SessionEvent::System { text });
+                    }
                     if let Some(text) = repeat_reminder {
                         session.append(SessionEvent::System { text });
                     }
@@ -719,42 +786,6 @@ fn append_turn_end(session: &mut Session, reason: &TurnEndReason) {
     session.append(SessionEvent::TurnEnd {
         reason: text.to_string(),
     });
-}
-
-pub struct MockModelAdapter {
-    responses: Mutex<VecDeque<ModelResponse>>,
-}
-
-impl MockModelAdapter {
-    pub fn new() -> Self {
-        Self {
-            responses: Mutex::new(VecDeque::new()),
-        }
-    }
-
-    pub fn push_response(&self, response: ModelResponse) {
-        self.responses.lock().unwrap().push_back(response);
-    }
-}
-
-impl Default for MockModelAdapter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ModelAdapter for MockModelAdapter {
-    fn name(&self) -> &str {
-        "mock"
-    }
-
-    fn complete(&self, _: &ModelRequest) -> AgentResult<ModelResponse> {
-        self.responses
-            .lock()
-            .unwrap()
-            .pop_front()
-            .ok_or_else(|| AgentError::InvalidEvent("no mock response queued".into()))
-    }
 }
 
 #[cfg(test)]

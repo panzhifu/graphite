@@ -148,6 +148,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            cx.set_app_identity("com.graphite.mindmap", "Graphite Mindmap");
 
             // Register bundled palettes, then apply the configured one + mode.
             theme::register_presets(cx);

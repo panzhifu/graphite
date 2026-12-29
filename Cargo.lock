@@ -3521,6 +3521,7 @@ dependencies = [
  "pg-interaction",
  "pg-log",
  "pg-model",
+ "pg-notify",
  "pg-plugin-host",
  "pg-shell",
  "pg-shortcuts",
@@ -5870,6 +5871,7 @@ dependencies = [
  "pg-config",
  "pg-interaction",
  "pg-model",
+ "pg-notify",
  "pg-voice",
  "serde_json",
 ]
@@ -5972,6 +5974,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "pg-notify"
+version = "0.1.1"
 
 [[package]]
 name = "pg-plugin-host"

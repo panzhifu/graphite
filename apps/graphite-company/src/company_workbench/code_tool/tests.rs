@@ -1,10 +1,10 @@
-use super::observe;
 use super::workspace::{atomic_write, collect_search_files, safe_relative};
 use crate::company_workbench::company_tools::{
     CompanyProfile, CompanyRuntime, CompanyToolRegistry,
 };
 use crate::company_workbench::permission_policy::PermissionAccess;
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
+use graphite_company_model::Priority;
 use pg_agent_core::{AgentResult, CancellationToken};
 use pg_tool_runtime::ToolCall;
 use serde_json::{Value, json};
@@ -60,7 +60,7 @@ fn fixture() -> Fixture {
     );
     pg_employee::directory::compat::DirectoryCompany::open_at(config.path())
         .unwrap()
-        .add_project("demo", &repo_str, "", "")
+        .add_project("demo", &repo_str, "", "", Priority::Normal)
         .unwrap();
     let CompanyRuntime {
         profile,
@@ -76,7 +76,6 @@ fn fixture() -> Fixture {
         .into_owned();
     let repo = repo.canonicalize().unwrap().to_string_lossy().into_owned();
     let session = format!("test-session-{worktree}");
-    observe::clear_all();
     Fixture {
         _config: config,
         _holder: holder,

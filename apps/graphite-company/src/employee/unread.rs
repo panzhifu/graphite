@@ -2,7 +2,7 @@
 
 use super::EmployeeView;
 use crate::company_workbench::message_bus::MessageBus;
-use gpui_kit::Context;
+use gpui_kit::{AnyWindowHandle, Context};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -34,19 +34,26 @@ impl EmployeeView {
         self.refresh_unread_counts(cx);
     }
 
-    pub(super) fn start_unread_poll(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_unread_poll(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
+        let notifications = self.notifications.clone();
         cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(800))
                     .await;
-                let Ok(()) = weak.update(cx, |view, cx| {
+                let Ok(has_pending) = weak.update(cx, |view, cx| {
                     view.refresh_unread_counts(cx);
                     view.refresh_message_panel_if_open(cx);
+                    view.notifications.has_pending()
                 }) else {
                     break;
                 };
+                if has_pending {
+                    let _ = window.update(cx, |_, window, app| {
+                        notifications.flush(window, app);
+                    });
+                }
             }
         })
         .detach();

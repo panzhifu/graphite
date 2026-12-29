@@ -1,0 +1,6 @@
+[package]
+name = "pg-notify"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

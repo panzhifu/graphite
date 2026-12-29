@@ -37,6 +37,7 @@ pub mod capabilities {
     pub const GITHUB_WRITE: &str = "company.github.write";
     pub const MCP_USE: &str = "company.mcp.use";
     pub const PLUGIN_USE: &str = "company.plugin.use";
+    pub const PLUGIN_MANAGE: &str = "company.plugin.manage";
     pub const DOCUMENT_READ: &str = "company.document.read";
     pub const DOCUMENT_CREATE: &str = "company.document.create";
     pub const DOCUMENT_UPDATE: &str = "company.document.update";
@@ -218,6 +219,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             MEMORY_ARCHIVE,
             MESSAGE_CROSS_DEPARTMENT,
             MCP_USE,
+            PLUGIN_MANAGE,
         ]
         .into_iter()
         .map(str::to_owned),

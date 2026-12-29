@@ -12,7 +12,7 @@ use graphite_company_model::CanvasResolver;
 use pg_error::{AppError, AppResult, ErrorCode};
 
 use super::model::{
-    AiSuggestion, DepartmentId, EmployeeId, ReviewAuthorization, ReviewOutcome, TaskId,
+    AiSuggestion, DepartmentId, EmployeeId, Priority, ReviewAuthorization, ReviewOutcome, TaskId,
     TaskPullRequest,
 };
 use super::task::Task;
@@ -149,6 +149,19 @@ impl<R: TaskRepository> TaskLedger<R> {
             return Err(conflict_error(id, expected_revision, before.revision()));
         }
         self.apply(id, |task| task.set_department(next))
+    }
+
+    pub fn set_priority(
+        &mut self,
+        id: TaskId,
+        expected_revision: u64,
+        priority: Priority,
+    ) -> AppResult<Task> {
+        let before = self.repository.get(id)?;
+        if before.revision() != expected_revision {
+            return Err(conflict_error(id, expected_revision, before.revision()));
+        }
+        self.apply(id, |task| task.set_priority(priority))
     }
 
     pub fn set_project(

@@ -172,6 +172,12 @@
 | [自动备份](../apps/graphite-editor/src/autosave.rs)与[恢复](../crates/pg-storage/src/recovery.rs#L142-L176) | 项目后台任务发布快照前复查项目、目录、标签、未保存标记和版本。备份成功不清除 `dirty`。恢复预览区分快照不存在、读取失败、数据损坏和画布 ID 不符。 |
 | [性能基准](../performance/src/main.rs) | `pg-bench` 构造测试文档并输出耗时，独立于桌面启动和业务保存。 |
 
+### 通知 [已实现]
+
+[`pg-notify`](../crates/pg-notify/src/lib.rs) 只定义平台无关的 `Notification`（标题、正文、级别、可替换 tag）、`NotificationSink` 投递端口和 `NoopSink`，不包含 GPUI、平台 API 或业务状态。业务层和后台 worker 只调用注入的 sink；投递是尽力而为，不阻塞调用方，也不因通知失败改变业务结果。
+
+桌面应用在启动时设置 GPUI 应用身份（`com.graphite.editor` / `com.graphite.mindmap` / `com.graphite.company`），由 `pg-canvas-ui::notification::GpuiNotificationSink` 实现 GPUI 适配：后台线程入队，宿主在主线程用 `Window::push_notification` 投递到 `gpui-component`；窗口聚焦时只显示应用内 Toast，失焦时同时投递系统通知（Windows 由 `gpui-fast-windows` 的 WinRT Toast 与 AUMID 注册实现）。当前公司应用的后台消息 worker 在回复完成后通过该端口通知，同一线程使用相同 tag 替换旧通知。
+
 ### 故障处理与验收矩阵 [设计中]
 
 建议用临时目录、合成文档和可控制失败的测试替身。以下是目标验收条件。已有测试只证明各自覆盖的情形。

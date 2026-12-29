@@ -1,5 +1,6 @@
 //! Company project node tools backed by independent project canvases.
 
+use graphite_company_model::Priority;
 use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_tool_api::{ToolCapability, ToolOutputSpec};
@@ -62,13 +63,13 @@ impl ProjectOp {
     fn description(self) -> &'static str {
         match self {
             Self::Query => {
-                "List registered company project nodes or inspect one project node by PRJ id/name. Project nodes store the absolute root path, default branch (auto-detected when the directory is a Git repository) and description used by developer tools."
+                "List registered company project nodes or inspect one project node by PRJ id/name. Project nodes store the absolute root path, default branch (auto-detected when the directory is a Git repository), description and priority used by developer tools."
             }
             Self::Register => {
-                "Register a real local project directory as a project node (PRJ-xxxx) on its own company project canvas. Validates the absolute path and detects the Git branch when it is a Git repository. Set create_dir=true to create the directory when it does not exist yet. Requires company.project.manage."
+                "Register a real local project directory as a project node (PRJ-xxxx) on its own company project canvas. Validates the absolute path and detects the Git branch when it is a Git repository. Set create_dir=true to create the directory when it does not exist yet. Optional priority is low, normal, high or urgent (defaults to normal). Requires company.project.manage."
             }
             Self::Update => {
-                "Update fields of a project node. Omitted fields stay unchanged; default_branch/description may be cleared with an empty string. Requires company.project.manage."
+                "Update fields of a project node. Omitted fields stay unchanged; default_branch/description may be cleared with an empty string. Priority accepts low, normal, high or urgent. Requires company.project.manage."
             }
             Self::Archive => {
                 "Archive or restore a project node (action=archive|restore). Archived projects remain in the project list but are marked inactive. Requires company.project.manage."
@@ -100,7 +101,8 @@ impl ProjectOp {
                     "root_path": {"type": "string", "description": "Absolute path to the real project directory."},
                     "create_dir": {"type": "boolean", "description": "Create the directory (recursively) before registering when it does not exist."},
                     "default_branch": {"type": "string", "description": "Optional Git base branch; detected when omitted for a Git repository."},
-                    "description": {"type": "string"}
+                    "description": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"], "description": "Optional priority; defaults to normal."}
                 },
                 "required": ["name", "root_path"],
                 "additionalProperties": false
@@ -112,7 +114,8 @@ impl ProjectOp {
                     "name": {"type": "string"},
                     "root_path": {"type": "string"},
                     "default_branch": {"type": "string"},
-                    "description": {"type": "string"}
+                    "description": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]}
                 },
                 "required": ["project_id"],
                 "additionalProperties": false
@@ -140,7 +143,8 @@ impl ProjectOp {
                     "fork": {"type": "boolean", "description": "Fork the repository first and set upstream to the original."},
                     "name": {"type": "string", "description": "Project display name; defaults to repository name."},
                     "description": {"type": "string"},
-                    "default_branch": {"type": "string", "description": "Default branch; detected from the clone when omitted."}
+                    "default_branch": {"type": "string", "description": "Default branch; detected from the clone when omitted."},
+                    "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"], "description": "Optional priority; defaults to normal."}
                 },
                 "required": ["repository", "root_path"],
                 "additionalProperties": false
@@ -221,6 +225,7 @@ fn clone_project(
             "name",
             "description",
             "default_branch",
+            "priority",
         ],
     )?;
     require_keys(object, &["repository", "root_path"])?;
@@ -230,6 +235,7 @@ fn clone_project(
     let name = optional_str(object, "name")?;
     let description = optional_str(object, "description")?;
     let default_branch = optional_str(object, "default_branch")?;
+    let priority = optional_priority(object)?.unwrap_or_default();
     let input = CloneProjectInput {
         repository,
         root_path,
@@ -237,6 +243,7 @@ fn clone_project(
         name,
         description,
         default_branch,
+        priority,
     };
     let cloned =
         project_github::clone_project(&ctx.workspace.config_root, &input).map_err(tool_error)?;
@@ -286,6 +293,7 @@ fn register(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> 
             "create_dir",
             "default_branch",
             "description",
+            "priority",
         ],
     )?;
     require_keys(object, &["name", "root_path"])?;
@@ -304,15 +312,19 @@ fn register(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> 
     }
     let branch = optional_str(object, "default_branch")?.unwrap_or("");
     let description = optional_str(object, "description")?.unwrap_or("");
+    let priority = optional_priority(object)?.unwrap_or_default();
     let company = open_company(ctx)?;
     let id = company
-        .add_project(name, root, branch, description)
+        .add_project(name, root, branch, description, priority)
         .map_err(tool_error)?;
     audit(
         ctx,
         &id,
         "project.create",
-        Some(&format!("name={name} root={root}")),
+        Some(&format!(
+            "name={name} root={root} priority={}",
+            priority.as_str()
+        )),
     )?;
     let project = company.project(&id).map_err(tool_error)?;
     Ok(json!({"project_id": id, "project": project}))
@@ -327,6 +339,7 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
             "root_path",
             "default_branch",
             "description",
+            "priority",
         ],
     )?;
     require_keys(object, &["project_id"])?;
@@ -338,14 +351,25 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
     let root = optional_str(object, "root_path")?.unwrap_or(&current.root_path);
     let branch = optional_str(object, "default_branch")?.unwrap_or(&current.default_branch);
     let description = optional_str(object, "description")?.unwrap_or(&current.description);
+    let priority = optional_priority(object)?.unwrap_or(current.priority);
     company
-        .update_project(&current.project_id, name, root, branch, description)
+        .update_project(
+            &current.project_id,
+            name,
+            root,
+            branch,
+            description,
+            priority,
+        )
         .map_err(tool_error)?;
     audit(
         ctx,
         &current.project_id,
         "project.update",
-        Some(&format!("name={name} root={root}")),
+        Some(&format!(
+            "name={name} root={root} priority={}",
+            priority.as_str()
+        )),
     )?;
     let project = company.project(&current.project_id).map_err(tool_error)?;
     Ok(json!({"project": project}))
@@ -460,6 +484,15 @@ fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Op
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.trim())),
         Some(_) => Err(invalid(&format!("{key} must be a string"))),
+    }
+}
+
+fn optional_priority(object: &Map<String, Value>) -> AgentResult<Option<Priority>> {
+    match optional_str(object, "priority")? {
+        None => Ok(None),
+        Some(value) => Priority::parse(value)
+            .map(Some)
+            .ok_or_else(|| invalid("priority must be low, normal, high or urgent")),
     }
 }
 

@@ -90,8 +90,9 @@ pub use operation::{
 };
 pub use oplog::{OpEntry, OpLog};
 pub use plugin::{
-    AgentToolDescriptor, Color, NodeView, Plugin, PluginRegistry, PluginToolDescriptor,
-    RenderDescriptor, Stroke, ToolDescriptor, ValidationError,
+    AgentToolDescriptor, Color, NodeView, PanelBlock, PanelDescriptor, PanelKeyValue, PanelRequest,
+    Plugin, PluginPanelDescriptor, PluginRegistry, PluginToolDescriptor, RenderDescriptor, Stroke,
+    ToolDescriptor, ValidationError,
 };
 pub use principal::{Action, Principal, PrincipalKind};
 pub use project::{PROJECT_FORMAT_VERSION, ProjectManifest};

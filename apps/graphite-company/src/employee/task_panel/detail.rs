@@ -3,7 +3,7 @@
 use super::{
     TaskPanel,
     actions::{TaskAction, TaskSnapshot},
-    status_label,
+    priority_color, status_label,
 };
 use crate::company_workbench::model::{ReviewOutcome, TaskStatus};
 use crate::company_workbench::task::Task;
@@ -43,6 +43,8 @@ impl TaskPanel {
         let theme = cx.theme().clone();
         let status = task.status();
         let color = status_color(status, &theme);
+        let priority = task.priority();
+        let priority_tone = priority_color(priority, &theme);
         let assignee = task.assignee_id().map_or_else(
             || "未分派".to_owned(),
             |id| snapshot.employee_label(id.as_str()),
@@ -82,6 +84,18 @@ impl TaskPanel {
                                 .py(px(3.))
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::MEDIUM)
+                                .text_color(priority_tone)
+                                .bg(priority_tone.alpha(0.13))
+                                .child(format!("优先级 {}", priority.label())),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(7.))
+                                .px_2()
+                                .py(px(3.))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(color)
                                 .bg(color.alpha(0.13))
                                 .child(status_label(status)),
@@ -93,8 +107,9 @@ impl TaskPanel {
                         .text_size(px(11.))
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "{} · 负责人 {} · 部门 {} · revision {}",
+                            "{} · 优先级 {} · 负责人 {} · 部门 {} · revision {}",
                             task.id(),
+                            priority.label(),
                             assignee,
                             department,
                             task.revision()

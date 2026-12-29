@@ -245,6 +245,7 @@ pub struct Knowledge {
     policy: Arc<Policy>,
     budget: KnowledgeBudget,
     observer: Option<Arc<Observer>>,
+    context_query_filter: bool,
 }
 
 pub(super) fn denied() -> AgentError {
@@ -264,7 +265,16 @@ impl Knowledge {
             policy: Arc::new(policy),
             budget,
             observer: None,
+            context_query_filter: false,
         }
+    }
+
+    /// Require automatic context recall to match the current user query.
+    /// Empty queries and zero-score entries are skipped instead of injecting
+    /// the whole knowledge store into every request.
+    pub fn with_context_query_filter(mut self, enabled: bool) -> Self {
+        self.context_query_filter = enabled;
+        self
     }
 
     pub fn with_observer(
@@ -540,9 +550,12 @@ impl Knowledge {
         if limit <= text.len() || self.budget.max_items == 0 {
             return Ok(None);
         }
+        if self.context_query_filter && query.trim().is_empty() {
+            return Ok(None);
+        }
         let query = KnowledgeQuery {
             text: query.to_owned(),
-            include_unmatched: true,
+            include_unmatched: !self.context_query_filter,
             ..KnowledgeQuery::default()
         };
         let mut count = 0;

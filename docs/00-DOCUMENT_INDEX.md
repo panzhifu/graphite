@@ -63,6 +63,8 @@
 | DOC-083 | [`docs/27-GITHUB-PR.md`](27-GITHUB-PR.md) | GitHub Pull Request 集成 | 已实现 |
 | DOC-084 | [`docs/28-CONTEXT-POLICY-TODO.md`](28-CONTEXT-POLICY-TODO.md) | 上下文预算策略改造 TODO | 进行中 |
 | DOC-085 | [`docs/29-UNIFIED-TASK-DEPARTMENT-TODO.md`](29-UNIFIED-TASK-DEPARTMENT-TODO.md) | 部门系统与统一任务系统 TODO | 设计中 |
+| DOC-086 | [`docs/30-TOKEN-OPTIMIZATION-TODO.md`](30-TOKEN-OPTIMIZATION-TODO.md) | Token 上下文优化 TODO | 进行中 |
+| DOC-087 | [`docs/31-AGENT-ENV-TODO.md`](31-AGENT-ENV-TODO.md) | Agent 通用环境与失败引导 TODO | 已完成 |
 | DOC-060 | `docs/15-WORKFLOW_RUNTIME.md` | 图工作流运行时 | 已实现 |
 
 ## 应用

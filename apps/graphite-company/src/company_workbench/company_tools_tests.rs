@@ -493,11 +493,14 @@ fn standard_tool_mode_hides_low_frequency_admin_tools() {
         .map(|spec| spec.name)
         .collect();
     assert!(names.iter().any(|name| name == "developer.shell"));
-    assert!(names.iter().any(|name| name == "company.github.query"));
     assert!(names.iter().any(|name| name == "company.project.query"));
     assert!(names.iter().any(|name| name == "company.task.query"));
     assert!(names.iter().any(|name| name == "company.permission"));
-    assert!(names.iter().any(|name| name == "company.memory.query"));
+    assert!(names.iter().any(|name| name == "company.skill.load"));
+    assert!(names.iter().any(|name| name == "company.tool.search"));
+    assert!(!names.iter().any(|name| name == "company.github.query"));
+    assert!(!names.iter().any(|name| name == "company.memory.query"));
+    assert!(!names.iter().any(|name| name == "company.project.register"));
     assert!(!names.iter().any(|name| name.starts_with("company.avatar.")));
     assert!(!names.iter().any(|name| name.starts_with("company.member.")));
     assert!(
@@ -520,4 +523,69 @@ fn standard_tool_mode_hides_low_frequency_admin_tools() {
     assert!(full.iter().any(|name| name == "company.member.query"));
     assert!(full.iter().any(|name| name == "developer.terminal.open"));
     assert!(full.iter().any(|name| name == "company.memory.review"));
+    assert!(full.iter().any(|name| name == "company.github.query"));
+    assert!(!full.iter().any(|name| name == "company.tool.search"));
+}
+
+#[test]
+fn standard_mode_loads_deferred_tools_on_demand() {
+    let (_registry, permissions, org) = setup();
+    let boss = access(&permissions, "GH-0001");
+    let standard = Arc::new(CompanyToolRegistry::with_mode(CompanyToolMode::Standard));
+    let ctx = CompanyPermissionContext {
+        actor: "GH-0001".into(),
+        permissions,
+        org,
+        workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+        message_depth: 0,
+        session_events: None,
+    };
+    let dispatcher = standard.dispatcher(CompanyProfile::Boss, boss, ctx);
+    let initial: Vec<_> = dispatcher
+        .specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(initial.contains(&"company.tool.search".to_owned()));
+    assert!(!initial.contains(&"company.github.query".to_owned()));
+    assert!(!dispatcher.allows(
+        "company.github.query",
+        &json!({"action": "search_repositories", "query": "graphite"})
+    ));
+    let search = dispatcher
+        .execute(
+            "company.tool.search",
+            &json!({"action": "search", "query": "github"}),
+        )
+        .unwrap();
+    assert!(search.contains("company.github.query"));
+    let loaded = dispatcher
+        .execute(
+            "company.tool.search",
+            &json!({"action": "load", "tools": ["company.github.query"]}),
+        )
+        .unwrap();
+    assert!(loaded.contains("company.github.query"));
+    let after: Vec<_> = dispatcher
+        .specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(after.contains(&"company.github.query".to_owned()));
+    assert!(
+        after.iter().position(|name| name == "company.tool.search")
+            < after.iter().position(|name| name == "company.github.query")
+    );
+    assert!(dispatcher.allows(
+        "company.github.query",
+        &json!({"action": "search_repositories", "query": "graphite"})
+    ));
+    assert!(
+        dispatcher
+            .execute(
+                "company.tool.search",
+                &json!({"action": "load", "tools": ["company.task.query"]})
+            )
+            .is_err()
+    );
 }

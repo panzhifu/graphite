@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{ButtonKind, ButtonStyle};
+use super::{ButtonKind, ButtonStyle, priority_color};
 use gpui_kit::{
     Context, ElementId, FontWeight, IntoElement, TestSupportExt as _, Window,
     assets::IconName,
@@ -165,6 +165,97 @@ impl ProjectCanvas {
             .test_support()
     }
 
+    pub(super) fn priority_filter_chip(
+        &self,
+        priority: Option<Priority>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let active = self.priority_filter == priority;
+        let tone = priority.map_or(theme.primary, |priority| priority_color(priority, theme));
+        let id = priority.map_or("all", Priority::as_str);
+        div()
+            .id(ElementId::Name(
+                format!("project-priority-filter-{id}").into(),
+            ))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(26.))
+            .px(px(9.))
+            .rounded(px(7.))
+            .text_size(px(11.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(if active {
+                tone.alpha(0.32)
+            } else {
+                theme.transparent
+            })
+            .when(active, |chip| chip.bg(tone.alpha(0.12)).text_color(tone))
+            .when(!active, |chip| {
+                chip.text_color(theme.muted_foreground)
+                    .hover(move |style| style.bg(theme.muted))
+            })
+            .child(match priority {
+                Some(priority) => priority.label(),
+                None => "全部优先级",
+            })
+            .on_click(cx.listener(move |canvas, _, window, cx| {
+                canvas.focus.focus(window, cx);
+                canvas.priority_filter = priority;
+                canvas.scroll.set_offset(Default::default());
+                cx.notify();
+            }))
+            .test_support()
+    }
+
+    pub(super) fn form_priority_chip(
+        &self,
+        priority: Priority,
+        active: bool,
+        theme: &gpui_kit::component::Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tone = priority_color(priority, theme);
+        div()
+            .id(ElementId::Name(
+                format!("project-form-priority-{}", priority.as_str()).into(),
+            ))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(28.))
+            .px(px(11.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if active {
+                tone.alpha(0.4)
+            } else {
+                theme.border
+            })
+            .bg(if active {
+                tone.alpha(0.14)
+            } else {
+                theme.secondary.alpha(0.3)
+            })
+            .text_size(px(11.5))
+            .text_color(if active { tone } else { theme.muted_foreground })
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.muted))
+            .child(priority.label())
+            .on_click(cx.listener(move |canvas, _, _, cx| {
+                if canvas.busy {
+                    return;
+                }
+                if let Some(form) = &mut canvas.form {
+                    form.priority = priority;
+                }
+                cx.notify();
+            }))
+            .test_support()
+    }
+
     pub(super) fn field(
         &self,
         label: &'static str,
@@ -199,6 +290,24 @@ impl ProjectCanvas {
             .child(control)
     }
 
+    pub(super) fn form_overlay(
+        &self,
+        form: &Form,
+        theme: &gpui_kit::component::Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        v_flex()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .items_center()
+            .justify_center()
+            .px(px(24.))
+            .py(px(24.))
+            .bg(gpui_kit::black().alpha(0.4))
+            .child(self.form_view(form, theme, cx))
+    }
+
     pub(super) fn form_view(
         &self,
         form: &Form,
@@ -208,7 +317,7 @@ impl ProjectCanvas {
         let (title, subtitle) = match &form.mode {
             FormMode::Create => (
                 "新建项目节点",
-                "关联本地仓库或项目目录，用于 Git Diff 与任务 worktree",
+                "关联本地仓库或项目目录；选择文件夹会自动填写项目名称",
             ),
             FormMode::Edit(_) => ("编辑项目节点", "修改项目元数据不会移动磁盘上的真实目录"),
         };
@@ -235,8 +344,8 @@ impl ProjectCanvas {
             .rounded(px(16.))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.secondary.alpha(0.28))
-            .shadow_sm()
+            .bg(theme.background)
+            .shadow_lg()
             .overflow_hidden()
             .child(
                 h_flex()
@@ -287,12 +396,27 @@ impl ProjectCanvas {
                     .p(px(18.))
                     .child(self.field(
                         "项目名称",
-                        None,
+                        Some("留空则使用文件夹名称"),
                         theme,
                         div().w_full().child(Input::new(&form.name)),
                     ))
                     .child(directory_field),
             );
+        let mut priority_row = h_flex().w_full().flex_wrap().gap_1();
+        for priority in Priority::ALL {
+            priority_row = priority_row.child(self.form_priority_chip(
+                priority,
+                form.priority == priority,
+                theme,
+                cx,
+            ));
+        }
+        body = body.child(div().w_full().px(px(18.)).pb(px(16.)).child(self.field(
+            "优先级",
+            Some("高和紧急会优先排列"),
+            theme,
+            priority_row,
+        )));
         body = body.child(div().px(px(18.)).pb(px(16.)).child(self.field(
             "默认基线分支",
             Some("Git 仓库留空自动识别当前分支；普通目录忽略"),
@@ -305,6 +429,35 @@ impl ProjectCanvas {
             theme,
             div().w_full().child(Input::new(&form.description)),
         )));
+        if let Some(Err(message)) = &self.feedback {
+            body = body.child(
+                div().w_full().px(px(18.)).pb(px(16.)).child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(theme.danger.alpha(0.35))
+                        .bg(theme.danger.alpha(0.1))
+                        .child(
+                            Icon::new(IconName::CircleAlert)
+                                .size(px(14.))
+                                .text_color(theme.danger),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(theme.danger)
+                                .child(message.clone()),
+                        ),
+                ),
+            );
+        }
         body.child(self.form_footer(theme, cx))
     }
 

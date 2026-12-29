@@ -115,11 +115,11 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
   - **工作区 capability SID**：由规范化工作区路径哈希生成确定性 `S-1-5-21-…`；`workspace-write` 模式下用 Win32 ACL API 给工作区根目录授予 `Modify`（`(OI)(CI)` 继承，已有文件自动传播），并放入 restricting SIDs；`read-only` 不授予也不放入该 SID
   - **每会话 SID 与私有临时目录**：每次启动生成随机会话 SID，创建私有临时目录并授予该 SID 写权限（仅 `workspace-write`；`read-only` 不授予，仅保留可读环境），`TEMP/TMP/TMPDIR` 指向该目录；`read-only` 额外设置 `GIT_OPTIONAL_LOCKS=0`
   - **桌面**：早期使用 `CreateDesktopW` 私有桌面，但会令 `git.exe`/MSYS2 在受限令牌下 `STATUS_DLL_INIT_FAILED (0xC0000142)`；现改为 `STARTUPINFOW.lpDesktop = WinSta0\Default` 并 `SW_HIDE` 隐藏窗口，限制仍由受限令牌/capability SID/ACL/临时目录保障，进程结束后删除临时目录
-  - **受限令牌**：`CreateRestrictedToken` flags `DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED`；restricting SIDs = 工作区 capability SID（仅 workspace-write）+ 会话 SID + logon SID + Everyone + BUILTIN\Users；开启 `SeChangeNotifyPrivilege`，默认 DACL 授予当前用户/logon/Everyone 读写执行
+  - **受限令牌**：`CreateRestrictedToken` flags `DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED`（无 `LUA_TOKEN`）；restricting SIDs = 登录 SID + Everyone（workspace-write 另加工作区 capability SID 与会话私有临时目录 SID，不含 `Users`）；开启 `SeChangeNotifyPrivilege`，令牌降为 Low 完整性，默认 DACL 授予 logon SID 完全控制；授权目录同时添加能力 SID 写/删除 ACE、Everyone `FILE_DELETE_CHILD` 拒绝 ACE 与 Low 无写上升强制标签（仅所有者 Modify 的目录先补所有者完全控制 ACE 以写入标签）
   - **启动**：`CreateProcessAsUserW` + `DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT` + NUL/管道句柄 + 自建 UTF-16 环境块（`CREATE_NO_WINDOW` 在受限令牌下会导致 `STATUS_DLL_INIT_FAILED`，改用 `DETACHED_PROCESS`）；`CreateProcessAsUserW` 失败返回结构化错误并回滚临时目录
-  - **Shell 选择**：Windows 受限沙箱下经 `LocalShell::for_sandbox` 选择 `cmd.exe /C`（Git Bash 需要 Cygwin 共享内存、PowerShell 在受限令牌下 DLL 初始化失败，均无法在沙箱内启动）；`cmd` 持久终端用 `/Q /V:ON` + `set __graphite_rc=!errorlevel!` 标记帧支持（阶段 9 的 bash/PowerShell 持久终端保持可用）
+  - **Shell 选择**：Windows 受限沙箱下经 `LocalShell::for_sandbox` 选择原生 PowerShell（`pwsh.exe` → `powershell.exe` → `cmd.exe` 兜底，参考 DeepSeek Harness 默认）；`cmd` 持久终端仍支持 `/Q /V:ON` 标记帧。沙箱子进程环境注入 `http.sslBackend=openssl`、原生 OpenSSH `GIT_SSH`（未自定义时）及用户已配置 SSH 时的 `url.git@github.com:.insteadOf=https://github.com/`，使沙箱内 `git ls-remote`/`git push --dry-run` 可用
   - **已知边界**：读取仍不受限（与 dsh Windows 档一致报告 partial 语义）；NTFS 硬链接可别名同一文件；仅授予工作区 + 私有临时目录写权限，用户目录/其他盘位置写入被拒；Windows 下 `developer.sandbox.get` 报告 `backend: "windows-restricted-token"`
-- [x] 测试：`windows_restricted_token_sandbox_enforces_writes`（已有文件传播写、新文件、工作区外写入拒绝、只读模式拒绝写且允许读）、`cmd_persistent_terminal_keeps_state`；公司测试覆盖 `developer.shell`/`developer.terminal`/只读沙箱在 Windows 沙箱 shell（cmd）下的执行
+- [x] 测试：`windows_restricted_token_sandbox_enforces_writes`（已有文件传播写、新文件、工作区外写入拒绝、只读模式拒绝写且允许读）、`windows_confined_sandbox_uses_powershell`、`restricted_token_is_low_integrity`、`grant_directory_write_applies_allow_deny_and_low_label`、`git_env_defaults_*`、`cmd_persistent_terminal_keeps_state`；公司测试覆盖 `developer.shell`/`developer.terminal`/只读沙箱在 Windows 沙箱 shell（PowerShell）下的执行
 
 ## 5. 进度记录
 
@@ -144,6 +144,8 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
 - 2026-12-28：移除 `developer.pi` 工具与 `crates/pg-developer`（Pi 后端适配层），同步删除 `developer.pi` 能力、注册与测试断言，更新 `docs/adr/0010`（标记废弃）、`docs/17`、`docs/25`、`GLOSSARY` 与权限测试；`developer.*` 现全部为仓内原生工具。
 
 - 2026-12-28：编程工具继续完善：搜索改用 `ignore` crate 遍历（尊重 `.gitignore`/`.ignore`/隐藏文件并跳过 `.git`/`target`/`node_modules` 等构建目录，结果排序稳定）；命令策略补充 cmd 安全只读命令 `findstr/more/tree/ver`；系统提示明确 Windows 受限沙箱 shell 为 cmd 语法。移除 Pi 后完整验证：fmt、行数检查、pg-shell / graphite-company clippy 与测试通过。
+
+- 2026-12-29：Windows 沙箱对齐 DeepSeek Harness：受限 shell 改为原生 PowerShell（`pwsh` → `powershell.exe` → `cmd.exe` 兜底）；`winsec` 拆出 `winsec/acl.rs`，移除 `LUA_TOKEN`/restricted `Users`，加入 Low 完整性与目录 Low 标签 + `FILE_DELETE_CHILD` 拒绝 ACE，并为仅 Modify 的目录补所有者完全控制以写入标签；沙箱子进程环境注入 OpenSSL、原生 OpenSSH 与 GitHub HTTPS→SSH 重写（仅用户已配置 SSH 时）。实测沙箱内 `git ls-remote origin`、`push --dry-run` 正常，越界写 `C:\Windows\Temp` 被拒；`pg-shell` 42 项、`graphite-company` 433 项（3 ignored）、`pg-agent-core` 全部测试与 workspace clippy 通过。
 
 ## 6. 关键风险与注意
 

@@ -15,6 +15,7 @@ mod mcp;
 mod model_info;
 mod openai_compatible;
 mod openai_responses;
+mod pending;
 mod permission;
 mod provider;
 mod session;
@@ -56,6 +57,7 @@ pub use model_info::{
 };
 pub use openai_compatible::{OpenAiCompatibleAdapter, OpenAiCompatibleConfig};
 pub use openai_responses::{OpenAiResponsesAdapter, OpenAiResponsesConfig};
+pub use pending::{InputId, PendingInput, UserInput};
 pub use permission::{
     AllowAllApproval, ApprovalRequest, ApprovalResolver, DenyAllApproval, PermissionDecision,
     PermissionMode, PermissionPolicy, ToolRisk,

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use graphite_company_model::Priority;
 use pg_agent_core::CancellationToken;
 use pg_tool_api::ToolCapability;
 use pg_tool_runtime::ToolCall;
@@ -103,7 +104,7 @@ fn shell_runtime() -> (tempfile::TempDir, tempfile::TempDir, CompanyRuntime) {
     let root = project.path().to_string_lossy().into_owned();
     pg_employee::directory::compat::DirectoryCompany::open_at(config.path())
         .unwrap()
-        .add_project("demo", &root, "", "")
+        .add_project("demo", &root, "", "", Priority::Normal)
         .unwrap();
     let runtime = CompanyRuntime::open_at(config.path(), "GH-0001").unwrap();
     (config, project, runtime)
@@ -179,7 +180,7 @@ fn developer_shell_rejects_unregistered_workspace_and_escaping_workdir() {
     let root = project.path().to_string_lossy().into_owned();
     pg_employee::directory::compat::DirectoryCompany::open_at(config.path())
         .unwrap()
-        .add_project("second", &root, "", "")
+        .add_project("second", &root, "", "", Priority::Normal)
         .unwrap();
     let escape = registry.execute(
         profile,

@@ -2,6 +2,7 @@ use super::{
     BAR, EmployeeView,
     document_panel::{DocumentPanel, DocumentPanelEvent},
     organization::{Management, ManagementEvent},
+    plugin_panel::{PluginPanel, PluginPanelEvent},
     project_canvas::{ProjectCanvas, ProjectCanvasEvent},
     project_diff::{ProjectDiffPanel, ProjectDiffPanelEvent},
     store::EmployeeStore as _,
@@ -57,6 +58,31 @@ impl EmployeeView {
         )
         .detach();
         self.task_panel = Some(panel);
+        cx.notify();
+    }
+
+    pub(super) fn open_plugin_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.plugin_panel.is_some() {
+            return;
+        }
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        let panel = cx.new(|cx| PluginPanel::new(window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |view, source, event: &PluginPanelEvent, window, cx| {
+                if view.plugin_panel.as_ref() != Some(source) {
+                    return;
+                }
+                if matches!(event, PluginPanelEvent::Close) {
+                    view.close_side_panels(None, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.plugin_panel = Some(panel);
         cx.notify();
     }
 
@@ -193,6 +219,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
+        self.plugin_panel = None;
         self.focus.focus(window, cx);
         if employee.is_some() {
             self.refresh_people(employee, window, cx);

@@ -1,0 +1,11 @@
+{
+  "name": "pi-task-notify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi extension: desktop notification when a run settles (task done)",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./index.ts"]
+  }
+}

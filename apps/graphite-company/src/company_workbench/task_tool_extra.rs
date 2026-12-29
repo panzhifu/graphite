@@ -10,6 +10,7 @@ use super::{
     check_keys, invalid, open_ledger, optional_string, parse_task_id, require_keys, required_str,
     task_json, task_project, tool_error,
 };
+use crate::company_workbench::model::Priority;
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 
 pub(super) fn set_department(
@@ -42,6 +43,26 @@ pub(super) fn set_department(
     let mut ledger = open_ledger(ctx)?;
     let task = ledger
         .set_department(id, expected, department)
+        .map_err(tool_error)?;
+    Ok(json!({"task": task_json(&task)?}))
+}
+
+pub(super) fn set_priority(
+    ctx: &CompanyPermissionContext,
+    object: &Map<String, Value>,
+) -> AgentResult<Value> {
+    check_keys(object, &["task_id", "expected_revision", "priority"])?;
+    require_keys(object, &["task_id", "expected_revision", "priority"])?;
+    let id = parse_task_id(required_str(object, "task_id")?)?;
+    let expected = object
+        .get("expected_revision")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("expected_revision must be a non-negative integer"))?;
+    let priority = Priority::parse(required_str(object, "priority")?)
+        .ok_or_else(|| invalid("priority must be low, normal, high or urgent"))?;
+    let mut ledger = open_ledger(ctx)?;
+    let task = ledger
+        .set_priority(id, expected, priority)
         .map_err(tool_error)?;
     Ok(json!({"task": task_json(&task)?}))
 }

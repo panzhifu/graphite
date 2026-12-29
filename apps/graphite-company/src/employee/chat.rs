@@ -10,12 +10,12 @@ mod images;
 mod message_panel;
 mod messages;
 mod peer;
+mod pending;
 pub(super) mod prompt;
 mod render;
 mod session;
 mod stats;
 mod tools;
-mod vision;
 
 use super::EmployeeView;
 use crate::company_workbench::company_tools::CompanyRuntime;
@@ -34,7 +34,7 @@ use images::ChatImage;
 pub(crate) use peer::{BusyRegistry, WorkerDeliveryService};
 use pg_agent_core::{
     AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
-    PermissionMode, Session, SessionEvent, SessionId,
+    PendingInput, PermissionMode, Session, SessionEvent, SessionId,
 };
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript};
 
@@ -55,6 +55,8 @@ pub(super) struct ChatState {
     approval: Option<PendingApproval>,
     history: InputHistory,
     attachments: Vec<ChatImage>,
+    pending: PendingInput,
+    pending_images: std::collections::HashMap<pg_agent_core::InputId, Vec<ChatImage>>,
     context_open: bool,
     messages_open: bool,
     expanded_tools: std::collections::HashSet<(usize, usize)>,
@@ -81,6 +83,8 @@ impl Default for ChatState {
             approval: None,
             history: InputHistory::default(),
             attachments: Vec::new(),
+            pending: PendingInput::new(),
+            pending_images: std::collections::HashMap::new(),
             context_open: false,
             messages_open: false,
             expanded_tools: std::collections::HashSet::new(),
@@ -166,7 +170,10 @@ impl EmployeeView {
             window,
             |view, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => view.send_chat(window, cx),
-                InputEvent::Change => view.chat.history.reset_browse(),
+                InputEvent::Change => {
+                    view.chat.history.reset_browse();
+                    cx.notify();
+                }
                 _ => {}
             },
         )
@@ -268,24 +275,35 @@ impl EmployeeView {
     }
 
     pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.streaming {
-            return;
-        }
-        let Some(target) = self.chat.target.clone() else {
-            return;
-        };
         let Some(input) = self.chat.input.clone() else {
             return;
         };
         let text = input.read(cx).value().trim().to_owned();
         let attachments = std::mem::take(&mut self.chat.attachments);
         if text.is_empty() && attachments.is_empty() {
+            self.dispatch_chat_pending(cx);
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
         if !text.is_empty() {
             self.chat.history.record(&text);
         }
+        if self.chat.streaming {
+            self.queue_chat_message(text, attachments, cx);
+            return;
+        }
+        self.begin_chat_turn(text, attachments, cx);
+    }
+
+    fn begin_chat_turn(
+        &mut self,
+        text: String,
+        attachments: Vec<ChatImage>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.chat.target.clone() else {
+            return;
+        };
         let request_text = if text.is_empty() {
             "请查看这些图片。".to_owned()
         } else {
@@ -336,6 +354,7 @@ impl EmployeeView {
         );
         let context_windows = self.context_windows.clone();
         let busy = self.chat_busy.clone();
+        let pending = self.chat.pending.clone();
         let mcp = self.mcp.clone();
         cx.notify();
         let task = cx.spawn(async move |weak, cx| {
@@ -385,7 +404,7 @@ impl EmployeeView {
             let thread = std::thread::Builder::new()
                 .name("employee-chat".into())
                 .spawn(move || {
-                    let _busy = match busy.try_enter(&target.id) {
+                    let busy_guard = match busy.try_enter(&target.id) {
                         Ok(guard) => guard,
                         Err(error) => {
                             let _ = tx.send_blocking(ChatEvent::Failed(error));
@@ -427,7 +446,6 @@ impl EmployeeView {
                                 model_info.context_window,
                                 model_info.max_output_tokens,
                             );
-                            let own_avatar = vision::own_avatar_images(&root, &target.id);
                             let knowledge = crate::company_workbench::knowledge::knowledge_for_employee(
                                 &root,
                                 &target.id,
@@ -508,7 +526,7 @@ impl EmployeeView {
                                 .with_permission(PermissionMode::Trust)
                                 .with_approval(Box::new(approval))
                                 .with_input_images(user_images)
-                                .with_turn_images(own_avatar)
+                                .with_pending_input(pending)
                                 .with_knowledge(knowledge);
                             let mut local = session;
                             let result = agent.run_turn_stream_with_cancel(
@@ -535,6 +553,12 @@ impl EmployeeView {
                                                 output,
                                             });
                                         }
+                                        AgentStreamEvent::InputInjected { id, input } => {
+                                            let _ = tx.send_blocking(ChatEvent::Injected {
+                                                id,
+                                                input,
+                                            });
+                                        }
                                         _ => {}
                                     }
                                     Ok(())
@@ -550,6 +574,9 @@ impl EmployeeView {
                             Ok((local, result, save_error))
                         },
                     ));
+                    // Release the employee before reporting the end so the next
+                    // turn can start immediately after a queued follow-up.
+                    drop(busy_guard);
                     match outcome {
                         Ok(Ok((local, result, save_error))) => {
                             let _ = tx.send_blocking(ChatEvent::Finished(
@@ -649,6 +676,9 @@ impl EmployeeView {
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
             }
+            ChatEvent::Injected { id, input } => {
+                self.apply_pending_injected(id, input, cx);
+            }
             ChatEvent::Approval {
                 id,
                 agent,
@@ -699,8 +729,8 @@ impl EmployeeView {
                     cx.notify();
                     return;
                 }
-                if let Err(error) = result {
-                    self.chat_failed(error_message(&error), cx);
+                if let Err(error) = &result {
+                    self.chat_failed(error_message(error), cx);
                     return;
                 }
                 if let Some(last) = self.chat.messages.last_mut()
@@ -713,6 +743,7 @@ impl EmployeeView {
                     self.chat.error = Some(format!("会话保存失败 · {error}"));
                 }
                 self.chat.scroll.scroll_to_bottom();
+                self.continue_chat_pending(&result, cx);
                 cx.notify();
             }
             ChatEvent::Failed(message) => {
@@ -725,8 +756,12 @@ impl EmployeeView {
     }
 
     fn chat_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.finish_chat(Some(message), cx);
+    }
+
+    fn finish_chat(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.chat.streaming = false;
-        self.chat.error = Some(message);
+        self.chat.error = error;
         approval::mark_unfinished_tools(&mut self.chat.messages, "未完成（回复失败或被取消）");
         if self.chat.messages.last().is_some_and(|last| {
             last.role == Role::Assistant && last.text.trim().is_empty() && last.tools.is_empty()
@@ -736,12 +771,13 @@ impl EmployeeView {
         cx.notify();
     }
 
-    fn cancel_chat(&mut self, cx: &mut Context<Self>) {
+    fn cancel_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pending) = self.chat.approval.take() {
             let _ = pending.reply.send(false);
         }
         self.chat.cancel.cancel();
-        self.chat_failed("已取消本次回复".into(), cx);
+        self.finish_chat(None, cx);
+        self.restore_chat_pending_to_input(window, cx);
     }
 
     fn resolve_chat_approval(&mut self, allow: bool, cx: &mut Context<Self>) {

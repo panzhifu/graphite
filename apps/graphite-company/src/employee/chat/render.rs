@@ -246,13 +246,15 @@ impl EmployeeView {
                 ),
             ))
             .child(voice.clone());
-        if self.chat.streaming {
+        let has_content =
+            !input.read(cx).value().trim().is_empty() || !self.chat.attachments.is_empty();
+        if self.chat.streaming && !has_content {
             row = row.child(
                 Button::new("chat-cancel")
                     .small()
                     .icon(IconName::Square)
-                    .tooltip("取消")
-                    .on_click(cx.listener(|view, _, _, cx| view.cancel_chat(cx))),
+                    .tooltip("停止")
+                    .on_click(cx.listener(|view, _, window, cx| view.cancel_chat(window, cx))),
             );
         } else {
             row = row.child(
@@ -260,13 +262,20 @@ impl EmployeeView {
                     .primary()
                     .small()
                     .icon(IconName::ArrowUp)
-                    .tooltip("发送")
+                    .tooltip(if self.chat.streaming {
+                        "排队发送（当前步骤结束后送达）"
+                    } else {
+                        "发送"
+                    })
                     .on_click(cx.listener(|view, _, window, cx| view.send_chat(window, cx))),
             );
         }
         let mut column = v_flex().w_full().gap_2();
         if let Some(panel) = voice_panel(&voice, cx) {
             column = column.child(panel);
+        }
+        if let Some(strip) = self.chat_pending_strip(cx) {
+            column = column.child(strip);
         }
         if let Some(strip) = self.chat_attachment_strip(cx) {
             column = column.child(strip);

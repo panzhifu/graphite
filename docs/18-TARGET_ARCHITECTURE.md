@@ -294,7 +294,7 @@ Agent 重发保留会话和调用编号。工作流按运行编号与计划节�
 | --- | --- | --- |
 | [pg-app](../apps/graphite-editor/Cargo.toml) | [桌面启动](../apps/graphite-editor/src/main.rs)、[分栏与标签](../apps/graphite-editor/src/workspace/panes.rs)、[主题](../crates/pg-canvas-ui/src/theme.rs)、[多语言](../apps/graphite-editor/src/i18n/mod.rs)、[节点目录](../apps/graphite-editor/src/node_registry.rs)及各系统装配 | graphite-notes、pg-canvas-ui、pg-model、pg-interaction、pg-log、pg-config、pg-history、pg-shortcuts、pg-storage、pg-wasm、pg-error、pg-plugin-host、pg-updater。默认 agent 启用 pg-agent-core 和 pg-agent-canvas-host，workflow 独立启用 pg-workflow |
 | [graphite-notes](../apps/graphite-notes/src/lib.rs) | 笔记类型、严格编解码、[内容块与媒体引用](../apps/graphite-notes/src/blocks.rs)、检索和编辑命令 | pg-model、pg-error |
-| [pg-canvas-ui](../crates/pg-canvas-ui/src/lib.rs) | 视口、指针与键盘交互、绘制、面板布局和内部事件分派 | pg-model、pg-interaction |
+| [pg-canvas-ui](../crates/pg-canvas-ui/src/lib.rs) | 视口、指针与键盘交互、绘制、面板布局、内部事件分派和 GPUI 通知投递适配 | pg-model、pg-interaction、pg-notify |
 | [pg-agent-canvas-host](../crates/pg-agent-canvas-host/src/lib.rs) | 画布端口、受检查询、文本投影、移动与插件工具适配 | pg-model、pg-error、pg-agent-core、pg-tool-api |
 | [pg-geometry](../crates/pg-geometry/src/lib.rs) | 定点几何、相机、变换和碰撞计算 | 无 |
 | [pg-model](../crates/pg-model/src/lib.rs) | [通用节点](../crates/pg-model/src/node.rs)、边、端口、文本、分组、[移动操作](../crates/pg-model/src/operation.rs)、通用节点内容、空间索引、渲染树、事务及权限 | pg-geometry、pg-error |
@@ -310,6 +310,7 @@ Agent 重发保留会话和调用编号。工作流按运行编号与计划节�
 | [pg-config](../crates/pg-config/src/store.rs) | `FileConfigStore` 读写[应用偏好](../crates/pg-config/src/model.rs) | pg-error |
 | [pg-error](../crates/pg-error/src/lib.rs) | `ErrorCode`、严重程度、`StructuredError`、`AppError` 和 `AppResult` | 无 |
 | [pg-log](../crates/pg-log/src/logger.rs) | 日志初始化、结构化错误、崩溃钩子和[文件、内存、标准错误输出](../crates/pg-log/src/sink.rs) | pg-error |
+| [pg-notify](../crates/pg-notify/src/lib.rs) | 平台无关通知契约：`Notification`、`NotificationLevel`、`NotificationSink`、`NoopSink` | 无 |
 | [pg-updater](../crates/pg-updater/src/lib.rs) | 检查版本、[下载与校验缓存](../crates/pg-updater/src/cache.rs)、[安装辅助程序](../crates/pg-updater/src/bin/apply_update.rs)，由[桌面更新模块](../apps/graphite-editor/src/workspace/updates.rs)调度 | pg-error |
 | [pg-bench](../performance/Cargo.toml) | [performance 基准入口](../performance/src/main.rs)覆盖提交、空间查询、二进制往返、文本、克隆、渲染树、碰撞与撤销 | pg-model |
 

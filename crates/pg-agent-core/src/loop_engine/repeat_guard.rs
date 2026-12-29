@@ -1,6 +1,62 @@
-//! Advisory guard for identical consecutive tool calls within one turn.
+//! Advisory guards for unproductive tool-call loops within one turn:
+//! identical consecutive calls and consecutive failures (even with different
+//! arguments).
 
 use serde_json::Value;
+
+pub(super) struct LoopGuards {
+    pub repeat: RepeatGuard,
+    pub failures: ConsecutiveFailureGuard,
+}
+
+impl LoopGuards {
+    pub(super) fn new() -> Self {
+        Self {
+            repeat: RepeatGuard::new(),
+            failures: ConsecutiveFailureGuard::new(),
+        }
+    }
+}
+
+pub(super) struct ConsecutiveFailureGuard {
+    count: usize,
+}
+
+impl ConsecutiveFailureGuard {
+    pub(super) fn new() -> Self {
+        Self { count: 0 }
+    }
+
+    /// Record one tool result (`ok` plus whether its output carries a
+    /// structured environment diagnosis) and return a reminder at the
+    /// 3rd/5th/8th consecutive failure. Any success resets the streak.
+    pub(super) fn record(&mut self, tool: &str, failed: bool) -> Option<String> {
+        if !failed {
+            self.count = 0;
+            return None;
+        }
+        self.count = self.count.saturating_add(1);
+        if !matches!(self.count, 3 | 5 | 8) {
+            return None;
+        }
+        Some(failure_reminder(tool, self.count))
+    }
+}
+
+/// A tool result may carry a top-level `diagnosis` object describing an
+/// environment or policy failure even when the tool itself returned `ok`.
+pub(super) fn output_reports_diagnosis(output: &str) -> bool {
+    serde_json::from_str::<Value>(output)
+        .ok()
+        .and_then(|value| value.get("diagnosis").cloned())
+        .is_some_and(|diagnosis| !diagnosis.is_null())
+}
+
+fn failure_reminder(tool: &str, count: usize) -> String {
+    format!(
+        "工具调用提醒（系统自动注入）：连续 {count} 次工具调用失败（含换参数/换命令的尝试，最近一次为 {tool}）。请先分析失败原因，不要继续换命令硬试；如果是沙箱、网络、权限或环境限制，直接停下向用户说明原因，或改用真正可用的工具。"
+    )
+}
 
 pub(super) struct RepeatGuard {
     chain: Option<(String, usize)>,
@@ -89,5 +145,34 @@ mod tests {
         let later = guard.record("shell", &json!({"b": 2, "a": 1})).unwrap();
         assert!(later.contains("consecutive_calls: 5"));
         assert!(guard.record("other", &json!({})).is_none());
+    }
+
+    #[test]
+    fn consecutive_failures_remind_even_with_changing_arguments() {
+        let mut guard = ConsecutiveFailureGuard::new();
+        assert!(guard.record("developer.shell", true).is_none());
+        assert!(guard.record("developer.shell", true).is_none());
+        let reminder = guard.record("developer.shell", true).unwrap();
+        assert!(reminder.contains("连续 3 次"));
+        assert!(guard.record("developer.shell", false).is_none());
+        assert!(guard.record("company.github.query", true).is_none());
+        assert!(guard.record("company.github.query", true).is_none());
+        assert!(
+            guard
+                .record("company.github.query", true)
+                .unwrap()
+                .contains("连续 3 次")
+        );
+    }
+
+    #[test]
+    fn detects_structured_diagnosis_in_tool_output() {
+        assert!(output_reports_diagnosis(
+            r#"{"exit_code":128,"diagnosis":{"kind":"network","hint":"x"}}"#
+        ));
+        assert!(!output_reports_diagnosis(
+            r#"{"exit_code":1,"output":"nope"}"#
+        ));
+        assert!(!output_reports_diagnosis("plain text"));
     }
 }

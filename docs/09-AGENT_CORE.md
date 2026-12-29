@@ -175,7 +175,7 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 
 - **结构化元数据**：`KnowledgeMetadata { title, tags, source, created_at, updated_at, attributes }`，条目校验标题/标签/来源/属性长度与数量；`propose_memory_with_metadata` / `publish_skill_with_metadata` 写入，旧有简化写方法保持默认空元数据。
 - **自动持久化**：`KnowledgeFileStore::open(path)` 启动时加载 JSON，每次 `replace` 在同目录临时文件原子写入并 `sync_all` 后持久化再更新内存，重开路径即恢复最新版本；`KnowledgeArchive` 仍作为内存/手动快照存储。
-- **查询检索**：`KnowledgeQuery { text, tags, kind, include_unmatched, limit }` 与 `KnowledgeHit { item, score }`；`Knowledge::search` 按标题/标签/结构化属性/正文/来源做中英文词项与 CJK bigram 匹配并稳定排序。`AgentLoop` 构建请求时把最近一条用户消息文本传入 `Knowledge::context` 作为检索 query，预算内优先注入最相关的条目；无匹配时按存储顺序兜底。
+- **查询检索**：`KnowledgeQuery { text, tags, kind, include_unmatched, limit }` 与 `KnowledgeHit { item, score }`；`Knowledge::search` 按标题/标签/结构化属性/正文/来源做中英文词项与 CJK bigram 匹配并稳定排序。`AgentLoop` 构建请求时把最近一条用户消息文本传入 `Knowledge::context` 作为检索 query，预算内优先注入最相关的条目。`Knowledge::with_context_query_filter(true)` 时只注入命中 query 的条目，空查询或无命中直接跳过；公司员工知识源启用该过滤。参考数据作为 `Message::User` 追加在最近一条用户消息之后（在临时图片附加之后），不再插入 `messages[1]`，减少对历史前缀的扰动。
 - **审计观察者**：`Knowledge::with_observer` 接收 `KnowledgeAudit { who, scope, action, key, outcome }`（Allowed/Denied/Missing），可记录写入、禁用、遗忘、越权读取与 `search` 召回；策略校验仍以 `SessionId` 为主。
 - 应用层接入见 `docs/17-COMPANY-PILOT.md` 员工长期记忆与技能文档。
 
@@ -185,7 +185,7 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 
 **上下文用量（`context_snapshot`）**：`token_meter.rs` 从最近一条 `SessionEvent::Usage` 读取提供方 prompt token 作为锚点，把其后追加的消息、工具调用/结果按固定启发式（4 字符 ≈ 1 token + 结构/角色开销，图片按固定估算）折算为增量，得到下一次请求的预计占用（`projected_tokens`），并按 `system_tokens / tools_tokens / message_tokens` 拆分构成；同时通过 `compress_session` 计算当前本地裁剪预算已用字符数。该快照仅用于界面参考，不参与 `compress_session` 或压缩决策；无 usage 样本时不返回。OpenAI 兼容与 DeepSeek 流式请求自动附加 `stream_options.include_usage = true` 以获取 usage 尾块。
 
-`SessionEvent::UserWithImages { text, images }` 可在会话中持久化用户图片；`AgentLoop::with_input_images` 将其写入用户事件，`with_turn_images` 仍只把临时图片（如员工自身形象）合并到最新用户请求。`Message::UserWithImages { text, images }` 携带本轮临时图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
+`SessionEvent::UserWithImages { text, images }` 可在会话中持久化用户图片；`AgentLoop::with_input_images` 将其写入用户事件，`with_turn_images` 仍只把调用方显式提供的临时图片合并到最新用户请求。`Message::UserWithImages { text, images }` 携带本轮图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。`with_input_images` 的图片会写入会话日志，`with_turn_images` 的临时图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
 
 ### AgentLoop [已实现]
 
@@ -203,6 +203,30 @@ pub struct AgentLoop {
 流程：写入 Session → 按 `ContextBudget` 压缩为请求消息 → 模型返回文本或 ToolCall → 执行工具并写回 `ToolResult` → 循环直到模型不再发起工具调用、取消或错误 → `TurnEnd`。与 dsh 核心循环一致，普通对话/AI 面板不设内置步数上限；仅协作子代理等有界嵌入场景可通过 `with_step_limit(Some(n))` 显式选择步数上限。`ai.max_steps` 配置项和设置页「最大步数」已删除（旧配置读取时忽略该字段）。
 
 上下文压缩只投影到 `ModelRequest`，不修改 append-only Session；最近若干事件优先保留，较早事件折叠为确定性摘要，长工具结果会被截断。
+
+### 待发输入（PendingInput）[已实现]
+
+运行中的回合可以在 step 边界继续接收用户消息，不再丢输入。队列句柄由发起该回合的宿主持有，引擎只在边界消费：
+
+```rust
+pub struct UserInput { pub text: String, pub images: Vec<ModelImage> }
+pub struct InputId(u64);
+
+#[derive(Clone, Default)]
+pub struct PendingInput(/* Arc<Mutex<...>> */);
+impl PendingInput {
+    pub fn push(&self, input: UserInput) -> InputId;
+    pub fn cancel(&self, id: InputId) -> bool;      // 仅未送达时可撤回
+    pub fn snapshot(&self) -> Vec<(InputId, UserInput)>;
+    pub fn take_front(&self) -> Option<(InputId, UserInput)>;
+}
+```
+
+- 挂载：`AgentLoop::with_pending_input(pending)`。不挂载的回合（A2A peer 回合、子 Agent）没有任何待发语义。
+- 注入点一：每步 `compact_if_needed` 之后、`build_request` 之前 `drain`，按序追加 `SessionEvent::User` / `UserWithImages` 并发出 `AgentStreamEvent::InputInjected { id, input }`；先压缩后注入让 steer 文本原样留在上下文里。
+- 注入点二：本轮模型不再调用工具、本应收尾时若队列非空，则 `step += 1` 继续本回合，覆盖「最后一次请求期间才到达」的输入。
+- 归属：`PendingInput` 由宿主创建并持有，引擎不主动发起新回合；`step_limit` / 取消 / 结束时仍未送达的条目留在队列里，由宿主 `take_front()` 接管。
+- 员工聊天（`apps/graphite-company/src/employee/chat/pending.rs`）：运行中回车 = 入队（`ChatEvent::Injected` 到达时才在转录里出现用户气泡）；待发区可删除、可发送；回合正常结束后自动把队首转成下一个回合；取消或失败则把待发消息留在待发区等用户决定；空输入回车发送队首待发。
 
 ## 5. 画布工具集 [已实现]
 

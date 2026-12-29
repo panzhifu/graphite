@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+pub use graphite_company_model::Priority;
 use graphite_company_model::{CanvasRef, PinnedDocState};
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::DocumentId;

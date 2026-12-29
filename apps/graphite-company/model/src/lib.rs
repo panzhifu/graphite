@@ -3,6 +3,7 @@ pub mod document_node;
 pub mod document_pin;
 pub mod employee_node;
 pub mod markdown;
+pub mod priority;
 pub mod project_node;
 
 pub use content::{CONTENT_VERSION, CompanyContent, ContentError, DISPLAY_CARD, TEXT_CARD};
@@ -21,6 +22,7 @@ pub use markdown::{
     ASSET_SCHEME, MarkdownBlock, MarkdownDoc, MarkdownError, composite_to_markdown, document_title,
     markdown_to_composite, parse_markdown, render_markdown,
 };
+pub use priority::Priority;
 pub use project_node::{
     InvalidProjectId, PROJECT_NODE_VERSION, ProjectId, ProjectNode, ProjectStatus,
 };

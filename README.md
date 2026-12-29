@@ -80,6 +80,7 @@ Graphite 是一个基于 Rust 与 GPUI 的原生桌面画布底座，面向流�
 | `pg-shortcuts` | 快捷键 keymap 与解析 |
 | `pg-error` | 统一错误码与结构化错误 |
 | `pg-log` | 文件日志、脱敏、轮转 |
+| `pg-notify` | 平台无关通知契约（通知模型与投递端口） |
 | `pg-config` | 应用配置（JSON）读写 |
 | `pg-app` | `apps/graphite-editor` 下的 GPUI 编辑器与画布工具宿主 |
 

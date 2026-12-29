@@ -16,10 +16,12 @@ impl EmployeeView {
         let employee_active = self.panel.is_none()
             && self.task_panel.is_none()
             && self.document_panel.is_none()
+            && self.plugin_panel.is_none()
             && self.project_canvas.is_none();
         let project_active = self.project_canvas.is_some();
         let task_active = self.task_panel.is_some();
         let document_active = self.document_panel.is_some();
+        let plugin_active = self.plugin_panel.is_some();
         v_flex()
             .id("sidebar-navigation")
             .w(px(super::RAIL))
@@ -141,6 +143,33 @@ impl EmployeeView {
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.focus.focus(window, cx);
                         view.open_documents_panel(window, cx);
+                    })),
+            )
+            .child(
+                v_flex()
+                    .id("plugins")
+                    .mt(px(8.))
+                    .size(px(56.))
+                    .rounded(px(12.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .when(plugin_active, |item| {
+                        item.bg(theme.primary.alpha(0.11)).text_color(theme.primary)
+                    })
+                    .when(!plugin_active, |item| {
+                        item.cursor_pointer().hover(|style| style.bg(theme.muted))
+                    })
+                    .child(Icon::new(IconName::Blocks).size(px(20.)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("插件"),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.focus.focus(window, cx);
+                        view.open_plugin_panels(window, cx);
                     })),
             )
             .child(div().flex_1())

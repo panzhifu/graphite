@@ -11,6 +11,7 @@ members = [
     "crates/pg-interaction",
     "crates/pg-error",
     "crates/pg-log",
+    "crates/pg-notify",
     "crates/pg-config",
     "crates/pg-tool-api",
     "crates/pg-tool-runtime",
@@ -60,6 +61,7 @@ pg-shortcuts = { path = "crates/pg-shortcuts" }
 pg-interaction = { path = "crates/pg-interaction" }
 pg-error = { path = "crates/pg-error" }
 pg-log = { path = "crates/pg-log" }
+pg-notify = { path = "crates/pg-notify" }
 pg-config = { path = "crates/pg-config" }
 pg-agent-core = { path = "crates/pg-agent-core" }
 pg-agent-canvas-host = { path = "crates/pg-agent-canvas-host" }

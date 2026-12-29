@@ -50,7 +50,7 @@ impl TerminalOp {
     fn description(self) -> &'static str {
         match self {
             Self::Open => {
-                "Open a persistent shell terminal (bash/sh; PowerShell or cmd on Windows; the Windows sandbox uses cmd) in a registered project root or linked worktree; environment variables and cd persist across developer.terminal.send calls. Requires developer.shell and approval."
+                "Open a persistent shell terminal (bash/sh; PowerShell in the Windows sandbox, Git Bash/PowerShell/cmd when unrestricted) in a registered project root or linked worktree; environment variables and cd persist across developer.terminal.send calls. Requires developer.shell and approval."
             }
             Self::Send => {
                 "Run one command in a persistent terminal opened by this session and return exit_code/output/truncated/full_output_path. Safe read-only commands allowed by the shell policy run without approval; denied commands are rejected; read-only sandbox mode only allows policy-allowed read-only commands. Requires developer.shell."

@@ -8,28 +8,31 @@ use std::{
     sync::atomic::Ordering,
 };
 
+use crate::{SandboxMode, ShellError};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
     Security::{
-        ACL, ACL_SIZE_INFORMATION, AdjustTokenPrivileges,
+        ACL, AdjustTokenPrivileges,
         Authorization::{
-            ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
-            SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+            ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, SetEntriesInAclW,
+            TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
         },
-        CreateRestrictedToken, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
-        GetTokenInformation, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES,
-        SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ASSIGN_PRIMARY,
-        TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenDefaultDacl, TokenGroups, TokenUser,
+        CreateRestrictedToken, GetTokenInformation, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+        SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES,
+        TOKEN_QUERY, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
-use super::{
-    ACCESS_ALLOWED_ACE_TYPE, CONTAINER_INHERIT_ACE, DISABLE_MAX_PRIVILEGE, GENERIC_EXECUTE,
-    GENERIC_READ, GENERIC_WRITE, LUA_TOKEN, MODIFY_MASK, NEXT_ID, OBJECT_INHERIT_ACE,
-    SE_FILE_OBJECT, WRITE_RESTRICTED, wide,
-};
-use crate::{SandboxMode, ShellError};
+use super::{DISABLE_MAX_PRIVILEGE, NEXT_ID, WRITE_RESTRICTED, wide};
+
+mod acl;
+pub(super) use acl::grant_directory_write;
+
+const SE_GROUP_INTEGRITY: u32 = 0x20;
+pub(super) const EVERYONE_SID: &str = "S-1-1-0";
+pub(super) const LOW_INTEGRITY_SID: &str = "S-1-16-4096";
 
 pub(super) struct TokenGuard(pub(super) HANDLE);
 
@@ -69,23 +72,22 @@ impl TokenGuard {
                 std::io::Error::last_os_error()
             )));
         }
-        let user_sid = user_sid_bytes(base)?;
         let logon_sid = logon_sid_bytes(base)?;
         let workspace = OwnedSid::from_string(workspace_cap)?;
         let session = OwnedSid::from_string(session_sid)?;
-        let everyone = OwnedSid::from_string("S-1-1-0")?;
-        let users = OwnedSid::from_string("S-1-5-32-545")?;
+        let everyone = OwnedSid::from_string(EVERYONE_SID)?;
+        let low_label = OwnedSid::from_string(LOW_INTEGRITY_SID)?;
         let mut entries: Vec<SID_AND_ATTRIBUTES> = Vec::new();
         if mode == SandboxMode::WorkspaceWrite {
             entries.push(SID_AND_ATTRIBUTES {
                 Sid: workspace.0,
                 Attributes: 0,
             });
+            entries.push(SID_AND_ATTRIBUTES {
+                Sid: session.0,
+                Attributes: 0,
+            });
         }
-        entries.push(SID_AND_ATTRIBUTES {
-            Sid: session.0,
-            Attributes: 0,
-        });
         entries.push(SID_AND_ATTRIBUTES {
             Sid: logon_sid.as_ptr() as *mut c_void,
             Attributes: 0,
@@ -94,16 +96,14 @@ impl TokenGuard {
             Sid: everyone.0,
             Attributes: 0,
         });
-        entries.push(SID_AND_ATTRIBUTES {
-            Sid: users.0,
-            Attributes: 0,
-        });
         let mut new_token: HANDLE = null_mut();
-        // SAFETY: valid base token, SID entries and out pointer.
+        // SAFETY: valid base token, SID entries and out pointer. WRITE_RESTRICTED
+        // intersects write checks only, so reads stay available; no LUA_TOKEN
+        // keeps the caller's group SIDs and lets admin-owned tooling spawn.
         let ok = unsafe {
             CreateRestrictedToken(
                 base,
-                DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED,
+                DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
                 0,
                 null(),
                 0,
@@ -125,20 +125,16 @@ impl TokenGuard {
         }
         let guard = Self(new_token);
         enable_bypass_traverse(guard.0)?;
-        let default_sids = [
-            user_sid.as_ptr() as *mut c_void,
-            logon_sid.as_ptr() as *mut c_void,
-            everyone.0,
-        ];
-        set_default_dacl(guard.0, &default_sids)?;
+        restrict_token_integrity(guard.0, low_label.0)?;
+        merge_default_dacl(guard.0, logon_sid.as_ptr() as *mut c_void)?;
         Ok(guard)
     }
 }
 
-struct OwnedSid(*mut c_void);
+pub(super) struct OwnedSid(pub(super) *mut c_void);
 
 impl OwnedSid {
-    fn from_string(value: &str) -> Result<Self, ShellError> {
+    pub(super) fn from_string(value: &str) -> Result<Self, ShellError> {
         let wide = wide(value);
         let mut sid: *mut c_void = null_mut();
         // SAFETY: valid string SID and out pointer.
@@ -161,6 +157,34 @@ impl Drop for OwnedSid {
             }
         }
     }
+}
+
+/// Lower the token to Low integrity so the mandatory labels on granted roots
+/// are authoritative and writes to other Medium-integrity locations are denied
+/// by the kernel, including deletes through a parent's FILE_DELETE_CHILD.
+fn restrict_token_integrity(token: HANDLE, low_label_sid: *mut c_void) -> Result<(), ShellError> {
+    let info = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: low_label_sid,
+            Attributes: SE_GROUP_INTEGRITY,
+        },
+    };
+    // SAFETY: valid token and TOKEN_MANDATORY_LABEL pointer.
+    let ok = unsafe {
+        SetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            &info as *const _ as *const c_void,
+            size_of::<TOKEN_MANDATORY_LABEL>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(ShellError::Io(format!(
+            "SetTokenInformation(TokenIntegrityLevel) failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
 }
 
 fn enable_bypass_traverse(token: HANDLE) -> Result<(), ShellError> {
@@ -199,31 +223,63 @@ struct TokenDefaultDaclInfo {
     default_dacl: *mut ACL,
 }
 
-fn set_default_dacl(token: HANDLE, sids: &[*mut c_void]) -> Result<(), ShellError> {
-    let entries: Vec<EXPLICIT_ACCESS_W> = sids
-        .iter()
-        .map(|sid| EXPLICIT_ACCESS_W {
-            grfAccessPermissions: GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE,
-            grfAccessMode: GRANT_ACCESS,
-            grfInheritance: 0,
-            Trustee: TRUSTEE_W {
-                pMultipleTrustee: null_mut(),
-                MultipleTrusteeOperation: 0,
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_UNKNOWN,
-                ptstrName: *sid as *mut u16,
-            },
-        })
-        .collect();
-    let mut acl: *mut ACL = null_mut();
-    // SAFETY: valid entries and out pointer.
-    let result =
-        unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), null(), &mut acl) };
+/// Merge a full-access ACE for the logon SID into the restricted token's
+/// default DACL. New kernel objects (pipes, console objects) created by the
+/// child need a restricting SID in their DACL; with limited rights or without
+/// the logon SID, GUI-parent launches fail during console/DLL initialization
+/// with 0xC0000142.
+fn merge_default_dacl(token: HANDLE, sid: *mut c_void) -> Result<(), ShellError> {
+    let mut needed = 0u32;
+    // SAFETY: size query on a valid token.
+    unsafe {
+        GetTokenInformation(token, TokenDefaultDacl, null_mut(), 0, &mut needed);
+    }
+    let mut buffer = vec![0u8; needed as usize];
+    let current = if needed == 0 {
+        null_mut()
+    } else {
+        // SAFETY: buffer sized by the previous query.
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenDefaultDacl,
+                buffer.as_mut_ptr() as *mut c_void,
+                needed,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(ShellError::Io(format!(
+                "GetTokenInformation(TokenDefaultDacl) failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: buffer contains a TOKEN_DEFAULT_DACL structure and stays alive
+        // until SetEntriesInAclW finishes reading it.
+        unsafe {
+            std::ptr::read_unaligned(buffer.as_ptr().cast::<TokenDefaultDaclInfo>()).default_dacl
+        }
+    };
+    let entry = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: 0x001F_01FF,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: null_mut(),
+            MultipleTrusteeOperation: 0,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: sid as *mut u16,
+        },
+    };
+    let mut dacl: *mut ACL = null_mut();
+    // SAFETY: valid entry, existing DACL (or null) and out pointer.
+    let result = unsafe { SetEntriesInAclW(1, &entry, current, &mut dacl) };
     if result != 0 {
         return Err(ShellError::Io(format!("SetEntriesInAclW failed: {result}")));
     }
-    let info = TokenDefaultDaclInfo { default_dacl: acl };
-    // SAFETY: valid token and info pointer.
+    let info = TokenDefaultDaclInfo { default_dacl: dacl };
+    // SAFETY: valid token and TOKEN_DEFAULT_DACL pointer.
     let ok = unsafe {
         SetTokenInformation(
             token,
@@ -234,49 +290,15 @@ fn set_default_dacl(token: HANDLE, sids: &[*mut c_void]) -> Result<(), ShellErro
     };
     // SAFETY: ACL allocated by SetEntriesInAclW.
     unsafe {
-        LocalFree(acl as HLOCAL);
+        LocalFree(dacl as HLOCAL);
     }
     if ok == 0 {
         return Err(ShellError::Io(format!(
-            "SetTokenInformation failed: {}",
+            "SetTokenInformation(TokenDefaultDacl) failed: {}",
             std::io::Error::last_os_error()
         )));
     }
     Ok(())
-}
-
-fn user_sid_bytes(token: HANDLE) -> Result<Vec<u8>, ShellError> {
-    use windows_sys::Win32::Security::TOKEN_USER;
-    let mut needed = 0u32;
-    // SAFETY: size query.
-    unsafe {
-        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed);
-    }
-    let mut buffer = vec![0u8; needed as usize];
-    if buffer.is_empty() {
-        return Err(ShellError::Io(
-            "GetTokenInformation(TokenUser) size failed".into(),
-        ));
-    }
-    // SAFETY: buffer sized by previous query.
-    let ok = unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            buffer.as_mut_ptr() as *mut c_void,
-            needed,
-            &mut needed,
-        )
-    };
-    if ok == 0 {
-        return Err(ShellError::Io(format!(
-            "GetTokenInformation(TokenUser) failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    let user = unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast::<TOKEN_USER>()) };
-    let offset = (user.User.Sid as usize).wrapping_sub(buffer.as_ptr() as usize);
-    copy_sid_from(&buffer, offset)
 }
 
 fn logon_sid_bytes(token: HANDLE) -> Result<Vec<u8>, ShellError> {
@@ -331,7 +353,7 @@ fn logon_sid_bytes(token: HANDLE) -> Result<Vec<u8>, ShellError> {
     Err(ShellError::Io("logon SID not present on token".into()))
 }
 
-fn copy_sid_from(buffer: &[u8], offset: usize) -> Result<Vec<u8>, ShellError> {
+pub(super) fn copy_sid_from(buffer: &[u8], offset: usize) -> Result<Vec<u8>, ShellError> {
     if offset + 8 > buffer.len() {
         return Err(ShellError::Io("invalid SID layout".into()));
     }
@@ -379,143 +401,113 @@ pub(super) fn random_sid_string() -> String {
     format!("S-1-5-21-{a}-{b}-{c}-{d}")
 }
 
-fn dacl_has_sid(path: &Path, sid_string: &str) -> bool {
-    let Ok(target) = OwnedSid::from_string(sid_string) else {
-        return false;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows_sandbox::ACCESS_ALLOWED_ACE_TYPE;
+    use windows_sys::Win32::Security::{
+        ACL_SIZE_INFORMATION, EqualSid, GetAce, GetAclInformation, TOKEN_MANDATORY_LABEL,
     };
-    let path_wide = wide(&path.to_string_lossy());
-    let mut dacl: *mut ACL = null_mut();
-    let mut descriptor = null_mut();
-    // SAFETY: valid path and out pointers.
-    let result = unsafe {
-        GetNamedSecurityInfoW(
-            path_wide.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            &mut dacl,
-            null_mut(),
-            &mut descriptor,
-        )
-    };
-    if result != 0 || dacl.is_null() {
-        if !descriptor.is_null() {
-            unsafe {
-                LocalFree(descriptor as HLOCAL);
-            }
+
+    #[test]
+    fn restricted_token_default_dacl_grants_logon_sid_full_access() {
+        let workspace = workspace_capability_sid(Path::new("C:/graphite-default-dacl-test"));
+        let session = random_sid_string();
+        let guard = TokenGuard::create(SandboxMode::WorkspaceWrite, &workspace, &session)
+            .expect("restricted token");
+        let logon = logon_sid_bytes(guard.0).expect("logon sid");
+
+        let mut needed = 0u32;
+        // SAFETY: size query on a valid token.
+        unsafe {
+            GetTokenInformation(guard.0, TokenDefaultDacl, null_mut(), 0, &mut needed);
         }
-        return false;
-    }
-    let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: valid DACL and out structure.
-    let ok = unsafe {
-        GetAclInformation(
-            dacl,
-            &mut info as *mut _ as *mut c_void,
-            size_of::<ACL_SIZE_INFORMATION>() as u32,
-            2,
-        )
-    };
-    let mut found = false;
-    if ok != 0 {
+        assert!(needed > 0);
+        let mut buffer = vec![0u8; needed as usize];
+        // SAFETY: buffer sized by the previous query.
+        let ok = unsafe {
+            GetTokenInformation(
+                guard.0,
+                TokenDefaultDacl,
+                buffer.as_mut_ptr() as *mut c_void,
+                needed,
+                &mut needed,
+            )
+        };
+        assert_ne!(ok, 0);
+        // SAFETY: buffer contains a TOKEN_DEFAULT_DACL structure.
+        let dacl = unsafe {
+            std::ptr::read_unaligned(buffer.as_ptr().cast::<TokenDefaultDaclInfo>()).default_dacl
+        };
+        assert!(!dacl.is_null());
+
+        let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: valid DACL and output structure.
+        let ok = unsafe {
+            GetAclInformation(
+                dacl,
+                &mut info as *mut _ as *mut c_void,
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                2,
+            )
+        };
+        assert_ne!(ok, 0);
+
+        let mut found = false;
         for index in 0..info.AceCount {
             let mut ace: *mut c_void = null_mut();
             // SAFETY: valid DACL and index.
             if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
                 continue;
             }
-            // SAFETY: ACE header is 4 bytes, ACCESS_ALLOWED_ACE mask 4 bytes, SID starts at 8.
+            // SAFETY: ACE header is 4 bytes, mask 4 bytes, SID starts at 8.
             let ace_type = unsafe { *(ace as *const u8) };
             if ace_type != ACCESS_ALLOWED_ACE_TYPE {
                 continue;
             }
-            let sid_ptr = unsafe { (ace as *const u8).add(8) as *mut c_void };
-            // SAFETY: valid SID pointer inside ACE and target SID.
-            if unsafe { EqualSid(sid_ptr, target.0) } != 0 {
-                found = true;
+            let mask = unsafe { std::ptr::read_unaligned((ace as *const u8).add(4).cast::<u32>()) };
+            let sid = unsafe { (ace as *mut u8).add(8) as *mut c_void };
+            // SAFETY: valid SID pointers inside the ACE and logon buffer.
+            if unsafe { EqualSid(sid, logon.as_ptr() as *mut c_void) } != 0 {
+                found = mask & 0x001F_01FF == 0x001F_01FF;
                 break;
             }
         }
+        assert!(found, "default DACL must grant the logon SID full access");
     }
-    // SAFETY: descriptor owned here.
-    unsafe {
-        LocalFree(descriptor as HLOCAL);
-    }
-    found
-}
 
-pub(super) fn grant_directory_write(path: &Path, sid_string: &str) -> Result<(), ShellError> {
-    if dacl_has_sid(path, sid_string) {
-        return Ok(());
-    }
-    let sid = OwnedSid::from_string(sid_string)?;
-    let path_wide = wide(&path.to_string_lossy());
-    let mut old_dacl: *mut ACL = null_mut();
-    let mut descriptor = null_mut();
-    // SAFETY: valid path and out pointers.
-    let result = unsafe {
-        GetNamedSecurityInfoW(
-            path_wide.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            &mut old_dacl,
-            null_mut(),
-            &mut descriptor,
-        )
-    };
-    if result != 0 {
-        return Err(ShellError::Io(format!(
-            "GetNamedSecurityInfoW failed: {result}"
-        )));
-    }
-    let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: MODIFY_MASK,
-        grfAccessMode: GRANT_ACCESS,
-        grfInheritance: OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
-        Trustee: TRUSTEE_W {
-            pMultipleTrustee: null_mut(),
-            MultipleTrusteeOperation: 0,
-            TrusteeForm: TRUSTEE_IS_SID,
-            TrusteeType: TRUSTEE_IS_UNKNOWN,
-            ptstrName: sid.0 as *mut u16,
-        },
-    };
-    let mut new_dacl: *mut ACL = null_mut();
-    // SAFETY: valid entry, old DACL and out pointer.
-    let acl_result = unsafe { SetEntriesInAclW(1, &entry, old_dacl, &mut new_dacl) };
-    if acl_result != 0 {
-        // SAFETY: descriptor owned.
+    #[test]
+    fn restricted_token_is_low_integrity() {
+        let workspace = workspace_capability_sid(Path::new("C:/graphite-low-il-test"));
+        let session = random_sid_string();
+        let guard = TokenGuard::create(SandboxMode::WorkspaceWrite, &workspace, &session)
+            .expect("restricted token");
+        let low = OwnedSid::from_string(LOW_INTEGRITY_SID).expect("low label sid");
+        let mut needed = 0u32;
+        // SAFETY: size query on a valid token.
         unsafe {
-            LocalFree(descriptor as HLOCAL);
+            GetTokenInformation(guard.0, TokenIntegrityLevel, null_mut(), 0, &mut needed);
         }
-        return Err(ShellError::Io(format!(
-            "SetEntriesInAclW failed: {acl_result}"
-        )));
+        assert!(needed > 0);
+        let mut buffer = vec![0u8; needed as usize];
+        // SAFETY: buffer sized by the previous query.
+        let ok = unsafe {
+            GetTokenInformation(
+                guard.0,
+                TokenIntegrityLevel,
+                buffer.as_mut_ptr() as *mut c_void,
+                needed,
+                &mut needed,
+            )
+        };
+        assert_ne!(ok, 0);
+        // SAFETY: buffer contains a TOKEN_MANDATORY_LABEL structure.
+        let info =
+            unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+        assert_ne!(
+            unsafe { EqualSid(info.Label.Sid, low.0) },
+            0,
+            "restricted token must carry the Low integrity SID"
+        );
     }
-    // SAFETY: valid path and new DACL.
-    let set_result = unsafe {
-        SetNamedSecurityInfoW(
-            path_wide.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            new_dacl,
-            null(),
-        )
-    };
-    // SAFETY: free allocated ACL and descriptor.
-    unsafe {
-        LocalFree(new_dacl as HLOCAL);
-        LocalFree(descriptor as HLOCAL);
-    }
-    if set_result != 0 {
-        return Err(ShellError::Io(format!(
-            "SetNamedSecurityInfoW failed: {set_result}"
-        )));
-    }
-    Ok(())
 }

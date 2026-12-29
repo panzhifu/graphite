@@ -562,7 +562,7 @@ impl EmployeeView {
                 view.apply_settings(cx);
             },
             vec![
-                ("standard".into(), "标准（精简工具）".into()),
+                ("standard".into(), "标准（精简 + 按需加载）".into()),
                 ("full".into(), "完整工具".into()),
             ],
         );

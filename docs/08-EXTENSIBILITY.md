@@ -158,7 +158,7 @@ pub trait Plugin: Send + Sync {
 - 创建路径：`creation/nodes.rs`、`creation/group.rs`、`clipboard_ui.rs` 使用 `NodeKindRegistry::default_size_with` 取默认尺寸，并通过 `seed::ports_for_kind(kind, plugins)` 取端口。
 - 命名与搜索：`panels/mod.rs::display_names`（大纲/检查器）、`seed::kind_name_with`、`canvas_view/find/results.rs`；插件别名参与查找匹配。
 
-渲染仍由 `Plugin::render(view) -> Option<RenderDescriptor>` 提供；`NodeTypeDescriptor` 本身不提供面板 UI，`node_ui::panel(kind)` 只读取内置面板，插件自定义面板 UI 尚未实现。
+渲染仍由 `Plugin::render(view) -> Option<RenderDescriptor>` 提供；节点内置面板由 `node_ui::panel(kind)` 读取；插件自定义面板通过 `[[panels]]` 声明 + WASM `panel(ptr,len)` 导出返回声明式 `PanelDescriptor`，由公司工作台「插件」面板（GPUI）渲染。
 
 ## 5. 渲染描述符 [已实现]
 
@@ -297,6 +297,7 @@ Guest ABI：
 - `validate(ptr, len) -> out_len`：bincode `ValidationRequest`；0 表示放行，否则返回 bincode 错误字符串。**存在 `validate` 导出时，编码失败、陷入或返回畸形结果均 fail-closed 拒绝写入**；没有该导出则视为无校验钩子。
 - `schemas(ptr, len) -> out_len`：bincode `Vec<ComponentSchema>`
 - `tool_call(ptr, len) -> out_len`：bincode `PluginToolCallRequest { tool, arguments }`，输入参数为 JSON 字符串，输出 UTF-8 JSON；只允许声明过的插件工具 ID 调用。
+- `panel(ptr, len) -> out_len`：bincode `PanelRequest { panel, action, payload }` 输入，输出 UTF-8 JSON `PanelDescriptor`（`blocks` 为声明式内容）；声明了 `[[panels]]` 的插件必须导出。
 
 Host imports（模块 `env`）：
 
@@ -306,7 +307,7 @@ Manifest 扩展：
 
 - `[[tools]]` 声明独立 Agent 工具（`name` / `label` / `description` / `risk` / `parameters`）；插件无需再从 WASM 导出工具描述符。
 - 模块文件既可为 `.wasm` 二进制，也可为 `.wat` 文本源码（宿主用 `wat` 编译）。
-- `capabilities.network` 已由宿主强制校验；`read_graph`/`write_graph` 仍由宿主注册边界隔离（插件不直接获得写入命令），`register_panel` 面板/`shell` 尚未实现。
+- `capabilities.network` 已由宿主强制校验；`read_graph`/`write_graph` 仍由宿主注册边界隔离（插件不直接获得写入命令）；`register_panel` 面板已实现（声明式 `[[panels]]` + `panel` 导出），`shell` 尚未实现。
 
 ### 9.1 插件目录与设置页 [第一阶段]
 
@@ -327,6 +328,8 @@ Manifest 扩展：
 - 公司侧：员工对话与后台消息自动加载 `<配置目录>/plugins` 下的启用插件，通过 `PluginToolDispatcher` 暴露 `plugin.web-search.search`；需要 `company.plugin.use` 能力（L1/L2/L3 默认拥有），调用为 Network 风险需用户审批，写 `plugin.tool.call` 审计。未安装/禁用时零开销跳过。
 - 启用后可在员工对话中让智能体调用 `plugin.web-search.search`（例如 `{"query":"Rust 2026 新特性","limit":5}`）。
 - 测试：`pg-plugin-host` 实时 Bing 测试标记为 `#[ignore]`，需要时运行 `cargo test --package pg-plugin-host --test web_search_plugin -- --ignored --nocapture`。
+- 插件自定义面板：manifest 增加 `[[panels]]` 与 `capabilities.register_panel = true` 校验；WASM 模块导出 `panel(ptr,len) -> i32`（bincode `PanelRequest` 输入、UTF-8 JSON `PanelDescriptor` 输出，支持 `heading`/`text`/`list`/`table`/`key_value`/`divider`/`button`）；`Plugin::plugin_panels`/`call_panel` 与 `PluginRegistry` 路由；公司工作台左侧导航「插件」打开 `PluginPanel`，按钮动作回传插件并刷新描述符。示例模板 `plugins/template/hello-tool` 同时演示工具与面板。
+- 插件开发闭环：启动时自动创建/登记专用项目「Graphite 插件开发」（含 `plugins/hello-tool` 最小示例与 `plugins/web-search`），并给默认总智能体分配 `plugin-development` 技能文档；员工在项目内写 `plugin.toml` + 模块后，用 `company.plugin.install`（能力 `company.plugin.manage`，风险 Shell 需审批，写 `plugin.install` 审计）由宿主校验并复制到应用配置的 `plugins/<id>/`，下一轮请求加载插件工具。开发指南见 [插件开发 Runbook](runbooks/plugin-development.md)，模板位于 `plugins/template/hello-tool/`。
 
 ## 10. 能力模型 [设计中]
 

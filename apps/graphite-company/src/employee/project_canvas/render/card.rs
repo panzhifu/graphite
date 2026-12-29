@@ -23,6 +23,8 @@ impl ProjectCanvas {
         let archive_id = project.project_id.clone();
         let delete_id = project.project_id.clone();
         let archived = project.status == "archived";
+        let priority = project.priority;
+        let priority_tone = super::priority_color(priority, theme);
         let card_id = ElementId::named_usize("project-node", index);
         let hover_border = if archived {
             theme.border
@@ -42,7 +44,7 @@ impl ProjectCanvas {
         let mut card = v_flex()
             .id(card_id)
             .w(px(304.))
-            .h(px(220.))
+            .h(px(248.))
             .flex_shrink_0()
             .gap(px(10.))
             .p(px(13.))
@@ -63,6 +65,7 @@ impl ProjectCanvas {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(px(9.))
                     .child(
@@ -109,6 +112,22 @@ impl ProjectCanvas {
                         h_flex()
                             .flex_shrink_0()
                             .items_center()
+                            .px(px(7.))
+                            .py(px(3.))
+                            .rounded(px(999.))
+                            .bg(priority_tone.alpha(0.12))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(priority_tone)
+                                    .child(priority.label()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
                             .gap(px(4.))
                             .px(px(7.))
                             .py(px(3.))
@@ -138,6 +157,7 @@ impl ProjectCanvas {
             .child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if archived {
@@ -151,6 +171,7 @@ impl ProjectCanvas {
             .child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .min_h(px(32.))
                     .text_size(px(11.5))
                     .line_height(px(16.))
@@ -167,6 +188,7 @@ impl ProjectCanvas {
             .child(
                 v_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .gap(px(4.))
                     .when(!project.default_branch.trim().is_empty(), |meta| {
                         meta.child(

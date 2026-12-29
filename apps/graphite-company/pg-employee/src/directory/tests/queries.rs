@@ -449,7 +449,7 @@ fn disabled_memories_are_retained_but_not_recalled() {
 #[test]
 fn project_nodes_are_managed_on_the_overview_canvas() {
     use crate::directory::ProjectEdit;
-    use graphite_company_model::ProjectStatus;
+    use graphite_company_model::{Priority, ProjectStatus};
     let fixture = Fixture::new();
     let directory = fixture.open();
     let base = fixture.config.parent().unwrap();
@@ -460,6 +460,7 @@ fn project_nodes_are_managed_on_the_overview_canvas() {
         root_path: folder.to_string_lossy().into_owned(),
         default_branch: String::new(),
         description: "资料与文档".into(),
+        priority: Priority::Normal,
     };
     let id = directory.add_project(&edit).unwrap();
     assert_eq!(id.to_string(), "PRJ-0001");
@@ -484,12 +485,17 @@ fn project_nodes_are_managed_on_the_overview_canvas() {
     let updated = ProjectEdit {
         name: "真实项目（更新）".into(),
         description: "更新后的说明".into(),
+        priority: Priority::High,
         ..edit.clone()
     };
     directory.update_project(&id, &updated).unwrap();
     assert_eq!(
         directory.snapshot().unwrap().project(&id).unwrap().name,
         "真实项目（更新）"
+    );
+    assert_eq!(
+        directory.snapshot().unwrap().project(&id).unwrap().priority,
+        Priority::High
     );
     directory.set_project_archived(&id, true).unwrap();
     assert_eq!(
@@ -525,6 +531,7 @@ fn project_nodes_are_managed_on_the_overview_canvas() {
             root_path: repo.to_string_lossy().into_owned(),
             default_branch: String::new(),
             description: String::new(),
+            priority: Priority::Normal,
         })
         .unwrap();
     assert_eq!(git_id.to_string(), "PRJ-0002");

@@ -172,8 +172,10 @@ impl Render for EmployeeView {
         let size = window.viewport_size();
         let window_w = size.width.as_f32();
         let narrow = window_w < 1100.;
-        let side_panel_open =
-            self.panel.is_some() || self.task_panel.is_some() || self.document_panel.is_some();
+        let side_panel_open = self.panel.is_some()
+            || self.task_panel.is_some()
+            || self.document_panel.is_some()
+            || self.plugin_panel.is_some();
         let drawer = if side_panel_open {
             None
         } else {
@@ -393,6 +395,7 @@ impl Render for EmployeeView {
                         if view.panel.is_some()
                             || view.task_panel.is_some()
                             || view.document_panel.is_some()
+                            || view.plugin_panel.is_some()
                         {
                             view.close_side_panels(None, window, cx);
                             cx.stop_propagation();
@@ -459,6 +462,17 @@ impl Render for EmployeeView {
                         )
                     })
                     .when_some(self.document_panel.as_ref(), |row, panel| {
+                        row.child(
+                            div()
+                                .h_full()
+                                .w(px(width))
+                                .flex_shrink_0()
+                                .py(px(10.))
+                                .pr(px(10.))
+                                .child(panel.clone()),
+                        )
+                    })
+                    .when_some(self.plugin_panel.as_ref(), |row, panel| {
                         row.child(
                             div()
                                 .h_full()

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-use graphite_company_model::MemoryCanvasResolver;
+use graphite_company_model::{MemoryCanvasResolver, Priority};
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_github::{CheckSummary, GitHubError, GitHubRepo};
 use tempfile::TempDir;
@@ -195,6 +195,7 @@ fn prepare_task(
             repo_root.to_string_lossy().as_ref(),
             "main",
             "test project",
+            Priority::Normal,
         )
         .unwrap();
     let data_dir = config_root.join("agent-company");

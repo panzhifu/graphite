@@ -385,6 +385,48 @@ fn powershell_persistent_terminal_keeps_state() {
 
 #[cfg(windows)]
 #[test]
+fn windows_confined_sandbox_uses_powershell() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/pg-shell-sandbox-pwsh-test");
+    let workspace = root.join(unique_session("ws"));
+    std::fs::create_dir_all(&workspace).unwrap();
+    let shell = LocalShell::for_sandbox(SandboxMode::WorkspaceWrite, &workspace).unwrap();
+    assert_eq!(shell.kind(), ShellKind::PowerShell);
+    let request = ShellRequest::new("Write-Output 'pwsh-sandbox-ok'", &workspace)
+        .with_timeout(Some(Duration::from_secs(15)));
+    let output = shell.run(&request, &|| false).expect("powershell sandbox");
+    let git =
+        ShellRequest::new("git --version", &workspace).with_timeout(Some(Duration::from_secs(15)));
+    let git_output = shell
+        .run(&git, &|| false)
+        .expect("git --version in powershell sandbox");
+    let read_only = LocalShell::for_sandbox(SandboxMode::ReadOnly, &workspace).unwrap();
+    let read_request = ShellRequest::new("Write-Output 'ro-ok'", &workspace)
+        .with_timeout(Some(Duration::from_secs(15)));
+    let read_output = read_only
+        .run(&read_request, &|| false)
+        .expect("read-only powershell sandbox");
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(output.exit_code, Some(0), "output: {:?}", output.output);
+    assert!(output.output.contains("pwsh-sandbox-ok"));
+    assert_eq!(
+        git_output.exit_code,
+        Some(0),
+        "output: {:?}",
+        git_output.output
+    );
+    assert!(git_output.output.contains("git version"));
+    assert_eq!(
+        read_output.exit_code,
+        Some(0),
+        "output: {:?}",
+        read_output.output
+    );
+    assert!(read_output.output.contains("ro-ok"));
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_sandbox_can_run_git_version() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/pg-shell-sandbox-git-test");

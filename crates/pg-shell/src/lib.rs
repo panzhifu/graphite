@@ -5,18 +5,22 @@
 //! when truncated, and stops the whole process tree on timeout or cancellation.
 
 mod accumulator;
+pub mod diagnosis;
 pub mod jobs;
 pub mod policy;
 mod process;
 pub mod sandbox;
+mod system_proxy;
 pub mod terminal;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
 mod windows_sandbox;
 
+pub use diagnosis::{Diagnosis, diagnose_failure};
 pub use policy::{ShellDecision, ShellPolicy};
 pub use sandbox::{SandboxBackend, SandboxMode};
+pub use system_proxy::inherit_system_proxy;
 
 #[cfg(windows)]
 use std::process::{Command, Stdio};
@@ -182,9 +186,9 @@ impl LocalShell {
     }
 
     /// Shell suitable for running under `mode` in `workspace`. On Windows the
-    /// restricted-token sandbox only starts cmd.exe reliably (Git Bash needs
-    /// Cygwin shared memory and PowerShell fails DLL init under the token), so
-    /// confined Windows shells use cmd.exe.
+    /// restricted-token sandbox uses native PowerShell (`pwsh` → Windows
+    /// PowerShell → cmd.exe fallback) so confined calls do not depend on MSYS
+    /// `sh.exe` shared memory, matching the DeepSeek harness default.
     pub fn for_sandbox(
         mode: SandboxMode,
         workspace: impl Into<PathBuf>,
@@ -192,8 +196,11 @@ impl LocalShell {
         let workspace = workspace.into();
         let shell = Self::detect()?;
         #[cfg(windows)]
-        let shell = if mode != SandboxMode::DangerFullAccess && shell.kind != ShellKind::Cmd {
-            detect_windows_cmd()?
+        let shell = if mode != SandboxMode::DangerFullAccess {
+            match detect_windows_powershell() {
+                Some(shell) => shell,
+                None => detect_windows_cmd()?,
+            }
         } else {
             shell
         };
@@ -503,6 +510,14 @@ fn detect_windows_shell() -> Result<LocalShell, ShellError> {
     {
         return Ok(LocalShell::with_shell(bash, ["-c"], ShellKind::Bash));
     }
+    if let Some(shell) = detect_windows_powershell() {
+        return Ok(shell);
+    }
+    detect_windows_cmd()
+}
+
+#[cfg(windows)]
+fn detect_windows_powershell() -> Option<LocalShell> {
     let powershell_args = [
         "-NoProfile",
         "-NonInteractive",
@@ -520,7 +535,7 @@ fn detect_windows_shell() -> Result<LocalShell, ShellError> {
             })
             .filter(|path| path.is_file())
     }) {
-        return Ok(LocalShell::with_shell(
+        return Some(LocalShell::with_shell(
             pwsh,
             powershell_args,
             ShellKind::PowerShell,
@@ -537,13 +552,13 @@ fn detect_windows_shell() -> Result<LocalShell, ShellError> {
             })
             .filter(|path| path.is_file())
     }) {
-        return Ok(LocalShell::with_shell(
+        return Some(LocalShell::with_shell(
             powershell,
             powershell_args,
             ShellKind::PowerShell,
         ));
     }
-    detect_windows_cmd()
+    None
 }
 
 #[cfg(windows)]

@@ -2,7 +2,7 @@
 //! persistent company document canvas for pins and diff proof.
 
 use graphite_company_model::CanvasRef;
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolSpec};
 use pg_error::{AppError, ErrorCode};
 use pg_github::{GhCli, GitHubClient};
 use pg_tool_api::{ToolCapability, ToolOutputSpec};
@@ -13,7 +13,8 @@ use super::canvas_task_repository::CanvasTaskRepository;
 use super::document_adapter::EngineCanvasResolver;
 use super::ledger::TaskLedger;
 use super::model::{
-    DepartmentId, EmployeeId, ReviewAuthorization, ReviewOutcome, ReviewerKind, TaskId, TaskStatus,
+    DepartmentId, EmployeeId, Priority, ReviewAuthorization, ReviewOutcome, ReviewerKind, TaskId,
+    TaskStatus,
 };
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::{LEVEL_BOSS, capabilities};
@@ -24,198 +25,9 @@ use super::{github_flow, task_project};
 #[path = "task_tool_extra.rs"]
 mod extra;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TaskOp {
-    Query,
-    Create,
-    Assign,
-    Project,
-    Department,
-    Match,
-    Update,
-    Review,
-    Cancel,
-}
-
-impl TaskOp {
-    pub const ALL: [Self; 9] = [
-        Self::Query,
-        Self::Create,
-        Self::Assign,
-        Self::Project,
-        Self::Department,
-        Self::Match,
-        Self::Update,
-        Self::Review,
-        Self::Cancel,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Query => "company.task.query",
-            Self::Create => "company.task.create",
-            Self::Assign => "company.task.assign",
-            Self::Project => "company.task.set_project",
-            Self::Department => "company.task.set_department",
-            Self::Match => "company.task.match",
-            Self::Update => "company.task.update",
-            Self::Review => "company.task.review",
-            Self::Cancel => "company.task.cancel",
-        }
-    }
-
-    fn capability(self) -> &'static str {
-        match self {
-            Self::Query | Self::Match => capabilities::TASK_READ,
-            Self::Create => capabilities::TASK_CREATE,
-            Self::Assign | Self::Project | Self::Department => capabilities::TASK_ASSIGN,
-            Self::Update => capabilities::TASK_UPDATE_OWN,
-            Self::Review => capabilities::TASK_REVIEW,
-            Self::Cancel => capabilities::TASK_CANCEL,
-        }
-    }
-
-    fn risk(self) -> ToolRisk {
-        match self {
-            Self::Query | Self::Match => ToolRisk::ReadOnly,
-            _ => ToolRisk::Write,
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Self::Query => {
-                "List company tasks (optional status/project/assignee filters) or get one task with baseline/candidate document pins, diffs and review history."
-            }
-            Self::Create => {
-                "Create a company task. Optionally link company documents by document_id, assign an employee, link a project node and mark it Ready."
-            }
-            Self::Assign => {
-                "Reassign a company task using its current revision. Pass assignee_id=null to unassign."
-            }
-            Self::Project => {
-                "Set or clear a company task's project node using its current revision (only before the task starts). Pass project_id=null to unlink."
-            }
-            Self::Department => {
-                "Set or clear a company task's department using its current revision (only before the task starts). Pass department_id=null to clear."
-            }
-            Self::Match => {
-                "Suggest active employees for a task by matching skills, direction, tags and department, with open task load as a tie-breaker."
-            }
-            Self::Update => {
-                "Advance an owned task: start (pins documents), propose_completion (requires changed documents), block or resume."
-            }
-            Self::Review => {
-                "Submit a review decision (accepted / rejected / changes_requested) for a task awaiting document review."
-            }
-            Self::Cancel => "Cancel a non-terminal company task with a reason.",
-        }
-    }
-
-    fn parameters(self) -> Value {
-        match self {
-            Self::Query => json!({
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["list", "get"]},
-                    "task_id": {"type": "string", "description": "Task UUID for action=get."},
-                    "status": {"type": "string", "description": "Optional status filter for action=list."},
-                    "project_id": {"type": "string", "description": "Optional project node filter for action=list."},
-                    "assignee_id": {"type": "string", "description": "Optional employee id filter for action=list."},
-                    "department_id": {"type": "integer", "minimum": 1, "description": "Optional department id filter for action=list."}
-                },
-                "required": ["action"],
-                "additionalProperties": false
-            }),
-            Self::Create => json!({
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string"},
-                    "department_id": {"type": "integer", "minimum": 1},
-                    "assignee_id": {"type": ["string", "null"], "description": "Employee id such as GH-0002."},
-                    "documents": {
-                        "type": "array",
-                        "items": {"type": ["string", "object"]},
-                        "description": "Company document ids, or {canvas_id, node_id} references."
-                    },
-                    "project_id": {"type": "string", "description": "Optional company project node PRJ-xxxx for project worktree check/merge tasks."},
-                    "ready": {"type": "boolean", "description": "Mark Ready immediately; requires at least one document or a project."}
-                },
-                "required": ["title"],
-                "additionalProperties": false
-            }),
-            Self::Assign => json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string"},
-                    "expected_revision": {"type": "integer", "minimum": 0},
-                    "assignee_id": {"type": ["string", "null"]}
-                },
-                "required": ["task_id", "expected_revision", "assignee_id"],
-                "additionalProperties": false
-            }),
-            Self::Project => json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string"},
-                    "expected_revision": {"type": "integer", "minimum": 0},
-                    "project_id": {"type": ["string", "null"], "description": "Active project node PRJ-xxxx or null to unlink."}
-                },
-                "required": ["task_id", "expected_revision", "project_id"],
-                "additionalProperties": false
-            }),
-            Self::Department => json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string"},
-                    "expected_revision": {"type": "integer", "minimum": 0},
-                    "department_id": {"type": ["integer", "null"], "description": "Department id or null to clear."}
-                },
-                "required": ["task_id", "expected_revision", "department_id"],
-                "additionalProperties": false
-            }),
-            Self::Match => json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string", "description": "Existing task whose title/department/project inform the match."},
-                    "text": {"type": "string", "description": "Optional extra task requirement text."},
-                    "department_id": {"type": "integer", "minimum": 1, "description": "Optional exact department filter."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 20}
-                },
-                "additionalProperties": false
-            }),
-            Self::Update => json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["start", "propose_completion", "block", "resume"]},
-                    "reason": {"type": "string", "description": "Required for action=block."}
-                },
-                "required": ["task_id", "action"],
-                "additionalProperties": false
-            }),
-            Self::Review => json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string"},
-                    "outcome": {"type": "string", "enum": ["accepted", "rejected", "changes_requested"]},
-                    "comment": {"type": "string"}
-                },
-                "required": ["task_id", "outcome"],
-                "additionalProperties": false
-            }),
-            Self::Cancel => json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string"},
-                    "reason": {"type": "string"}
-                },
-                "required": ["task_id", "reason"],
-                "additionalProperties": false
-            }),
-        }
-    }
-}
+#[path = "task_tool_spec.rs"]
+mod spec;
+use spec::TaskOp;
 
 pub struct TaskTool {
     op: TaskOp,
@@ -278,6 +90,7 @@ fn execute(
         TaskOp::Assign => assign(ctx, object)?,
         TaskOp::Project => extra::set_project(ctx, object)?,
         TaskOp::Department => extra::set_department(ctx, object)?,
+        TaskOp::Priority => extra::set_priority(ctx, object)?,
         TaskOp::Match => extra::match_employees(ctx, object)?,
         TaskOp::Update => update(ctx, object)?,
         TaskOp::Review => review(ctx, object)?,
@@ -293,6 +106,7 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             "action",
             "task_id",
             "status",
+            "priority",
             "project_id",
             "assignee_id",
             "department_id",
@@ -305,6 +119,12 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             if let Some(filter) = status_filter {
                 parse_status(filter)?;
             }
+            let priority_filter = optional_string(object, "priority")
+                .map(|value| {
+                    Priority::parse(value)
+                        .ok_or_else(|| invalid("priority must be low, normal, high or urgent"))
+                })
+                .transpose()?;
             let project_filter = optional_string(object, "project_id");
             let assignee_filter = optional_string(object, "assignee_id");
             let department_filter = optional_string(object, "department_id");
@@ -314,6 +134,7 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
                 .filter(|task| {
                     status_filter
                         .is_none_or(|filter| task.status().to_string().eq_ignore_ascii_case(filter))
+                        && priority_filter.is_none_or(|filter| task.priority() == filter)
                         && project_filter.is_none_or(|filter| task.project_id() == Some(filter))
                         && assignee_filter.is_none_or(|filter| {
                             task.assignee_id().is_some_and(|id| id.as_str() == filter)
@@ -327,6 +148,7 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
                         "task_id": task.id().to_string(),
                         "title": task.title(),
                         "status": task.status().to_string(),
+                        "priority": task.priority().as_str(),
                         "department_id": task.department_id().map(ToString::to_string),
                         "assignee_id": task.assignee_id().map(ToString::to_string),
                         "project_id": task.project_id(),
@@ -359,6 +181,7 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
             "documents",
             "ready",
             "project_id",
+            "priority",
         ],
     )?;
     require_keys(object, &["title"])?;
@@ -404,6 +227,13 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
                 .map_err(tool_error)
         })
         .transpose()?;
+    let priority = optional_string(object, "priority")
+        .map(|value| {
+            Priority::parse(value)
+                .ok_or_else(|| invalid("priority must be low, normal, high or urgent"))
+        })
+        .transpose()?
+        .unwrap_or_default();
     if ready && references.is_empty() && project_id.is_none() {
         return Err(invalid(
             "ready task requires at least one document reference or a project",
@@ -412,7 +242,8 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     validate_task_assignee(ctx, department.as_ref(), assignee.as_ref())?;
     let task = Task::new(title, department, assignee, references)
         .map_err(tool_error)?
-        .with_project(project_id);
+        .with_project(project_id)
+        .with_priority(priority);
     let mut ledger = open_ledger(ctx)?;
     let created = ledger.create(task).map_err(tool_error)?;
     let task = if ready {

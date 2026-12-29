@@ -1,5 +1,6 @@
 pub mod dock_skin;
 pub mod node;
+pub mod notification;
 pub mod paint;
 pub mod pan_keys;
 pub mod resize;

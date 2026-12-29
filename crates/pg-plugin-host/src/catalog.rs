@@ -194,6 +194,7 @@ impl PluginCatalog {
                             kinds: Vec::new(),
                             capabilities: Default::default(),
                             tools: Vec::new(),
+                            panels: Vec::new(),
                         },
                         directory: directory.clone(),
                         enabled,
@@ -285,6 +286,7 @@ impl PluginCatalog {
             kinds: Vec::new(),
             capabilities: Default::default(),
             tools: Vec::new(),
+            panels: Vec::new(),
         };
         let manifest_text = toml::to_string_pretty(&manifest).map_err(|error| {
             AppError::new(ErrorCode::PluginLoadFailed, "cannot encode plugin manifest")
@@ -295,6 +297,148 @@ impl PluginCatalog {
                 .with_source(error)
                 .with_field("path", directory.join(MANIFEST_FILE).to_string_lossy())
         })?;
+        Ok(manifest)
+    }
+
+    /// Install or update a plugin from a source directory containing
+    /// `plugin.toml` and its declared module. The whole plugin is validated
+    /// (manifest, module path, WASM compilation) before anything is copied;
+    /// only the manifest and module file are written into
+    /// `<root>/<slug>/`. An existing plugin with the same id is replaced.
+    pub fn install_dir(&self, source: &Path) -> HostResult<PluginManifest> {
+        if !source.is_dir() {
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "plugin source is not a directory",
+            )
+            .with_field("path", source.to_string_lossy()));
+        }
+        let manifest = PluginManifest::load(source)?;
+        let descriptors = manifest.tool_descriptors()?;
+        let module = manifest.module_path(source)?;
+        let source_canon = source.canonicalize().map_err(|error| {
+            AppError::new(ErrorCode::PluginLoadFailed, "cannot resolve plugin source")
+                .with_source(error)
+                .with_field("path", source.to_string_lossy())
+        })?;
+        let module_canon = module.canonicalize().map_err(|error| {
+            AppError::new(ErrorCode::PluginLoadFailed, "cannot resolve plugin module")
+                .with_source(error)
+                .with_field("path", module.to_string_lossy())
+        })?;
+        if !module_canon.starts_with(&source_canon) || !module_canon.is_file() {
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "plugin module must be a regular file inside the plugin directory",
+            )
+            .with_field("plugin", manifest.id.clone()));
+        }
+        load_wasm(source, &manifest, descriptors)?;
+        let base = manifest.id.strip_prefix("plugin.").unwrap_or(&manifest.id);
+        let slug = sanitize_slug(base);
+        if slug.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "plugin id must contain at least one letter or digit",
+            )
+            .with_field("plugin", manifest.id.clone()));
+        }
+        if let Ok(target_canon) = self.root.join(&slug).canonicalize()
+            && target_canon == source_canon
+        {
+            return Ok(manifest);
+        }
+        let directory = self.root.join(&slug);
+        if directory.exists()
+            && let Ok(existing) = PluginManifest::load(&directory)
+            && existing.id != manifest.id
+        {
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "another plugin already uses this directory slug",
+            )
+            .with_field("plugin", manifest.id.clone())
+            .with_field("directory", slug));
+        }
+        fs::create_dir_all(&self.root).map_err(|error| {
+            AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "cannot create plugin directory",
+            )
+            .with_source(error)
+            .with_field("path", self.root.to_string_lossy())
+        })?;
+        static NEXT_INSTALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let staging = self.root.join(format!(
+            ".{slug}.installing-{}-{}",
+            std::process::id(),
+            NEXT_INSTALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&staging);
+        let copy_result = (|| -> HostResult<()> {
+            fs::create_dir_all(&staging).map_err(|error| {
+                AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "cannot create plugin staging directory",
+                )
+                .with_source(error)
+                .with_field("path", staging.to_string_lossy())
+            })?;
+            let manifest_text =
+                fs::read_to_string(source.join(MANIFEST_FILE)).map_err(|error| {
+                    AppError::new(ErrorCode::PluginLoadFailed, "cannot read plugin manifest")
+                        .with_source(error)
+                        .with_field("path", source.join(MANIFEST_FILE).to_string_lossy())
+                })?;
+            fs::write(staging.join(MANIFEST_FILE), manifest_text).map_err(|error| {
+                AppError::new(ErrorCode::PluginLoadFailed, "cannot write plugin manifest")
+                    .with_source(error)
+            })?;
+            let module_rel = manifest.module_path(Path::new(""))?;
+            let target_module = staging.join(&module_rel);
+            if let Some(parent) = target_module.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    AppError::new(
+                        ErrorCode::PluginLoadFailed,
+                        "cannot create plugin module directory",
+                    )
+                    .with_source(error)
+                })?;
+            }
+            let bytes = fs::read(&module_canon).map_err(|error| {
+                AppError::new(ErrorCode::PluginLoadFailed, "cannot read plugin module")
+                    .with_source(error)
+            })?;
+            fs::write(&target_module, bytes).map_err(|error| {
+                AppError::new(ErrorCode::PluginLoadFailed, "cannot write plugin module")
+                    .with_source(error)
+            })?;
+            Ok(())
+        })();
+        if let Err(error) = copy_result {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+        if directory.exists() {
+            fs::remove_dir_all(&directory).map_err(|error| {
+                let _ = fs::remove_dir_all(&staging);
+                AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "cannot replace installed plugin",
+                )
+                .with_source(error)
+                .with_field("path", directory.to_string_lossy())
+            })?;
+        }
+        if let Err(error) = fs::rename(&staging, &directory) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(AppError::new(
+                ErrorCode::PluginLoadFailed,
+                "cannot commit installed plugin",
+            )
+            .with_source(error)
+            .with_field("path", directory.to_string_lossy()));
+        }
         Ok(manifest)
     }
 
@@ -361,11 +505,13 @@ fn load_wasm(
             .with_field("path", path.to_string_lossy())
     })?;
     let kinds = manifest.kind_ids()?;
-    WasmPlugin::from_wasm_with_tools(
+    let panels = manifest.panel_descriptors()?;
+    WasmPlugin::from_wasm_with_tools_and_panels(
         manifest.id.clone(),
         &bytes,
         kinds,
         tools,
+        panels,
         manifest.capabilities.network,
     )
 }
@@ -415,6 +561,80 @@ mod tests {
 
     // Minimal valid WASM module: (module) with no imports or exports.
     const EMPTY_WASM: &[u8] = b"\0asm\x01\0\0\0";
+
+    #[test]
+    fn install_dir_validates_and_replaces_plugin() {
+        let root = temp_root();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/web-search");
+        let catalog = PluginCatalog::new(root.join("plugins"));
+        let manifest = catalog.install_dir(&source).unwrap();
+        assert_eq!(manifest.id, "plugin.web-search");
+        let installed = root.join("plugins/web-search");
+        assert!(installed.join("plugin.toml").is_file());
+        assert!(installed.join("plugin.wat").is_file());
+        assert_eq!(catalog.list().unwrap().len(), 1);
+        // Reinstall replaces the same plugin in place rather than duplicating it.
+        catalog.install_dir(&source).unwrap();
+        assert_eq!(catalog.list().unwrap().len(), 1);
+        // Invalid module bytes fail before anything is copied.
+        let bad = root.join("bad-source");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(
+            bad.join("plugin.toml"),
+            "id = \"plugin.bad\"\nmodule = \"plugin.wat\"\n",
+        )
+        .unwrap();
+        fs::write(bad.join("plugin.wat"), "not wasm").unwrap();
+        assert!(catalog.install_dir(&bad).is_err());
+        assert!(!root.join("plugins/bad").exists());
+        // Module path traversal is rejected at the manifest boundary.
+        let traversal = root.join("traversal");
+        fs::create_dir_all(&traversal).unwrap();
+        fs::write(
+            traversal.join("plugin.toml"),
+            "id = \"plugin.traversal\"\nmodule = \"../evil.wasm\"\n",
+        )
+        .unwrap();
+        assert!(catalog.install_dir(&traversal).is_err());
+    }
+
+    #[test]
+    fn hello_template_panel_roundtrip() {
+        let root = temp_root();
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template/hello-tool");
+        let catalog = PluginCatalog::new(root.join("plugins"));
+        let manifest = catalog.install_dir(&source).unwrap();
+        assert_eq!(manifest.panels.len(), 1);
+        let registry = catalog.build_registry(PluginRegistry::new()).unwrap();
+        let panel = registry.plugin_panels()[0].clone();
+        assert_eq!(panel.id, "plugin.hello-tool.panel.hello");
+        let request = pg_model::PanelRequest {
+            panel: panel.id.clone(),
+            action: None,
+            payload: None,
+        };
+        let descriptor = registry.call_panel(&panel.id, &request).unwrap().unwrap();
+        assert_eq!(descriptor.title.as_deref(), Some("Hello 插件"));
+        assert!(
+            descriptor
+                .blocks
+                .iter()
+                .any(|block| matches!(block, pg_model::PanelBlock::Button { .. }))
+        );
+        let refreshed = registry
+            .call_panel(
+                &panel.id,
+                &pg_model::PanelRequest {
+                    panel: panel.id.clone(),
+                    action: Some("refresh".into()),
+                    payload: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(descriptor, refreshed);
+    }
 
     #[test]
     fn list_is_empty_for_fresh_directory() {

@@ -221,6 +221,14 @@
 
 ## 3.1 进度记录
 
+- 2026-12-29：修复 Windows 受限令牌沙箱在无控制台 GUI 宿主（如 `graphite-company.exe`）中启动 `cmd.exe`/`git.exe` 失败 `0xC0000142 STATUS_DLL_INIT_FAILED`：`windows_sandbox/winsec.rs` 不再覆盖受限令牌默认 DACL 且仅授予 R/W/X，而是保留原默认 DACL 并通过 `SetEntriesInAclW` 合并 logon SID 的 `FILE_ALL_ACCESS` ACE；保留 `WinSta0\Default` 与隐藏窗口。验证：无控制台 GUI 探针运行 `cmd.exe /C git --version`、`cmd.exe /C echo hi`、直接 `git.exe --version` 均成功，`pg-shell` 31 项测试通过（新增默认 DACL 回归测试）。
+
+- 2026-12-29：修复项目卡片标题被纵向压缩裁切（卡片 304×220 改为 304×248，并为头部、标题、说明与元信息设置 `flex_shrink_0`，确保两行说明与底部操作区完整显示）；员工对话点击取消不再显示红色“已取消本次回复”错误条，仅结束流式状态、标记未完成工具并清理空助手消息；同时移除 `code_tool` 测试夹具中的全局 `observe::clear_all()`，避免并行测试互相清空观察记录导致 `FS_NOT_OBSERVED` 偶发失败。验证：`pg-shell` 31 项、`graphite-company` 433 项通过。
+
+- 2026-12-29：Token 上下文优化（DOC-086）：`Knowledge::with_context_query_filter(true)` 使公司知识只注入当前查询命中项，空查询/无命中不注入，知识参考移到当前用户消息之后；员工技能只注入目录摘要，新增只读工具 `company.skill.load` 按需加载完整 Markdown（仅本人已分配技能）；Standard 公司工具模式把项目维护/GitHub/记忆/任务匹配/部门查询等低频工具延迟到新工具 `company.tool.search`（action=search/load，按加载顺序追加 schema），GH-0003 L1 初始工具从 16 个 / 10,421 JSON 字符降至 8 个 / 4,375 字符；Full 模式与权限/审批校验保持不变；提示词补充技能加载与延迟工具指引。
+
+- 2026-12-29：员工对话与后台消息回复不再每轮自动渲染并附加自身头像 PNG（移除 `chat/vision.rs` 与 `with_turn_images` 调用），仅发送用户主动粘贴/附加的图片；提示词与文档同步，降低每轮约 256 tokens 固定上下文及头像渲染开销。验证：graphite-company 测试通过。
+
 - 2026-12-29：清理统一节点迁移后的兼容层：删除 `TaskNode` 模型/`CompanyContent::Task`/旧任务模板与渲染、`SqliteTaskRepository`、旧分配撤销重做模块及 `company_department_settings` 表/回退；`CompanyMeta` 移除旧部门/岗位字段，overview 解析不再兼容旧项目节点或旧部门数组；本机 overview 手工迁移（清理旧字段/项目节点并迁移到独立项目画布）并备份。验证：graphite-company 428、graphite-company-model 24+5、pg-employee 31+11 通过。
 
 - 2026-12-29：完成公司业务数据统一节点大迁移（DOC-085）：公司画布以 Organization/CompanyMeta 为公司根节点，部门迁移为分组节点 `DepartmentNode`（`GROUP_KIND` + `CompanyContent::Department`，含岗位/总管），员工节点挂入部门分组并在部门改名时同步引用；`OrganizationPolicy` 从部门节点构建树与总管，新增 `company.department.query/create/update`，组织管理 UI 显示/设置总管。任务迁移到独立画布 `agent-company/company_tasks.graphite`，新增 `CanvasTaskRepository` 以节点 content 保存完整 Task，生产路径全部切换（工具/UI/PR/文档保护），SQLite `SqliteTaskRepository` 仅保留测试；新增 `company.task.set_department` 与 `department_id` 筛选，任务必须归属部门且负责人必须同部门（禁止跨部门分派），匹配/面板推荐按部门过滤；任务面板新增部门筛选与部门/负责人/项目编辑。项目改为每个项目独立画布 `agent-company/projects/<PRJ-xxxx>/project.graphite`（`ProjectCanvasStore`），项目节点不再写 overview；文档仍为 DocumentNode；旧工作区公司工作台浮层/不可达分配入口删除，旧 `TaskNode` 新建模板隐藏；验证：graphite-company-model 31+5、pg-employee 31+11、graphite-company 447 通过。

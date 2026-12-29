@@ -1,0 +1,20 @@
+id = "plugin.hello-tool"
+name = "Hello 示例"
+version = "0.1.0"
+description = "返回固定问候语和最小声明式面板的 Graphite WASM 插件示例。"
+module = "plugin.wat"
+
+[capabilities]
+register_panel = true
+
+[[tools]]
+name = "hello"
+label = "打招呼"
+description = "Return a fixed greeting JSON object to verify plugin installation and tool loading."
+risk = "read"
+parameters = { type = "object", properties = { name = { type = "string", description = "Optional name" } }, additionalProperties = false }
+
+[[panels]]
+id = "hello"
+title = "Hello 示例"
+description = "展示插件自定义面板的最小声明式示例。"

@@ -8,6 +8,7 @@ mod navigation;
 mod organization;
 mod panels;
 mod pilot;
+mod plugin_panel;
 mod profile;
 mod project_canvas;
 mod project_diff;
@@ -35,6 +36,7 @@ use gpui_kit::{
     px,
 };
 use pg_employee::directory::Employee;
+use plugin_panel::PluginPanel;
 use project_canvas::ProjectCanvas;
 use project_diff::ProjectDiffPanel;
 use std::{collections::HashMap, sync::Arc, time::Instant};
@@ -50,10 +52,14 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
 
 fn open_gallery(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
     window.set_window_title("Graphite · 公司工作台");
-    if let Err(error) = crate::company_workbench::company_tools::ensure_default_boss(
-        &pg_config::FileConfigStore::default_directory(),
-    ) {
+    let config_root = pg_config::FileConfigStore::default_directory();
+    if let Err(error) = crate::company_workbench::company_tools::ensure_default_boss(&config_root) {
         log::warn!(target: "employee", "failed to bootstrap default boss level: {error}");
+    }
+    if let Err(error) =
+        crate::company_workbench::plugin_dev::ensure_plugin_development(&config_root)
+    {
+        log::warn!(target: "employee", "failed to bootstrap plugin development: {error}");
     }
     let view = cx.new(|cx| EmployeeView::new(window, cx));
     view.read(cx).focus.clone().focus(window, cx);
@@ -77,6 +83,7 @@ pub(crate) struct EmployeeView {
     panel: Option<Entity<organization::Management>>,
     task_panel: Option<Entity<TaskPanel>>,
     document_panel: Option<Entity<DocumentPanel>>,
+    plugin_panel: Option<Entity<PluginPanel>>,
     project_canvas: Option<Entity<ProjectCanvas>>,
     project_diff: Option<Entity<ProjectDiffPanel>>,
     refresh_id: u64,
@@ -114,6 +121,7 @@ pub(crate) struct EmployeeView {
     #[cfg(feature = "agent")]
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
     unread_messages: HashMap<String, usize>,
+    notifications: pg_canvas_ui::notification::GpuiNotificationSink,
 }
 
 impl EmployeeView {
@@ -144,6 +152,7 @@ impl EmployeeView {
             panel: None,
             task_panel: None,
             document_panel: None,
+            plugin_panel: None,
             project_canvas: None,
             project_diff: None,
             refresh_id: 0,
@@ -184,6 +193,7 @@ impl EmployeeView {
             #[cfg(feature = "agent")]
             mcp: crate::company_workbench::mcp_runtime::McpRuntime::default(),
             unread_messages: HashMap::new(),
+            notifications: pg_canvas_ui::notification::GpuiNotificationSink::new(),
         };
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
@@ -211,7 +221,7 @@ impl EmployeeView {
         }
         view.refresh_unread_counts(cx);
         #[cfg(feature = "agent")]
-        view.start_unread_poll(cx);
+        view.start_unread_poll(window.window_handle(), cx);
         view.load(cx);
         view
     }
@@ -322,6 +332,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
+        self.plugin_panel = None;
         self.project_canvas = None;
         self.project_diff = None;
         #[cfg(feature = "agent")]
@@ -378,6 +389,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
+        self.plugin_panel = None;
         self.project_canvas = None;
         self.project_diff = None;
         #[cfg(feature = "agent")]
