@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use graphite_company_model::{COMPANY_META_VERSION, CompanyMeta, TagTargetType};
 use unicode_casefold::UnicodeCaseFold;
@@ -70,54 +70,6 @@ pub(crate) fn validate_slug(value: &str, label: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn validate_departments(meta: &CompanyMeta) -> Result<(), String> {
-    let ids: BTreeSet<_> = meta.departments.iter().map(|d| d.id).collect();
-    if ids.len() != meta.departments.len() {
-        return Err("部门编号重复".into());
-    }
-    let mut names = HashSet::new();
-    let mut parents = HashMap::new();
-    for department in &meta.departments {
-        if department.id <= 0 {
-            return Err("部门编号须为正整数".into());
-        }
-        field(&department.name, "部门名称", 128)?;
-        if !names.insert(department.name.as_str()) {
-            return Err("部门名称已存在".into());
-        }
-        if let Some(parent) = department.parent_id {
-            if parent == department.id {
-                return Err("部门不能是自己的上级".into());
-            }
-            if !ids.contains(&parent) {
-                return Err(format!("找不到部门编号 {parent}"));
-            }
-        }
-        parents.insert(department.id, department.parent_id);
-    }
-    validate_tree(&parents, "部门")
-}
-
-pub(crate) fn validate_roles(meta: &CompanyMeta) -> Result<(), String> {
-    let departments: BTreeSet<_> = meta.departments.iter().map(|d| d.id).collect();
-    let mut ids = HashSet::new();
-    let mut titles = HashSet::new();
-    for role in &meta.roles {
-        validate_slug(&role.id, "岗位")?;
-        field(&role.title, "岗位名称", 128)?;
-        if !ids.insert(role.id.as_str()) {
-            return Err(format!("岗位编号 {} 重复", role.id));
-        }
-        if !departments.contains(&role.department_id) {
-            return Err(format!("找不到部门编号 {}", role.department_id));
-        }
-        if !titles.insert((role.department_id, role.title.as_str())) {
-            return Err("部门内已有同名岗位".into());
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_meta(meta: &CompanyMeta) -> Result<(), String> {
     if meta.schema_version != COMPANY_META_VERSION {
         return Err(format!(
@@ -126,8 +78,6 @@ pub(crate) fn validate_meta(meta: &CompanyMeta) -> Result<(), String> {
         ));
     }
     validate_root_name(&meta.root)?;
-    validate_departments(meta)?;
-    validate_roles(meta)?;
     let mut skills = HashSet::new();
     for (id, label) in &meta.skill_labels {
         validate_slug(id, "技能")?;

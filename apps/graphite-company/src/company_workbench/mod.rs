@@ -4,7 +4,7 @@
 //! GPUI widgets, so transitions are testable without a window. UI panels
 //! are a later ticket; [`ledger::TaskRepository`] is backed by either
 //! [`ledger::MemoryTaskRepository`] or the SQLite implementation in
-//! [`sqlite_task_repository::SqliteTaskRepository`].
+//! [`canvas_task_repository::CanvasTaskRepository`].
 //! Cross-canvas document edits remain the host's job through the unified
 //! command engine — this module records pins, diffs, and review decisions
 //! but never writes documents itself.
@@ -38,8 +38,6 @@ pub mod sandbox_tool;
 pub mod shell_tool;
 pub mod skill_store;
 pub(crate) mod sqlite;
-#[cfg(test)]
-pub mod sqlite_task_repository;
 pub mod task;
 pub mod task_matching;
 pub mod task_pr_tool;

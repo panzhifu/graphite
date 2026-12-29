@@ -110,12 +110,6 @@ pub struct PermissionOverride {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DepartmentSettings {
-    pub department_id: i64,
-    pub supervisor_employee_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
     pub id: i64,
     pub actor: String,
@@ -252,10 +246,6 @@ CREATE TABLE IF NOT EXISTS company_permission_grants (
     granted_by TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(employee_id, capability)
-);
-CREATE TABLE IF NOT EXISTS company_department_settings (
-    department_id INTEGER PRIMARY KEY CHECK(department_id > 0),
-    supervisor_employee_id TEXT
 );
 CREATE TABLE IF NOT EXISTS company_permission_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -544,64 +534,6 @@ impl CompanyPermissions {
             }
         }
         Ok(capabilities)
-    }
-
-    pub fn department_settings(&self, department_id: i64) -> AppResult<Option<DepartmentSettings>> {
-        if department_id <= 0 {
-            return Err(invalid("部门编号须为正整数"));
-        }
-        let supervisor: Option<(Option<String>,)> = self
-            .connection
-            .query_row(
-                "SELECT supervisor_employee_id FROM company_department_settings WHERE department_id = ?1",
-                params![department_id],
-                |row| Ok((row.get(0)?,)),
-            )
-            .optional()
-            .map_err(|error| sqlite("reading department settings", error))?;
-        Ok(
-            supervisor.map(|(supervisor_employee_id,)| DepartmentSettings {
-                department_id,
-                supervisor_employee_id,
-            }),
-        )
-    }
-
-    pub fn set_department_supervisor(
-        &mut self,
-        actor: &str,
-        department_id: i64,
-        supervisor: Option<&str>,
-    ) -> AppResult<()> {
-        let actor = employee_id_or_operator(actor)?;
-        if department_id <= 0 {
-            return Err(invalid("部门编号须为正整数"));
-        }
-        let supervisor = supervisor.map(parse_employee_id).transpose()?;
-        let tx = self
-            .connection
-            .transaction()
-            .map_err(|error| sqlite("starting department supervisor update", error))?;
-        tx.execute(
-            "INSERT INTO company_department_settings(department_id, supervisor_employee_id)
-             VALUES (?1, ?2)
-             ON CONFLICT(department_id) DO UPDATE SET
-                supervisor_employee_id = excluded.supervisor_employee_id",
-            params![department_id, supervisor],
-        )
-        .map_err(|error| sqlite("updating department supervisor", error))?;
-        let target = format!("department:{department_id}");
-        audit(
-            &tx,
-            &actor,
-            &target,
-            "set_supervisor",
-            None,
-            supervisor.as_deref(),
-        )?;
-        tx.commit()
-            .map_err(|error| sqlite("committing department supervisor update", error))?;
-        Ok(())
     }
 
     /// Explicit grant overrides issued by `actor` (delegation edges).

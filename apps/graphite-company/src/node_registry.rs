@@ -34,7 +34,6 @@ pub(crate) const WORKFLOW_SUBGRAPH: u128 = pg_workflow::WORKFLOW_SUBGRAPH_KIND;
 // Kind ID 9 was the retired note card; notes now use SIMPLE_NOTE / COMPOSITE.
 pub(crate) const SIMPLE_NOTE: u128 = graphite_notes::SIMPLE_NOTE_KIND.get().as_u128();
 pub(crate) const COMPOSITE: u128 = graphite_notes::COMPOSITE_KIND.get().as_u128();
-pub(crate) const TASK: u128 = u128::from_be_bytes(*b"template/task___");
 pub(crate) const DOCUMENT: u128 = u128::from_be_bytes(*b"template/doc____");
 pub(crate) const EMPLOYEE: u128 = u128::from_be_bytes(*b"template/person_");
 pub(crate) const DISPLAY_CARD: u128 = graphite_company_model::DISPLAY_CARD.get().as_u128();
@@ -91,10 +90,10 @@ impl NodeKindEntry {
         self.panel.map(|f| f())
     }
     pub fn is_template(self) -> bool {
-        matches!(self.id, TASK | DOCUMENT | EMPLOYEE)
+        matches!(self.id, DOCUMENT | EMPLOYEE)
     }
     pub fn is_user_creatable(self) -> bool {
-        self.id != DISPLAY_CARD && self.id != TEXT_CARD && self.id != TASK
+        self.id != DISPLAY_CARD && self.id != TEXT_CARD
     }
     /// Built-in kinds are content containers and use portless node-to-node
     /// edges. Plugins may opt into port connections via `NodeTypeDescriptor`.
@@ -270,15 +269,6 @@ const ENTRIES: &[NodeKindEntry] = {
             ..BASIC
         },
         NodeKindEntry {
-            id: TASK,
-            name: || "任务",
-            body: Body::SimpleNote,
-            mode: Manual,
-            category: Story,
-            aliases: "task todo 任务 待办",
-            panel: Some(crate::node_ui::task_panel),
-        },
-        NodeKindEntry {
             id: DOCUMENT,
             name: || "文档",
             body: Body::SimpleNote,
@@ -311,8 +301,8 @@ const ENTRIES: &[NodeKindEntry] = {
             body: Body::SimpleNote,
             mode: Manual,
             category: Story,
-            aliases: "任务 文档",
-            panel: Some(crate::node_ui::task_panel),
+            aliases: "文档",
+            panel: Some(crate::node_ui::document_panel),
         },
     ]
 };
@@ -423,7 +413,6 @@ mod tests {
             GROUP,
             MEDIA_VIDEO,
             MEDIA_AUDIO,
-            TASK,
             DOCUMENT,
             EMPLOYEE,
             DISPLAY_CARD,
@@ -447,7 +436,6 @@ mod tests {
             WORKFLOW_TOOL,
             #[cfg(feature = "agent")]
             WORKFLOW_SUBGRAPH,
-            TASK,
             DOCUMENT,
             EMPLOYEE,
             DISPLAY_CARD,
@@ -464,14 +452,13 @@ mod tests {
     fn group_is_registered_but_created_only_from_selection() {
         // Group plus the two internal carriers (employee-ref / company-meta)
         // are registered but not user-creatable.
-        assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len() - 4);
+        assert_eq!(NodeKindRegistry::creatable().count(), ENTRIES.len() - 3);
         assert!(
             NodeKindRegistry::all()
                 .filter(|e| !e.is_user_creatable())
                 .all(|e| e.id == crate::node_registry::GROUP
                     || e.id == crate::node_registry::DISPLAY_CARD
-                    || e.id == crate::node_registry::TEXT_CARD
-                    || e.id == crate::node_registry::TASK)
+                    || e.id == crate::node_registry::TEXT_CARD)
         );
         assert!(NodeKindRegistry::entry(pg_model::GROUP_KIND).unwrap().body == Body::Group);
         assert!(NodeKindRegistry::entry(KindId::from_u128(99)).is_none());

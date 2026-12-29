@@ -494,12 +494,8 @@ impl Panel {
     pub(crate) fn visit_text(&self, node: &pg_model::Node, mut visit: impl FnMut(&str)) {
         if let Ok(data) = graphite_company_model::CompanyContent::read(node) {
             visit(data.title());
-            match data {
-                graphite_company_model::CompanyContent::Task(t) => visit(&t.description),
-                graphite_company_model::CompanyContent::Document(d) => {
-                    visit(&graphite_company_model::render_markdown(&d.body).unwrap_or_default())
-                }
-                _ => {}
+            if let graphite_company_model::CompanyContent::Document(d) = data {
+                visit(&graphite_company_model::render_markdown(&d.body).unwrap_or_default());
             }
             return;
         }

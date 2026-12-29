@@ -1,6 +1,6 @@
 use super::*;
 use crate::company_workbench::permission_policy::{
-    OrgDepartment, OrgMember, OrganizationPolicy, set_department_supervisor, set_employee_level,
+    OrgDepartment, OrgMember, OrganizationPolicy, set_employee_level,
 };
 use crate::company_workbench::permissions::{
     CompanyPermissions, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE,
@@ -30,6 +30,7 @@ fn org() -> OrganizationPolicy {
                 department_id: Some(1),
             },
         ])
+        .with_supervisors([(1, "GH-0002".to_owned())])
 }
 
 fn setup() -> (
@@ -56,7 +57,6 @@ fn setup() -> (
         LEVEL_EMPLOYEE,
     )
     .unwrap();
-    set_department_supervisor(&mut permissions, &org, "operator", 1, Some("GH-0002")).unwrap();
     (Arc::new(CompanyToolRegistry::new()), permissions, org)
 }
 

@@ -1,4 +1,4 @@
-//! Directed tests for the SQLite task repository, roster adapter, and
+//! Directed tests for the canvas task repository, roster adapter, and
 //! workspace canvas engine adapter.
 
 use graphite_company_model::{CanvasRef, CanvasResolver};
@@ -8,10 +8,10 @@ use pg_model::{
     Principal, PrincipalKind,
 };
 
+use super::canvas_task_repository::CanvasTaskRepository;
 use super::host::{CanvasEngines, CompanyWorkbenchHost, EngineMap, NoReviewerAuthority};
 use super::ledger::{TaskLedger, TaskRepository};
 use super::model::{DepartmentId, EmployeeId, TaskStatus};
-use super::sqlite_task_repository::SqliteTaskRepository;
 use super::task::Task;
 use super::workspace_canvas_engines::{CachedWorkspaceCanvasEngines, from_app_state};
 
@@ -90,14 +90,14 @@ fn demo_engine(canvas: u128) -> CommandEngine {
     CommandEngine::new(document)
 }
 
-/// A repository that persists through SQLite but injects a storage error on
-/// one update, to check the business-outcome preservation path.
-struct FailingSqliteRepo {
-    inner: SqliteTaskRepository,
+/// A repository that injects a storage error on one update, to check the
+/// business-outcome preservation path.
+struct FailingTaskRepo {
+    inner: CanvasTaskRepository,
     fail_next_update: bool,
 }
 
-impl TaskRepository for FailingSqliteRepo {
+impl TaskRepository for FailingTaskRepo {
     fn insert(&mut self, task: Task) -> pg_error::AppResult<Task> {
         self.inner.insert(task)
     }
@@ -109,7 +109,7 @@ impl TaskRepository for FailingSqliteRepo {
             self.fail_next_update = false;
             return Err(pg_error::AppError::new(
                 ErrorCode::StorageIoError,
-                "simulated SQLite write failure",
+                "simulated task canvas write failure",
             ));
         }
         self.inner.update(task, expected_revision)
@@ -120,73 +120,13 @@ impl TaskRepository for FailingSqliteRepo {
 }
 
 #[test]
-fn sqlite_repository_round_trip_and_list_survive_reopen() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("company_tasks.db");
-    let (first, second) = (
-        sample_task("first", Some("工程研发部")),
-        sample_task("second", None),
-    );
-    let first_id = first.id();
-    let second_id = second.id();
-
-    {
-        let mut repo = SqliteTaskRepository::open(&path).unwrap();
-        repo.insert(first).unwrap();
-        repo.insert(second).unwrap();
-    }
-    {
-        let repo = SqliteTaskRepository::open(&path).unwrap();
-        assert_eq!(repo.get(first_id).unwrap().title(), "first");
-        assert_eq!(repo.get(second_id).unwrap().title(), "second");
-        assert_eq!(repo.list().unwrap().len(), 2);
-    }
-}
-
-#[test]
-fn sqlite_repository_enforces_cas_and_preserves_error_fields() {
-    let mut repo = SqliteTaskRepository::in_memory().unwrap();
-    let task = sample_task("cas", Some("工程研发部"));
-    let id = task.id();
-    repo.insert(task.clone()).unwrap();
-    assert_eq!(
-        repo.insert(task.clone()).unwrap_err().code,
-        ErrorCode::InvalidArgument
-    );
-
-    let mut winner = repo.get(id).unwrap();
-    winner.mark_ready().unwrap();
-    repo.update(winner, 0).unwrap();
-
-    let mut stale = repo.get(id).unwrap();
-    stale
-        .record_ai_suggestion(super::model::AiSuggestion {
-            advisor_id: EmployeeId::new("GH-0001").unwrap(),
-            rationale: "stale writer".to_owned(),
-        })
-        .unwrap();
-    let conflict = repo.update(stale.clone(), 0).unwrap_err();
-    assert_eq!(conflict.code, ErrorCode::StaleData);
-    assert_eq!(conflict.fields["task_id"], id.to_string());
-    assert_eq!(conflict.fields["expected_revision"], "0");
-    assert_eq!(conflict.fields["actual_revision"], "1");
-    assert_eq!(repo.get(id).unwrap().status(), TaskStatus::Ready);
-
-    let missing = sample_task("missing", None);
-    assert_eq!(
-        repo.update(missing, 0).unwrap_err().code,
-        ErrorCode::ProjectNotFound
-    );
-}
-
-#[test]
-fn sqlite_repository_preserves_business_outcome_when_storage_fails() {
+fn task_repository_preserves_business_outcome_when_storage_fails() {
     use graphite_company_model::MemoryCanvasResolver;
 
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("outcome.db");
-    let mut ledger = TaskLedger::new(FailingSqliteRepo {
-        inner: SqliteTaskRepository::open(&path).unwrap(),
+    let path = dir.path().join("company_tasks.graphite");
+    let mut ledger = TaskLedger::new(FailingTaskRepo {
+        inner: CanvasTaskRepository::open(&path).unwrap(),
         fail_next_update: false,
     });
     let task = sample_task("business outcome", Some("工程研发部"));
@@ -194,9 +134,6 @@ fn sqlite_repository_preserves_business_outcome_when_storage_fails() {
     ledger.create(task).unwrap();
     ledger.mark_ready(id).unwrap();
 
-    // Use an empty resolver so `start` cannot pin the baseline; a
-    // `ProjectNotFound` business error is produced with no mutation, so we
-    // instead drive a real mutation + business error via `propose_completion`.
     let empty = MemoryCanvasResolver::new();
     assert_eq!(
         ledger.start(id, &empty).unwrap_err().code,
@@ -204,9 +141,6 @@ fn sqlite_repository_preserves_business_outcome_when_storage_fails() {
     );
     assert_eq!(ledger.get(id).unwrap().status(), TaskStatus::Ready);
 
-    // Prepare a real document for the task, start it with a valid resolver,
-    // then remove the canvas from the resolver to force a mid-proposal error
-    // that mutates the task into Blocked with partial diffs.
     let mut document = Document::new(DocumentId::from_u128(9105));
     let actor = pg_model::ActorId::from_u128(1);
     let mut principal = Principal::new(actor, PrincipalKind::User);
@@ -225,8 +159,8 @@ fn sqlite_repository_preserves_business_outcome_when_storage_fails() {
     add_sample_node(&mut engine, 9);
     let doc_ref = sample_reference(9105, 9);
     let mut host = CompanyWorkbenchHost::new(
-        TaskLedger::new(FailingSqliteRepo {
-            inner: SqliteTaskRepository::open(&path).unwrap(),
+        TaskLedger::new(FailingTaskRepo {
+            inner: CanvasTaskRepository::open(&path).unwrap(),
             fail_next_update: false,
         }),
         {
@@ -240,9 +174,6 @@ fn sqlite_repository_preserves_business_outcome_when_storage_fails() {
     host.edit_document_markdown(doc_ref, "# 标题\n\n已编辑。\n", actor, None)
         .unwrap();
 
-    // Force the CAS save to fail while a missing canvas produces a business
-    // error after mutating the task into Blocked. The storage error must
-    // preserve the business outcome code and message.
     host.ledger_mut().repository_mut().fail_next_update = true;
     let resolver = FailingResolver;
     let error = host
@@ -270,32 +201,25 @@ impl CanvasResolver for FailingResolver {
 }
 
 #[test]
-fn sqlite_host_runs_full_task_flow_across_reopen() {
+fn task_canvas_host_runs_full_task_flow_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("workbench.db");
+    let path = dir.path().join("company_tasks.graphite");
     let mut engines = EngineMap::new();
     engines.insert(demo_engine(9101));
     let reference = sample_reference(9101, 9);
     add_sample_node(engines.get_mut(DocumentId::from_u128(9101)).unwrap(), 9);
 
     let id = {
-        let host = CompanyWorkbenchHost::new(
-            TaskLedger::new(SqliteTaskRepository::open(&path).unwrap()),
-            engines,
-            NoReviewerAuthority,
-        );
-        drop(host);
-        // Build again with task inserted to exercise persistence.
         let mut engines = EngineMap::new();
         engines.insert(demo_engine(9101));
         add_sample_node(engines.get_mut(DocumentId::from_u128(9101)).unwrap(), 9);
         let mut host = CompanyWorkbenchHost::new(
-            TaskLedger::new(SqliteTaskRepository::open(&path).unwrap()),
+            TaskLedger::new(CanvasTaskRepository::open(&path).unwrap()),
             engines,
             NoReviewerAuthority,
         );
         let task = Task::new(
-            "sqlite flow",
+            "canvas flow",
             Some(DepartmentId::new("工程研发部").unwrap()),
             Some(EmployeeId::new("GH-0004").unwrap()),
             vec![reference],
@@ -310,7 +234,7 @@ fn sqlite_host_runs_full_task_flow_across_reopen() {
     engines.insert(demo_engine(9101));
     add_sample_node(engines.get_mut(DocumentId::from_u128(9101)).unwrap(), 9);
     let mut host = CompanyWorkbenchHost::new(
-        TaskLedger::new(SqliteTaskRepository::open(&path).unwrap()),
+        TaskLedger::new(CanvasTaskRepository::open(&path).unwrap()),
         engines,
         NoReviewerAuthority,
     );
@@ -339,8 +263,6 @@ fn workspace_canvas_engines_exposes_open_app_state_tabs() {
         ErrorCode::ProjectNotFound
     );
 
-    // Test-only multi-tab path is cfg(test) in AppState; use direct cache
-    // insertion to verify multi-canvas registration.
     let other = demo_engine(9302);
     let other_id = other.document().id;
     engines.insert(other);

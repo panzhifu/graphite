@@ -36,6 +36,7 @@ fn org() -> OrganizationPolicy {
                 department_id: Some(2),
             },
         ])
+        .with_supervisors([(1, "GH-0002".to_owned())])
 }
 
 #[test]

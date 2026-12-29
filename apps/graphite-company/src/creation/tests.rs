@@ -380,15 +380,13 @@ fn project_reopens_with_fold_and_child_creation_expands_in_one_edit() {
 
 #[test]
 fn company_cards_keep_their_payloads_across_project_reload() {
-    use crate::node_registry::{DOCUMENT, TASK};
+    use crate::node_registry::DOCUMENT;
     use graphite_company_model::{CompanyContent, TEXT_CARD};
     let mut state = test_state();
     state.create_project("公司卡片").unwrap();
     let mut ids = Vec::new();
-    for (template, key, initial) in [
-        (TASK, "task.title", "新任务"),
-        (DOCUMENT, "document.title", "新文档"),
-    ] {
+    {
+        let (template, key, initial) = (DOCUMENT, "document.title", "新文档");
         let id = state.create_registered_kind(KindId::from_u128(template), Point2D::ORIGIN);
         let n = state.engine.nodes().get(id).unwrap();
         assert_eq!(n.kind, TEXT_CARD);
@@ -416,8 +414,8 @@ fn company_cards_keep_their_payloads_across_project_reload() {
 
 #[test]
 fn seeded_creation_is_one_undo_unit_for_root_group_and_branch() {
-    use crate::node_registry::{COMPOSITE, DOCUMENT, TASK};
-    for template in [TASK, DOCUMENT, COMPOSITE] {
+    use crate::node_registry::{COMPOSITE, DOCUMENT};
+    for template in [DOCUMENT, COMPOSITE] {
         let mut state = test_state();
         let group = state.create_node(GROUP_KIND, Transform2D::at(0., 0., 320., 240.), None);
         let root = state.create_kind_at(SIMPLE_NOTE_KIND, Point2D::from_f64(900., 0.));
@@ -504,24 +502,20 @@ fn copied_company_text_is_independent_and_mismatched_content_stays_opaque() {
     use graphite_company_model::{CompanyContent, TEXT_CARD};
     let mut s = test_state();
     let id = s.create_registered_kind(
-        KindId::from_u128(crate::node_registry::TASK),
+        KindId::from_u128(crate::node_registry::DOCUMENT),
         Point2D::ORIGIN,
     );
-    crate::node_ui::set_cell_text(&mut s, id, "task.description", "独立正文".into()).unwrap();
+    crate::node_ui::set_cell_text(&mut s, id, "document.title", "独立正文".into()).unwrap();
     let original = s.engine.nodes().get(id).unwrap().content.clone();
     let payload = s.copy_selection().unwrap();
     s.paste_payload(&payload).unwrap();
     let copy = s.selection.anchor().unwrap();
     assert_ne!(id, copy);
     s.set_node_text(copy, "副本");
-    crate::node_ui::set_cell_text(&mut s, copy, "task.description", "已修改".into()).unwrap();
     assert_eq!(s.engine.nodes().get(id).unwrap().content, original);
     let node = s.engine.nodes().get(copy).unwrap();
     assert_eq!(node.kind, TEXT_CARD);
-    assert_eq!(
-        crate::node_ui::cell_text(node, "task.description"),
-        "已修改"
-    );
+    assert_eq!(crate::node_ui::cell_text(node, "document.title"), "副本");
     assert_eq!(CompanyContent::read(node).unwrap().title(), "副本");
     assert!(s.engine.text_buffer(copy).is_none());
     for content in [

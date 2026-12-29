@@ -221,6 +221,8 @@
 
 ## 3.1 进度记录
 
+- 2026-12-29：清理统一节点迁移后的兼容层：删除 `TaskNode` 模型/`CompanyContent::Task`/旧任务模板与渲染、`SqliteTaskRepository`、旧分配撤销重做模块及 `company_department_settings` 表/回退；`CompanyMeta` 移除旧部门/岗位字段，overview 解析不再兼容旧项目节点或旧部门数组；本机 overview 手工迁移（清理旧字段/项目节点并迁移到独立项目画布）并备份。验证：graphite-company 428、graphite-company-model 24+5、pg-employee 31+11 通过。
+
 - 2026-12-29：完成公司业务数据统一节点大迁移（DOC-085）：公司画布以 Organization/CompanyMeta 为公司根节点，部门迁移为分组节点 `DepartmentNode`（`GROUP_KIND` + `CompanyContent::Department`，含岗位/总管），员工节点挂入部门分组并在部门改名时同步引用；`OrganizationPolicy` 从部门节点构建树与总管，新增 `company.department.query/create/update`，组织管理 UI 显示/设置总管。任务迁移到独立画布 `agent-company/company_tasks.graphite`，新增 `CanvasTaskRepository` 以节点 content 保存完整 Task，生产路径全部切换（工具/UI/PR/文档保护），SQLite `SqliteTaskRepository` 仅保留测试；新增 `company.task.set_department` 与 `department_id` 筛选，任务必须归属部门且负责人必须同部门（禁止跨部门分派），匹配/面板推荐按部门过滤；任务面板新增部门筛选与部门/负责人/项目编辑。项目改为每个项目独立画布 `agent-company/projects/<PRJ-xxxx>/project.graphite`（`ProjectCanvasStore`），项目节点不再写 overview；文档仍为 DocumentNode；旧工作区公司工作台浮层/不可达分配入口删除，旧 `TaskNode` 新建模板隐藏；验证：graphite-company-model 31+5、pg-employee 31+11、graphite-company 447 通过。
 
 - 2026-12-28：补齐高优先级任务系统功能：`Task`/`TaskLedger` 新增 `set_project` 乐观锁（仅 Proposed/Ready 且未关联 PR 时允许改项目，开始后拒绝）；`company.task.set_project`（`company.task.assign`，Write）校验项目节点 active 并支持 null 解除；`company.task.query list` 返回 `project_id`/`pull_request` 并支持 `project_id`/`assignee_id` 筛选；`company.task.create` 允许仅有项目节点时直接 Ready；新增 `company.task.match`（`company.task.read`，ReadOnly）与 `company_workbench/task_matching.rs` 确定性匹配器（技能/方向/标签/部门打分 + 进行中任务负载 tie-break，纯函数测试）；员工任务面板新增负责人/项目筛选条、详情「负责人 / 项目」编辑区（点击芯片改派/解除负责人、开始前更换/解除项目，并展示前 3 名推荐负责人），快照加载在职员工与项目状态；工具测试覆盖项目绑定/解除/筛选与匹配排序，面板 actions 测试覆盖关系筛选；更新 DOC-062 与提示词。验证：graphite-company 448 通过。

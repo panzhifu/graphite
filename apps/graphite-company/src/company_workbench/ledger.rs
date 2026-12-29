@@ -17,9 +17,6 @@ use super::model::{
 };
 use super::task::Task;
 
-#[path = "assignment.rs"]
-pub mod assignment;
-
 pub trait TaskRepository {
     fn insert(&mut self, task: Task) -> AppResult<Task>;
     fn get(&self, id: TaskId) -> AppResult<Task>;

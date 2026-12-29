@@ -334,8 +334,6 @@ impl EmployeeDirectory {
         CompanyMeta {
             schema_version: graphite_company_model::COMPANY_META_VERSION,
             root: DEFAULT_ROOT.to_owned(),
-            departments: Vec::new(),
-            roles: Vec::new(),
             skill_labels: Default::default(),
             tag_dictionary: Vec::new(),
             legacy_tag_targets: Vec::new(),

@@ -326,13 +326,19 @@ fn field_expected_conflicts_ignore_unrelated_branches_and_repeat() {
         .unwrap()
         .department(second)
         .unwrap()
-        .as_department();
+        .clone();
     directory
         .set_root_name_if_current("公司", "新顶层")
         .unwrap();
     // root 已改，但部门本身未变，旧部门表单仍可保存。
     directory
-        .edit_department_if_current(&department, "质量保障部", Some(first))
+        .edit_department_if_current(
+            department.id,
+            &department.name,
+            department.parent_id,
+            "质量保障部",
+            Some(first),
+        )
         .unwrap();
     let root_conflict = directory.set_root_name_if_current("公司", "再次修改");
     assert_eq!(
@@ -685,7 +691,6 @@ fn department_nodes_are_groups_and_employees_are_their_children() {
     let snapshot = directory.snapshot().unwrap();
     let department_node = snapshot.department(department).unwrap();
     assert_eq!(department_node.name, "研发部");
-    assert!(snapshot.meta.departments.is_empty());
     let (store, _) = SqliteProjectStore::open_folder(directory.overview_folder()).unwrap();
     let document = store
         .load_canvas(directory.project_id(), directory.canvas_id())

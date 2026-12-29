@@ -1,8 +1,8 @@
 //! Node creation paths and tools.
 use super::group::{child_center, default_transform};
 use crate::app_state::{AppState, CreateKind, MIN_CREATE_DRAG_PX};
+use graphite_company_model::DocumentNode;
 use graphite_company_model::{CompanyContent, EmployeeId};
-use graphite_company_model::{DocumentNode, TaskNode};
 use pg_model::{
     AttrValue, AttributeTarget, EdgeId, Fixed, KindId, NodeId, Point2D, Rect,
     ResolvedCommand as Cmd, Size2D, SizeAdjust, Transform2D,
@@ -418,9 +418,8 @@ impl Seed {
     }
 
     fn from_kind(kind: KindId) -> Option<Self> {
-        use crate::node_registry::{DISPLAY_CARD, DOCUMENT, EMPLOYEE, TASK, TEXT_CARD};
+        use crate::node_registry::{DISPLAY_CARD, DOCUMENT, EMPLOYEE, TEXT_CARD};
         match kind.get().as_u128() {
-            TASK => Self::company(CompanyContent::Task(TaskNode::new("新任务"))),
             DOCUMENT => Self::company(CompanyContent::Document(DocumentNode::new("新文档"))),
             EMPLOYEE | DISPLAY_CARD | TEXT_CARD => None,
             _ if graphite_notes::is_note(kind) => Some(Self {

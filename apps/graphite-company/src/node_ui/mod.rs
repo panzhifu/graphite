@@ -11,10 +11,8 @@ mod paint;
 pub(crate) use number::{Number, SliderDrag};
 mod document;
 mod employee;
-mod task;
 pub(crate) use document::document_panel;
 pub(crate) use employee::employee_panel;
-pub(crate) use task::task_panel;
 mod simple_note;
 #[cfg(all(test, feature = "agent"))]
 pub(crate) use graphite_notes::NOTE_TITLE;
@@ -136,7 +134,6 @@ pub(crate) fn panel(node: &Node) -> Option<&'static Panel> {
     use graphite_company_model::{CompanyContent, DISPLAY_CARD, TEXT_CARD};
     match node.kind {
         DISPLAY_CARD | TEXT_CARD => match CompanyContent::read(node).ok()? {
-            CompanyContent::Task(_) => Some(task_panel()),
             CompanyContent::Document(_) => Some(document_panel()),
             _ => Some(employee_panel()),
         },
@@ -300,7 +297,6 @@ pub(crate) fn cell_text(node: &Node, key: &str) -> String {
 pub(crate) fn company_title(doc: &Document, id: NodeId, text: &str) -> Option<Cmd> {
     use graphite_company_model::CompanyContent;
     let key = match CompanyContent::read(doc.nodes().get(id)?).ok()? {
-        CompanyContent::Task(_) => "task.title",
         CompanyContent::Document(_) => "document.title",
         _ => return None,
     };

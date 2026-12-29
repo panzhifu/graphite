@@ -760,7 +760,7 @@ fn company_edits_use_content_and_cannot_replace_employee_references() {
     let mut s = test_state();
     grant_read(&mut s);
     let task = s.create_registered_kind(
-        KindId::from_u128(crate::node_registry::TASK),
+        KindId::from_u128(crate::node_registry::DOCUMENT),
         Point2D::ORIGIN,
     );
     let reference = s
@@ -774,16 +774,16 @@ fn company_edits_use_content_and_cannot_replace_employee_references() {
     };
     assert!(turn(&mut s, &edit(task), true).0);
     let node = s.engine.nodes().get(task).unwrap();
-    assert_eq!(crate::node_ui::cell_text(node, "task.title"), "审核");
+    assert_eq!(crate::node_ui::cell_text(node, "document.title"), "审核");
     assert!(s.engine.text_buffer(task).is_none());
     let before = s.engine.change_count();
     assert!(!turn(&mut s, &edit(reference), true).0);
-    let spoof = json!({"id":task.to_string(),"key":"task.title","value":"覆盖"});
+    let spoof = json!({"id":task.to_string(),"key":"document.title","value":"覆盖"});
     assert!(!turn(&mut s, &format!("canvas.set_attribute {spoof}"), true).0);
     assert_eq!(s.engine.change_count(), before);
     assert!(s.undo());
     assert_eq!(
-        crate::node_ui::cell_text(s.engine.nodes().get(task).unwrap(), "task.title"),
-        "新任务"
+        crate::node_ui::cell_text(s.engine.nodes().get(task).unwrap(), "document.title"),
+        "新文档"
     );
 }

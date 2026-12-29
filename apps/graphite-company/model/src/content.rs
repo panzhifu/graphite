@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     COMPANY_META_VERSION, CompanyMeta, DEPARTMENT_NODE_VERSION, DOCUMENT_NODE_VERSION,
     DepartmentNode, DocumentNode, EMPLOYEE_NODE_VERSION, EmployeeId, EmployeeNode,
-    PROJECT_NODE_VERSION, ProjectNode, TASK_NODE_VERSION, TaskNode,
+    PROJECT_NODE_VERSION, ProjectNode,
 };
 
 pub const DISPLAY_CARD: KindId = KindId::from_u128(u128::from_be_bytes(*b"company/readonly"));
@@ -22,7 +22,6 @@ pub enum CompanyContent {
     Employee(Box<EmployeeNode>),
     Reference(EmployeeId),
     Organization(Box<CompanyMeta>),
-    Task(TaskNode),
     Document(DocumentNode),
     Project(Box<ProjectNode>),
     Department(Box<DepartmentNode>),
@@ -47,10 +46,8 @@ impl CompanyContent {
 
     pub fn field(&self, key: &str) -> Option<&str> {
         match (self, key) {
-            (Self::Task(task), "task.description") => Some(&task.description),
             (Self::Project(project), "project.description") => Some(&project.description),
-            (Self::Task(_), "task.title")
-            | (Self::Document(_), "document.title")
+            (Self::Document(_), "document.title")
             | (Self::Project(_), "project.name")
             | (Self::Department(_), "department.name")
             | (Self::Employee(_) | Self::Reference(_) | Self::Organization(_), "employee.name") => {
@@ -75,7 +72,6 @@ impl CompanyContent {
             return None;
         }
         match (&mut data, key) {
-            (Self::Task(task), "task.description") => task.description = value,
             (Self::Project(project), "project.description") => project.description = value,
             (Self::Department(department), "department.name") => department.name = value,
             _ => {
@@ -95,7 +91,7 @@ impl CompanyContent {
                 DISPLAY_CARD
             }
             Self::Department(_) => pg_model::GROUP_KIND,
-            Self::Task(_) | Self::Document(_) => TEXT_CARD,
+            Self::Document(_) => TEXT_CARD,
         }
     }
 
@@ -112,7 +108,6 @@ impl CompanyContent {
             Self::Employee(e) => (e.schema_version, EMPLOYEE_NODE_VERSION),
             Self::Reference(_) => return Ok(()),
             Self::Organization(o) => (o.schema_version, COMPANY_META_VERSION),
-            Self::Task(t) => (t.schema_version, TASK_NODE_VERSION),
             Self::Document(d) => (d.schema_version, DOCUMENT_NODE_VERSION),
             Self::Project(p) => (p.schema_version, PROJECT_NODE_VERSION),
             Self::Department(d) => (d.schema_version, DEPARTMENT_NODE_VERSION),
@@ -155,7 +150,6 @@ impl CompanyContent {
             Self::Employee(e) => &e.profile.name,
             Self::Reference(id) => id.as_str(),
             Self::Organization(o) => &o.root,
-            Self::Task(t) => &t.title,
             Self::Document(d) => &d.title,
             Self::Project(p) => &p.name,
             Self::Department(d) => &d.name,
@@ -165,7 +159,6 @@ impl CompanyContent {
     pub fn set_title(&mut self, title: String) -> Result<bool, ContentError> {
         self.validate()?;
         let current = match self {
-            Self::Task(t) => &mut t.title,
             Self::Document(d) => &mut d.title,
             Self::Project(p) => &mut p.name,
             Self::Department(d) => &mut d.name,

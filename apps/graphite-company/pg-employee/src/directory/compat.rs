@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use super::project_compat::Project;
-use graphite_company_model::{
-    CompanyDepartment, CompanyRole, DepartmentRef, EmployeeId, EmployeeTagKind,
-};
+use graphite_company_model::{CompanyRole, DepartmentRef, EmployeeId, EmployeeTagKind};
 use serde::Serialize;
 
 use super::queries::DirectoryCandidate;
@@ -349,11 +347,9 @@ impl DirectoryCompany {
     ) -> Result<(), String> {
         self.directory
             .edit_department_if_current(
-                &CompanyDepartment {
-                    id: expected.id,
-                    name: expected.name.clone(),
-                    parent_id: expected.parent_id,
-                },
+                expected.id,
+                &expected.name,
+                expected.parent_id,
                 name,
                 parent_id,
             )

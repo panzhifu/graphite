@@ -270,9 +270,7 @@ fn tool_error(error: AppError) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::company_workbench::permission_policy::{
-        OrgDepartment, OrgMember, PermissionAccess, set_department_supervisor,
-    };
+    use crate::company_workbench::permission_policy::{OrgDepartment, OrgMember, PermissionAccess};
     use crate::company_workbench::permissions::{
         LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE,
     };
@@ -302,6 +300,7 @@ mod tests {
                     department_id: Some(1),
                 },
             ])
+            .with_supervisors([(1, "GH-0002".to_owned())])
     }
 
     fn setup() -> (
@@ -328,7 +327,6 @@ mod tests {
             LEVEL_EMPLOYEE,
         )
         .unwrap();
-        set_department_supervisor(&mut permissions, &org, "operator", 1, Some("GH-0002")).unwrap();
         let mut registry = ToolRegistry::<CompanyPermissionContext, PermissionAccess>::new()
             .with_authorizer(|_, _, _| true)
             .with_capability_gate(|access, capability| access.allows(capability));

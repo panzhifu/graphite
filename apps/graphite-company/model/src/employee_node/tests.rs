@@ -77,8 +77,6 @@ fn sample_meta() -> CompanyMeta {
     CompanyMeta {
         schema_version: COMPANY_META_VERSION,
         root: "示例公司".into(),
-        departments: Vec::new(),
-        roles: Vec::new(),
         skill_labels,
         tag_dictionary: vec![TagDefinition {
             id: 1,
@@ -225,34 +223,8 @@ fn company_meta_round_trips() {
     );
     assert_eq!(value["target_tags"][0]["target_type"], json!("project"));
     assert_eq!(value["skill_labels"]["benchmark-checklist"], Value::Null);
-    assert_eq!(value["departments"], json!([]));
-    assert_eq!(value["roles"], json!([]));
-}
-
-#[test]
-fn legacy_meta_departments_round_trip_then_omit_when_empty() {
-    let raw = serde_json::json!({
-        "schema_version": 1,
-        "root": "示例公司",
-        "departments": [{"id": 3, "name": "工程研发部", "parent_id": 1}],
-        "roles": [{"id": "graphics-3d", "title": "3D 图形工程师", "department_id": 3}],
-        "skill_labels": {},
-        "tag_dictionary": [],
-        "legacy_tag_targets": [],
-        "target_tags": [],
-        "archived_projects": []
-    });
-    let meta: CompanyMeta = serde_json::from_value(raw).unwrap();
-    assert_eq!(meta.departments.len(), 1);
-    assert_eq!(meta.roles.len(), 1);
-    let value: Value = serde_json::to_value(&meta).unwrap();
-    assert_eq!(value["departments"][0]["id"], json!(3));
-    let mut cleared = meta;
-    cleared.departments.clear();
-    cleared.roles.clear();
-    let value: Value = serde_json::to_value(&cleared).unwrap();
-    assert_eq!(value["departments"], json!([]));
-    assert_eq!(value["roles"], json!([]));
+    assert!(value.get("departments").is_none());
+    assert!(value.get("roles").is_none());
 }
 
 #[test]

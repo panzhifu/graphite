@@ -103,35 +103,3 @@ fn validates_ids_levels_and_capabilities() {
             .is_err()
     );
 }
-
-#[test]
-fn department_supervisor_and_audit_persist() {
-    let mut store = CompanyPermissions::in_memory().unwrap();
-    store
-        .set_department_supervisor("operator", 7, Some("GH-0002"))
-        .unwrap();
-    assert_eq!(
-        store
-            .department_settings(7)
-            .unwrap()
-            .unwrap()
-            .supervisor_employee_id
-            .as_deref(),
-        Some("GH-0002")
-    );
-    store
-        .set_department_supervisor("operator", 7, None)
-        .unwrap();
-    assert_eq!(
-        store
-            .department_settings(7)
-            .unwrap()
-            .unwrap()
-            .supervisor_employee_id,
-        None
-    );
-    let entries = store.audit(10).unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].action, "set_supervisor");
-    assert_eq!(entries[0].target, "department:7");
-}

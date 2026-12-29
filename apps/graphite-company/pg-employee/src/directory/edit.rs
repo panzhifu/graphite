@@ -64,22 +64,9 @@ impl EditSession {
     pub(crate) fn begin(directory: &EmployeeDirectory) -> Result<Self, DirectoryError> {
         let loaded = store::load_loaded(directory)?;
         let baseline = loaded.doc.change_count();
-        let mut parsed = store::parse_document(&loaded.doc)?;
+        let parsed = store::parse_document(&loaded.doc)?;
         let mut engine = CommandEngine::new(loaded.doc.clone());
         engine.set_local_actor(ACTOR_ID);
-        if parsed.legacy_departments {
-            let node_id = parsed.meta_binding.node_id;
-            let expected = engine.version_of(node_id);
-            let meta = parsed.snapshot.meta.clone();
-            let version = store::set_content(
-                &mut engine,
-                node_id,
-                expected,
-                CompanyContent::Organization(Box::new(meta)),
-            )?;
-            parsed.meta_binding = NodeBinding { node_id, version };
-            parsed.legacy_departments = false;
-        }
         Ok(Self {
             loaded,
             parsed,

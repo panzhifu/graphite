@@ -280,16 +280,6 @@ pub struct EmployeeRef {
     pub employee_id: EmployeeId,
 }
 
-/// One row of the `departments` compatibility DTO.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CompanyDepartment {
-    pub id: i64,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<i64>,
-}
-
 /// Current schema version of a [`DepartmentNode`] payload.
 pub const DEPARTMENT_NODE_VERSION: u32 = 1;
 
@@ -317,14 +307,6 @@ impl DepartmentNode {
             parent_id,
             supervisor_employee_id: None,
             roles: Vec::new(),
-        }
-    }
-
-    pub fn as_department(&self) -> CompanyDepartment {
-        CompanyDepartment {
-            id: self.id,
-            name: self.name.clone(),
-            parent_id: self.parent_id,
         }
     }
 }
@@ -388,13 +370,6 @@ pub struct ArchivedProject {
 pub struct CompanyMeta {
     pub schema_version: u32,
     pub root: String,
-    /// Legacy embedded departments, retained only for decoding old overview
-    /// payloads; directory edits migrate them into department nodes.
-    #[serde(default)]
-    pub departments: Vec<CompanyDepartment>,
-    /// Legacy embedded roles, retained only for decoding old overview payloads.
-    #[serde(default)]
-    pub roles: Vec<CompanyRole>,
     /// `skills.id` to `skills.label`; `None` means the label is NULL and the
     /// id is used for display.
     pub skill_labels: BTreeMap<String, Option<String>>,

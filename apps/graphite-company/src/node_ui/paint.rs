@@ -344,10 +344,6 @@ pub(crate) fn paint(
             );
             return true;
         }
-        Ok(CompanyContent::Task(_)) => {
-            p.task(node);
-            return true;
-        }
         Ok(CompanyContent::Document(_)) => {
             p.document(node);
             return true;

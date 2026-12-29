@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use graphite_company_model::{
-    CompanyDepartment, CompanyMeta, CompanyRole, DepartmentNode, EmployeeId,
-};
+use graphite_company_model::{CompanyMeta, CompanyRole, DepartmentNode, EmployeeId};
 
 use super::EditSession;
 use crate::directory::is_canvas_visible;
@@ -147,24 +145,33 @@ impl EmployeeDirectory {
     /// 只核对表单打开时的部门编号、名称与上级；其他分支变更不构成冲突。
     pub fn edit_department_if_current(
         &self,
-        expected: &CompanyDepartment,
+        expected_id: i64,
+        expected_name: &str,
+        expected_parent_id: Option<i64>,
         name: &str,
         parent_id: Option<i64>,
     ) -> Result<(), DirectoryError> {
-        self.update_department(expected.id, Some(expected), name, parent_id)
+        self.update_department(
+            expected_id,
+            Some((expected_name, expected_parent_id)),
+            name,
+            parent_id,
+        )
     }
 
     fn update_department(
         &self,
         id: i64,
-        expected: Option<&CompanyDepartment>,
+        expected: Option<(&str, Option<i64>)>,
         name: &str,
         parent_id: Option<i64>,
     ) -> Result<(), DirectoryError> {
         let mut session = EditSession::begin(self)?;
         let current = session.department(id).cloned();
-        if let Some(expected) = expected {
-            if current.as_ref().map(DepartmentNode::as_department) != Some(expected.clone()) {
+        if let Some((expected_name, expected_parent)) = expected {
+            if current.as_ref().is_none_or(|department| {
+                department.name != expected_name || department.parent_id != expected_parent
+            }) {
                 return Err(DirectoryError::Conflict(ORG_CONFLICT.into()));
             }
         } else if current.is_none() {

@@ -200,15 +200,9 @@ impl OrganizationPolicy {
         actor: &str,
         department_id: i64,
     ) -> AppResult<bool> {
+        let _ = store;
         for id in self.department_chain(department_id) {
-            let supervisor = self.supervisors.get(&id).cloned().or_else(|| {
-                store
-                    .department_settings(id)
-                    .ok()
-                    .flatten()
-                    .and_then(|settings| settings.supervisor_employee_id)
-            });
-            if supervisor.as_deref() == Some(actor) {
+            if self.supervisors.get(&id).map(String::as_str) == Some(actor) {
                 return Ok(true);
             }
         }
@@ -382,17 +376,6 @@ pub fn validate_department_supervisor(
     Ok(())
 }
 
-pub fn set_department_supervisor(
-    store: &mut CompanyPermissions,
-    org: &OrganizationPolicy,
-    actor: &str,
-    department_id: i64,
-    supervisor: Option<&str>,
-) -> AppResult<()> {
-    validate_department_supervisor(store, org, actor, department_id, supervisor)?;
-    store.set_department_supervisor(actor, department_id, supervisor)
-}
-
 /// Default capability check for an employee name used by future tool runtime
 /// integration tests.
 pub fn capability_for_level(level: u32) -> AppResult<Vec<&'static str>> {
@@ -460,6 +443,7 @@ mod tests {
                     department_id: Some(3),
                 },
             ])
+            .with_supervisors([(1, "GH-0002".to_owned())])
     }
 
     fn setup() -> (CompanyPermissions, OrganizationPolicy) {
@@ -476,7 +460,6 @@ mod tests {
         .unwrap();
         set_employee_level(&mut store, &org, "operator", "GH-0003", LEVEL_EMPLOYEE).unwrap();
         set_employee_level(&mut store, &org, "operator", "GH-0004", LEVEL_EMPLOYEE).unwrap();
-        set_department_supervisor(&mut store, &org, "operator", 1, Some("GH-0002")).unwrap();
         (store, org)
     }
 
@@ -699,21 +682,14 @@ mod tests {
     }
 
     #[test]
-    fn only_operator_or_boss_sets_department_supervisor() {
-        let (mut store, org) = setup();
+    fn only_operator_or_boss_can_validate_department_supervisor_change() {
+        let (store, org) = setup();
         assert!(
-            set_department_supervisor(&mut store, &org, "GH-0002", 2, Some("GH-0003")).is_err()
+            validate_department_supervisor(&store, &org, "GH-0002", 2, Some("GH-0003")).is_err()
         );
-        set_department_supervisor(&mut store, &org, "GH-0001", 2, Some("GH-0003")).unwrap();
-        assert_eq!(
-            store
-                .department_settings(2)
-                .unwrap()
-                .unwrap()
-                .supervisor_employee_id
-                .as_deref(),
-            Some("GH-0003")
+        assert!(
+            validate_department_supervisor(&store, &org, "GH-0001", 2, Some("GH-0003")).is_ok()
         );
-        assert!(set_department_supervisor(&mut store, &org, "operator", 99, None).is_err());
+        assert!(validate_department_supervisor(&store, &org, "operator", 99, None).is_err());
     }
 }

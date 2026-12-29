@@ -7,8 +7,7 @@ use std::time::Duration;
 use super::tag_nodes;
 use graphite_company_model::{
     CONTENT_VERSION, CompanyContent, CompanyMeta, ContentError, DISPLAY_CARD, DepartmentNode,
-    EMPLOYEE_REF_VERSION, EmployeeId, EmployeeNode, EmployeeRef, ProjectId as CompanyProjectId,
-    ProjectNode,
+    EMPLOYEE_REF_VERSION, EmployeeId, EmployeeNode, EmployeeRef,
 };
 use pg_model::{
     Action, ActorId, Attributes, Command, CommandEngine, Conflict, Decision, Document, DocumentId,
@@ -35,7 +34,6 @@ pub(crate) struct LoadedDirectory {
 pub(crate) struct ParsedDirectory {
     pub snapshot: DirectorySnapshot,
     pub meta_binding: NodeBinding,
-    pub legacy_departments: bool,
     pub department_bindings: BTreeMap<i64, NodeBinding>,
     pub employee_bindings: BTreeMap<EmployeeId, NodeBinding>,
 }
@@ -466,10 +464,6 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             Option<pg_model::Point2D>,
         ),
     > = BTreeMap::new();
-    let mut projects: BTreeMap<
-        CompanyProjectId,
-        (ProjectNode, NodeBinding, Option<pg_model::Point2D>),
-    > = BTreeMap::new();
     let mut departments: BTreeMap<i64, (DepartmentNode, NodeBinding)> = BTreeMap::new();
     let mut refs = Vec::new();
     for (key, node) in document.nodes().iter() {
@@ -517,19 +511,6 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
                     )));
                 }
             }
-            CompanyContent::Project(value) => {
-                let id = value.project_id.clone();
-                let position = (node.transform != pg_model::Transform2D::identity())
-                    .then_some(node.transform.position);
-                if projects
-                    .insert(id.clone(), (*value, binding, position))
-                    .is_some()
-                {
-                    return Err(DirectoryError::Corrupt(format!(
-                        "总览画布包含重复的项目节点 {id}"
-                    )));
-                }
-            }
             CompanyContent::Reference(employee_id) => refs.push(EmployeeRef {
                 schema_version: EMPLOYEE_REF_VERSION,
                 employee_id,
@@ -538,33 +519,14 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             _ => return Err(DirectoryError::Corrupt("目录节点类型不匹配".into())),
         }
     }
-    let (mut meta, meta_binding) =
+    let (meta, meta_binding) =
         meta.ok_or_else(|| DirectoryError::Corrupt("总览画布缺少公司元数据节点".into()))?;
-    let mut legacy_departments = Vec::new();
-    if departments.is_empty() && (!meta.departments.is_empty() || !meta.roles.is_empty()) {
-        for department in &meta.departments {
-            let mut node =
-                DepartmentNode::new(department.id, department.name.clone(), department.parent_id);
-            node.roles = meta
-                .roles
-                .iter()
-                .filter(|role| role.department_id == department.id)
-                .cloned()
-                .collect();
-            legacy_departments.push(node);
-        }
-    }
-    let legacy = !legacy_departments.is_empty();
-    if !meta.departments.is_empty() || !meta.roles.is_empty() {
-        meta.departments.clear();
-        meta.roles.clear();
-    }
     let mut employee_bindings = BTreeMap::new();
     let mut employee_list = Vec::with_capacity(employees.len());
     let mut employee_tags = BTreeMap::new();
     let mut employee_positions = BTreeMap::new();
-    let mut project_list = Vec::with_capacity(projects.len());
-    let mut project_positions = BTreeMap::new();
+    let project_list = Vec::new();
+    let project_positions = BTreeMap::new();
     let mut department_bindings = BTreeMap::new();
     let mut department_list = Vec::with_capacity(departments.len());
     for (id, (payload, binding, tags, position)) in employees {
@@ -575,19 +537,10 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
         employee_bindings.insert(id, binding);
         employee_list.push(payload);
     }
-    for (id, (payload, binding, position)) in projects {
-        if let Some(position) = position {
-            project_positions.insert(id.clone(), position);
-        }
-        let _ = binding;
-        project_list.push(payload);
-    }
     for (id, (payload, binding)) in departments {
         department_bindings.insert(id, binding);
         department_list.push(payload);
     }
-    department_list.extend(legacy_departments);
-    department_list.sort_by_key(|department| department.id);
     refs.sort_by(|a, b| a.employee_id.cmp(&b.employee_id));
     Ok(ParsedDirectory {
         snapshot: DirectorySnapshot {
@@ -601,7 +554,6 @@ pub(crate) fn parse_document(document: &Document) -> Result<ParsedDirectory, Dir
             project_positions,
         },
         meta_binding,
-        legacy_departments: legacy,
         department_bindings,
         employee_bindings,
     })
@@ -612,19 +564,7 @@ pub(crate) fn load_parsed(
 ) -> Result<ParsedDirectory, DirectoryError> {
     let loaded = load_loaded(directory)?;
     let mut parsed = parse_document(&loaded.doc)?;
-    let canvas_projects = ProjectCanvasStore::new(directory.config_root()).list()?;
-    if !canvas_projects.is_empty() {
-        let mut projects: BTreeMap<CompanyProjectId, ProjectNode> = parsed
-            .snapshot
-            .projects
-            .into_iter()
-            .map(|project| (project.project_id.clone(), project))
-            .collect();
-        for project in canvas_projects {
-            projects.insert(project.project_id.clone(), project);
-        }
-        parsed.snapshot.projects = projects.into_values().collect();
-    }
+    parsed.snapshot.projects = ProjectCanvasStore::new(directory.config_root()).list()?;
     Ok(parsed)
 }
 
