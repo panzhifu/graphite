@@ -141,12 +141,13 @@ impl PeerDelivery for WorkerDeliveryService {
         let bridge = self.mcp.bridge_for_runtime(&runtime);
         let plugin_allowed =
             runtime.has_capability(crate::company_workbench::permissions::capabilities::PLUGIN_USE);
-        let visible_tools: std::collections::BTreeSet<String> = runtime
+        let mut visible_tools: std::collections::BTreeSet<String> = runtime
             .registry
             .discover(runtime.profile, &runtime.access)
             .into_iter()
             .map(|spec| spec.name)
             .collect();
+        visible_tools.extend(runtime.loaded_deferred_tools());
         let mcp_tools = !bridge.specs().is_empty();
         let knowledge =
             crate::company_workbench::knowledge::knowledge_for_employee(root, &target.id);

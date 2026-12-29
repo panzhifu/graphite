@@ -263,6 +263,12 @@ CREATE TABLE IF NOT EXISTS company_sandbox_modes (
     mode TEXT NOT NULL CHECK(mode IN ('read-only', 'workspace-write', 'danger-full-access')),
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS company_loaded_tools (
+    employee_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    loaded_at INTEGER NOT NULL,
+    PRIMARY KEY(employee_id, tool_name)
+);
 "#;
 
 /// SQLite-backed permission store for one company.
@@ -296,6 +302,38 @@ impl CompanyPermissions {
         let mut store = Self { connection };
         store.seed_defaults()?;
         Ok(store)
+    }
+
+    /// Deferred tools the employee has already loaded with
+    /// `company.tool.search action=load`. Persisted so a loaded tool remains
+    /// callable in later user turns and after restart.
+    pub fn loaded_tools(&self, employee_id: &str) -> AppResult<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT tool_name FROM company_loaded_tools WHERE employee_id = ?1 ORDER BY loaded_at, tool_name",
+            )
+            .map_err(|error| sqlite("listing loaded tools", error))?;
+        let rows = statement
+            .query_map(params![employee_id], |row| row.get::<_, String>(0))
+            .map_err(|error| sqlite("listing loaded tools", error))?;
+        let mut tools = Vec::new();
+        for row in rows {
+            tools.push(row.map_err(|error| sqlite("reading loaded tool", error))?);
+        }
+        Ok(tools)
+    }
+
+    pub fn record_loaded_tool(&self, employee_id: &str, tool_name: &str) -> AppResult<()> {
+        self.connection
+            .execute(
+                "INSERT INTO company_loaded_tools(employee_id, tool_name, loaded_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(employee_id, tool_name) DO UPDATE SET loaded_at = excluded.loaded_at",
+                params![employee_id, tool_name, now()],
+            )
+            .map_err(|error| sqlite("recording loaded tool", error))?;
+        Ok(())
     }
 
     fn seed_defaults(&mut self) -> AppResult<()> {

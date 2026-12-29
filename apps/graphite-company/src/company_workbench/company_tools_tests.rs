@@ -528,6 +528,63 @@ fn standard_tool_mode_hides_low_frequency_admin_tools() {
 }
 
 #[test]
+fn loaded_deferred_tools_persist_across_turns_and_dispatchers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("agent_company.db");
+    let mut permissions = CompanyPermissions::open(&db).unwrap();
+    let org = org();
+    set_employee_level(&mut permissions, &org, "operator", "GH-0001", LEVEL_BOSS).unwrap();
+    let access = PermissionAccess::for_employee(&permissions, "GH-0001").unwrap();
+    let standard = Arc::new(CompanyToolRegistry::with_mode(CompanyToolMode::Standard));
+    let ctx = CompanyPermissionContext {
+        actor: "GH-0001".into(),
+        permissions,
+        org: org.clone(),
+        workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+        message_depth: 0,
+        session_events: None,
+    };
+    let first_turn = standard.dispatcher(CompanyProfile::Boss, access, ctx);
+    let loaded = first_turn
+        .execute(
+            "company.tool.search",
+            &json!({"action": "load", "tools": ["company.project.update"]}),
+        )
+        .unwrap();
+    assert!(loaded.contains("company.project.update"));
+    drop(first_turn);
+
+    // A new dispatcher (new user turn) reads the persisted loaded tool set.
+    let permissions = CompanyPermissions::open(&db).unwrap();
+    let access = PermissionAccess::for_employee(&permissions, "GH-0001").unwrap();
+    let ctx = CompanyPermissionContext {
+        actor: "GH-0001".into(),
+        permissions,
+        org,
+        workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+        message_depth: 0,
+        session_events: None,
+    };
+    let second_turn = standard.dispatcher(CompanyProfile::Boss, access, ctx);
+    let names: Vec<String> = second_turn
+        .specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(names.contains(&"company.project.update".to_owned()));
+    assert!(second_turn.allows(
+        "company.project.update",
+        &json!({"project_id": "PRJ-0001", "priority": "urgent"})
+    ));
+    assert_eq!(
+        second_turn.unavailable_reason("company.github.query"),
+        Some(
+            "TOOL_NOT_LOADED: company.github.query 是延迟加载工具，当前尚未加载；请先调用 company.tool.search action=\"load\" tools=[\"company.github.query\"]，或把 AI 工具模式切到完整工具".into()
+        )
+    );
+}
+
+#[test]
 fn standard_mode_loads_deferred_tools_on_demand() {
     let (_registry, permissions, org) = setup();
     let boss = access(&permissions, "GH-0001");

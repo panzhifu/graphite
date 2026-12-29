@@ -103,3 +103,37 @@ fn validates_ids_levels_and_capabilities() {
             .is_err()
     );
 }
+
+#[test]
+fn loaded_tools_persist_per_employee() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent_company.db");
+    {
+        let store = CompanyPermissions::open(&path).unwrap();
+        assert!(store.loaded_tools("GH-0001").unwrap().is_empty());
+        store
+            .record_loaded_tool("GH-0001", "company.project.update")
+            .unwrap();
+        store
+            .record_loaded_tool("GH-0001", "company.project.update")
+            .unwrap();
+        store
+            .record_loaded_tool("GH-0001", "company.github.query")
+            .unwrap();
+        store
+            .record_loaded_tool("GH-0002", "company.task.match")
+            .unwrap();
+        let loaded = store.loaded_tools("GH-0001").unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded.contains(&"company.project.update".to_owned()));
+        assert!(loaded.contains(&"company.github.query".to_owned()));
+    }
+    let reopened = CompanyPermissions::open(&path).unwrap();
+    let loaded = reopened.loaded_tools("GH-0001").unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded.contains(&"company.project.update".to_owned()));
+    assert_eq!(
+        reopened.loaded_tools("GH-0002").unwrap(),
+        vec!["company.task.match".to_owned()]
+    );
+}

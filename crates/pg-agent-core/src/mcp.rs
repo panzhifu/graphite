@@ -660,6 +660,14 @@ impl<D: ToolDispatcher> ToolDispatcher for McpToolDispatcher<D> {
             self.inner.execute_with(call)
         }
     }
+
+    fn unavailable_reason(&self, name: &str) -> Option<String> {
+        if self.bridge.contains(name) {
+            None
+        } else {
+            self.inner.unavailable_reason(name)
+        }
+    }
 }
 
 #[cfg(test)]

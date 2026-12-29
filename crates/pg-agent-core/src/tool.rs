@@ -38,6 +38,13 @@ pub trait ToolDispatcher: Send + Sync {
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
         self.execute(call.name, call.arguments)
     }
+
+    /// Optional explanation when `name` exists for the host but is not
+    /// currently available to the model (for example a deferred tool that was
+    /// not loaded yet). Used instead of the generic permission denial text.
+    fn unavailable_reason(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 pub struct NoTools;

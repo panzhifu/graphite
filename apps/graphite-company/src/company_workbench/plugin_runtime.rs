@@ -163,6 +163,14 @@ impl<D: ToolDispatcher> ToolDispatcher for PluginToolDispatcher<D> {
         self.inner.allows(name, arguments)
     }
 
+    fn unavailable_reason(&self, name: &str) -> Option<String> {
+        if self.registered(name).is_some() {
+            None
+        } else {
+            self.inner.unavailable_reason(name)
+        }
+    }
+
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
         if self.registered(call.name).is_some() {
             if !self.allowed {

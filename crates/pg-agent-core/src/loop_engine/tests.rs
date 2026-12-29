@@ -642,3 +642,37 @@ fn subagent_built_from_a_host_loop_keeps_pending_input_for_the_host() {
             .any(|event| matches!(event, SessionEvent::User { text } if text == "给主 Agent 的"))
     );
 }
+
+struct DeferredDispatcher;
+
+impl ToolDispatcher for DeferredDispatcher {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn risk(&self, _: &str) -> Option<ToolRisk> {
+        None
+    }
+
+    fn execute(&self, name: &str, _: &Value) -> AgentResult<String> {
+        Err(AgentError::UnknownTool(name.into()))
+    }
+
+    fn unavailable_reason(&self, name: &str) -> Option<String> {
+        (name == "deferred").then(|| "TOOL_NOT_LOADED: deferred".into())
+    }
+}
+
+#[test]
+fn missing_offered_tool_reports_unavailable_reason_instead_of_permission_denied() {
+    let model = MockModelAdapter::new();
+    model.push_response(ModelResponse::tool_call("deferred", json!({})));
+    model.push_response(ModelResponse::text("done"));
+    let engine = AgentLoop::new(Box::new(model), DeferredDispatcher).with_step_limit(Some(4));
+    let mut session = Session::new(SessionId::new("s-unavailable"));
+    engine.run_turn(&mut session, "go").unwrap();
+    assert!(session.events().any(|event| matches!(
+        event,
+        SessionEvent::ToolResult { output, ok: false, .. } if output == "TOOL_NOT_LOADED: deferred"
+    )));
+}

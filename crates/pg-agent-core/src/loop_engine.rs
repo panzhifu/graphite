@@ -648,9 +648,9 @@ impl AgentLoop {
                         agent: self.member.as_ref().map(Member::path),
                     };
                     let spec = offered.iter().find(|spec| spec.name == name);
-                    let allowed = match spec {
-                        Some(spec) => self.authorize(&call, spec)?,
-                        None => false,
+                    let (allowed, unavailable) = match spec {
+                        Some(spec) => (self.authorize(&call, spec)?, None),
+                        None => (false, self.tools.unavailable_reason(&name)),
                     };
                     if cancellation.is_cancelled() {
                         return Err(AgentError::Cancelled);
@@ -662,7 +662,10 @@ impl AgentLoop {
                             Err(error) => (error.to_string(), false),
                         }
                     } else {
-                        ("permission denied".into(), false)
+                        (
+                            unavailable.unwrap_or_else(|| "permission denied".into()),
+                            false,
+                        )
                     };
                     let failure_reminder = if self.member.is_none() {
                         let failed = !ok || repeat_guard::output_reports_diagnosis(&output);

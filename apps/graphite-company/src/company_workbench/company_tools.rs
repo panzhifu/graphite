@@ -322,12 +322,19 @@ impl CompanyToolRegistry {
         ctx: CompanyPermissionContext,
     ) -> CompanyDispatcher {
         let resolved = self.resolve(profile, &access);
+        let loaded = ctx
+            .permissions
+            .loaded_tools(&ctx.actor)
+            .unwrap_or_else(|error| {
+                log::warn!(target: "company.tool", "cannot load deferred tools: {error}");
+                Vec::new()
+            });
         CompanyDispatcher {
             registry: self.clone(),
             profile,
             access,
             resolved,
-            loaded: Mutex::new(Vec::new()),
+            loaded: Mutex::new(loaded),
             ctx: Mutex::new(ctx),
         }
     }
@@ -489,6 +496,16 @@ impl CompanyRuntime {
         self.access.is_operator
             || ToolCapability::parse(capability)
                 .is_ok_and(|capability| self.access.capabilities.contains(&capability))
+    }
+
+    pub fn loaded_deferred_tools(&self) -> Vec<String> {
+        self.context
+            .permissions
+            .loaded_tools(&self.context.actor)
+            .unwrap_or_else(|error| {
+                log::warn!(target: "company.tool", "cannot read loaded tools: {error}");
+                Vec::new()
+            })
     }
 
     pub fn into_dispatcher(self) -> CompanyDispatcher {
@@ -654,6 +671,13 @@ impl CompanyDispatcher {
                         }
                     }
                 }
+                if let Ok(ctx) = self.ctx.lock() {
+                    for name in &names {
+                        if let Err(error) = ctx.permissions.record_loaded_tool(&ctx.actor, name) {
+                            log::warn!(target: "company.tool", "cannot persist loaded tool {name}: {error}");
+                        }
+                    }
+                }
                 let tools: Vec<_> = names
                     .iter()
                     .filter_map(|name| deferred.iter().find(|spec| &spec.name == name))
@@ -744,6 +768,17 @@ impl ToolDispatcher for CompanyDispatcher {
         let token = CancellationToken::default();
         let call = ToolCall::new("", "", &token);
         self.execute_call(name, arguments, &call)
+    }
+
+    fn unavailable_reason(&self, name: &str) -> Option<String> {
+        self.deferred_specs()
+            .iter()
+            .any(|spec| spec.name == name)
+            .then(|| {
+                format!(
+                    "TOOL_NOT_LOADED: {name} 是延迟加载工具，当前尚未加载；请先调用 company.tool.search action=\"load\" tools=[\"{name}\"]，或把 AI 工具模式切到完整工具"
+                )
+            })
     }
 
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {

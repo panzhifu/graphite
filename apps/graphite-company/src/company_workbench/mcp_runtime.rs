@@ -161,6 +161,10 @@ impl<D: ToolDispatcher> ToolDispatcher for AuditMcpDispatcher<D> {
         }
         result
     }
+
+    fn unavailable_reason(&self, name: &str) -> Option<String> {
+        self.inner.unavailable_reason(name)
+    }
 }
 
 #[cfg(test)]
