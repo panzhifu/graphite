@@ -5,6 +5,7 @@ use crate::company_workbench::permission_policy::{
 use crate::company_workbench::permissions::{
     CompanyPermissions, LEVEL_BOSS, LEVEL_DEPARTMENT_HEAD, LEVEL_EMPLOYEE,
 };
+use pg_agent_core::{CancellationToken, ToolDispatcher};
 use serde_json::json;
 
 fn org() -> OrganizationPolicy {
@@ -677,20 +678,23 @@ fn tool_search_activates_deferred_tools_in_one_call() {
 
 #[test]
 fn tool_search_finds_avatar_and_former_hidden_tools_by_name_or_alias() {
-    let (_registry, permissions, org) = setup();
-    let boss = access(&permissions, "GH-0001");
     let registry = Arc::new(CompanyToolRegistry::new());
-    let ctx = CompanyPermissionContext {
-        actor: "GH-0001".into(),
-        permissions,
-        org,
-        workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
-        session_events: None,
+    let dispatcher = || {
+        registry.dispatcher(
+            CompanyProfile::Boss,
+            PermissionAccess::operator(),
+            CompanyPermissionContext {
+                actor: "GH-0001".into(),
+                permissions: CompanyPermissions::in_memory().unwrap(),
+                org: OrganizationPolicy::new(),
+                workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+                message_depth: 0,
+                session_events: None,
+            },
+        )
     };
-    let dispatcher = registry.dispatcher(CompanyProfile::Boss, boss, ctx);
     for query in ["形象", "avatar", "avatar image"] {
-        let search = dispatcher
+        let search = dispatcher()
             .execute("tool_search", &json!({"query": query}))
             .unwrap();
         assert!(
@@ -698,16 +702,71 @@ fn tool_search_finds_avatar_and_former_hidden_tools_by_name_or_alias() {
             "query {query} did not find avatar tools: {search}"
         );
     }
-    let exact = dispatcher
+    let exact = dispatcher()
         .execute("tool_search", &json!({"query": "company.avatar.spec"}))
         .unwrap();
     assert!(exact.contains("company.avatar.spec"), "{exact}");
-    let search = dispatcher
+    let search = dispatcher()
         .execute("tool_search", &json!({"query": "成员"}))
         .unwrap();
     assert!(search.contains("company.member.query"), "{search}");
-    let search = dispatcher
+    let search = dispatcher()
         .execute("tool_search", &json!({"query": "终端"}))
         .unwrap();
     assert!(search.contains("developer.terminal.open"), "{search}");
+}
+
+#[test]
+fn tool_search_validates_limit_and_reports_already_loaded() {
+    let registry = Arc::new(CompanyToolRegistry::new());
+    let context = || CompanyPermissionContext {
+        actor: "GH-0001".into(),
+        permissions: CompanyPermissions::in_memory().unwrap(),
+        org: OrganizationPolicy::new(),
+        workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+        message_depth: 0,
+        session_events: None,
+    };
+    let dispatcher = registry.dispatcher(
+        CompanyProfile::Boss,
+        PermissionAccess::operator(),
+        context(),
+    );
+    for limit in [0_u32, 21_u32] {
+        let error = dispatcher
+            .execute("tool_search", &json!({"query": "github", "limit": limit}))
+            .unwrap_err();
+        assert!(error.to_string().contains("limit must be between 1 and 20"));
+    }
+
+    let first = dispatcher
+        .execute(
+            "tool_search",
+            &json!({"query": "company.project.update", "limit": 1}),
+        )
+        .unwrap();
+    let first: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(first["loaded"], json!(["company.project.update"]));
+    assert_eq!(first["already_loaded"], json!([]));
+    let tool = &first["tools"][0];
+    assert_eq!(tool["name"], "company.project.update");
+    assert_eq!(tool["category"], "project");
+    assert!(tool["required"].is_array());
+    assert!(tool["guidance"].as_str().is_some());
+    assert_eq!(
+        dispatcher.drain_loaded_tools(),
+        vec!["company.project.update".to_owned()]
+    );
+
+    let second = dispatcher
+        .execute(
+            "tool_search",
+            &json!({"query": "company.project.update", "limit": 1}),
+        )
+        .unwrap();
+    let second: Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(second["loaded"], json!([]));
+    assert_eq!(second["already_loaded"], json!(["company.project.update"]));
+    assert!(second["tools"].as_array().is_some_and(Vec::is_empty));
+    assert!(dispatcher.drain_loaded_tools().is_empty());
 }

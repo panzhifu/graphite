@@ -132,13 +132,14 @@ impl PeerDelivery for WorkerDeliveryService {
             .clone()
             .into_adapter()
             .map_err(|error| error.to_string())?;
-        let runtime = CompanyRuntime::open_at_with_message_depth(
+        let mut runtime = CompanyRuntime::open_at_with_message_depth(
             root,
             &request.recipient_employee_id,
             request.depth.saturating_add(1),
         )
         .map_err(|error| format!("初始化接收方工具失败：{error}"))?;
         let bridge = self.mcp.bridge_for_runtime(&runtime);
+        runtime.attach_mcp_bridge(bridge.clone());
         let plugin_allowed =
             runtime.has_capability(crate::company_workbench::permissions::capabilities::PLUGIN_USE);
         let mut visible_tools: std::collections::BTreeSet<String> = runtime
@@ -169,10 +170,7 @@ impl PeerDelivery for WorkerDeliveryService {
             prompt.push_str(&instructions);
         }
         let dispatcher = crate::company_workbench::mcp_runtime::AuditMcpDispatcher::new(
-            pg_agent_core::McpToolDispatcher::new(
-                runtime.into_dispatcher_with_loaded(loaded_tools),
-                bridge,
-            ),
+            runtime.into_dispatcher_with_loaded(loaded_tools),
             target.id.clone(),
             root.to_path_buf(),
         );

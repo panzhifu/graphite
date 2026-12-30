@@ -4,23 +4,18 @@
 //! visible and executable set; effective capability checks stay live through
 //! `PermissionAccess` and the runtime capability gate.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Arc;
 
-use pg_agent_core::{
-    AgentError, AgentResult, CancellationToken, ToolDispatcher, ToolInvocation, ToolPreflight,
-    ToolRisk, ToolSpec,
-};
+use pg_agent_core::{AgentError, AgentResult, McpToolBridge, ToolSpec};
 use pg_model::PluginRegistry;
 use pg_tool_api::{ToolCapability, ToolExposure};
 use pg_tool_runtime::{ListToolsContext, ResolvedToolSet, ToolCall, ToolRegistry, ToolRestriction};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::skill_market_tool::SkillMarketTool;
 use super::tool_meta::register_tool;
-use super::tool_search::{
-    TOOL_SEARCH_NAME, ToolSearchArgs, description_preview, is_subagent_tool, tool_search_spec,
-};
+use super::tool_search::{is_subagent_tool, tool_search_spec};
 
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
@@ -115,7 +110,10 @@ impl CompanyProfile {
     }
 }
 
-fn refreshed_access(access: &PermissionAccess, store: &CompanyPermissions) -> PermissionAccess {
+pub(super) fn refreshed_access(
+    access: &PermissionAccess,
+    store: &CompanyPermissions,
+) -> PermissionAccess {
     if access.is_operator {
         return PermissionAccess::operator();
     }
@@ -146,11 +144,32 @@ impl CompanyToolRegistry {
         Self::new_with_plugins(super::plugin_runtime::load_registry(config_root))
     }
 
+    pub fn with_plugins_and_mcp(config_root: &Path, bridge: Arc<McpToolBridge>) -> Self {
+        Self::new_with_plugins_and_mcp(
+            super::plugin_runtime::load_registry(config_root),
+            Some(bridge),
+        )
+    }
+
     pub fn with_plugin_registry(plugins: Arc<PluginRegistry>) -> Self {
         Self::new_with_plugins(Some(plugins))
     }
 
+    pub(crate) fn with_plugin_registry_and_mcp(
+        plugins: Arc<PluginRegistry>,
+        bridge: Arc<McpToolBridge>,
+    ) -> Self {
+        Self::new_with_plugins_and_mcp(Some(plugins), Some(bridge))
+    }
+
     fn new_with_plugins(plugins: Option<Arc<PluginRegistry>>) -> Self {
+        Self::new_with_plugins_and_mcp(plugins, None)
+    }
+
+    fn new_with_plugins_and_mcp(
+        plugins: Option<Arc<PluginRegistry>>,
+        bridge: Option<Arc<McpToolBridge>>,
+    ) -> Self {
         let mut runtime = ToolRegistry::<CompanyPermissionContext, PermissionAccess>::new()
             .with_authorizer(|_, _, _| true)
             .with_capability_gate(|access, capability| access.allows(capability));
@@ -205,6 +224,14 @@ impl CompanyToolRegistry {
         if let Some(plugins) = plugins {
             for tool in super::plugin_runtime::PluginTool::all(plugins) {
                 let _ = runtime.register(tool);
+            }
+        }
+        if let Some(bridge) = bridge {
+            for spec in bridge.specs() {
+                let _ = runtime.register(super::mcp_runtime::McpTool::new(
+                    bridge.clone(),
+                    spec.clone(),
+                ));
             }
         }
         Self { runtime }
@@ -333,17 +360,20 @@ impl CompanyToolRegistry {
     ) -> CompanyDispatcher {
         let context = Self::list_context(profile, &access);
         let resolved = self.resolve_with_context(profile, &access, &context);
-        let config_root = ctx.workspace.config_root.clone();
-        CompanyDispatcher {
-            registry: self.clone(),
-            profile,
-            access,
-            resolved,
-            loaded: Mutex::new(loaded),
-            pending_loaded: Mutex::new(Vec::new()),
-            ctx: Mutex::new(ctx),
-            config_root,
-        }
+        CompanyDispatcher::new(self.clone(), profile, access, resolved, ctx, loaded)
+    }
+
+    pub(super) fn execute_resolved(
+        &self,
+        access: &PermissionAccess,
+        resolved: &ResolvedToolSet,
+        name: &str,
+        ctx: &mut CompanyPermissionContext,
+        call: &ToolCall<'_>,
+        arguments: &Value,
+    ) -> AgentResult<String> {
+        self.runtime
+            .execute_resolved(access, resolved, name, ctx, call, arguments)
     }
 }
 
@@ -487,6 +517,19 @@ impl CompanyRuntime {
         })
     }
 
+    /// Replace the registry with one that also contains this runtime's MCP tools.
+    /// The bridge is already empty when the employee lacks `company.mcp.use`.
+    pub fn attach_mcp_bridge(&mut self, bridge: Arc<McpToolBridge>) {
+        if bridge.specs().is_empty() {
+            return;
+        }
+        let config_root = self.context.workspace.config_root.clone();
+        self.registry = Arc::new(CompanyToolRegistry::with_plugins_and_mcp(
+            &config_root,
+            bridge,
+        ));
+    }
+
     pub fn has_capability(&self, capability: &str) -> bool {
         self.access.is_operator
             || ToolCapability::parse(capability)
@@ -503,225 +546,7 @@ impl CompanyRuntime {
     }
 }
 
-/// Owned `ToolDispatcher` adapter for one company agent conversation/step.
-pub struct CompanyDispatcher {
-    registry: Arc<CompanyToolRegistry>,
-    profile: CompanyProfile,
-    access: PermissionAccess,
-    resolved: ResolvedToolSet,
-    loaded: Mutex<Vec<String>>,
-    pending_loaded: Mutex<Vec<String>>,
-    ctx: Mutex<CompanyPermissionContext>,
-    config_root: PathBuf,
-}
-
-impl CompanyDispatcher {
-    pub fn profile(&self) -> CompanyProfile {
-        self.profile
-    }
-
-    pub fn resolved(&self) -> &ResolvedToolSet {
-        &self.resolved
-    }
-
-    fn deferred_specs(&self) -> Vec<ToolSpec> {
-        self.resolved
-            .specs()
-            .iter()
-            .filter(|spec| spec.exposure() == ToolExposure::Deferred)
-            .cloned()
-            .collect()
-    }
-
-    fn loaded_names(&self) -> Vec<String> {
-        self.loaded
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    }
-
-    fn visible_specs(&self) -> Vec<ToolSpec> {
-        let loaded = self.loaded_names();
-        let mut specs: Vec<ToolSpec> = self
-            .resolved
-            .specs()
-            .iter()
-            .filter(|spec| spec.exposure() == ToolExposure::Direct)
-            .cloned()
-            .collect();
-        let deferred = self.deferred_specs();
-        if deferred.is_empty() {
-            return specs;
-        }
-        specs.push(tool_search_spec());
-        for name in loaded {
-            if let Some(spec) = deferred.iter().find(|spec| spec.name == name) {
-                specs.push(spec.clone());
-            }
-        }
-        specs
-    }
-
-    fn execute_tool_search(&self, arguments: &Value) -> AgentResult<String> {
-        let args = ToolSearchArgs::parse(arguments)?;
-        let query = args.query.trim();
-        let limit = args.limit_usize();
-        let deferred = self.deferred_specs();
-        if deferred.is_empty() {
-            return Err(AgentError::UnknownTool(TOOL_SEARCH_NAME.into()));
-        }
-        let hits = pg_tool_search::search(&deferred, query, limit);
-        let names: Vec<String> = hits.iter().map(|hit| hit.name.clone()).collect();
-        {
-            let mut loaded = self
-                .loaded
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let mut pending = self
-                .pending_loaded
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            for name in &names {
-                if !loaded.contains(name) {
-                    loaded.push(name.clone());
-                    pending.push(name.clone());
-                }
-            }
-        }
-        let tools: Vec<_> = names
-            .iter()
-            .filter_map(|name| deferred.iter().find(|spec| &spec.name == name))
-            .map(|spec| {
-                json!({
-                    "name": spec.name,
-                    "description": description_preview(&spec.description),
-                })
-            })
-            .collect();
-        let hint = if tools.is_empty() {
-            "No matching tools. Try another wording, a category name, or an exact tool name."
-        } else {
-            "Loaded tools are callable on the next step."
-        };
-        let value = json!({
-            "loaded": names,
-            "tools": tools,
-            "hint": hint,
-        });
-        serde_json::to_string(&value)
-            .map_err(|error| AgentError::InvalidArguments(format!("serialize result: {error}")))
-    }
-
-    fn execute_call(
-        &self,
-        name: &str,
-        arguments: &Value,
-        call: &ToolCall<'_>,
-    ) -> AgentResult<String> {
-        if name == TOOL_SEARCH_NAME {
-            if self.deferred_specs().is_empty() {
-                return Err(AgentError::UnknownTool(name.into()));
-            }
-            return self.execute_tool_search(arguments);
-        }
-        if !self.visible_specs().iter().any(|spec| spec.name == name) {
-            if let Some(reason) = self.unavailable_reason(name) {
-                return Err(AgentError::InvalidArguments(reason));
-            }
-            return Err(AgentError::UnknownTool(name.into()));
-        }
-        let mut ctx = self.ctx.lock().map_err(|_| AgentError::ToolFailed {
-            name: name.into(),
-            message: "company tool context unavailable".into(),
-        })?;
-        let live = refreshed_access(&self.access, &ctx.permissions);
-        self.registry.runtime.execute_resolved(
-            &live,
-            &self.resolved,
-            name,
-            &mut ctx,
-            call,
-            arguments,
-        )
-    }
-}
-
-impl ToolDispatcher for CompanyDispatcher {
-    fn specs(&self) -> Vec<ToolSpec> {
-        self.visible_specs()
-    }
-
-    fn risk(&self, name: &str) -> Option<ToolRisk> {
-        if name == TOOL_SEARCH_NAME {
-            return (!self.deferred_specs().is_empty()).then_some(ToolRisk::ReadOnly);
-        }
-        self.visible_specs()
-            .into_iter()
-            .find(|spec| spec.name == name)
-            .map(|spec| spec.risk)
-    }
-
-    fn allows(&self, name: &str, arguments: &Value) -> bool {
-        if name == TOOL_SEARCH_NAME {
-            return !self.deferred_specs().is_empty();
-        }
-        if !self.visible_specs().iter().any(|spec| spec.name == name) {
-            return false;
-        }
-        let Ok(ctx) = self.ctx.lock() else {
-            return false;
-        };
-        let live = refreshed_access(&self.access, &ctx.permissions);
-        self.registry.allows(self.profile, &live, name, arguments)
-    }
-
-    fn execute(&self, name: &str, arguments: &Value) -> AgentResult<String> {
-        let token = CancellationToken::default();
-        let call = ToolCall::new("", "", &token);
-        self.execute_call(name, arguments, &call)
-    }
-
-    fn preflight(&self, call: &ToolInvocation<'_>) -> ToolPreflight {
-        super::tool_hooks::preflight(&self.config_root, call)
-    }
-
-    fn postflight(
-        &self,
-        call: &ToolInvocation<'_>,
-        output: AgentResult<String>,
-    ) -> AgentResult<String> {
-        super::tool_hooks::postflight(&self.config_root, call, output)
-    }
-
-    fn unavailable_reason(&self, name: &str) -> Option<String> {
-        self.deferred_specs()
-            .iter()
-            .any(|spec| spec.name == name && !self.loaded_names().iter().any(|item| item == name))
-            .then(|| {
-                format!(
-                    "TOOL_NOT_LOADED: {name} is available through tool_search; call tool_search with a description or exact tool name to load it."
-                )
-            })
-    }
-
-    fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
-        let tool_call = ToolCall::new(
-            call.session_id.as_str(),
-            call.call_id.as_str(),
-            call.cancellation,
-        )
-        .with_invocation(call);
-        self.execute_call(call.name, call.arguments, &tool_call)
-    }
-
-    fn drain_loaded_tools(&self) -> Vec<String> {
-        let mut pending = self
-            .pending_loaded
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        std::mem::take(&mut *pending)
-    }
-}
+pub use super::company_dispatcher::CompanyDispatcher;
 
 #[cfg(test)]
 #[path = "company_tools_tests.rs"]

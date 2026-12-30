@@ -30,12 +30,20 @@ impl ToolSearchArgs {
                 "query must be a non-empty string".into(),
             ));
         }
+        if let Some(limit) = args.limit
+            && !(1..=pg_tool_search::max_limit() as u32).contains(&limit)
+        {
+            return Err(AgentError::InvalidArguments(format!(
+                "limit must be between 1 and {}",
+                pg_tool_search::max_limit()
+            )));
+        }
         Ok(args)
     }
 
     pub fn limit_usize(&self) -> usize {
         self.limit
-            .map(|value| (value as usize).clamp(1, pg_tool_search::max_limit()))
+            .map(|value| value as usize)
             .unwrap_or_else(pg_tool_search::default_limit)
     }
 }
@@ -50,7 +58,7 @@ pub fn is_subagent_tool(name: &str) -> bool {
 pub fn tool_search_spec() -> ToolSpec {
     ToolSpec {
         name: TOOL_SEARCH_NAME.into(),
-        description: "Search deferred tools by name, description, category, keywords or parameter fields. Matching tools are loaded automatically and callable on the next step. Use a short natural-language query or exact tool name; limit defaults to 8 (max 20).".into(),
+        description: "Search deferred tools (company, plugin and MCP) by name, description, category, keywords, guidance or parameter fields. Matching tools are loaded automatically and callable on the next step. Use a short natural-language query, an exact tool name such as company.member.update or mcp.github.create_issue, or a wire name such as mcp__github__create_issue. limit defaults to 8 (1-20).".into(),
         parameters: schema_for_type::<ToolSearchArgs>(),
         risk: ToolRisk::ReadOnly,
         meta: tool_search_meta(),

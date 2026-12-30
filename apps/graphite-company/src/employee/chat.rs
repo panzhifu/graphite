@@ -483,6 +483,7 @@ impl EmployeeView {
                                 std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                             runtime.context.session_events = Some(session_events.clone());
                             let bridge = mcp.bridge_for_runtime(&runtime);
+                            runtime.attach_mcp_bridge(bridge.clone());
                             let plugin_allowed = runtime.has_capability(
                                 crate::company_workbench::permissions::capabilities::PLUGIN_USE,
                             );
@@ -526,7 +527,7 @@ impl EmployeeView {
                                 && pg_shell::sandbox::backend()
                                     != pg_shell::SandboxBackend::PolicyOnly;
                             let dispatcher = crate::company_workbench::mcp_runtime::AuditMcpDispatcher::new(
-                                pg_agent_core::McpToolDispatcher::new(runtime.into_dispatcher_with_loaded(loaded_tools.clone()), bridge),
+                                runtime.into_dispatcher_with_loaded(loaded_tools.clone()),
                                 target.id.clone(),
                                 root.clone(),
                             );

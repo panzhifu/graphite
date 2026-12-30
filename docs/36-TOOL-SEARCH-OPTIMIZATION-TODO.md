@@ -1,0 +1,51 @@
+# [DOC-092] 工具搜索排序、MCP 纳入与元数据优化 TODO
+
+> 状态：[进行中]
+> 目标：吸收 Pi、Codex、DeepSeek Harness 的延迟工具发现实现，提升 `tool_search` 的排序质量、MCP 工具覆盖、结果协议和元数据生成；保留单步搜索自动加载、权限复检和会话级加载记录。
+> 相关：[DOC-089 工具 Schema 与搜索](33-TOOL-SCHEMA-SEARCH-TODO.md)、[DOC-090 类型化工具与向量记忆](34-TYPED-TOOLS-VECTOR-MEMORY-REVIEW-TODO.md)
+
+## 1. BM25 分词与多字段排序
+
+- [x] `pg-tool-search`：去掉 `tokenize` 的全局去重，保留词频；name / keywords / category / text 分字段建模，仅文本字段参与 BM25 长度归一化
+- [x] `pg-tool-search`：排序改为 `exact > covered_terms > score > name`；名称归一化支持 `.` / `__` 分隔和本地后缀精确匹配；保留完整工具名精确匹配快路径
+- [x] `pg-tool-search`：英文 stop words、简单复数词干、缩写边界 camelCase 拆分；CJK 仅对 CJK/假名/谚文使用单字+二元组，其他非 ASCII 字母作为完整词保留
+- [x] `pg-tool-search`：递归索引参数 schema（`$ref`/`$defs`、`properties`、`items`、`anyOf`/`oneOf`/`allOf`），并索引 `meta.guidance`
+- [x] 测试：多字段权重、coverage 优先、精确名/后缀名、name 命中高于 description 多次提及、Unicode/复数/stop words、递归 schema、已加载过滤
+
+## 2. 已加载工具与搜索协议
+
+- [x] `tool_search`：候选过滤已加载 deferred 工具；无未加载命中时返回 `already_loaded` 提示；只把新加载工具写入 session
+- [x] `tool_search`：`limit` 严格校验 1..20（拒绝 0 或越界），不再静默 clamp
+- [x] `tool_search`：结果预览补充 category、required 参数和 guidance 摘要，帮助模型下一步选择
+- [x] `CompanyDispatcher`：搜索路径直接消费 `resolved` specs 引用，避免每次搜索 clone 全部 deferred specs；减少可见性检查中的重复构建
+
+## 3. 元数据与提示词
+
+- [x] `tool_meta`：新增按工具集合汇总 deferred category 的有界摘要，供系统提示和 `tool_search` 说明使用
+- [x] `prompt.rs`：`tool_search` 提示改为由 `ToolMeta`/MCP/plugin 前缀动态生成，不再硬编码分类列表；MCP 提示说明可通过 `tool_search` 搜索服务器与工具名
+- [x] `tool_search` 描述补充 MCP/plugin 延迟发现说明和常见名称示例
+
+## 4. MCP 工具纳入统一延迟目录
+
+- [x] 公司侧新增 `McpTool` 包装，把 `McpToolBridge` 工具注册进 `CompanyToolRegistry`，`ToolMeta` 为 Deferred + category `mcp` + server 关键词 + guidance
+- [x] `CompanyRuntime` 在员工具备 `company.mcp.use` 且 bridge 非空时挂载 MCP 工具目录；员工聊天和后台消息 worker 移除外层 `McpToolDispatcher` 包装，保留 `AuditMcpDispatcher` 审计
+- [x] `tool_search` 可搜索 `mcp.<server>.<tool>` / `mcp__<server>__<tool>` / 工具名后缀，搜索命中后按统一权限与审批链路执行
+- [x] 测试：MCP 工具默认不出现在可见 specs；`tool_search` 可发现并加载；加载后通过统一 registry 执行；无 `company.mcp.use` 不注册；审计仍记录 `mcp.tool.call`
+
+## 5. 性能与后续演进
+
+- [ ] 按工具目录版本缓存 BM25 索引，插件安装或 MCP 热重载时失效重建（待工具目录规模增长后实施）
+- [ ] 评测集：真实请求的 top-1/top-8 命中率、搜索触发率、无效参数率、轮数与 token；覆盖当前使用的模型并评估 BM25 + embedding 混合检索（后续）
+
+## 6. 验证与交付
+
+- [x] `cargo fmt --all -- --check`
+- [x] `python -I scripts/check_file_lines.py`
+- [x] `cargo clippy --locked --workspace --all-targets -- -D warnings`
+- [x] 定向测试：`pg-tool-search` 9 项、`graphite-company` 的 `tool_search`/MCP/prompt 相关用例通过；`graphite-company` 全量 467 通过、2 个既有 Windows hook 测试失败（与本次改动无关）
+- [x] 重新构建并覆盖安装 `graphite-company` / `pg-employee`（仅公司应用）
+
+## 进度记录
+
+- 2026-12-30：创建 DOC-092，按 Pi/Codex/DeepSeek Harness 的对比结论拆分搜索排序、MCP 统一目录、元数据提示词和后续性能评测四阶段。
+- 2026-12-30：完成第一阶段核心优化：`pg-tool-search` 改为分字段 BM25（name/keywords/category/text）、coverage-first + exact 排序、stop words/复数词干/缩写拆分/Unicode 词分组、递归 schema（`$ref`/`items`/`anyOf`/`oneOf`/`allOf`）与 guidance 索引、已加载过滤；`tool_search` 限制严格校验、结果增加 category/required/guidance 和 `already_loaded`；`CompanyDispatcher` 拆分到 `company_dispatcher.rs` 并复用 resolved specs 引用；提示词按 `ToolMeta`/MCP/plugin 前缀动态生成分类摘要；MCP 工具通过 `McpTool` 注册为统一 Deferred 目录并可搜索加载，员工聊天与后台 worker 移除 `McpToolDispatcher` 外包装，保留 `AuditMcpDispatcher` 审计。验证：fmt、行数（799 文件）、workspace clippy、定向测试通过；全量 graphite-company 467 通过 + 2 个既有 hook 测试失败；release 构建并覆盖安装公司应用。索引缓存与真实模型评测留在第 5 节后续。

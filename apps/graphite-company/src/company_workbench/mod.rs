@@ -14,6 +14,7 @@ pub mod asset_tool;
 pub mod avatar_tool;
 pub mod canvas_task_repository;
 pub mod code_tool;
+pub mod company_dispatcher;
 pub mod company_tools;
 pub mod department_tool;
 pub mod document_adapter;

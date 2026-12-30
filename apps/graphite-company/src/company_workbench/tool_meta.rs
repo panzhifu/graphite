@@ -3,8 +3,10 @@
 //! Exposure is binary: tools permitted by profile/capability are either sent
 //! directly or discoverable through `tool_search`. No tool is silently hidden.
 
+use std::collections::BTreeSet;
+
 use pg_agent_core::ToolRisk;
-use pg_tool_api::{ToolCapabilities, ToolConcurrency, ToolMeta, ToolScope};
+use pg_tool_api::{ToolCapabilities, ToolConcurrency, ToolExposure, ToolMeta, ToolScope};
 
 pub fn company_tool_meta(name: &str) -> ToolMeta {
     match name {
@@ -145,6 +147,26 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
             .with_keywords(&["公司", "工具", "company"])
             .with_guidance("公司工具。"),
     }
+}
+
+/// Bounded sorted category summary for deferred tools visible to one caller.
+pub fn deferred_category_summary(tools: &BTreeSet<String>) -> Vec<String> {
+    let mut categories = BTreeSet::new();
+    for name in tools {
+        if name.starts_with("mcp.") {
+            categories.insert("mcp".to_owned());
+            continue;
+        }
+        if name.starts_with("plugin.") {
+            categories.insert("plugin".to_owned());
+            continue;
+        }
+        let meta = company_tool_meta(name);
+        if meta.exposure == ToolExposure::Deferred && !meta.category.trim().is_empty() {
+            categories.insert(meta.category);
+        }
+    }
+    categories.into_iter().collect()
 }
 
 pub fn tool_search_meta() -> ToolMeta {
