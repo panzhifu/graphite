@@ -328,3 +328,7 @@ impl ToolDispatcher for CompanyDispatcher {
         std::mem::take(&mut *pending)
     }
 }
+
+#[cfg(test)]
+#[path = "company_dispatcher_tests.rs"]
+mod tests;

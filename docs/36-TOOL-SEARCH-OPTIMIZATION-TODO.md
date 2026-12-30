@@ -35,6 +35,7 @@
 ## 5. 性能与后续演进
 
 - [x] 按工具目录版本缓存 BM25 索引：`ToolSearchIndex` 预构建文档，`CompanyDispatcher` 按完整 resolved specs 快照复用（最多 8 份 LRU），插件安装或 MCP 热重载导致 specs 变化时自然失效重建
+- [x] 目录回归测试：全部 deferred 工具可按精确名发现，形象/成员/消息/记忆/部门/项目优先级/GitHub/技能市场/插件安装/终端/任务匹配/项目登记等代表性中英文查询命中预期工具
 - [ ] 评测集：真实请求的 top-1/top-8 命中率、搜索触发率、无效参数率、轮数与 token；覆盖当前使用的模型并评估 BM25 + embedding 混合检索（后续）
 
 ## 6. 验证与交付
@@ -51,3 +52,5 @@
 - 2026-12-30：完成第一阶段核心优化：`pg-tool-search` 改为分字段 BM25（name/keywords/category/text）、coverage-first + exact 排序、stop words/复数词干/缩写拆分/Unicode 词分组、递归 schema（`$ref`/`items`/`anyOf`/`oneOf`/`allOf`）与 guidance 索引、已加载过滤；`tool_search` 限制严格校验、结果增加 category/required/guidance 和 `already_loaded`；`CompanyDispatcher` 拆分到 `company_dispatcher.rs` 并复用 resolved specs 引用；提示词按 `ToolMeta`/MCP/plugin 前缀动态生成分类摘要；MCP 工具通过 `McpTool` 注册为统一 Deferred 目录并可搜索加载，员工聊天与后台 worker 移除 `McpToolDispatcher` 外包装，保留 `AuditMcpDispatcher` 审计。验证：fmt、行数（799 文件）、workspace clippy、定向测试通过；全量 graphite-company 467 通过 + 2 个既有 hook 测试失败；release 构建并覆盖安装公司应用。索引缓存与真实模型评测留在第 5 节后续。
 
 - 2026-12-30：新增 `ToolSearchIndex` 预构建索引与 `CompanyDispatcher` 目录快照缓存（完整 resolved specs 作为 key，8 份上限），插件/MCP 工具目录变化时自动失效；补充索引复用测试。
+
+- 2026-12-30：新增公司工具目录搜索回归测试 `company_dispatcher_tests.rs`，覆盖全部 deferred 工具精确名发现与 12 组代表性中英文查询。

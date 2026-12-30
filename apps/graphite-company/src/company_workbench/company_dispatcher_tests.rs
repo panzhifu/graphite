@@ -1,0 +1,87 @@
+use super::*;
+use crate::company_workbench::company_tools::CompanyToolRegistry;
+use crate::company_workbench::permission_policy::PermissionAccess;
+use crate::company_workbench::permission_tool::CompanyPermissionContext;
+use crate::company_workbench::permissions::CompanyPermissions;
+use crate::company_workbench::tool_search::TOOL_SEARCH_NAME;
+use crate::company_workbench::workspace_store::CompanyWorkspace;
+use pg_agent_core::ToolDispatcher;
+use pg_tool_api::ToolExposure;
+use serde_json::{Value, json};
+
+fn dispatcher(registry: &Arc<CompanyToolRegistry>) -> CompanyDispatcher {
+    registry.dispatcher(
+        CompanyProfile::Boss,
+        PermissionAccess::operator(),
+        CompanyPermissionContext {
+            actor: "GH-0001".into(),
+            permissions: CompanyPermissions::in_memory().unwrap(),
+            org: super::super::permission_policy::OrganizationPolicy::new(),
+            workspace: CompanyWorkspace::default(),
+            message_depth: 0,
+            session_events: None,
+        },
+    )
+}
+
+fn search(registry: &Arc<CompanyToolRegistry>, query: &str) -> Value {
+    let output = dispatcher(registry)
+        .execute(TOOL_SEARCH_NAME, &json!({"query": query}))
+        .unwrap();
+    serde_json::from_str(&output).unwrap()
+}
+
+fn loaded_contains(value: &Value, name: &str) -> bool {
+    value["loaded"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item == name))
+}
+
+#[test]
+fn every_deferred_tool_is_discoverable_by_exact_name() {
+    let registry = Arc::new(CompanyToolRegistry::new());
+    let resolved = registry.resolve(CompanyProfile::Boss, &PermissionAccess::operator());
+    let deferred: Vec<String> = resolved
+        .specs()
+        .iter()
+        .filter(|spec| spec.exposure() == ToolExposure::Deferred)
+        .map(|spec| spec.name.clone())
+        .collect();
+    assert!(deferred.len() >= 20, "deferred catalog unexpectedly small");
+    for name in deferred {
+        let value = search(&registry, &name);
+        assert_eq!(
+            value["loaded"],
+            json!([name.clone()]),
+            "exact query {name}: {value}"
+        );
+    }
+}
+
+#[test]
+fn representative_queries_find_expected_deferred_tools() {
+    let registry = Arc::new(CompanyToolRegistry::new());
+    let cases: &[(&str, &[&str])] = &[
+        ("形象", &["company.avatar.spec", "company.avatar.save"]),
+        ("成员", &["company.member.query", "company.member.recruit"]),
+        ("消息", &["company.message.query", "company.message.send"]),
+        ("记忆", &["company.memory.query", "company.memory.propose"]),
+        ("部门", &["company.department.query"]),
+        ("项目优先级", &["company.project.update"]),
+        ("github issue", &["company.github.query"]),
+        ("技能市场", &["company.skill.search"]),
+        ("插件安装", &["company.plugin.install"]),
+        ("终端", &["developer.terminal.open"]),
+        ("任务匹配", &["company.task.match"]),
+        ("project register", &["company.project.register"]),
+    ];
+    for (query, expected) in cases {
+        let value = search(&registry, query);
+        for name in *expected {
+            assert!(
+                loaded_contains(&value, name),
+                "query {query} did not load {name}: {value}"
+            );
+        }
+    }
+}
