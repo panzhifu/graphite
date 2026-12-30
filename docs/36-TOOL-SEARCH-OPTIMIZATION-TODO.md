@@ -76,3 +76,5 @@
 - 2026-12-30：复现“任务匹配负责人未触发 tool_search”用例：加 `GRAPHITE_EVAL_FILTER/TRACE` 追踪后，相同输入下 `deepseek-flash` 实际先调 `company.task.query` 再调 `tool_search`，成功加载 `company.task.match` 排第一；此前直接回答属于模型采样波动、测试输入缺少具体任务信息以及评测 mock 返回空数据的组合影响，不是本地 `tool_search` 加载链路故障。已将任务匹配评测用例改为带具体任务标题的请求，并保留过滤/事件追踪开关。
 
 - 2026-12-30：借鉴 ZCode，为 `tool_search` 增加 `select:<name>[,<name>...]` 精确批量加载语法：支持 MCP 线名归一化、按请求顺序去重、忽略不存在项、不受 limit 截断、过滤已加载工具并回报 `already_loaded`；`TOOL_NOT_LOADED` 错误改为提示 `select:{name}`。
+
+- 2026-12-30：按 ZCode 建议完成两项补齐：1）`pg-tool-search` 支持 `select:<name>[,<name>...]` 精确批量加载（MCP 线名归一化、顺序去重、跳过已加载、不受 limit 截断）；2）员工系统提示在“可用工具”后增加未加载 deferred 工具公告，列出准确工具名与短摘要（最多约 4000 字符，超出提示继续用 tool_search），并说明 `select:` 语法；聊天与后台消息 worker 均排除已加载工具。

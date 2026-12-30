@@ -192,9 +192,14 @@ fn tool_search_eval_models() {
             let dir = tempfile::tempdir().unwrap();
             ensure_default_boss(dir.path()).unwrap();
             let runtime = CompanyRuntime::open_at(dir.path(), "GH-0000").unwrap();
-            let mut visible_tools: BTreeSet<String> = runtime
-                .registry
-                .resolve(runtime.profile, &runtime.access)
+            let resolved = runtime.registry.resolve(runtime.profile, &runtime.access);
+            let deferred_tools: Vec<pg_agent_core::ToolSpec> = resolved
+                .specs()
+                .iter()
+                .filter(|spec| spec.exposure() == pg_tool_api::ToolExposure::Deferred)
+                .cloned()
+                .collect();
+            let mut visible_tools: BTreeSet<String> = resolved
                 .specs()
                 .iter()
                 .map(|spec| spec.name.clone())
@@ -216,6 +221,7 @@ fn tool_search_eval_models() {
                     skills: Vec::new(),
                 },
                 &visible_tools,
+                &deferred_tools,
                 false,
                 false,
             );

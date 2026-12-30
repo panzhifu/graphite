@@ -142,9 +142,8 @@ impl PeerDelivery for WorkerDeliveryService {
         runtime.attach_mcp_bridge(bridge.clone());
         let plugin_allowed =
             runtime.has_capability(crate::company_workbench::permissions::capabilities::PLUGIN_USE);
-        let mut visible_tools: std::collections::BTreeSet<String> = runtime
-            .registry
-            .resolve(runtime.profile, &runtime.access)
+        let resolved = runtime.registry.resolve(runtime.profile, &runtime.access);
+        let mut visible_tools: std::collections::BTreeSet<String> = resolved
             .specs()
             .iter()
             .map(|spec| spec.name.clone())
@@ -158,10 +157,25 @@ impl PeerDelivery for WorkerDeliveryService {
             visible_tools.insert(crate::company_workbench::tool_search::TOOL_SEARCH_NAME.into());
         }
         let loaded_tools = session.loaded_tools();
+        let deferred_tools: Vec<pg_agent_core::ToolSpec> = resolved
+            .specs()
+            .iter()
+            .filter(|spec| {
+                spec.exposure() == pg_tool_api::ToolExposure::Deferred
+                    && !loaded_tools.iter().any(|name| name == &spec.name)
+            })
+            .cloned()
+            .collect();
         let mcp_tools = !bridge.specs().is_empty();
         let knowledge =
             crate::company_workbench::knowledge::knowledge_for_employee(root, &target.id);
-        let mut prompt = prompt::system_prompt(&target, &visible_tools, plugin_allowed, mcp_tools);
+        let mut prompt = prompt::system_prompt(
+            &target,
+            &visible_tools,
+            &deferred_tools,
+            plugin_allowed,
+            mcp_tools,
+        );
         let instructions = bridge.instructions();
         if !instructions.is_empty() {
             prompt.push_str(

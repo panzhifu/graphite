@@ -489,9 +489,10 @@ impl EmployeeView {
                             let plugin_allowed = runtime.has_capability(
                                 crate::company_workbench::permissions::capabilities::PLUGIN_USE,
                             );
-                            let mut visible_tools: std::collections::BTreeSet<String> = runtime
+                            let resolved = runtime
                                 .registry
-                                .resolve(runtime.profile, &runtime.access)
+                                .resolve(runtime.profile, &runtime.access);
+                            let mut visible_tools: std::collections::BTreeSet<String> = resolved
                                 .specs()
                                 .iter()
                                 .map(|spec| spec.name.clone())
@@ -507,10 +508,20 @@ impl EmployeeView {
                                 );
                             }
                             let loaded_tools = session.loaded_tools();
+                            let deferred_tools: Vec<pg_agent_core::ToolSpec> = resolved
+                                .specs()
+                                .iter()
+                                .filter(|spec| {
+                                    spec.exposure() == pg_tool_api::ToolExposure::Deferred
+                                        && !loaded_tools.iter().any(|name| name == &spec.name)
+                                })
+                                .cloned()
+                                .collect();
                             let mcp_tools = !bridge.specs().is_empty();
                             let mut prompt = prompt::system_prompt(
                                 &target,
                                 &visible_tools,
+                                &deferred_tools,
                                 plugin_allowed,
                                 mcp_tools,
                             );

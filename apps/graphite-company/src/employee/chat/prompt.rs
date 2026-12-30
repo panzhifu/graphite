@@ -5,7 +5,13 @@
 
 use std::collections::BTreeSet;
 
+use pg_agent_core::ToolSpec;
+use pg_tool_api::ToolExposure;
+
 use super::approval::ChatTarget;
+
+const MAX_DEFERRED_NOTICE_CHARS: usize = 4000;
+const MAX_DEFERRED_SUMMARY_CHARS: usize = 72;
 
 fn has(tools: &BTreeSet<String>, names: &[&str]) -> bool {
     names.iter().any(|name| tools.contains(*name))
@@ -15,9 +21,30 @@ fn has_prefix(tools: &BTreeSet<String>, prefix: &str) -> bool {
     tools.iter().any(|name| name.starts_with(prefix))
 }
 
+fn deferred_tool_summary(spec: &ToolSpec) -> String {
+    let source = spec
+        .meta
+        .guidance
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| spec.description.trim());
+    let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut summary: String = collapsed.chars().take(MAX_DEFERRED_SUMMARY_CHARS).collect();
+    if collapsed.chars().count() > MAX_DEFERRED_SUMMARY_CHARS {
+        summary.push('…');
+    }
+    if summary.is_empty() {
+        "延迟工具".to_owned()
+    } else {
+        summary
+    }
+}
+
 pub(super) fn system_prompt(
     target: &ChatTarget,
     available_tools: &BTreeSet<String>,
+    deferred_tools: &[ToolSpec],
     plugin_tools: bool,
     mcp_tools: bool,
 ) -> String {
@@ -80,7 +107,7 @@ pub(super) fn system_prompt(
             format!("更多延迟工具（分类：{}）", categories.join("、"))
         };
         tools.push(format!(
-            "{summary}可用 tool_search 按关键词、服务器名或工具名搜索，命中后会自动加载，下一步即可直接调用"
+            "{summary}可用 tool_search 按关键词、服务器名或工具名搜索，或用 select:工具名[,工具名...] 精确加载，命中后会自动加载，下一步即可直接调用"
         ));
     }
     if has(
@@ -116,6 +143,40 @@ pub(super) fn system_prompt(
     if !tools.is_empty() {
         sections.push(format!("可用工具：\n- {}", tools.join("\n- ")));
     }
+    let mut deferred: Vec<&ToolSpec> = deferred_tools
+        .iter()
+        .filter(|spec| spec.exposure() == ToolExposure::Deferred)
+        .collect();
+    deferred.sort_by(|left, right| left.name.cmp(&right.name));
+    if !deferred.is_empty() {
+        let mut notice = String::from(
+            "延迟工具（schema 尚未加载，直接调用会失败；需要时先用 tool_search 搜索，或用 select:<工具名>[,<工具名>...] 精确加载）：",
+        );
+        let mut used = 0usize;
+        let mut omitted = 0usize;
+        let mut lines = Vec::new();
+        for spec in deferred {
+            let summary = deferred_tool_summary(spec);
+            let line = format!("- {}：{}", spec.name, summary);
+            let cost = line.chars().count() + 1;
+            if used + cost > MAX_DEFERRED_NOTICE_CHARS {
+                omitted += 1;
+                continue;
+            }
+            used += cost;
+            lines.push(line);
+        }
+        if !lines.is_empty() {
+            notice.push('\n');
+            notice.push_str(&lines.join("\n"));
+        }
+        if omitted > 0 {
+            notice.push_str(&format!(
+                "\n其余 {omitted} 个延迟工具可用 tool_search 继续发现。"
+            ));
+        }
+        sections.push(notice);
+    }
     sections.push(
         "用户消息可能附带用户上传的图片，请直接观察并据此回答，不要声称看不到图片。公司会自动注入已核实记忆与技能文档作为只读参考数据。"
             .into(),
@@ -144,14 +205,14 @@ mod tests {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let prompt = system_prompt(&target(), &tools, false, false);
+        let prompt = system_prompt(&target(), &tools, &[], false, false);
         assert!(prompt.contains("工作原则"));
         assert!(prompt.contains("直接回答"));
         assert!(prompt.contains("developer.shell"));
         assert!(prompt.contains("company.github.query"));
         assert!(!prompt.contains("company.member"));
         assert!(!prompt.contains("plugin.*"));
-        let with_plugin = system_prompt(&target(), &tools, true, true);
+        let with_plugin = system_prompt(&target(), &tools, &[], true, true);
         assert!(with_plugin.contains("plugin.*"));
         assert!(with_plugin.contains("MCP 工具"));
 
@@ -159,12 +220,52 @@ mod tests {
         with_search.insert("tool_search".into());
         with_search.insert("company.member.query".into());
         with_search.insert("mcp.github.list_issues".into());
-        let scroll = system_prompt(&target(), &with_search, false, true);
+        let scroll = system_prompt(&target(), &with_search, &[], false, true);
         assert!(scroll.contains("分类："), "{scroll}");
         assert!(
             scroll.contains("member") && scroll.contains("mcp"),
             "{scroll}"
         );
         assert!(scroll.contains("mcp 服务器：github"), "{scroll}");
+    }
+
+    #[test]
+    fn prompt_announces_unloaded_deferred_tool_names_and_select_syntax() {
+        use pg_tool_api::{ToolMeta, ToolRisk};
+
+        let tools: BTreeSet<String> = ["tool_search", "company.task.query"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let deferred = vec![
+            ToolSpec {
+                name: "company.task.match".into(),
+                description: "Match a task assignee".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                risk: ToolRisk::ReadOnly,
+                meta: ToolMeta::deferred("task")
+                    .with_guidance("根据任务描述匹配候选负责人并按当前负载排序。"),
+                ..Default::default()
+            },
+            ToolSpec {
+                name: "company.project.update".into(),
+                description: "Update project".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                risk: ToolRisk::Write,
+                meta: ToolMeta::deferred("project").with_guidance("更新项目优先级与字段。"),
+                ..Default::default()
+            },
+        ];
+        let prompt = system_prompt(&target(), &tools, &deferred, false, false);
+        assert!(prompt.contains("延迟工具（schema 尚未加载"), "{prompt}");
+        assert!(prompt.contains("select:<工具名>"), "{prompt}");
+        assert!(
+            prompt.contains("company.task.match：根据任务描述匹配候选负责人并按当前负载排序。"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("company.project.update：更新项目优先级与字段。"),
+            "{prompt}"
+        );
     }
 }
