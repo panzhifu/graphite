@@ -16,6 +16,8 @@ pub(super) mod prompt;
 mod render;
 mod session;
 mod stats;
+#[cfg(test)]
+mod tool_search_eval_tests;
 mod tools;
 
 use super::EmployeeView;
