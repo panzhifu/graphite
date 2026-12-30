@@ -14,6 +14,7 @@ mod messages;
 mod peer;
 pub(super) mod prompt;
 mod render;
+mod scroll;
 mod session;
 mod stats;
 mod timeline;
@@ -40,8 +41,9 @@ use history::InputHistory;
 use images::ChatImage;
 pub(crate) use peer::{BusyRegistry, WorkerDeliveryService};
 use pg_agent_core::{
-    AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, InterjectionBuffer,
-    InterjectionId, ModelProviderConfig, PermissionMode, Session, SessionEvent, SessionId,
+    AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ContextSnapshot,
+    InterjectionBuffer, InterjectionId, ModelProviderConfig, PermissionMode, Session, SessionEvent,
+    SessionId,
 };
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript};
 use pg_notify::NotificationSink as _;
@@ -79,6 +81,22 @@ pub(super) struct ChatState {
     follow_bottom: bool,
     /// Shortcut-triggered recording auto-sends the final transcript.
     voice_auto_send: bool,
+    /// Bounded number of newest timeline entries rendered at once.
+    visible_limit: usize,
+    /// Tool groups the user explicitly expanded to show all steps.
+    expanded_tool_groups: std::collections::HashSet<usize>,
+    /// Cached derived timeline, rebuilt only when its inputs change.
+    timeline_cache: Vec<timeline::TimelineEntry>,
+    timeline_key: Option<timeline::TimelineKey>,
+    /// Cached session metrics; recomputed after a completed/loaded session.
+    metrics_dirty: bool,
+    cached_snapshot: Option<ContextSnapshot>,
+    cached_stats: stats::ChatStats,
+    /// Coalesces streaming text updates into one repaint per frame budget.
+    stream_notify_scheduled: bool,
+    /// Session JSONL is loading in the background.
+    loading_session: bool,
+    session_request: u64,
 }
 impl Default for ChatState {
     fn default() -> Self {
@@ -107,6 +125,16 @@ impl Default for ChatState {
             message_floor_id: 0,
             follow_bottom: true,
             voice_auto_send: false,
+            visible_limit: 24,
+            expanded_tool_groups: std::collections::HashSet::new(),
+            timeline_cache: Vec::new(),
+            timeline_key: None,
+            metrics_dirty: true,
+            cached_snapshot: None,
+            cached_stats: stats::ChatStats::default(),
+            stream_notify_scheduled: false,
+            loading_session: false,
+            session_request: 0,
         }
     }
 }
@@ -114,50 +142,11 @@ impl ChatState {
     pub(super) fn active(&self) -> bool {
         self.target.is_some() && self.visible
     }
-}
-const CHAT_BOTTOM_THRESHOLD_PX: f32 = 48.;
 
-fn chat_gap_from_bottom(max_offset_y: f32, offset_y: f32) -> f32 {
-    if max_offset_y <= 0.0 {
-        0.0
-    } else {
-        (max_offset_y + offset_y).max(0.0)
+    pub(super) fn invalidate_metrics(&mut self) {
+        self.metrics_dirty = true;
     }
 }
-
-fn scroll_delta_y(delta: &gpui_kit::ScrollDelta) -> f32 {
-    match delta {
-        gpui_kit::ScrollDelta::Pixels(point) => point.y.as_f32(),
-        gpui_kit::ScrollDelta::Lines(point) => point.y * 18.0,
-        gpui_kit::ScrollDelta::Pages(point) => point.y * 180.0,
-    }
-}
-
-impl EmployeeView {
-    pub(super) fn follow_chat_bottom(&mut self) {
-        let gap = chat_gap_from_bottom(
-            self.chat.scroll.max_offset().y.as_f32(),
-            self.chat.scroll.offset().y.as_f32(),
-        );
-        if self.chat.follow_bottom || gap <= CHAT_BOTTOM_THRESHOLD_PX {
-            self.chat.follow_bottom = true;
-            self.chat.scroll.scroll_to_bottom();
-        }
-    }
-
-    pub(super) fn force_chat_bottom(&mut self) {
-        self.chat.follow_bottom = true;
-        self.chat.scroll.scroll_to_bottom();
-    }
-
-    pub(super) fn on_chat_scroll(&mut self, delta: &gpui_kit::ScrollDelta) {
-        let delta_y = scroll_delta_y(delta);
-        let max = self.chat.scroll.max_offset().y.as_f32();
-        let offset = self.chat.scroll.offset().y.as_f32() + delta_y;
-        self.chat.follow_bottom = chat_gap_from_bottom(max, offset) <= CHAT_BOTTOM_THRESHOLD_PX;
-    }
-}
-
 impl EmployeeView {
     pub(super) fn open_chat(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(person) = self.employees.get(index).cloned() else {
@@ -200,7 +189,6 @@ impl EmployeeView {
         self.chat.cancel.cancel();
         self.chat = ChatState::default();
         self.chat.visible = true;
-        self.restore_chat_session(&target.id);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(format!("给「{}」发消息…", person.name))
@@ -319,8 +307,8 @@ impl EmployeeView {
         self.chat.target = Some(target);
         self.chat.input = Some(input.clone());
         self.chat.voice = Some(voice);
+        self.load_chat_session_async(&target_id, cx);
         self.force_chat_bottom();
-        self.refresh_chat_timeline(cx);
         self.mark_employee_messages_read(&target_id, cx);
         self.sync_agent_tasks_for_selected(cx);
         input.focus_handle(cx).focus(window, cx);
@@ -355,6 +343,9 @@ impl EmployeeView {
     }
 
     pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.loading_session {
+            return;
+        }
         let Some(input) = self.chat.input.clone() else {
             return;
         };
@@ -748,18 +739,5 @@ impl EmployeeView {
             });
         });
         self.chat.task = Some(task);
-    }
-}
-
-#[cfg(test)]
-mod scroll_tests {
-    use super::chat_gap_from_bottom;
-
-    #[test]
-    fn bottom_gap_tracks_negative_scroll_offsets() {
-        assert_eq!(chat_gap_from_bottom(0.0, 0.0), 0.0);
-        assert_eq!(chat_gap_from_bottom(200.0, -200.0), 0.0);
-        assert_eq!(chat_gap_from_bottom(200.0, -100.0), 100.0);
-        assert_eq!(chat_gap_from_bottom(200.0, 0.0), 200.0);
     }
 }

@@ -154,6 +154,21 @@ impl Cache {
         }
         *self = Self::default();
     }
+
+    /// Drop cached frames for one employee after its avatar or index changed.
+    pub fn invalidate(&mut self, index: usize, cx: &mut App) {
+        let mut kept = VecDeque::with_capacity(self.frames.len());
+        for frame in self.frames.drain(..) {
+            if frame.key.index == index {
+                cx.drop_image(frame.image, None);
+            } else {
+                kept.push_back(frame);
+            }
+        }
+        self.frames = kept;
+        self.jobs.remove(&index);
+        self.errors.remove(&index);
+    }
 }
 
 impl EmployeeView {

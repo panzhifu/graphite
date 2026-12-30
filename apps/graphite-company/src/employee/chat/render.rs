@@ -22,12 +22,12 @@ use gpui_kit::{
 use pg_canvas_ui::{scroll::floating_scrollbar, voice::voice_panel};
 
 impl EmployeeView {
-    pub(crate) fn chat_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn chat_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.chat.visible {
             return None;
         }
-        let target = self.chat.target.as_ref()?;
-        let scroll = self.chat_messages(target, cx);
+        let target = self.chat.target.clone()?;
+        let scroll = self.chat_messages(&target, cx);
         let theme = cx.theme().clone();
         let scroll_area = div()
             .relative()
@@ -41,8 +41,9 @@ impl EmployeeView {
                     .overflow_y_scroll()
                     .track_scroll(&self.chat.scroll)
                     .on_scroll(cx.listener(|view, event: &gpui_kit::ScrollEvent, _, cx| {
-                        view.on_chat_scroll(&event.delta);
-                        cx.notify();
+                        if view.on_chat_scroll(&event.delta) {
+                            cx.notify();
+                        }
                     }))
                     .child(scroll),
             )

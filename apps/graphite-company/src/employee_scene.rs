@@ -175,6 +175,19 @@ impl Scene {
         }
     }
 
+    pub(crate) fn restore_view(&mut self, camera: Camera, focused: Option<usize>) {
+        self.camera = camera;
+        self.travel = None;
+        self.profile = Profile::Hidden;
+        self.press = None;
+        self.focus = focused
+            .filter(|index| *index < self.yaw.len())
+            .map(|index| Focus {
+                index,
+                previous: self.camera.clone(),
+            });
+    }
+
     pub(crate) fn camera(&self) -> &Camera {
         &self.camera
     }

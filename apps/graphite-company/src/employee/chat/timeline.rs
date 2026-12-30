@@ -2,8 +2,10 @@
 //! persisted employee-to-employee messages in chronological order.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use crate::company_workbench::message_bus::MessageRecord;
+use gpui_kit::SharedString;
 
 use super::approval::{ChatMessage, ChatToolCall, Role};
 use super::images::ChatImage;
@@ -21,8 +23,8 @@ pub(super) struct TimelineEntry {
     pub(super) sender_name: String,
     pub(super) recipient_name: Option<String>,
     pub(super) reply_to_name: Option<String>,
-    pub(super) text: String,
-    pub(super) reasoning: String,
+    pub(super) text: SharedString,
+    pub(super) reasoning: SharedString,
     pub(super) images: Vec<ChatImage>,
     pub(super) tools: Vec<ChatToolCall>,
     pub(super) status: Option<String>,
@@ -35,6 +37,75 @@ pub(super) fn roster_name(roster: &HashMap<String, String>, employee_id: &str) -
         .get(employee_id)
         .cloned()
         .unwrap_or_else(|| employee_id.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TimelineKey {
+    target_id: String,
+    target_name: String,
+    messages_len: usize,
+    last_message_len: usize,
+    last_text_len: usize,
+    last_reasoning_len: usize,
+    last_tools_len: usize,
+    last_tool_status: u8,
+    last_tool_progress_len: usize,
+    last_tool_output_len: usize,
+    streaming: bool,
+    entries_hash: u64,
+    roster_hash: u64,
+}
+
+impl TimelineKey {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        messages: &[ChatMessage],
+        records: &[MessageRecord],
+        target_id: &str,
+        target_name: &str,
+        streaming: bool,
+        roster_hash: u64,
+    ) -> Self {
+        let last = messages.last();
+        let last_tool = last.and_then(|message| message.tools.last());
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for record in records {
+            record.message_id.hash(&mut hasher);
+            record.created_at.hash(&mut hasher);
+            record.sender_employee_id.hash(&mut hasher);
+            record.reply_to_sender_id.hash(&mut hasher);
+            record.body.len().hash(&mut hasher);
+            record.deliveries.len().hash(&mut hasher);
+            for delivery in &record.deliveries {
+                delivery.recipient_employee_id.hash(&mut hasher);
+                delivery.status.hash(&mut hasher);
+                delivery
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .hash(&mut hasher);
+            }
+        }
+        Self {
+            target_id: target_id.to_owned(),
+            target_name: target_name.to_owned(),
+            messages_len: messages.len(),
+            last_message_len: last.map_or(0, |message| message.text.len()),
+            last_text_len: last.map_or(0, |message| message.text.len()),
+            last_reasoning_len: last.map_or(0, |message| message.reasoning.len()),
+            last_tools_len: last.map_or(0, |message| message.tools.len()),
+            last_tool_status: last_tool.map_or(0, |tool| match tool.status {
+                super::approval::ToolCallStatus::Running => 1,
+                super::approval::ToolCallStatus::Succeeded => 2,
+                super::approval::ToolCallStatus::Failed => 3,
+            }),
+            last_tool_progress_len: last_tool.map_or(0, |tool| tool.progress.len()),
+            last_tool_output_len: last_tool.map_or(0, |tool| tool.output.len()),
+            streaming,
+            entries_hash: hasher.finish(),
+            roster_hash,
+        }
+    }
 }
 
 pub(super) fn build_timeline(
@@ -60,8 +131,8 @@ pub(super) fn build_timeline(
                     sender_name: "你".into(),
                     recipient_name: Some(target_name.to_owned()),
                     reply_to_name: None,
-                    text: message.text.clone(),
-                    reasoning: String::new(),
+                    text: SharedString::from(message.text.clone()),
+                    reasoning: SharedString::default(),
                     images: message.images.clone(),
                     tools: Vec::new(),
                     status: None,
@@ -77,8 +148,8 @@ pub(super) fn build_timeline(
                     sender_name: roster_name(roster, target_id),
                     recipient_name: None,
                     reply_to_name: Some("你".into()),
-                    text: message.text.clone(),
-                    reasoning: message.reasoning.clone(),
+                    text: SharedString::from(message.text.clone()),
+                    reasoning: SharedString::from(message.reasoning.clone()),
                     images: Vec::new(),
                     tools: message.tools.clone(),
                     status: None,
@@ -137,8 +208,8 @@ pub(super) fn build_timeline(
                 sender_name,
                 recipient_name,
                 reply_to_name,
-                text: record.body.clone(),
-                reasoning: String::new(),
+                text: SharedString::from(record.body.clone()),
+                reasoning: SharedString::default(),
                 images: Vec::new(),
                 tools: Vec::new(),
                 status,

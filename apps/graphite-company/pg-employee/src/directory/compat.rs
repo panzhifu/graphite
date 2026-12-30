@@ -1,7 +1,8 @@
 //! GUI 与 CLI 共用的员工总览操作及返回类型。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub use super::project_compat::Project;
 use graphite_company_model::{CompanyRole, DepartmentRef, EmployeeId, EmployeeTagKind};
@@ -165,25 +166,42 @@ fn memory_of(memory: super::DirectoryMemory) -> Memory {
     }
 }
 
+#[derive(Clone, Debug)]
+struct CachedModel {
+    avatar_hash: Option<String>,
+    model: Option<Arc<Model>>,
+    error: Option<String>,
+}
+
 /// 通过员工总览提供公司业务操作。
 #[derive(Clone, Debug)]
 pub struct DirectoryCompany {
     directory: EmployeeDirectory,
+    models: Arc<Mutex<HashMap<String, CachedModel>>>,
 }
 
 impl DirectoryCompany {
     pub fn open() -> Result<Self, String> {
         let directory = EmployeeDirectory::open().map_err(err)?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            models: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     pub fn open_at(config_root: &Path) -> Result<Self, String> {
         let directory = EmployeeDirectory::open_at(config_root).map_err(err)?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            models: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     pub fn from_directory(directory: EmployeeDirectory) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            models: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     pub fn directory(&self) -> &EmployeeDirectory {
@@ -221,14 +239,40 @@ impl DirectoryCompany {
         let mut people = Vec::new();
         for node in snapshot.visible_employees() {
             let id = node.employee_id.to_string();
-            let (model, model_error) = match self
-                .directory
-                .avatar_bytes(&node.employee_id)
-                .and_then(|bytes| {
-                    Model::from_glb(&bytes, &id).map_err(super::DirectoryError::Invalid)
-                }) {
-                Ok(model) => (Some(Arc::new(model)), None),
-                Err(error) => (None, Some(error.to_string())),
+            let avatar_hash = node.avatar.as_ref().map(|asset| asset.hash.clone());
+            let cached = self
+                .models
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&id)
+                .filter(|entry| entry.avatar_hash == avatar_hash)
+                .map(|entry| (entry.model.clone(), entry.error.clone()));
+            let (model, model_error) = match cached {
+                Some(cached) => cached,
+                None => {
+                    let loaded =
+                        match self
+                            .directory
+                            .avatar_bytes(&node.employee_id)
+                            .and_then(|bytes| {
+                                Model::from_glb(&bytes, &id).map_err(super::DirectoryError::Invalid)
+                            }) {
+                            Ok(model) => (Some(Arc::new(model)), None),
+                            Err(error) => (None, Some(error.to_string())),
+                        };
+                    self.models
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(
+                            id.clone(),
+                            CachedModel {
+                                avatar_hash: avatar_hash.clone(),
+                                model: loaded.0.clone(),
+                                error: loaded.1.clone(),
+                            },
+                        );
+                    loaded
+                }
             };
             people.push(Employee {
                 display_number: if node.profile.display_number.is_empty() {
@@ -269,6 +313,7 @@ impl DirectoryCompany {
                     .collect(),
                 reviews: node.reviews.len(),
                 position: snapshot.position_of(&node.employee_id),
+                avatar_hash,
                 model,
                 model_error,
                 id,

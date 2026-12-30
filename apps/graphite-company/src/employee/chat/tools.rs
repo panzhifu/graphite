@@ -59,7 +59,14 @@ impl EmployeeView {
                         .child("点击单步查看参数与输出"),
                 ),
         );
-        for (tool_index, tool) in tools.iter().enumerate() {
+        const COLLAPSED_TOOL_LIMIT: usize = 4;
+        let show_all = self.chat.expanded_tool_groups.contains(&message_index);
+        let shown = if show_all {
+            tools.len()
+        } else {
+            tools.len().min(COLLAPSED_TOOL_LIMIT)
+        };
+        for (tool_index, tool) in tools.iter().enumerate().take(shown) {
             let expanded = self
                 .chat
                 .expanded_tools
@@ -186,6 +193,46 @@ impl EmployeeView {
                 card = card.child(details);
             }
             section = section.child(card);
+        }
+        if tools.len() > shown {
+            let hidden = tools.len() - shown;
+            section = section.child(
+                div()
+                    .id(("chat-tools-toggle", message_index))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .py(px(3.))
+                    .rounded(px(7.))
+                    .text_size(px(10.))
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(theme.muted))
+                    .child(format!("还有 {hidden} 步工具调用 · 点击展开"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.chat.expanded_tool_groups.insert(message_index);
+                        cx.notify();
+                    })),
+            );
+        } else if show_all && tools.len() > COLLAPSED_TOOL_LIMIT {
+            section = section.child(
+                div()
+                    .id(("chat-tools-collapse", message_index))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .py(px(3.))
+                    .rounded(px(7.))
+                    .text_size(px(10.))
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(theme.muted))
+                    .child("收起工具步骤")
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.chat.expanded_tool_groups.remove(&message_index);
+                        cx.notify();
+                    })),
+            );
         }
         section.into_any_element()
     }

@@ -18,6 +18,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use pg_employee::directory::Employee;
 use std::time::Instant;
 
 impl EmployeeView {
@@ -42,8 +43,7 @@ impl EmployeeView {
         if self.task_panel.is_some() {
             return;
         }
-        self.reset(cx);
-        self.scene.leave();
+        self.prepare_side_panel(cx);
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| TaskPanel::new(window, cx));
         cx.subscribe_in(
@@ -67,8 +67,7 @@ impl EmployeeView {
         if self.plugin_panel.is_some() {
             return;
         }
-        self.reset(cx);
-        self.scene.leave();
+        self.prepare_side_panel(cx);
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| PluginPanel::new(window, cx));
         cx.subscribe_in(
@@ -89,8 +88,7 @@ impl EmployeeView {
     }
 
     pub(super) fn open_skill_market_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset(cx);
-        self.scene.leave();
+        self.prepare_side_panel(cx);
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| SkillMarketPanel::new(window, cx));
         cx.subscribe_in(
@@ -111,8 +109,7 @@ impl EmployeeView {
     }
 
     pub(super) fn open_assets_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset(cx);
-        self.scene.leave();
+        self.prepare_side_panel(cx);
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| AssetPanel::new(window, cx));
         cx.subscribe_in(
@@ -197,8 +194,7 @@ impl EmployeeView {
     }
 
     pub(super) fn open_skills_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset(cx);
-        self.scene.leave();
+        self.prepare_side_panel(cx);
         self.focus.focus(window, cx);
         self.show_document_panel_at(DocumentCanvas::Skills, None, window, cx);
     }
@@ -266,10 +262,110 @@ impl EmployeeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reset(cx);
-        self.scene.leave();
+        self.prepare_side_panel(cx);
         self.focus.focus(window, cx);
         self.show_document_panel_at(DocumentCanvas::Documents, selected, window, cx);
+    }
+
+    /// Pause the employee canvas while opening a side panel: hide the chat and
+    /// close the profile drawer, but keep chat state, scene focus, camera and
+    /// rendered model frames intact.
+    pub(super) fn prepare_side_panel(&mut self, cx: &mut Context<Self>) {
+        self.left_tab = super::left_panel::LeftTab::Chat;
+        self.agent_task_panel = None;
+        self.panel = None;
+        self.task_panel = None;
+        self.document_panel = None;
+        self.asset_panel = None;
+        self.skill_market_panel = None;
+        self.plugin_panel = None;
+        #[cfg(feature = "agent")]
+        self.detach_chat(cx);
+        self.refresh_id += 1;
+        if let Some(pilot) = &mut self.pilot {
+            pilot.close();
+        }
+        self.pressed = None;
+        self.scene.leave();
+    }
+
+    /// Apply a refreshed roster while preserving the current scene view and
+    /// portrait cache whenever possible. Returns the new index of the focused
+    /// employee, if one was focused before the update.
+    pub(super) fn apply_people(
+        &mut self,
+        people: Vec<Employee>,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let focused_id = self
+            .scene
+            .focused()
+            .and_then(|index| self.employees.get(index))
+            .map(|person| person.id.clone());
+        let same_order = self.employees.len() == people.len()
+            && self
+                .employees
+                .iter()
+                .zip(people.iter())
+                .all(|(old, new)| old.id == new.id);
+        if same_order {
+            for (index, (old, new)) in self.employees.iter().zip(people.iter()).enumerate() {
+                if old.avatar_hash != new.avatar_hash {
+                    self.cache.invalidate(index, cx);
+                }
+            }
+            self.employees = people;
+            let positions = self
+                .employees
+                .iter()
+                .map(|person| {
+                    person
+                        .position
+                        .map(|(x, y)| pg_model::Point2D::from_f64(x, y))
+                })
+                .collect();
+            self.scene.set_positions(positions);
+            return focused_id
+                .and_then(|id| self.employees.iter().position(|person| person.id == id));
+        }
+        let camera = self.scene.camera().clone();
+        let focused = focused_id
+            .as_ref()
+            .and_then(|id| people.iter().position(|person| &person.id == id));
+        self.employees = people;
+        self.cache.clear(cx);
+        self.scene = Self::scene_for(&self.employees);
+        self.scene.resize(self.viewport.0, self.viewport.1);
+        self.scene.restore_view(camera, focused);
+        if focused_id.is_some() && focused.is_none() {
+            if let Some(pilot) = &mut self.pilot {
+                pilot.close();
+            }
+            #[cfg(feature = "agent")]
+            self.detach_chat(cx);
+        }
+        focused
+    }
+
+    fn focus_employee_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.employees.iter().position(|person| person.id == id) else {
+            return;
+        };
+        let Some(spot) = self
+            .scene
+            .spots()
+            .into_iter()
+            .find(|spot| spot.index == index)
+        else {
+            return;
+        };
+        self.scene.down(spot.x, spot.y, Some(index));
+        self.scene.up(spot.x, spot.y, Some(index), Instant::now());
+        if let Some(pilot) = &mut self.pilot {
+            pilot.show(self.employees.get(index), window, cx);
+        }
+        #[cfg(feature = "agent")]
+        self.open_chat(index, window, cx);
     }
 
     pub(super) fn close_side_panels(
@@ -285,8 +381,8 @@ impl EmployeeView {
         self.skill_market_panel = None;
         self.plugin_panel = None;
         self.focus.focus(window, cx);
-        if employee.is_some() {
-            self.refresh_people(employee, window, cx);
+        if let Some(id) = employee {
+            self.focus_employee_by_id(&id, window, cx);
         }
         cx.notify();
     }
@@ -298,8 +394,7 @@ impl EmployeeView {
         let Some(company) = self.pilot.as_ref().and_then(|p| p.store.clone()) else {
             return;
         };
-        self.reset(cx);
-        self.scene.leave();
+        self.prepare_side_panel(cx);
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| Management::new(company, window, cx));
         cx.subscribe_in(
@@ -328,7 +423,9 @@ impl EmployeeView {
     ) {
         self.panel = None;
         self.focus.focus(window, cx);
-        self.refresh_people(employee, window, cx);
+        if let Some(id) = employee {
+            self.focus_employee_by_id(&id, window, cx);
+        }
         cx.notify();
     }
 
@@ -356,28 +453,13 @@ impl EmployeeView {
                     Err(error) => view.error = Some(error),
                     Ok(people) => {
                         view.error = None;
-                        view.employees = people;
-                        view.cache.clear(cx);
-                        view.scene = EmployeeView::scene_for(&view.employees);
-                        view.scene.resize(view.viewport.0, view.viewport.1);
-                        let sync_target = employee.clone().or_else(|| {
-                            view.scene
-                                .focused()
-                                .and_then(|index| view.employees.get(index))
-                                .map(|person| person.id.clone())
-                        });
-                        if let Some(id) = sync_target
-                            && let Some(index) = view.employees.iter().position(|p| p.id == id)
-                            && let Some(spot) =
-                                view.scene.spots().iter().find(|spot| spot.index == index)
-                            && let Some(pilot) = &mut view.pilot
-                        {
-                            if employee.is_some() {
-                                view.scene.down(spot.x, spot.y, Some(index));
-                                view.scene.up(spot.x, spot.y, Some(index), Instant::now());
-                                pilot.show(view.employees.get(index), window, cx);
-                            } else {
-                                pilot.sync_drawer_person(view.employees.get(index), cx);
+                        let focused = view.apply_people(people, cx);
+                        if let Some(id) = employee {
+                            view.focus_employee_by_id(&id, window, cx);
+                        } else if let Some(index) = focused {
+                            let person = view.employees.get(index).cloned();
+                            if let Some(pilot) = &mut view.pilot {
+                                pilot.sync_drawer_person(person.as_ref(), cx);
                             }
                         }
                     }

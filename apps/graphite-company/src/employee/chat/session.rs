@@ -9,6 +9,7 @@ use super::approval::{
 use super::history::InputHistory;
 use super::images;
 use super::message_panel;
+use gpui_kit::Context;
 use pg_agent_core::{Session, SessionEvent, SessionId, SessionStore};
 use std::path::{Path, PathBuf};
 
@@ -149,31 +150,71 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
 }
 
 impl EmployeeView {
-    pub(super) fn restore_chat_session(&mut self, employee_id: &str) {
-        match load_latest(employee_id) {
-            Ok(Some(loaded)) => {
-                self.chat.messages = messages(&loaded);
-                self.chat.history = InputHistory::from_session(&loaded);
-                self.chat.message_floor_id = message_panel::session_timeline_floor(&loaded);
-                self.chat.message_entries.clear();
-                self.chat.session = loaded;
-            }
-            Ok(None) => {
-                let fresh = Session::new(SessionId::generate());
-                if let Err(error) = save(employee_id, &fresh) {
-                    self.chat.error = Some(format!("创建会话失败 · {error}"));
+    pub(super) fn load_chat_session_async(&mut self, employee_id: &str, cx: &mut Context<Self>) {
+        self.chat.session_request = self.chat.session_request.wrapping_add(1);
+        let request = self.chat.session_request;
+        self.chat.loading_session = true;
+        self.chat.error = None;
+        self.chat.metrics_dirty = true;
+        let id = employee_id.to_owned();
+        cx.spawn(async move |weak, cx| {
+            let (id, loaded) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = load_latest(&id).map(|session| match session {
+                        Some(session) => {
+                            let messages = messages(&session);
+                            let history = InputHistory::from_session(&session);
+                            let floor = message_panel::session_timeline_floor(&session);
+                            (messages, history, floor, session, None)
+                        }
+                        None => {
+                            let fresh = Session::new(SessionId::generate());
+                            let save_error = save(&id, &fresh).err();
+                            (Vec::new(), InputHistory::default(), 0, fresh, save_error)
+                        }
+                    });
+                    (id, result)
+                })
+                .await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.chat.session_request != request
+                    || view
+                        .chat
+                        .target
+                        .as_ref()
+                        .is_none_or(|target| target.id != id)
+                {
+                    return;
                 }
-                self.chat.message_floor_id = 0;
-                self.chat.message_entries.clear();
-                self.chat.session = fresh;
-            }
-            Err(error) => {
-                self.chat.error = Some(format!("读取历史会话失败 · {error}"));
-                self.chat.session = Session::new(SessionId::generate());
-                self.chat.message_floor_id = 0;
-                self.chat.message_entries.clear();
-            }
-        }
+                view.chat.loading_session = false;
+                match loaded {
+                    Ok((messages, history, floor, session, save_error)) => {
+                        view.chat.messages = messages;
+                        view.chat.history = history;
+                        view.chat.message_floor_id = floor;
+                        view.chat.message_entries.clear();
+                        view.chat.session = session;
+                        view.chat.metrics_dirty = true;
+                        if let Some(error) = save_error {
+                            view.chat.error = Some(format!("创建会话失败 · {error}"));
+                        }
+                    }
+                    Err(error) => {
+                        view.chat.error = Some(format!("读取历史会话失败 · {error}"));
+                        view.chat.messages.clear();
+                        view.chat.message_floor_id = 0;
+                        view.chat.message_entries.clear();
+                        view.chat.session = Session::new(SessionId::generate());
+                        view.chat.metrics_dirty = true;
+                    }
+                }
+                view.refresh_chat_timeline(cx);
+                view.force_chat_bottom();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

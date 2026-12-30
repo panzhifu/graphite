@@ -177,7 +177,7 @@ impl EmployeeView {
         }
         let message = super::approval::assistant_message_mut(&mut self.chat.messages);
         super::approval::record_tool_progress(message, &name, progress);
-        cx.notify();
+        self.schedule_chat_stream_notify(cx);
     }
 }
 

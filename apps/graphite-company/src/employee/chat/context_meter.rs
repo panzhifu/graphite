@@ -71,7 +71,18 @@ fn meter_row(label: &str, value: String, swatch: Option<Hsla>, theme: &Theme) ->
 }
 
 impl EmployeeView {
-    pub(super) fn context_meter_snapshot(&self) -> Option<ContextSnapshot> {
+    /// Recompute session stats and context occupancy only when the session
+    /// changed, not on every frame/delta.
+    pub(super) fn ensure_chat_metrics(&mut self) {
+        if !self.chat.metrics_dirty {
+            return;
+        }
+        self.chat.cached_snapshot = self.compute_context_meter_snapshot();
+        self.chat.cached_stats = ChatStats::from_session(&self.chat.session);
+        self.chat.metrics_dirty = false;
+    }
+
+    fn compute_context_meter_snapshot(&self) -> Option<ContextSnapshot> {
         let budget = ContextBudget::new(
             self.config.ai.context_max_events,
             self.config.ai.context_max_chars,
@@ -122,16 +133,22 @@ impl EmployeeView {
         context_snapshot_with_spec(session, budget, Some(&spec))
     }
 
+    pub(super) fn context_meter_snapshot(&mut self) -> Option<ContextSnapshot> {
+        self.ensure_chat_metrics();
+        self.chat.cached_snapshot.clone()
+    }
+
     /// Composer-dock style readings placed at the bottom of the left chat
     /// panel: activity (turns/steps/speed), token usage (total/cache hit) and
     /// the context-occupancy ring.
     pub(super) fn chat_status_dock(
-        &self,
+        &mut self,
         snapshot: Option<&ContextSnapshot>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.ensure_chat_metrics();
         let theme = cx.theme();
-        let stats = ChatStats::from_session(&self.chat.session);
+        let stats = &self.chat.cached_stats;
         let show_activity = stats.steps > 0;
         let show_usage = stats.total_tokens() > 0;
         if !show_activity && !show_usage && snapshot.is_none() {

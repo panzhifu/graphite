@@ -314,8 +314,16 @@ impl EmployeeView {
             return;
         }
         self.chat.session = fresh;
+        self.chat.session_request = self.chat.session_request.wrapping_add(1);
+        self.chat.loading_session = false;
         self.chat.messages.clear();
         self.chat.message_entries.clear();
+        self.chat.timeline_cache.clear();
+        self.chat.timeline_key = None;
+        self.chat.visible_limit = 24;
+        self.chat.expanded_tool_groups.clear();
+        self.chat.expanded_tools.clear();
+        self.chat.metrics_dirty = true;
         self.chat.message_floor_id = floor;
         self.chat.follow_bottom = true;
         self.chat.history.clear();

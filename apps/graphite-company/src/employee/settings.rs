@@ -82,6 +82,10 @@ impl EmployeeView {
         use pg_config::ConfigStore as _;
         if let Ok(config) = pg_config::FileConfigStore::with_default_directory().load() {
             self.config = config;
+            #[cfg(feature = "agent")]
+            {
+                self.chat.invalidate_metrics();
+            }
         }
         self.ai_model.update(cx, |input, cx| {
             input.set_value(self.config.ai.model.clone(), window, cx)
@@ -121,6 +125,10 @@ impl EmployeeView {
         self.config.ai = updated.ai;
         self.config.context = updated.context;
         self.config.voice = updated.voice;
+        #[cfg(feature = "agent")]
+        {
+            self.chat.invalidate_metrics();
+        }
         Ok(())
     }
 

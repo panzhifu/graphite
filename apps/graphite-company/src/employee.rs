@@ -258,8 +258,6 @@ impl EmployeeView {
             view.window_active = window.is_window_active();
             if !window.is_window_active() {
                 view.leave(cx);
-            } else {
-                view.refresh_people(None, window, cx);
             }
         })
         .detach();
@@ -333,11 +331,6 @@ impl EmployeeView {
         let Some(store) = self.pilot.as_ref().and_then(|pilot| pilot.store.clone()) else {
             return;
         };
-        let focused_id = self
-            .scene
-            .focused()
-            .and_then(|index| self.employees.get(index))
-            .map(|person| person.id.clone());
         self.loading = Some(cx.spawn(async move |this, cx| {
             let people = cx
                 .background_executor()
@@ -349,28 +342,12 @@ impl EmployeeView {
                     Err(error) => view.error = Some(error),
                     Ok(people) => {
                         view.error = None;
-                        view.employees = people;
-                        view.cache.clear(cx);
-                        let focused = focused_id.as_ref().and_then(|id| {
-                            view.employees.iter().position(|person| &person.id == id)
-                        });
-                        view.scene = EmployeeView::scene_for(&view.employees);
-                        view.scene.resize(view.viewport.0, view.viewport.1);
-                        if let Some(index) = focused
-                            && let Some(spot) =
-                                view.scene.spots().iter().find(|spot| spot.index == index)
-                        {
-                            view.scene.down(spot.x, spot.y, Some(index));
-                            view.scene.up(spot.x, spot.y, Some(index), Instant::now());
+                        let focused = view.apply_people(people, cx);
+                        if let Some(index) = focused {
                             let person = view.employees.get(index).cloned();
                             if let Some(pilot) = &mut view.pilot {
                                 pilot.sync_drawer_person(person.as_ref(), cx);
                             }
-                        } else if focused_id.is_some() {
-                            if let Some(pilot) = &mut view.pilot {
-                                pilot.close();
-                            }
-                            view.detach_chat(cx);
                         }
                         if let Some(panel) = view.panel.clone() {
                             panel.update(cx, |panel, cx| panel.refresh(cx));

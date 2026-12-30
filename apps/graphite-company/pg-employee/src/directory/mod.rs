@@ -129,6 +129,9 @@ pub struct Employee {
     pub reviews: usize,
     /// Persisted gallery center in overview-canvas coordinates, when placed.
     pub position: Option<(f64, f64)>,
+    /// Content hash of the avatar asset, used to reuse parsed models and
+    /// rendered portrait frames across refreshes.
+    pub avatar_hash: Option<String>,
     #[serde(skip)]
     pub model: Option<Arc<Model>>,
     pub model_error: Option<String>,

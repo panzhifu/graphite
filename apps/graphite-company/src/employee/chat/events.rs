@@ -22,8 +22,14 @@ fn tool_changes_people(name: &str) -> bool {
             | "company.permission"
             | "company.department.create"
             | "company.department.update"
-            | "company.department.query"
-    ) || name.starts_with("company.memory.")
+            | "company.department.delete"
+            | "company.memory.propose"
+            | "company.memory.review"
+            | "company.memory.supersede"
+            | "company.memory.disable"
+            | "company.memory.forget"
+            | "company.memory.archive"
+    )
 }
 
 impl EmployeeView {
@@ -45,8 +51,7 @@ impl EmployeeView {
                 if let Some(target) = self.chat.target.as_ref() {
                     self.speech.text_delta(&target.id, &delta);
                 }
-                self.follow_chat_bottom();
-                cx.notify();
+                self.schedule_chat_stream_notify(cx);
             }
             ChatEvent::Reasoning(delta) => {
                 if self.chat.cancel.is_cancelled() {
@@ -61,8 +66,7 @@ impl EmployeeView {
                 {
                     message.reasoning.push_str(&delta);
                 }
-                self.follow_chat_bottom();
-                cx.notify();
+                self.schedule_chat_stream_notify(cx);
             }
             ChatEvent::ToolCall { name, arguments } => {
                 if self.chat.cancel.is_cancelled() {
@@ -136,6 +140,7 @@ impl EmployeeView {
                     .map(|message| message.text.clone())
                     .unwrap_or_default();
                 self.chat.session = *session;
+                self.chat.metrics_dirty = true;
                 self.chat.streaming = false;
                 self.chat.approval = None;
                 approval::mark_unfinished_tools(
@@ -274,9 +279,13 @@ mod tests {
         for name in [
             "company.skill.load",
             "company.member.query",
+            "company.department.query",
+            "company.memory.query",
             "developer.shell",
         ] {
             assert!(!tool_changes_people(name), "{name}");
         }
+        assert!(tool_changes_people("company.department.delete"));
+        assert!(tool_changes_people("company.memory.propose"));
     }
 }

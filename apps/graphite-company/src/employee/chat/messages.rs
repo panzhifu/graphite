@@ -2,7 +2,7 @@
 
 use super::super::EmployeeView;
 use super::approval::{ChatTarget, ToolCallStatus};
-use super::timeline::{TimelineRole, build_timeline};
+use super::timeline::{TimelineKey, TimelineRole, build_timeline};
 use gpui_kit::{
     Context, FontWeight, IntoElement, ObjectFit, ParentElement, Styled, StyledImage,
     component::{ActiveTheme, Sizable as _, button::Button, h_flex, text::TextView, v_flex},
@@ -10,39 +10,79 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
+use pg_employee::directory::Employee;
+use std::hash::{Hash, Hasher};
+
+fn roster_hash(employees: &[Employee]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for employee in employees {
+        employee.id.hash(&mut hasher);
+        employee.name.hash(&mut hasher);
+        employee.display_number.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn roster_map(employees: &[Employee]) -> std::collections::HashMap<String, String> {
+    employees
+        .iter()
+        .map(|employee| {
+            let display = if employee.display_number.is_empty() {
+                employee.id.as_str()
+            } else {
+                employee.display_number.as_str()
+            };
+            (
+                employee.id.clone(),
+                format!("{}（{display}）", employee.name),
+            )
+        })
+        .collect()
+}
 
 impl EmployeeView {
     pub(super) fn chat_messages(
-        &self,
+        &mut self,
         target: &ChatTarget,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let theme = cx.theme();
-        let roster: std::collections::HashMap<String, String> = self
-            .employees
-            .iter()
-            .map(|employee| {
-                let display = if employee.display_number.is_empty() {
-                    employee.id.as_str()
-                } else {
-                    employee.display_number.as_str()
-                };
-                (
-                    employee.id.clone(),
-                    format!("{}（{display}）", employee.name),
-                )
-            })
-            .collect();
-        let entries = build_timeline(
+        let roster_hash = roster_hash(&self.employees);
+        let key = TimelineKey::new(
             &self.chat.messages,
             &self.chat.message_entries,
             &target.id,
             &target.name,
-            &roster,
             self.chat.streaming,
+            roster_hash,
         );
+        if self.chat.timeline_key.as_ref() != Some(&key) {
+            let roster = roster_map(&self.employees);
+            let entries = build_timeline(
+                &self.chat.messages,
+                &self.chat.message_entries,
+                &target.id,
+                &target.name,
+                &roster,
+                self.chat.streaming,
+            );
+            self.chat.timeline_cache = entries;
+            self.chat.timeline_key = Some(key);
+        }
         let mut scroll = v_flex().w_full().p_3().pb_4();
-        if entries.is_empty() {
+        let total = self.chat.timeline_cache.len();
+        if self.chat.loading_session {
+            scroll = scroll.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("正在加载会话…"),
+            );
+            if total == 0 {
+                return scroll.into_any_element();
+            }
+        }
+        if total == 0 {
             scroll = scroll.child(
                 div()
                     .text_xs()
@@ -50,7 +90,34 @@ impl EmployeeView {
                     .child(format!("向「{}」发送消息开始对话。", target.name)),
             );
         }
-        for (index, entry) in entries.iter().enumerate() {
+        let limit = self.chat.visible_limit.max(1);
+        let start = total.saturating_sub(limit);
+        if start > 0 {
+            let older = start;
+            scroll = scroll.child(
+                div().w_full().mb_3().flex().justify_center().child(
+                    div()
+                        .id("employee-chat-load-older")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(theme.muted))
+                        .child(format!("显示更早消息（还有 {older} 条）"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.chat.visible_limit = view.chat.visible_limit.saturating_add(24);
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        let entries = &self.chat.timeline_cache;
+        for (offset, entry) in entries[start..].iter().enumerate() {
+            let index = start + offset;
             if entry.role == TimelineRole::Operator {
                 scroll = scroll.child(
                     h_flex().w_full().justify_end().mb_3().child(
@@ -231,7 +298,7 @@ impl EmployeeView {
                 ),
             );
         }
-        scroll
+        scroll.into_any_element()
     }
 }
 
