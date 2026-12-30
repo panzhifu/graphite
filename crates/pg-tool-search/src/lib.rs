@@ -36,29 +36,177 @@ pub fn max_limit() -> usize {
     20
 }
 
-/// Search all supplied specs without filtering.
-pub fn search(specs: &[ToolSpec], query: &str, limit: usize) -> Vec<SearchHit> {
-    if limit == 0 {
-        return Vec::new();
-    }
-    search_iter(specs.iter(), query, limit)
+/// Prebuilt BM25 documents for one tool catalog snapshot.
+///
+/// Build once per resolved tool set, then reuse it across searches in the same
+/// turn or across turns whose resolved specs still match.
+pub struct ToolSearchIndex {
+    documents: Vec<Document>,
 }
 
-/// Find a deferred tool whose normalized full name equals the query.
-/// Returns the original tool name so callers can distinguish an already-loaded
-/// exact match from an unrelated partial match.
-pub fn exact_tool_match<'a>(specs: &'a [ToolSpec], query: &str) -> Option<&'a str> {
-    let normalized_query = normalize_tool_name(query);
-    if normalized_query.is_empty() {
-        return None;
+impl ToolSearchIndex {
+    pub fn new(specs: &[ToolSpec]) -> Self {
+        Self {
+            documents: specs.iter().map(Document::from_spec).collect(),
+        }
     }
-    specs
-        .iter()
-        .find(|spec| {
-            spec.exposure() == ToolExposure::Deferred
-                && normalize_tool_name(&spec.name) == normalized_query
-        })
-        .map(|spec| spec.name.as_str())
+
+    /// Find a deferred tool whose normalized full name equals the query.
+    pub fn exact_tool_match<'a>(&'a self, query: &str) -> Option<&'a str> {
+        let normalized_query = normalize_tool_name(query);
+        if normalized_query.is_empty() {
+            return None;
+        }
+        self.documents
+            .iter()
+            .find(|doc| doc.deferred && doc.normalized_name == normalized_query)
+            .map(|doc| doc.name.as_str())
+    }
+
+    /// Search deferred tools not present in `loaded`.
+    pub fn search(&self, loaded: &[String], query: &str, limit: usize) -> Vec<SearchHit> {
+        let limit = limit.clamp(1, max_limit());
+        self.search_filtered(Some(loaded), true, query, limit)
+    }
+
+    /// Search all indexed tools, including direct tools (used by generic search callers).
+    pub fn search_all(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        self.search_filtered(None, false, query, limit)
+    }
+
+    fn search_filtered(
+        &self,
+        loaded: Option<&[String]>,
+        deferred_only: bool,
+        query: &str,
+        limit: usize,
+    ) -> Vec<SearchHit> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let candidates: Vec<&Document> = self
+            .documents
+            .iter()
+            .filter(|doc| !deferred_only || doc.deferred)
+            .filter(|doc| !loaded.is_some_and(|loaded| loaded.iter().any(|name| name == &doc.name)))
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let normalized_query = normalize_tool_name(trimmed);
+        if !normalized_query.is_empty()
+            && let Some(exact) = candidates
+                .iter()
+                .find(|doc| doc.normalized_name == normalized_query)
+        {
+            return vec![SearchHit {
+                name: exact.name.clone(),
+                score: 100.0,
+            }];
+        }
+        let query_terms = unique_tokens(tokenize(query));
+        if query_terms.is_empty() {
+            return Vec::new();
+        }
+        let total = candidates.len() as f32;
+        let avg_text_len =
+            (candidates.iter().map(|doc| doc.text_len).sum::<f32>() / total).max(1.0);
+        let doc_freq: HashMap<&str, usize> = query_terms
+            .iter()
+            .map(|term| {
+                let count = candidates
+                    .iter()
+                    .filter(|doc| doc.has_term(term.as_str()))
+                    .count();
+                (term.as_str(), count)
+            })
+            .collect();
+        let query_set: HashSet<&str> = query_terms.iter().map(String::as_str).collect();
+        let full_name_bonus = query_terms
+            .iter()
+            .map(|term| {
+                let df = *doc_freq.get(term.as_str()).unwrap_or(&0);
+                idf(df, total)
+            })
+            .sum::<f32>();
+
+        let mut ranked: Vec<(SearchHit, usize, bool)> = candidates
+            .into_iter()
+            .filter_map(|doc| {
+                let norm = K1 * (1.0 - B + B * doc.text_len / avg_text_len);
+                let mut score = 0.0_f32;
+                let mut covered = 0usize;
+                for term in &query_terms {
+                    let df = *doc_freq.get(term.as_str()).unwrap_or(&0);
+                    let term_idf = idf(df, total);
+                    let mut weight = 0.0_f32;
+                    if doc.name_terms.contains(term) {
+                        weight += NAME_WEIGHT;
+                    }
+                    if doc.keyword_terms.contains(term) {
+                        weight += KEYWORD_WEIGHT;
+                    }
+                    if doc.category_terms.contains(term) {
+                        weight += CATEGORY_WEIGHT;
+                    }
+                    if let Some(&count) = doc.text_counts.get(term) {
+                        let tf = count as f32;
+                        weight += (tf * (K1 + 1.0)) / (tf + norm);
+                    }
+                    if weight > 0.0 {
+                        covered += 1;
+                        score += term_idf * weight;
+                    }
+                }
+                if score <= 0.0 {
+                    return None;
+                }
+                if !doc.local_name_terms.is_empty()
+                    && doc
+                        .local_name_terms
+                        .iter()
+                        .all(|term| query_set.contains(term.as_str()))
+                {
+                    score += full_name_bonus;
+                }
+                let exact = !normalized_query.is_empty()
+                    && is_exact_name_query(&normalized_query, &doc.normalized_name);
+                Some((
+                    SearchHit {
+                        name: doc.name.clone(),
+                        score,
+                    },
+                    covered,
+                    exact,
+                ))
+            })
+            .collect();
+        ranked.sort_by(
+            |(left_hit, left_covered, left_exact), (right_hit, right_covered, right_exact)| {
+                right_exact
+                    .cmp(left_exact)
+                    .then_with(|| right_covered.cmp(left_covered))
+                    .then_with(|| {
+                        right_hit
+                            .score
+                            .partial_cmp(&left_hit.score)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| left_hit.name.cmp(&right_hit.name))
+            },
+        );
+        ranked.truncate(limit);
+        ranked.into_iter().map(|(hit, _, _)| hit).collect()
+    }
+}
+
+/// Search all supplied specs without filtering.
+pub fn search(specs: &[ToolSpec], query: &str, limit: usize) -> Vec<SearchHit> {
+    ToolSearchIndex::new(specs).search_all(query, limit)
 }
 
 /// Search only deferred specs that are allowed by the caller's permission set
@@ -69,133 +217,7 @@ pub fn search_deferred(
     query: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
-    let limit = limit.clamp(1, max_limit());
-    let candidates = specs.iter().filter(|spec| {
-        spec.exposure() == ToolExposure::Deferred && !loaded.iter().any(|name| name == &spec.name)
-    });
-    search_iter(candidates, query, limit)
-}
-
-fn search_iter<'a>(
-    specs: impl Iterator<Item = &'a ToolSpec>,
-    query: &str,
-    limit: usize,
-) -> Vec<SearchHit> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let candidates: Vec<&ToolSpec> = specs.collect();
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let normalized_query = normalize_tool_name(trimmed);
-    if !normalized_query.is_empty()
-        && let Some(exact) = candidates
-            .iter()
-            .find(|spec| normalize_tool_name(&spec.name) == normalized_query)
-    {
-        return vec![SearchHit {
-            name: exact.name.clone(),
-            score: 100.0,
-        }];
-    }
-    let query_terms = unique_tokens(tokenize(query));
-    if query_terms.is_empty() {
-        return Vec::new();
-    }
-    let docs: Vec<Document> = candidates
-        .iter()
-        .map(|spec| Document::from_spec(spec))
-        .collect();
-    let total = docs.len() as f32;
-    let avg_text_len = (docs.iter().map(|doc| doc.text_len).sum::<f32>() / total).max(1.0);
-    let doc_freq: HashMap<&str, usize> = query_terms
-        .iter()
-        .map(|term| {
-            let count = docs
-                .iter()
-                .filter(|doc| doc.has_term(term.as_str()))
-                .count();
-            (term.as_str(), count)
-        })
-        .collect();
-    let query_set: HashSet<&str> = query_terms.iter().map(String::as_str).collect();
-    let full_name_bonus = query_terms
-        .iter()
-        .map(|term| {
-            let df = *doc_freq.get(term.as_str()).unwrap_or(&0);
-            idf(df, total)
-        })
-        .sum::<f32>();
-
-    let mut ranked: Vec<(SearchHit, usize, bool)> = docs
-        .into_iter()
-        .filter_map(|doc| {
-            let norm = K1 * (1.0 - B + B * doc.text_len / avg_text_len);
-            let mut score = 0.0_f32;
-            let mut covered = 0usize;
-            for term in &query_terms {
-                let df = *doc_freq.get(term.as_str()).unwrap_or(&0);
-                let term_idf = idf(df, total);
-                let mut weight = 0.0_f32;
-                if doc.name_terms.contains(term) {
-                    weight += NAME_WEIGHT;
-                }
-                if doc.keyword_terms.contains(term) {
-                    weight += KEYWORD_WEIGHT;
-                }
-                if doc.category_terms.contains(term) {
-                    weight += CATEGORY_WEIGHT;
-                }
-                if let Some(&count) = doc.text_counts.get(term) {
-                    let tf = count as f32;
-                    weight += (tf * (K1 + 1.0)) / (tf + norm);
-                }
-                if weight > 0.0 {
-                    covered += 1;
-                    score += term_idf * weight;
-                }
-            }
-            if score <= 0.0 {
-                return None;
-            }
-            if !doc.local_name_terms.is_empty()
-                && doc
-                    .local_name_terms
-                    .iter()
-                    .all(|term| query_set.contains(term.as_str()))
-            {
-                score += full_name_bonus;
-            }
-            let exact =
-                !normalized_query.is_empty() && is_exact_name_query(&normalized_query, &doc.name);
-            Some((
-                SearchHit {
-                    name: doc.name,
-                    score,
-                },
-                covered,
-                exact,
-            ))
-        })
-        .collect();
-    ranked.sort_by(
-        |(left_hit, left_covered, left_exact), (right_hit, right_covered, right_exact)| {
-            right_exact
-                .cmp(left_exact)
-                .then_with(|| right_covered.cmp(left_covered))
-                .then_with(|| {
-                    right_hit
-                        .score
-                        .partial_cmp(&left_hit.score)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .then_with(|| left_hit.name.cmp(&right_hit.name))
-        },
-    );
-    ranked.truncate(limit);
-    ranked.into_iter().map(|(hit, _, _)| hit).collect()
+    ToolSearchIndex::new(specs).search(loaded, query, limit)
 }
 
 fn idf(df: usize, total: f32) -> f32 {
@@ -205,6 +227,8 @@ fn idf(df: usize, total: f32) -> f32 {
 
 struct Document {
     name: String,
+    normalized_name: String,
+    deferred: bool,
     name_terms: HashSet<String>,
     local_name_terms: Vec<String>,
     keyword_terms: HashSet<String>,
@@ -247,6 +271,8 @@ impl Document {
         let text_len = (text_tokens.len() as f32).max(1.0);
         Self {
             name: spec.name.clone(),
+            normalized_name: normalize_tool_name(&spec.name),
+            deferred: spec.exposure() == ToolExposure::Deferred,
             name_terms,
             local_name_terms,
             keyword_terms,
@@ -293,8 +319,7 @@ fn normalize_tool_name(name: &str) -> String {
     normalized
 }
 
-fn is_exact_name_query(normalized_query: &str, name: &str) -> bool {
-    let normalized_name = normalize_tool_name(name);
+fn is_exact_name_query(normalized_query: &str, normalized_name: &str) -> bool {
     normalized_name == normalized_query
         || normalized_name.ends_with(&format!("_{normalized_query}"))
 }
@@ -663,6 +688,40 @@ mod tests {
         assert_eq!(hits[0].name, "company.report");
         let hits = search_deferred(&specs, &[], "长期", 8);
         assert_eq!(hits[0].name, "company.report");
+    }
+
+    #[test]
+    fn index_supports_exact_matches_and_loaded_filtering() {
+        let specs = vec![
+            spec(
+                "mcp.github.create_issue",
+                ToolExposure::Deferred,
+                &["github", "issue"],
+                "Create an issue",
+            ),
+            spec(
+                "mcp.gitlab.create_issue",
+                ToolExposure::Deferred,
+                &["gitlab", "issue"],
+                "Create an issue",
+            ),
+        ];
+        let index = ToolSearchIndex::new(&specs);
+        assert_eq!(
+            index.exact_tool_match("mcp__github__create_issue"),
+            Some("mcp.github.create_issue")
+        );
+        assert_eq!(
+            index
+                .search(&[], "create_issue", 8)
+                .first()
+                .map(|hit| hit.name.as_str()),
+            Some("mcp.github.create_issue")
+        );
+        let loaded = vec!["mcp.github.create_issue".to_owned()];
+        let hits = index.search(&loaded, "create_issue", 8);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "mcp.gitlab.create_issue");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Owned `ToolDispatcher` adapter for one company agent conversation/step.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pg_agent_core::{
     AgentError, AgentResult, CancellationToken, ToolDispatcher, ToolInvocation, ToolPreflight,
@@ -117,18 +117,20 @@ impl CompanyDispatcher {
             return Err(AgentError::UnknownTool(TOOL_SEARCH_NAME.into()));
         }
         let specs = self.resolved.specs();
+        let index = cached_search_index(specs);
         let loaded_names = self.loaded_names();
         let mut names: Vec<String> = Vec::new();
         let mut already_loaded: Vec<String> = Vec::new();
-        if let Some(exact) = pg_tool_search::exact_tool_match(specs, query)
+        if let Some(exact) = index.exact_tool_match(query)
             && loaded_names.iter().any(|loaded| loaded == exact)
         {
             already_loaded.push(exact.to_owned());
         } else {
-            let hits = pg_tool_search::search_deferred(specs, &loaded_names, query, limit);
+            let hits = index.search(&loaded_names, query, limit);
             names = hits.iter().map(|hit| hit.name.clone()).collect();
             if names.is_empty() {
-                already_loaded = pg_tool_search::search_deferred(specs, &[], query, limit)
+                already_loaded = index
+                    .search(&[], query, limit)
                     .into_iter()
                     .map(|hit| hit.name)
                     .filter(|name| loaded_names.iter().any(|loaded| loaded == name))
@@ -216,6 +218,36 @@ impl CompanyDispatcher {
         self.registry
             .execute_resolved(&live, &self.resolved, name, &mut ctx, call, arguments)
     }
+}
+
+const SEARCH_INDEX_CACHE_CAPACITY: usize = 8;
+
+struct CachedSearchIndex {
+    specs: Vec<ToolSpec>,
+    index: Arc<pg_tool_search::ToolSearchIndex>,
+}
+
+/// Reuse the prebuilt index while the resolved tool catalog is unchanged.
+/// Plugin installs or MCP hot reload change the specs and naturally miss the cache.
+fn cached_search_index(specs: &[ToolSpec]) -> Arc<pg_tool_search::ToolSearchIndex> {
+    static CACHE: OnceLock<Mutex<Vec<CachedSearchIndex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(position) = cache.iter().position(|entry| entry.specs == specs) {
+        let entry = cache.remove(position);
+        let index = Arc::clone(&entry.index);
+        cache.push(entry);
+        return index;
+    }
+    let index = Arc::new(pg_tool_search::ToolSearchIndex::new(specs));
+    if cache.len() >= SEARCH_INDEX_CACHE_CAPACITY {
+        cache.remove(0);
+    }
+    cache.push(CachedSearchIndex {
+        specs: specs.to_vec(),
+        index: Arc::clone(&index),
+    });
+    index
 }
 
 impl ToolDispatcher for CompanyDispatcher {
