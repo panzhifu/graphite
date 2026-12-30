@@ -71,6 +71,21 @@ pub fn compose_transcript(base: &str, transcript: &str) -> String {
     }
 }
 
+/// Replace a host input's draft with voice transcript text and place the
+/// caret at the end, so streaming voice updates follow the growing text
+/// instead of resetting to the start (as `TextareaState::set_value` does).
+pub fn set_voice_input_value<M: gpui_kit::component::input::InputModeKind>(
+    input: &mut gpui_kit::base::input::InputBaseState<M>,
+    value: impl Into<String>,
+    window: &mut Window,
+    cx: &mut Context<gpui_kit::base::input::InputBaseState<M>>,
+) {
+    let value = value.into();
+    let end = value.len();
+    input.set_value(value, window, cx);
+    input.set_selected_range(end..end, cx);
+}
+
 pub struct VoiceInput {
     config: VoiceConfig,
     api_key: Option<String>,
@@ -292,7 +307,8 @@ pub fn voice_panel(input: &Entity<VoiceInput>, cx: &App) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
-    use super::compose_transcript;
+    use super::{compose_transcript, set_voice_input_value};
+    use gpui_kit::AppContext as _;
 
     #[test]
     fn compose_transcript_preserves_baseline_and_spacing() {
@@ -300,5 +316,39 @@ mod tests {
         assert_eq!(compose_transcript("已有内容", "继续"), "已有内容 继续");
         assert_eq!(compose_transcript("  已有  ", "继续"), "  已有 继续");
         assert_eq!(compose_transcript("已有内容", " "), "已有内容");
+    }
+
+    struct EmptyView;
+
+    impl gpui_kit::Render for EmptyView {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            gpui_kit::div()
+        }
+    }
+
+    #[test]
+    fn voice_input_value_places_cursor_at_end() {
+        let mut test_cx = gpui_kit::TestAppContext::single();
+        test_cx.update(gpui_kit::init);
+        let (_, cx) = test_cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| EmptyView);
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            let input = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx));
+            input.update(cx, |input, cx| {
+                set_voice_input_value(input, "你好", window, cx);
+                assert_eq!(input.selected_range(), 6..6);
+                assert_eq!(input.cursor(), 6);
+                set_voice_input_value(input, "你好 世界", window, cx);
+                let end = "你好 世界".len();
+                assert_eq!(input.selected_range(), end..end);
+                assert_eq!(input.cursor(), end);
+            });
+        });
     }
 }

@@ -45,7 +45,7 @@ use pg_agent_core::{
     InterjectionBuffer, InterjectionId, ModelProviderConfig, PermissionMode, Session, SessionEvent,
     SessionId,
 };
-use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript};
+use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript, set_voice_input_value};
 use pg_notify::NotificationSink as _;
 
 struct PendingInterjection {
@@ -243,7 +243,9 @@ impl EmployeeView {
                         {
                             let base = view.chat.voice_base.clone().unwrap_or_default();
                             let next = compose_transcript(&base, text);
-                            input.update(cx, |input, cx| input.set_value(next, window, cx));
+                            input.update(cx, |input, cx| {
+                                set_voice_input_value(input, next, window, cx)
+                            });
                         }
                     }
                     VoiceInputEvent::Transcript(text) => {
@@ -269,7 +271,9 @@ impl EmployeeView {
                                 .take()
                                 .unwrap_or_else(|| input.read(cx).value().to_string());
                             let next = compose_transcript(&base, text);
-                            input.update(cx, |input, cx| input.set_value(next, window, cx));
+                            input.update(cx, |input, cx| {
+                                set_voice_input_value(input, next, window, cx)
+                            });
                             input.focus_handle(cx).focus(window, cx);
                         }
                     }
@@ -278,7 +282,9 @@ impl EmployeeView {
                         if let (Some(input), Some(base)) =
                             (&view.chat.input, view.chat.voice_base.take())
                         {
-                            input.update(cx, |input, cx| input.set_value(base, window, cx));
+                            input.update(cx, |input, cx| {
+                                set_voice_input_value(input, base, window, cx)
+                            });
                         }
                     }
                     VoiceInputEvent::Error(error) => {
@@ -287,7 +293,9 @@ impl EmployeeView {
                         if let (Some(input), Some(base)) =
                             (&view.chat.input, view.chat.voice_base.take())
                         {
-                            input.update(cx, |input, cx| input.set_value(base, window, cx));
+                            input.update(cx, |input, cx| {
+                                set_voice_input_value(input, base, window, cx)
+                            });
                         }
                         if auto {
                             view.notifications.notify(
