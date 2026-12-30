@@ -16,6 +16,8 @@ fn default_is_complete() {
     assert_eq!(config.ai.context_max_events, 200);
     assert_eq!(config.ai.context_max_chars, 100_000);
     assert_eq!(config.ai.context_keep_recent, 30);
+    assert!(config.ai.reasoning_effort.is_empty());
+    assert_eq!(config.ai.reasoning_effort_value(), None);
     assert_eq!(config.voice.provider, "local");
     assert_eq!(config.voice.language, "zh");
     assert!(config.editor.grid_visible);
@@ -100,6 +102,59 @@ fn provider_defaults_are_reasonable() {
 }
 
 #[test]
+fn employee_overrides_resolve_role_then_employee() {
+    let mut config = AppConfig::default().ai;
+    config.model = "global/model".into();
+    config.reasoning_effort = "low".into();
+    config.employee_overrides = vec![
+        AiEmployeeOverride {
+            role_id: "engineering".into(),
+            reasoning_effort: Some("high".into()),
+            ..AiEmployeeOverride::default()
+        },
+        AiEmployeeOverride {
+            role_id: "qa".into(),
+            model: Some("role/model".into()),
+            ..AiEmployeeOverride::default()
+        },
+        AiEmployeeOverride {
+            employee_id: "GH-0000".into(),
+            model: Some("boss/model".into()),
+            reasoning_effort: Some("max".into()),
+            ..AiEmployeeOverride::default()
+        },
+    ];
+    let global = config.resolve_selection("GH-0001", &[]);
+    assert_eq!(global.model, "global/model");
+    assert_eq!(global.reasoning_effort.as_deref(), Some("low"));
+
+    let role = config.resolve_selection("GH-0001", &["engineering".into()]);
+    assert_eq!(role.model, "global/model");
+    assert_eq!(role.reasoning_effort.as_deref(), Some("high"));
+
+    let employee = config.resolve_selection("GH-0000", &["engineering".into(), "qa".into()]);
+    assert_eq!(employee.model, "boss/model");
+    assert_eq!(employee.reasoning_effort.as_deref(), Some("max"));
+
+    let other_role = config.resolve_selection("GH-0002", &["qa".into()]);
+    assert_eq!(other_role.model, "role/model");
+    assert_eq!(other_role.reasoning_effort.as_deref(), Some("low"));
+}
+
+#[test]
+fn employee_override_can_clear_global_effort() {
+    let mut config = AppConfig::default().ai;
+    config.reasoning_effort = "high".into();
+    config.employee_overrides = vec![AiEmployeeOverride {
+        employee_id: "GH-0001".into(),
+        reasoning_effort: Some(String::new()),
+        ..AiEmployeeOverride::default()
+    }];
+    let selection = config.resolve_selection("GH-0001", &[]);
+    assert_eq!(selection.reasoning_effort, None);
+}
+
+#[test]
 fn optional_fields_use_defaults_with_explicit_version() {
     let config: AppConfig =
         serde_json::from_str(r#"{"version":1,"appearance":{"theme":"light"}}"#).unwrap();
@@ -114,6 +169,7 @@ fn optional_fields_use_defaults_with_explicit_version() {
     assert_eq!(config.ai.context_max_events, 200);
     assert_eq!(config.ai.context_max_chars, 100_000);
     assert_eq!(config.ai.context_keep_recent, 30);
+    assert!(config.ai.reasoning_effort.is_empty());
     assert_eq!(config.version, CONFIG_VERSION);
 }
 

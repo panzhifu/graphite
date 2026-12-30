@@ -1,13 +1,16 @@
 //! `developer.worktree` tool: isolated Git worktree lifecycle and
 //! review/merge/discard flow for developer tasks.
 
+use crate::company_workbench::developer_output::{
+    WorktreeChangedFile, WorktreeConflictOutput, WorktreeDiscardOutput, WorktreeInfoOutput,
+    WorktreeListOutput, WorktreeMergedOutput, WorktreeOutput, WorktreeReviewOutput,
+};
 use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
 use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
 use pg_worktree::{MergeOptions, MergeOutcome, ReviewReport, Worktree, WorktreeRepo, task_branch};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::path::PathBuf;
 
 const NAME: &str = "developer.worktree";
@@ -46,17 +49,16 @@ impl WorktreeTool {
                 let worktree = repo
                     .create_worktree(&root, &branch, base_ref)
                     .map_err(map_error)?;
-                Ok(worktree_json(&worktree).to_string())
+                to_json_string(&worktree_json(&worktree))
             }
             "list" => {
                 let paths = repo.list_worktrees().map_err(map_error)?;
-                Ok(json!({
-                    "worktrees": paths
+                to_json_string(&WorktreeListOutput {
+                    worktrees: paths
                         .into_iter()
                         .map(|path| path.to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
+                        .collect(),
                 })
-                .to_string())
             }
             "review" | "prepare" | "merge" | "discard" => {
                 let branch = clean_option(args.branch.as_deref())
@@ -66,13 +68,13 @@ impl WorktreeTool {
                 match action {
                     "review" => {
                         let report = repo.review(&worktree).map_err(map_error)?;
-                        Ok(report_json(&report).to_string())
+                        to_json_string(&report_json(&report))
                     }
                     "prepare" => {
                         let message = clean_option(args.message.as_deref())
                             .ok_or_else(|| invalid("message must be a non-empty string"))?;
                         let report = repo.prepare_review(&worktree, message).map_err(map_error)?;
-                        Ok(report_json(&report).to_string())
+                        to_json_string(&report_json(&report))
                     }
                     "merge" => match repo
                         .merge(&worktree, &MergeOptions::default())
@@ -83,24 +85,27 @@ impl WorktreeTool {
                             worktree_removed,
                             branch_deleted,
                             warnings,
-                        } => Ok(json!({
-                            "outcome": "merged",
-                            "commit": commit,
-                            "worktree_removed": worktree_removed,
-                            "branch_deleted": branch_deleted,
-                            "warnings": warnings,
-                        })
-                        .to_string()),
-                        MergeOutcome::Conflict { message } => Ok(json!({
-                            "outcome": "conflict",
-                            "message": message,
-                            "worktree_kept": true,
-                        })
-                        .to_string()),
+                        } => to_json_string(&WorktreeMergedOutput {
+                            outcome: "merged".into(),
+                            commit,
+                            worktree_removed,
+                            branch_deleted,
+                            warnings,
+                        }),
+                        MergeOutcome::Conflict { message } => {
+                            to_json_string(&WorktreeConflictOutput {
+                                outcome: "conflict".into(),
+                                message,
+                                worktree_kept: true,
+                            })
+                        }
                     },
                     "discard" => {
                         repo.discard(&worktree).map_err(map_error)?;
-                        Ok(json!({"outcome": "discarded", "branch": branch}).to_string())
+                        to_json_string(&WorktreeDiscardOutput {
+                            outcome: "discarded".into(),
+                            branch: branch.to_owned(),
+                        })
                     }
                     _ => unreachable!(),
                 }
@@ -129,28 +134,38 @@ fn branch_argument(args: &WorktreeArgs) -> AgentResult<String> {
     Ok(task_branch(task_code))
 }
 
-fn worktree_json(worktree: &Worktree) -> Value {
-    json!({
-        "repo_root": worktree.repo_root.to_string_lossy(),
-        "path": worktree.path.to_string_lossy(),
-        "branch": worktree.branch,
-        "base_branch": worktree.base_branch,
-        "base_commit": worktree.base_commit,
+fn to_json_string<T: Serialize>(value: &T) -> AgentResult<String> {
+    serde_json::to_string(value).map_err(|error| AgentError::ToolFailed {
+        name: NAME.to_owned(),
+        message: format!("serialize tool output: {error}"),
     })
 }
 
-fn report_json(report: &ReviewReport) -> Value {
-    json!({
-        "worktree": worktree_json(&report.worktree),
-        "head_commit": report.head_commit,
-        "changed_files": report
+fn worktree_json(worktree: &Worktree) -> WorktreeInfoOutput {
+    WorktreeInfoOutput {
+        repo_root: worktree.repo_root.to_string_lossy().into_owned(),
+        path: worktree.path.to_string_lossy().into_owned(),
+        branch: worktree.branch.clone(),
+        base_branch: worktree.base_branch.clone(),
+        base_commit: worktree.base_commit.clone(),
+    }
+}
+
+fn report_json(report: &ReviewReport) -> WorktreeReviewOutput {
+    WorktreeReviewOutput {
+        worktree: worktree_json(&report.worktree),
+        head_commit: report.head_commit.clone(),
+        changed_files: report
             .changed_files
             .iter()
-            .map(|file| json!({"status": file.status, "path": file.path}))
-            .collect::<Vec<_>>(),
-        "diff_stat": report.diff_stat,
-        "patch": report.patch,
-    })
+            .map(|file| WorktreeChangedFile {
+                status: file.status.clone(),
+                path: file.path.clone(),
+            })
+            .collect(),
+        diff_stat: report.diff_stat.clone(),
+        patch: report.patch.clone(),
+    }
 }
 
 fn invalid(message: &str) -> AgentError {
@@ -194,7 +209,7 @@ impl<C> Tool<C> for WorktreeTool {
     }
 
     fn description(&self, _ctx: &ListToolsContext) -> String {
-        "Manage an isolated Git worktree for a developer task. Actions: create, list, review, prepare (commit all changes for review), merge (only after user approval), discard. Requires approval.".into()
+        "Manage an isolated Git worktree for a developer task. Actions: create, list, review, prepare, merge (approval), discard.".into()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -207,7 +222,7 @@ impl<C> Tool<C> for WorktreeTool {
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: json!({"type": "object"}),
+            schema: pg_tool_runtime::schema_for_type::<WorktreeOutput>(),
         }
     }
 
@@ -224,6 +239,7 @@ impl<C> Tool<C> for WorktreeTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::process::Command;
 
     fn git(dir: &std::path::Path, args: &[&str]) {

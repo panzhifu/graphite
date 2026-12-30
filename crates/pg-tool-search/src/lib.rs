@@ -7,6 +7,7 @@
 //! only matches one term in its name.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use pg_tool_api::{ToolExposure, ToolSpec};
 use serde_json::Value;
@@ -17,6 +18,14 @@ const B: f32 = 0.75;
 const NAME_WEIGHT: f32 = 3.0;
 const KEYWORD_WEIGHT: f32 = 2.0;
 const CATEGORY_WEIGHT: f32 = 1.0;
+
+const HYBRID_SEMANTIC_WEIGHT: f32 = 0.25;
+const HYBRID_MIN_COSINE: f32 = 0.2;
+
+/// Text embedding hook used for hybrid semantic ranking.
+pub trait TextEmbedder: Send + Sync {
+    fn embed(&self, text: &str) -> Vec<f32>;
+}
 
 const STOP_WORDS: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it", "of", "on",
@@ -43,12 +52,32 @@ pub fn max_limit() -> usize {
 /// turn or across turns whose resolved specs still match.
 pub struct ToolSearchIndex {
     documents: Vec<Document>,
+    semantic: Option<SemanticIndex>,
+}
+
+struct SemanticIndex {
+    embedder: Arc<dyn TextEmbedder>,
+    vectors: Vec<Vec<f32>>,
 }
 
 impl ToolSearchIndex {
     pub fn new(specs: &[ToolSpec]) -> Self {
         Self {
             documents: specs.iter().map(Document::from_spec).collect(),
+            semantic: None,
+        }
+    }
+
+    /// Build an index that fuses BM25 with cosine similarity from `embedder`.
+    pub fn new_with_embedder(specs: &[ToolSpec], embedder: Arc<dyn TextEmbedder>) -> Self {
+        let documents: Vec<Document> = specs.iter().map(Document::from_spec).collect();
+        let vectors = documents
+            .iter()
+            .map(|doc| embedder.embed(&doc.embed_text))
+            .collect();
+        Self {
+            documents,
+            semantic: Some(SemanticIndex { embedder, vectors }),
         }
     }
 
@@ -89,11 +118,14 @@ impl ToolSearchIndex {
         if trimmed.is_empty() {
             return Vec::new();
         }
-        let candidates: Vec<&Document> = self
+        let candidates: Vec<(usize, &Document)> = self
             .documents
             .iter()
-            .filter(|doc| !deferred_only || doc.deferred)
-            .filter(|doc| !loaded.is_some_and(|loaded| loaded.iter().any(|name| name == &doc.name)))
+            .enumerate()
+            .filter(|(_, doc)| !deferred_only || doc.deferred)
+            .filter(|(_, doc)| {
+                !loaded.is_some_and(|loaded| loaded.iter().any(|name| name == &doc.name))
+            })
             .collect();
         if candidates.is_empty() {
             return Vec::new();
@@ -105,9 +137,9 @@ impl ToolSearchIndex {
                 if normalized.is_empty() {
                     continue;
                 }
-                if let Some(doc) = candidates
+                if let Some((_, doc)) = candidates
                     .iter()
-                    .find(|doc| doc.normalized_name == normalized)
+                    .find(|(_, doc)| doc.normalized_name == normalized)
                     && !hits.iter().any(|hit| hit.name == doc.name)
                 {
                     hits.push(SearchHit {
@@ -120,9 +152,9 @@ impl ToolSearchIndex {
         }
         let normalized_query = normalize_tool_name(trimmed);
         if !normalized_query.is_empty()
-            && let Some(exact) = candidates
+            && let Some((_, exact)) = candidates
                 .iter()
-                .find(|doc| doc.normalized_name == normalized_query)
+                .find(|(_, doc)| doc.normalized_name == normalized_query)
         {
             return vec![SearchHit {
                 name: exact.name.clone(),
@@ -133,15 +165,20 @@ impl ToolSearchIndex {
         if query_terms.is_empty() {
             return Vec::new();
         }
+        let query_vector = self
+            .semantic
+            .as_ref()
+            .map(|semantic| semantic.embedder.embed(trimmed))
+            .filter(|vector| !vector.is_empty());
         let total = candidates.len() as f32;
         let avg_text_len =
-            (candidates.iter().map(|doc| doc.text_len).sum::<f32>() / total).max(1.0);
+            (candidates.iter().map(|(_, doc)| doc.text_len).sum::<f32>() / total).max(1.0);
         let doc_freq: HashMap<&str, usize> = query_terms
             .iter()
             .map(|term| {
                 let count = candidates
                     .iter()
-                    .filter(|doc| doc.has_term(term.as_str()))
+                    .filter(|(_, doc)| doc.has_term(term.as_str()))
                     .count();
                 (term.as_str(), count)
             })
@@ -155,56 +192,87 @@ impl ToolSearchIndex {
             })
             .sum::<f32>();
 
-        let mut ranked: Vec<(SearchHit, usize, bool)> = candidates
+        struct Ranked {
+            hit: SearchHit,
+            covered: usize,
+            exact: bool,
+            semantic: f32,
+        }
+        let mut ranked: Vec<Ranked> = Vec::new();
+        for (index, doc) in candidates {
+            let norm = K1 * (1.0 - B + B * doc.text_len / avg_text_len);
+            let mut bm25 = 0.0_f32;
+            let mut covered = 0usize;
+            for term in &query_terms {
+                let df = *doc_freq.get(term.as_str()).unwrap_or(&0);
+                let term_idf = idf(df, total);
+                let mut weight = 0.0_f32;
+                if doc.name_terms.contains(term) {
+                    weight += NAME_WEIGHT;
+                }
+                if doc.keyword_terms.contains(term) {
+                    weight += KEYWORD_WEIGHT;
+                }
+                if doc.category_terms.contains(term) {
+                    weight += CATEGORY_WEIGHT;
+                }
+                if let Some(&count) = doc.text_counts.get(term) {
+                    let tf = count as f32;
+                    weight += (tf * (K1 + 1.0)) / (tf + norm);
+                }
+                if weight > 0.0 {
+                    covered += 1;
+                    bm25 += term_idf * weight;
+                }
+            }
+            let semantic = match (&query_vector, &self.semantic) {
+                (Some(query_vector), Some(semantic)) => semantic
+                    .vectors
+                    .get(index)
+                    .map(|vector| cosine_similarity(query_vector, vector).max(0.0))
+                    .unwrap_or(0.0),
+                _ => 0.0,
+            };
+            if bm25 <= 0.0 && semantic < HYBRID_MIN_COSINE {
+                continue;
+            }
+            let mut score = bm25;
+            if !doc.local_name_terms.is_empty()
+                && doc
+                    .local_name_terms
+                    .iter()
+                    .all(|term| query_set.contains(term.as_str()))
+            {
+                score += full_name_bonus;
+            }
+            let exact = !normalized_query.is_empty()
+                && is_exact_name_query(&normalized_query, &doc.normalized_name);
+            ranked.push(Ranked {
+                hit: SearchHit {
+                    name: doc.name.clone(),
+                    score,
+                },
+                covered,
+                exact,
+                semantic,
+            });
+        }
+        if query_vector.is_some() {
+            let max_bm25 = ranked
+                .iter()
+                .map(|entry| entry.hit.score)
+                .fold(0.0_f32, f32::max)
+                .max(1.0);
+            for entry in &mut ranked {
+                let bm25_part = entry.hit.score / max_bm25;
+                entry.hit.score = (bm25_part * (1.0 - HYBRID_SEMANTIC_WEIGHT)
+                    + entry.semantic * HYBRID_SEMANTIC_WEIGHT)
+                    * max_bm25;
+            }
+        }
+        let mut ranked: Vec<(SearchHit, usize, bool)> = ranked
             .into_iter()
-            .filter_map(|doc| {
-                let norm = K1 * (1.0 - B + B * doc.text_len / avg_text_len);
-                let mut score = 0.0_f32;
-                let mut covered = 0usize;
-                for term in &query_terms {
-                    let df = *doc_freq.get(term.as_str()).unwrap_or(&0);
-                    let term_idf = idf(df, total);
-                    let mut weight = 0.0_f32;
-                    if doc.name_terms.contains(term) {
-                        weight += NAME_WEIGHT;
-                    }
-                    if doc.keyword_terms.contains(term) {
-                        weight += KEYWORD_WEIGHT;
-                    }
-                    if doc.category_terms.contains(term) {
-                        weight += CATEGORY_WEIGHT;
-                    }
-                    if let Some(&count) = doc.text_counts.get(term) {
-                        let tf = count as f32;
-                        weight += (tf * (K1 + 1.0)) / (tf + norm);
-                    }
-                    if weight > 0.0 {
-                        covered += 1;
-                        score += term_idf * weight;
-                    }
-                }
-                if score <= 0.0 {
-                    return None;
-                }
-                if !doc.local_name_terms.is_empty()
-                    && doc
-                        .local_name_terms
-                        .iter()
-                        .all(|term| query_set.contains(term.as_str()))
-                {
-                    score += full_name_bonus;
-                }
-                let exact = !normalized_query.is_empty()
-                    && is_exact_name_query(&normalized_query, &doc.normalized_name);
-                Some((
-                    SearchHit {
-                        name: doc.name.clone(),
-                        score,
-                    },
-                    covered,
-                    exact,
-                ))
-            })
+            .map(|entry| (entry.hit, entry.covered, entry.exact))
             .collect();
         ranked.sort_by(
             |(left_hit, left_covered, left_exact), (right_hit, right_covered, right_exact)| {
@@ -256,6 +324,25 @@ pub fn search_deferred(
     ToolSearchIndex::new(specs).search(loaded, query, limit)
 }
 
+fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
+    if left.is_empty() || left.len() != right.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f32;
+    let mut left_norm = 0.0_f32;
+    let mut right_norm = 0.0_f32;
+    for (a, b) in left.iter().zip(right) {
+        dot += a * b;
+        left_norm += a * a;
+        right_norm += b * b;
+    }
+    if left_norm <= 0.0 || right_norm <= 0.0 {
+        0.0
+    } else {
+        dot / (left_norm.sqrt() * right_norm.sqrt())
+    }
+}
+
 fn idf(df: usize, total: f32) -> f32 {
     let df = df as f32;
     (1.0 + (total - df + 0.5) / (df + 0.5)).ln()
@@ -271,6 +358,7 @@ struct Document {
     category_terms: HashSet<String>,
     text_counts: HashMap<String, u32>,
     text_len: f32,
+    embed_text: String,
 }
 
 impl Document {
@@ -300,6 +388,13 @@ impl Document {
             &mut seen_refs,
         );
         let text_tokens = tokenize(&parts.join(" "));
+        let mut embed_parts = vec![spec.name.clone()];
+        if !spec.meta.category.trim().is_empty() {
+            embed_parts.push(spec.meta.category.clone());
+        }
+        embed_parts.extend(spec.meta.keywords.iter().cloned());
+        embed_parts.extend(parts.iter().cloned());
+        let embed_text = embed_parts.join(" ");
         let mut text_counts = HashMap::new();
         for token in &text_tokens {
             *text_counts.entry(token.clone()).or_insert(0) += 1;
@@ -315,6 +410,7 @@ impl Document {
             category_terms,
             text_counts,
             text_len,
+            embed_text,
         }
     }
 

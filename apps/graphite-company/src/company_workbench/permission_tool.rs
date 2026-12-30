@@ -66,7 +66,69 @@ impl Tool<CompanyPermissionContext> for CompanyPermissionTool {
     }
 
     fn description(&self, _ctx: &ListToolsContext) -> String {
-        "Manage company permission levels, capability grants/revocations, department supervisors and audit records. Requires company.permission.grant_department or higher.".into()
+        "Manage company permission levels, capability grants/revocations, department supervisors and audit records. Valid actions: list_levels; employee (employee); set_level (employee, level); grant/revoke (employee, capability); clear_override (employee, capability); set_supervisor (department_id, supervisor); audit (optional limit). Requires company.permission.grant_department or higher.".into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "list_levels",
+                        "employee",
+                        "set_level",
+                        "grant",
+                        "revoke",
+                        "clear_override",
+                        "set_supervisor",
+                        "audit"
+                    ],
+                    "description": "list_levels: all levels and capabilities; employee: effective level/capabilities/overrides for one employee (requires employee); set_level: set employee level (requires employee, level); grant/revoke: override one capability (requires employee, capability); clear_override: remove capability override (requires employee, capability); set_supervisor: set/clear department supervisor (requires department_id, supervisor may be null); audit: recent permission audit entries (optional limit, default 50, max 500)."
+                },
+                "employee": {
+                    "type": "string",
+                    "description": "Employee id (GH-xxxx). Required for actions employee, set_level, grant, revoke, clear_override."
+                },
+                "level": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3,
+                    "description": "Permission level for action=set_level (1 employee, 2 department head, 3 boss)."
+                },
+                "capability": {
+                    "type": "string",
+                    "description": "Capability atom such as company.task.assign. Required for grant, revoke and clear_override."
+                },
+                "department_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Department id. Required for action=set_supervisor."
+                },
+                "supervisor": {
+                    "type": ["string", "null"],
+                    "description": "Department supervisor employee id (GH-xxxx), or null to clear. Required for action=set_supervisor."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500,
+                    "description": "Maximum audit entries returned by action=audit."
+                }
+            },
+            "required": ["action"],
+            "oneOf": [
+                {"properties": {"action": {"enum": ["list_levels"]}}, "required": ["action"]},
+                {"properties": {"action": {"enum": ["employee"]}}, "required": ["action", "employee"]},
+                {"properties": {"action": {"enum": ["set_level"]}}, "required": ["action", "employee", "level"]},
+                {"properties": {"action": {"enum": ["grant", "revoke"]}}, "required": ["action", "employee", "capability"]},
+                {"properties": {"action": {"enum": ["clear_override"]}}, "required": ["action", "employee", "capability"]},
+                {"properties": {"action": {"enum": ["set_supervisor"]}}, "required": ["action", "department_id", "supervisor"]},
+                {"properties": {"action": {"enum": ["audit"]}}, "required": ["action"]}
+            ],
+            "additionalProperties": false
+        })
     }
 
     fn risk(&self) -> ToolRisk {
@@ -236,7 +298,11 @@ fn execute(ctx: &mut CompanyPermissionContext, args: PermissionArgs) -> AgentRes
                 })).collect::<Vec<_>>()
             })
         }
-        _ => return Err(invalid("unsupported action")),
+        _ => {
+            return Err(invalid(
+                "unsupported action; valid actions: list_levels, employee, set_level, grant, revoke, clear_override, set_supervisor, audit",
+            ));
+        }
     };
     Ok(result)
 }

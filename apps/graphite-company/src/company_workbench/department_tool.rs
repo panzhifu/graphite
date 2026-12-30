@@ -4,7 +4,7 @@ use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_error::{AppError, ErrorCode};
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,8 +66,8 @@ impl DepartmentOp {
             Self::Query => json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "get"]},
-                    "department_id": {"type": "integer", "minimum": 1}
+                    "action": {"type": "string", "enum": ["list", "get"], "description": "list: all departments; get: one department (requires department_id)."},
+                    "department_id": {"type": "integer", "minimum": 1, "description": "Department id for action=get."}
                 },
                 "required": ["action"],
                 "additionalProperties": false
@@ -162,11 +162,7 @@ impl Tool<CompanyPermissionContext> for DepartmentTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            DepartmentOp::Query => schema_for_type::<DepartmentQueryArgs>(),
-            DepartmentOp::Create => schema_for_type::<DepartmentCreateArgs>(),
-            DepartmentOp::Update => schema_for_type::<DepartmentUpdateArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -280,7 +276,7 @@ fn query(ctx: &CompanyPermissionContext, args: &DepartmentQueryArgs) -> AgentRes
                 .ok_or_else(|| invalid(&format!("unknown department_id: {id}")))?;
             Ok(json!({"department": entry(department)}))
         }
-        _ => Err(invalid("unsupported action")),
+        _ => Err(invalid("unsupported action; valid actions: list, get")),
     }
 }
 

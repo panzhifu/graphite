@@ -232,6 +232,7 @@ impl Workspace {
             api_key: if needs_key { key } else { None },
             base_url: self.config.ai.base_url.clone(),
             model: self.config.ai.model.clone(),
+            reasoning_effort: self.config.ai.reasoning_effort_value().map(str::to_owned),
         });
         self.restore_agent(None, window, cx);
     }

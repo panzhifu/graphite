@@ -23,15 +23,24 @@ impl super::ChatState {
             text: text.clone(),
             images,
         });
-        self.pending_interjections.push(PendingInterjection {
-            id,
-            text,
-            attachments,
+        self.messages.push(ChatMessage {
+            role: Role::User,
+            text: text.clone(),
+            reasoning: String::new(),
+            images: attachments.clone(),
+            peer_from: None,
+            tools: Vec::new(),
+            at: super::approval::now_secs(),
+            pending: true,
         });
+        self.pending_interjections
+            .push(PendingInterjection { id, attachments });
     }
 
     pub(super) fn drain_unsent_interjections(&mut self) -> Option<(Vec<String>, Vec<ChatImage>)> {
         let drained = self.interjections.drain();
+        self.messages
+            .retain(|message| !(message.role == Role::User && message.pending));
         if drained.is_empty() {
             self.pending_interjections.clear();
             return None;
@@ -62,20 +71,31 @@ impl super::ChatState {
             return false;
         }
         for (id, input) in items {
-            let images = self
+            let attachments = self
                 .pending_interjections
                 .iter()
                 .position(|pending| pending.id == id)
-                .map(|index| self.pending_interjections.remove(index).attachments)
-                .unwrap_or_default();
-            self.messages.push(ChatMessage {
-                role: Role::User,
-                text: input.text,
-                reasoning: String::new(),
-                images,
-                peer_from: None,
-                tools: Vec::new(),
-            });
+                .map(|index| self.pending_interjections.remove(index).attachments);
+            if let Some(message) = self.messages.iter_mut().find(|message| {
+                message.pending && message.role == Role::User && message.text == input.text
+            }) {
+                message.pending = false;
+                if let Some(attachments) = attachments {
+                    message.images = attachments;
+                }
+            } else {
+                let images = attachments.unwrap_or_default();
+                self.messages.push(ChatMessage {
+                    role: Role::User,
+                    text: input.text,
+                    reasoning: String::new(),
+                    images,
+                    peer_from: None,
+                    tools: Vec::new(),
+                    at: super::approval::now_secs(),
+                    pending: false,
+                });
+            }
         }
         self.messages.push(ChatMessage {
             role: Role::Assistant,
@@ -84,6 +104,8 @@ impl super::ChatState {
             images: Vec::new(),
             peer_from: None,
             tools: Vec::new(),
+            at: super::approval::now_secs(),
+            pending: false,
         });
         true
     }
@@ -97,6 +119,7 @@ impl EmployeeView {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         self.chat.queue_interjection(text, attachments);
+        self.follow_chat_bottom();
         cx.notify();
     }
 
@@ -138,7 +161,7 @@ impl EmployeeView {
             return;
         }
         if self.chat.apply_interjections_delivered(items) {
-            self.chat.scroll.scroll_to_bottom();
+            self.follow_chat_bottom();
             cx.notify();
         }
     }
@@ -170,12 +193,15 @@ mod tests {
         chat.queue_interjection("第一条".into(), Vec::new());
         chat.queue_interjection("第二条".into(), Vec::new());
         assert_eq!(chat.pending_interjections.len(), 2);
+        assert_eq!(chat.messages.len(), 2);
+        assert!(chat.messages.iter().all(|message| message.pending));
 
         let (texts, attachments) = chat.drain_unsent_interjections().unwrap();
         assert_eq!(texts, vec!["第一条".to_owned(), "第二条".to_owned()]);
         assert!(attachments.is_empty());
         assert!(chat.pending_interjections.is_empty());
         assert!(chat.interjections.is_empty());
+        assert!(chat.messages.is_empty());
     }
 
     #[test]
@@ -194,6 +220,7 @@ mod tests {
         ];
         assert!(chat.apply_interjections_delivered(items));
         assert!(chat.pending_interjections.is_empty());
+        assert!(chat.messages.iter().all(|message| !message.pending));
         let roles: Vec<_> = chat.messages.iter().map(|message| message.role).collect();
         assert_eq!(roles, vec![Role::User, Role::User, Role::Assistant]);
         let texts: Vec<_> = chat

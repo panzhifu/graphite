@@ -31,6 +31,8 @@ fn default_info() -> ModelContextInfo {
     ModelContextInfo {
         context_window: DEFAULT_CONTEXT_WINDOW.max(MIN_CONTEXT_WINDOW),
         max_output_tokens: None,
+        reasoning: None,
+        reasoning_levels: Vec::new(),
     }
 }
 
@@ -46,7 +48,7 @@ impl ContextWindowCache {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(&key)
-            .copied()
+            .cloned()
             .flatten()
     }
 
@@ -60,12 +62,12 @@ impl ContextWindowCache {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(&key)
-            .copied()
+            .cloned()
         {
             return cached
-                .map(|info| ModelContextInfo {
-                    context_window: info.context_window.max(MIN_CONTEXT_WINDOW),
-                    max_output_tokens: info.max_output_tokens,
+                .map(|mut info| {
+                    info.context_window = info.context_window.max(MIN_CONTEXT_WINDOW);
+                    info
                 })
                 .unwrap_or_else(default_info);
         }
@@ -74,11 +76,11 @@ impl ContextWindowCache {
                 self.entries
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .insert(key, value);
+                    .insert(key, value.clone());
                 value
-                    .map(|info| ModelContextInfo {
-                        context_window: info.context_window.max(MIN_CONTEXT_WINDOW),
-                        max_output_tokens: info.max_output_tokens,
+                    .map(|mut info| {
+                        info.context_window = info.context_window.max(MIN_CONTEXT_WINDOW);
+                        info
                     })
                     .unwrap_or_else(default_info)
             }
@@ -106,6 +108,7 @@ mod tests {
             api_key: None,
             base_url: "http://127.0.0.1:3425/v1".into(),
             model: model.into(),
+            reasoning_effort: None,
         }
     }
 
@@ -113,6 +116,8 @@ mod tests {
         ModelContextInfo {
             context_window: window,
             max_output_tokens: output,
+            reasoning: None,
+            reasoning_levels: Vec::new(),
         }
     }
 

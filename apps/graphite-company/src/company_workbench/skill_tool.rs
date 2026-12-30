@@ -35,7 +35,7 @@ impl Tool<CompanyPermissionContext> for SkillLoadTool {
     }
 
     fn description(&self, _ctx: &ListToolsContext) -> String {
-        "Load the full Markdown instructions for one of the calling employee's skills by skill_id. Use when the compact skill catalog or user request needs the complete method.".into()
+        "Load the full Markdown instructions for one of the calling employee's skills by skill_id. Returns skill_document_id (a skills-canvas document id, not a company document id). Use when the compact skill catalog or user request needs the complete method.".into()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -94,7 +94,7 @@ fn execute(ctx: &CompanyPermissionContext, skill_id: &str) -> AgentResult<Value>
     let value = json!({
         "skill_id": skill_id,
         "title": document.title,
-        "document_id": document.document_id.to_string(),
+        "skill_document_id": document.document_id.to_string(),
         "description": document.skill.as_ref().map(|skill| skill.description.clone()).unwrap_or_default(),
         "source_kind": document.skill.as_ref().map(|skill| skill.source_kind.clone()).unwrap_or_default(),
         "checksum": document.skill.as_ref().map(|skill| skill.checksum.clone()).unwrap_or_default(),

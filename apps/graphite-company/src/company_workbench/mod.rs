@@ -10,66 +10,99 @@
 //! but never writes documents itself.
 
 pub mod asset_library;
+#[cfg(feature = "agent")]
 pub mod asset_tool;
+#[cfg(feature = "agent")]
 pub mod avatar_tool;
+pub mod bootstrap;
 pub mod canvas_task_repository;
+#[cfg(feature = "agent")]
 pub mod code_tool;
+#[cfg(feature = "agent")]
 pub mod company_dispatcher;
+#[cfg(feature = "agent")]
 pub mod company_tools;
+#[cfg(feature = "agent")]
 pub mod department_tool;
+pub mod developer_output;
 pub mod document_adapter;
+#[cfg(feature = "agent")]
 pub mod document_tool;
 pub mod github_flow;
+#[cfg(feature = "agent")]
 pub mod github_tool;
+#[cfg(feature = "agent")]
 pub mod hooks;
 pub mod host;
 pub mod instruction_discovery;
+#[cfg(feature = "agent")]
 pub mod knowledge;
 pub mod ledger;
 #[cfg(feature = "agent")]
 pub mod mcp_runtime;
+#[cfg(feature = "agent")]
 pub mod member_tool;
+#[cfg(feature = "agent")]
 pub mod memory_tool;
 pub mod message_bus;
+#[cfg(feature = "agent")]
 pub mod message_tool;
 pub mod model;
 pub mod permission_config;
 pub mod permission_policy;
+#[cfg(feature = "agent")]
 pub mod permission_tool;
 pub mod permissions;
 pub mod plugin_dev;
+#[cfg(feature = "agent")]
 pub mod plugin_install_tool;
+#[cfg(feature = "agent")]
 pub mod plugin_runtime;
 pub mod project_files;
 pub mod project_github;
+#[cfg(feature = "agent")]
 pub mod project_tool;
+#[cfg(feature = "agent")]
 pub mod sandbox_tool;
+#[cfg(feature = "agent")]
 pub mod shell_tool;
 pub mod skill_bundle;
 mod skill_git;
+#[cfg(feature = "agent")]
+pub mod skill_manage_tool;
 pub mod skill_market;
+#[cfg(feature = "agent")]
 pub mod skill_market_tool;
 pub mod skill_store;
+#[cfg(feature = "agent")]
 pub mod skill_tool;
 pub(crate) mod sqlite;
 pub mod task;
 pub mod task_matching;
+#[cfg(feature = "agent")]
 pub mod task_pr_tool;
 pub mod task_project;
+#[cfg(feature = "agent")]
 pub mod task_tool;
+#[cfg(feature = "agent")]
 pub mod terminal_tool;
+#[cfg(feature = "agent")]
 mod tool_hooks;
+#[cfg(feature = "agent")]
 pub mod tool_meta;
+#[cfg(feature = "agent")]
 pub mod tool_search;
 pub mod workspace_canvas_engines;
 pub mod workspace_store;
 
 #[cfg(test)]
 mod adapter_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "agent"))]
 #[path = "conflict_cleanup_tests.rs"]
 mod conflict_cleanup_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "agent"))]
 mod developer_tool_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "agent"))]
+mod tool_schema_tests;

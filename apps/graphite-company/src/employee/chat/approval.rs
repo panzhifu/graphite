@@ -32,8 +32,21 @@ pub(super) struct ChatMessage {
     pub(super) text: String,
     pub(super) reasoning: String,
     pub(super) images: Vec<ChatImage>,
+    /// Sender of replayed peer messages; the unified timeline reads the bus.
+    #[allow(dead_code)]
     pub(super) peer_from: Option<String>,
     pub(super) tools: Vec<ChatToolCall>,
+    pub(super) at: Option<i64>,
+    /// True for an optimistic user bubble whose interjection has not reached
+    /// the model's next step boundary yet.
+    pub(super) pending: bool,
+}
+
+pub(super) fn now_secs() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +102,8 @@ pub(super) fn assistant_message_mut(messages: &mut Vec<ChatMessage>) -> &mut Cha
             images: Vec::new(),
             peer_from: None,
             tools: Vec::new(),
+            at: now_secs(),
+            pending: false,
         });
     }
     messages
@@ -173,6 +188,7 @@ pub(super) struct ChatTarget {
     pub(super) name: String,
     pub(super) title: String,
     pub(super) department: String,
+    pub(super) role_ids: Vec<String>,
     pub(super) skills: Vec<String>,
 }
 

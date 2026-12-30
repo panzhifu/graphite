@@ -16,8 +16,11 @@ pub(super) mod prompt;
 mod render;
 mod session;
 mod stats;
+mod timeline;
+mod tool_render;
 #[cfg(test)]
 mod tool_search_eval_tests;
+mod tool_view;
 mod tools;
 
 use super::EmployeeView;
@@ -43,7 +46,6 @@ use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript};
 
 struct PendingInterjection {
     id: InterjectionId,
-    text: String,
     attachments: Vec<ChatImage>,
 }
 
@@ -67,10 +69,12 @@ pub(super) struct ChatState {
     interjections: InterjectionBuffer,
     pending_interjections: Vec<PendingInterjection>,
     context_open: bool,
-    messages_open: bool,
     expanded_tools: std::collections::HashSet<(usize, usize)>,
     message_entries: Vec<crate::company_workbench::message_bus::MessageRecord>,
-    messages_scroll: ScrollHandle,
+    /// Ignore peer messages with ids at or below this value for this session.
+    message_floor_id: i64,
+    /// Whether incoming agent updates should keep the timeline pinned to the bottom.
+    follow_bottom: bool,
 }
 impl Default for ChatState {
     fn default() -> Self {
@@ -94,10 +98,10 @@ impl Default for ChatState {
             interjections: InterjectionBuffer::new(),
             pending_interjections: Vec::new(),
             context_open: false,
-            messages_open: false,
             expanded_tools: std::collections::HashSet::new(),
             message_entries: Vec::new(),
-            messages_scroll: ScrollHandle::new(),
+            message_floor_id: 0,
+            follow_bottom: true,
         }
     }
 }
@@ -106,12 +110,55 @@ impl ChatState {
         self.target.is_some() && self.visible
     }
 }
+const CHAT_BOTTOM_THRESHOLD_PX: f32 = 48.;
+
+fn chat_gap_from_bottom(max_offset_y: f32, offset_y: f32) -> f32 {
+    if max_offset_y <= 0.0 {
+        0.0
+    } else {
+        (max_offset_y + offset_y).max(0.0)
+    }
+}
+
+fn scroll_delta_y(delta: &gpui_kit::ScrollDelta) -> f32 {
+    match delta {
+        gpui_kit::ScrollDelta::Pixels(point) => point.y.as_f32(),
+        gpui_kit::ScrollDelta::Lines(point) => point.y * 18.0,
+        gpui_kit::ScrollDelta::Pages(point) => point.y * 180.0,
+    }
+}
+
 impl EmployeeView {
+    pub(super) fn follow_chat_bottom(&mut self) {
+        let gap = chat_gap_from_bottom(
+            self.chat.scroll.max_offset().y.as_f32(),
+            self.chat.scroll.offset().y.as_f32(),
+        );
+        if self.chat.follow_bottom || gap <= CHAT_BOTTOM_THRESHOLD_PX {
+            self.chat.follow_bottom = true;
+            self.chat.scroll.scroll_to_bottom();
+        }
+    }
+
+    pub(super) fn force_chat_bottom(&mut self) {
+        self.chat.follow_bottom = true;
+        self.chat.scroll.scroll_to_bottom();
+    }
+
+    pub(super) fn on_chat_scroll(&mut self, delta: &gpui_kit::ScrollDelta) {
+        let delta_y = scroll_delta_y(delta);
+        let max = self.chat.scroll.max_offset().y.as_f32();
+        let offset = self.chat.scroll.offset().y.as_f32() + delta_y;
+        self.chat.follow_bottom = chat_gap_from_bottom(max, offset) <= CHAT_BOTTOM_THRESHOLD_PX;
+    }
+
     fn restore_chat_session(&mut self, employee_id: &str) {
         match session::load_latest(employee_id) {
             Ok(Some(loaded)) => {
                 self.chat.messages = session::messages(&loaded);
                 self.chat.history = InputHistory::from_session(&loaded);
+                self.chat.message_floor_id = message_panel::session_timeline_floor(&loaded);
+                self.chat.message_entries.clear();
                 self.chat.session = loaded;
             }
             Ok(None) => {
@@ -119,11 +166,15 @@ impl EmployeeView {
                 if let Err(error) = session::save(employee_id, &fresh) {
                     self.chat.error = Some(format!("创建会话失败 · {error}"));
                 }
+                self.chat.message_floor_id = 0;
+                self.chat.message_entries.clear();
                 self.chat.session = fresh;
             }
             Err(error) => {
                 self.chat.error = Some(format!("读取历史会话失败 · {error}"));
                 self.chat.session = Session::new(SessionId::generate());
+                self.chat.message_floor_id = 0;
+                self.chat.message_entries.clear();
             }
         }
     }
@@ -139,6 +190,7 @@ impl EmployeeView {
             name: person.name.clone(),
             title: person.title.clone(),
             department: person.department.clone(),
+            role_ids: person.role_ids.clone(),
             skills: person.skills.clone(),
         };
         if self
@@ -155,12 +207,9 @@ impl EmployeeView {
             cx.notify();
             return;
         }
-        if self.chat.streaming {
-            // Never abort an in-flight reply by leaving or switching the focused
-            // character view; keep the current conversation attached until the
-            // user explicitly cancels it or the turn finishes.
-            return;
-        }
+        // Switching to another employee is an explicit chat switch: cancel the
+        // previous turn so a slow/hidden in-flight reply never blocks opening
+        // the selected employee's conversation.
         self.chat.cancel.cancel();
         self.chat = ChatState::default();
         self.chat.visible = true;
@@ -256,7 +305,8 @@ impl EmployeeView {
         self.chat.target = Some(target);
         self.chat.input = Some(input.clone());
         self.chat.voice = Some(voice);
-        self.chat.scroll.scroll_to_bottom();
+        self.force_chat_bottom();
+        self.refresh_chat_timeline(cx);
         self.mark_employee_messages_read(&target_id, cx);
         input.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -331,9 +381,11 @@ impl EmployeeView {
             .collect();
         let ai = self.config.ai.clone();
         let context_policy = self.config.context.clone();
-        let model_label = ai.model.clone();
+        let selection = ai.resolve_selection(&target.id, &target.role_ids);
+        let model_label = selection.model.clone();
+        let model = selection.model;
+        let reasoning_effort = selection.reasoning_effort;
         self.chat.context_open = false;
-        self.chat.messages_open = false;
         let provider = ai.provider.clone();
         let needs_key = pg_config::ai_requires_api_key(&provider, &ai.base_url);
         let credential_key = ai_credential_key(&provider);
@@ -346,6 +398,8 @@ impl EmployeeView {
             images: attachments,
             peer_from: None,
             tools: Vec::new(),
+            at: approval::now_secs(),
+            pending: false,
         });
         self.chat.messages.push(ChatMessage {
             role: Role::Assistant,
@@ -354,14 +408,16 @@ impl EmployeeView {
             images: Vec::new(),
             peer_from: None,
             tools: Vec::new(),
+            at: approval::now_secs(),
+            pending: false,
         });
         self.chat.expanded_tools.clear();
         self.chat.streaming = true;
         self.chat.generation = self.chat.generation.wrapping_add(1);
         let generation = self.chat.generation;
+        self.force_chat_bottom();
         self.chat.cancel = CancellationToken::default();
         let cancel = self.chat.cancel.clone();
-        self.chat.scroll.scroll_to_bottom();
         let session = self.chat.session.clone();
         let budget = ContextBudget::new(
             ai.context_max_events,
@@ -397,30 +453,19 @@ impl EmployeeView {
             } else {
                 None
             };
-            let config = ModelProviderConfig {
+            let mut config = ModelProviderConfig {
                 provider,
                 api: ai.api,
                 api_key,
                 base_url: ai.base_url,
-                model: ai.model,
-            };
-            let lookup_config = config.clone();
-            let adapter = match config.into_adapter() {
-                Ok(adapter) => adapter,
-                Err(error) => {
-                    let _ = weak.update(cx, |view, cx| {
-                        if view.chat.generation == generation {
-                            view.chat_failed(error_message(&error), cx);
-                        }
-                    });
-                    return;
-                }
+                model,
+                reasoning_effort,
             };
             let (tx, rx) = async_channel::unbounded::<ChatEvent>();
             let thread = std::thread::Builder::new()
                 .name("employee-chat".into())
                 .spawn(move || {
-                    let busy_guard = match busy.try_enter(&target.id) {
+                    let busy_guard = match busy.try_enter_user(&target.id, cancel.clone()) {
                         Ok(guard) => guard,
                         Err(error) => {
                             let _ = tx.send_blocking(ChatEvent::Failed(error));
@@ -444,8 +489,16 @@ impl EmployeeView {
                             (Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>, Option<String>),
                             String,
                         > {
+                            let model_info = context_windows.resolve(&config);
+                            config.reasoning_effort = pg_agent_core::resolve_reasoning_effort(
+                                &model_info,
+                                config.reasoning_effort.as_deref(),
+                            );
+                            let lookup_config = config.clone();
+                            let adapter = config
+                                .into_adapter()
+                                .map_err(|error| error_message(&error))?;
                             let root = pg_config::FileConfigStore::default_directory();
-                            let model_info = context_windows.resolve(&lookup_config);
                             let policy = context_policy.for_model(
                                 &lookup_config.provider,
                                 &lookup_config.model,
@@ -563,7 +616,8 @@ impl EmployeeView {
                                 .with_approval(Box::new(approval))
                                 .with_input_images(user_images)
                                 .with_interjections(interjections)
-                                .with_knowledge(knowledge);
+                                .with_knowledge(knowledge)
+                                .with_two_pass_compaction(true);
                             let mut local = session;
                             let result = agent.run_turn_stream_with_cancel(
                                 &mut local,
@@ -663,5 +717,18 @@ impl EmployeeView {
             });
         });
         self.chat.task = Some(task);
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::chat_gap_from_bottom;
+
+    #[test]
+    fn bottom_gap_tracks_negative_scroll_offsets() {
+        assert_eq!(chat_gap_from_bottom(0.0, 0.0), 0.0);
+        assert_eq!(chat_gap_from_bottom(200.0, -200.0), 0.0);
+        assert_eq!(chat_gap_from_bottom(200.0, -100.0), 100.0);
+        assert_eq!(chat_gap_from_bottom(200.0, 0.0), 200.0);
     }
 }

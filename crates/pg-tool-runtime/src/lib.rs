@@ -19,6 +19,7 @@ pub use file_lock::{FileLockGuard, FileLockManager, file_locks};
 pub use operation::{OperationJournal, Pending, Reservation};
 pub use policy::{ResolvedToolSet, ToolRestriction};
 pub use registry::{AllowAllApproval, CallPolicy, ToolApproval, ToolRegistry};
+pub use schema::validate_json;
 pub use tool::{
     ListToolsContext, NoArgs, NullableField, RegisterError, Registration, Tool, ToolAdapter,
     ToolCall, ToolDispatch, ToolStreamItem, schema_for_type, serialize_args, terminal_only,

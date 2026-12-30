@@ -8,7 +8,7 @@ use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_error::AppError;
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -181,12 +181,7 @@ impl Tool<CompanyPermissionContext> for MessageTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            MessageOp::Query => schema_for_type::<MessageQueryArgs>(),
-            MessageOp::Send => schema_for_type::<MessageSendArgs>(),
-            MessageOp::Retry => schema_for_type::<MessageRetryArgs>(),
-            MessageOp::Broadcast => schema_for_type::<MessageBroadcastArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -474,7 +469,7 @@ fn broadcast(
         .collect();
     let mut bus = open_bus(ctx)?;
     let (message_id, thread_id, ids) = bus
-        .create_many(&ctx.actor, &recipients_with_depth, &body)
+        .create_many(&ctx.actor, &recipients_with_depth, &body, 2)
         .map_err(tool_error)?;
     let target_label = format!("department:{}", target.0);
     if let Err(error) = ctx.permissions.record_audit(

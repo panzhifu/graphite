@@ -1,6 +1,8 @@
 //! Employee chat panel frame and composer rendering.
 
-use super::super::{EmployeeView, HistoryNext, HistoryPrevious};
+use super::super::{
+    EmployeeView, HistoryNext, HistoryNextDirect, HistoryPrevious, HistoryPreviousDirect,
+};
 use super::approval::truncate_chars;
 use super::images;
 use gpui_kit::{
@@ -27,7 +29,6 @@ impl EmployeeView {
         let target = self.chat.target.as_ref()?;
         let scroll = self.chat_messages(target, cx);
         let theme = cx.theme().clone();
-        let unread = self.unread_count(&target.id);
         let scroll_area = div()
             .relative()
             .flex_1()
@@ -39,6 +40,10 @@ impl EmployeeView {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.chat.scroll)
+                    .on_scroll(cx.listener(|view, event: &gpui_kit::ScrollEvent, _, cx| {
+                        view.on_chat_scroll(&event.delta);
+                        cx.notify();
+                    }))
                     .child(scroll),
             )
             .child(floating_scrollbar(&self.chat.scroll, cx));
@@ -71,54 +76,43 @@ impl EmployeeView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("与 {} 对话", target.name)),
                     )
-                    .child(
-                        Button::new("chat-messages")
-                            .small()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(div().child("消息"))
-                                    .when(unread > 0, |row| {
-                                        row.child(
-                                            div()
-                                                .min_w(px(16.))
-                                                .h(px(16.))
-                                                .px(px(4.))
-                                                .rounded(px(8.))
-                                                .bg(theme.danger)
-                                                .text_color(theme.primary_foreground)
-                                                .text_size(px(10.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(if unread > 9 {
-                                                    "9+".to_owned()
-                                                } else {
-                                                    unread.to_string()
-                                                }),
-                                        )
+                    .when(
+                        self.chat.streaming || self.chat_busy.is_busy(&target.id),
+                        |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(theme.primary)
+                                    .child(if self.chat.streaming {
+                                        "回复中…"
+                                    } else {
+                                        "消息处理中…"
                                     }),
                             )
-                            .on_click(cx.listener(|view, _, _, cx| view.toggle_chat_messages(cx))),
+                            .child(
+                                Button::new("chat-cancel-active")
+                                    .small()
+                                    .label("取消")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.cancel_chat(window, cx)
+                                    })),
+                            )
+                        },
                     )
-                    .when(self.chat.streaming, |row| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(theme.primary)
-                                .child("回复中…"),
-                        )
-                    })
-                    .when(!self.chat.streaming, |row| {
-                        row.child(
-                            Button::new("chat-new-session")
-                                .small()
-                                .label("新会话")
-                                .on_click(cx.listener(|view, _, _, cx| view.new_chat_session(cx))),
-                        )
-                    }),
+                    .when(
+                        !self.chat.streaming && !self.chat_busy.is_busy(&target.id),
+                        |row| {
+                            row.child(
+                                Button::new("chat-new-session")
+                                    .small()
+                                    .label("新会话")
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.new_chat_session(cx)),
+                                    ),
+                            )
+                        },
+                    ),
             )
             .child(scroll_area);
         let snapshot = self.context_meter_snapshot();
@@ -198,9 +192,6 @@ impl EmployeeView {
                     ),
             );
         }
-        if let Some(overlay) = self.chat_message_panel(cx) {
-            panel = panel.child(overlay);
-        }
         Some(panel.into_any_element())
     }
 
@@ -221,6 +212,12 @@ impl EmployeeView {
             .on_action(
                 cx.listener(|view, _: &HistoryNext, window, cx| view.chat_history_next(window, cx)),
             )
+            .on_action(cx.listener(|view, _: &HistoryPreviousDirect, window, cx| {
+                view.chat_history_previous_direct(window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &HistoryNextDirect, window, cx| {
+                view.chat_history_next_direct(window, cx)
+            }))
             .occlude()
             .w_full()
             .gap_2()

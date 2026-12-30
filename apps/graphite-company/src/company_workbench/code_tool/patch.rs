@@ -5,12 +5,12 @@ use std::{fs, path::PathBuf};
 
 use pg_agent_core::AgentResult;
 use pg_tool_runtime::file_locks;
-use serde_json::{Value, json};
 
 use super::CodeApplyPatchArgs;
 use super::observe::{self, WriteIntent};
 use super::sandbox;
 use super::workspace::{atomic_write, audit, invalid, jailed_path, resolve_workspace};
+use crate::company_workbench::developer_output::{ApplyPatchOutput, PatchOperationOutput};
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 use pg_shell::SandboxMode;
 
@@ -67,7 +67,7 @@ pub(super) fn apply_patch(
     ctx: &mut CompanyPermissionContext,
     session_id: &str,
     args: &CodeApplyPatchArgs,
-) -> AgentResult<Value> {
+) -> AgentResult<ApplyPatchOutput> {
     if sandbox::current_mode(ctx, session_id) == SandboxMode::ReadOnly {
         return Err(sandbox::denied("read-only mode forbids patch application"));
     }
@@ -408,22 +408,22 @@ fn commit(
     ctx: &mut CompanyPermissionContext,
     session_id: &str,
     plans: &[Plan],
-) -> AgentResult<Value> {
+) -> AgentResult<ApplyPatchOutput> {
     let mut completed = Vec::new();
     for (position, plan) in plans.iter().enumerate() {
         let result = commit_one(ctx, session_id, plan);
         match result {
             Ok(()) => {
-                let mut entry = json!({
-                    "index": plan.index,
-                    "kind": plan.kind.name(),
-                    "path": plan.display,
-                    "status": "completed"
+                completed.push(PatchOperationOutput {
+                    index: plan.index,
+                    kind: plan.kind.name().to_owned(),
+                    path: plan.display.clone(),
+                    status: "completed".to_owned(),
+                    destination: plan
+                        .destination
+                        .as_ref()
+                        .map(|(_, display)| display.clone()),
                 });
-                if let Some((_, destination)) = &plan.destination {
-                    entry["destination"] = json!(destination);
-                }
-                completed.push(entry);
             }
             Err(error) => {
                 let skipped = plans.len() - position - 1;
@@ -436,7 +436,10 @@ fn commit(
             }
         }
     }
-    Ok(json!({"applied": true, "operations": completed}))
+    Ok(ApplyPatchOutput {
+        applied: true,
+        operations: completed,
+    })
 }
 
 fn commit_one(

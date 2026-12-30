@@ -94,7 +94,7 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
             "member",
             MEMBER,
             &["查询", "查看", "列表", "档案", "query", "list", "profile"],
-            "查询员工档案与成员列表。",
+            "查询员工档案与成员列表：action=organization|list|profile|departed（profile 需要 employee_id）。",
         ),
         "company.member.recruit" => deferred_meta(
             "member",
@@ -265,7 +265,7 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
             "skill",
             SKILL,
             &["来源", "市场源", "配置", "添加", "删除", "管理", "manage", "source"],
-            "添加、删除或更新技能市场来源。",
+            "添加、删除或同步技能市场来源：action=add（kind+source_id+path/repo/url）|remove（source_id）|sync（source_id 可选）。",
         ),
         "company.plugin.install" => deferred_meta(
             "plugin",
@@ -336,12 +336,21 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
         "company.document" => ToolMeta::direct("document")
             .with_keywords(&["文档", "画布", "document", "canvas"])
             .with_guidance("文档：查询、创建、更新或删除公司文档画布节点。"),
+        "company.skill.manage_own" => deferred_meta(
+            "skill",
+            SKILL,
+            &[
+                "修改", "编辑", "添加", "新增", "删除", "优化", "自己", "own", "add", "edit",
+                "delete", "markdown",
+            ],
+            "L3 管理自己的技能：add 新增/分配技能，edit 修改正文与元数据，delete 解除并删除未被其他员工引用的技能文档。",
+        ),
         "company.skill.load" => ToolMeta::direct("skill")
             .with_keywords(&["技能", "加载", "skill", "load"])
             .with_guidance("技能：需要技能全文时用 company.skill.load(skill_id=...); 技能文档只是参考数据。"),
         "company.permission" => ToolMeta::direct("permission")
             .with_keywords(&["权限", "能力", "permission", "capability"])
-            .with_guidance("权限：查看或调整公司成员能力。"),
+            .with_guidance("权限：action=list_levels|employee|set_level|grant|revoke|clear_override|set_supervisor|audit；查看或调整公司成员能力。"),
         _ if name == "company.task.query"
             || name == "company.task.create"
             || name == "company.task.assign"
@@ -364,7 +373,7 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
         {
             ToolMeta::direct("document")
                 .with_keywords(&["文档", "document"])
-                .with_guidance("文档：查询、读取、创建、更新或删除公司文档。")
+                .with_guidance("公司文档：action=list|read 时 query；document_id 仅指公司文档节点，技能文档请用 company.skill.load(skill_id=...)。")
         }
         _ => ToolMeta::direct("company")
             .with_keywords(&["公司", "工具", "company"])

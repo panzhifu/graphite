@@ -60,7 +60,7 @@ pub fn is_subagent_tool(name: &str) -> bool {
 pub fn tool_search_spec() -> ToolSpec {
     ToolSpec {
         name: TOOL_SEARCH_NAME.into(),
-        description: "Search deferred tools (company, plugin and MCP) by name, description, category, keywords, guidance or parameter fields. Matching tools are loaded automatically and callable on the next step. Use a short natural-language query, an exact tool name such as company.member.update or mcp.github.create_issue, a wire name such as mcp__github__create_issue, or select:company.task.match,company.project.update to load exact tools in one call. limit defaults to 8 (1-20); select: returns all explicitly requested matches.".into(),
+        description: "Search deferred tools (company/plugin/MCP) by keyword, server or tool name; matches auto-load for the next step. Also accepts exact names, MCP wire names (mcp__server__tool) and select:name1,name2 to load exact tools in one call. limit defaults to 8 (1-20).".into(),
         parameters: schema_for_type::<ToolSearchArgs>(),
         risk: ToolRisk::ReadOnly,
         meta: tool_search_meta(),

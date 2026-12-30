@@ -4,7 +4,7 @@ use graphite_company_model::Priority;
 use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -90,7 +90,7 @@ impl ProjectOp {
             Self::Query => json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "get"]},
+                    "action": {"type": "string", "enum": ["list", "get"], "description": "list: all projects; get: one project (requires project_id)."},
                     "project_id": {"type": "string", "description": "Project id (PRJ-xxxx) or exact project name for action=get."}
                 },
                 "required": ["action"],
@@ -125,7 +125,7 @@ impl ProjectOp {
             Self::Archive => json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["archive", "restore"]},
+                    "action": {"type": "string", "enum": ["archive", "restore"], "description": "archive: hide from active projects; restore: reactivate."},
                     "project_id": {"type": "string"}
                 },
                 "required": ["action", "project_id"],
@@ -262,14 +262,7 @@ impl Tool<CompanyPermissionContext> for ProjectTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            ProjectOp::Query => schema_for_type::<ProjectQueryArgs>(),
-            ProjectOp::Register => schema_for_type::<ProjectRegisterArgs>(),
-            ProjectOp::Update => schema_for_type::<ProjectUpdateArgs>(),
-            ProjectOp::Archive => schema_for_type::<ProjectArchiveArgs>(),
-            ProjectOp::Delete => schema_for_type::<ProjectDeleteArgs>(),
-            ProjectOp::Clone => schema_for_type::<ProjectCloneArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {

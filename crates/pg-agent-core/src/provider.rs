@@ -17,6 +17,7 @@ pub struct ModelProviderConfig {
     pub api_key: Option<String>,
     pub base_url: String,
     pub model: String,
+    pub reasoning_effort: Option<String>,
 }
 
 impl ModelProviderConfig {
@@ -35,6 +36,7 @@ impl ModelProviderConfig {
                         api_key,
                         base_url: self.base_url,
                         model: self.model,
+                        reasoning_effort: self.reasoning_effort,
                     })))
                 } else {
                     Ok(Box::new(OpenAiCompatibleAdapter::new(
@@ -47,6 +49,7 @@ impl ModelProviderConfig {
                             base_url: self.base_url,
                             model: self.model,
                             thinking_disabled: false,
+                            reasoning_effort: self.reasoning_effort,
                         },
                     )))
                 }
@@ -56,18 +59,21 @@ impl ModelProviderConfig {
                     api_key: self.api_key,
                     base_url: self.base_url,
                     model: self.model,
+                    reasoning_effort: self.reasoning_effort,
                 },
             ))),
             "anthropic-messages" => Ok(Box::new(AnthropicMessagesAdapter::new(AnthropicConfig {
                 api_key: self.api_key,
                 base_url: self.base_url,
                 model: self.model,
+                reasoning_effort: self.reasoning_effort,
             }))),
             "google-generative-ai" => Ok(Box::new(GoogleGenerativeAiAdapter::new(
                 GoogleGenerativeAiConfig {
                     api_key: self.api_key,
                     base_url: self.base_url,
                     model: self.model,
+                    reasoning_effort: self.reasoning_effort,
                 },
             ))),
             other => Err(AgentError::InvalidArguments(format!(
@@ -88,6 +94,7 @@ mod tests {
             api_key: Some("sk-test".into()),
             base_url: "http://localhost:11434".into(),
             model: "test-model".into(),
+            reasoning_effort: None,
         }
     }
 

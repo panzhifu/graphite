@@ -1,6 +1,6 @@
 # [DOC-086] Token 上下文优化 TODO
 
-> 状态：[进行中]
+> 状态：[已实现]
 > 目标：降低每轮请求的固定上下文开销，减少简单对话（如“你好”）的 token 占用，同时保留员工技能、记忆、工具能力并按需加载。
 > 相关：[DOC-041 Agent 核心](09-AGENT_CORE.md)、[DOC-062 公司工作台](17-COMPANY-PILOT.md)、[DOC-079 工具运行时](25-TOOL_RUNTIME_TODO.md)、[DOC-084 上下文预算](28-CONTEXT-POLICY-TODO.md)
 
@@ -55,3 +55,6 @@
 - 2026-12-29：完成阶段 2：技能 Knowledge 条目只保留目录摘要（skill_id、标题、加载提示），新增 `company.skill.load` 只读工具按需读取本人已分配技能的完整 Markdown，提示词补充条件说明；知识/技能测试通过。
 - 2026-12-29：完成阶段 3：Standard 工具模式新增 `company.tool.search`，延迟加载项目维护/GitHub/记忆/任务匹配/部门查询等 11 个工具；GH-0003 L1 初始可见工具从 16 个 / 10,421 JSON 字符降至 8 个 / 4,375 字符；加载工具按加载顺序追加，Full 模式和权限/审批校验保持不变。
 - 2026-12-29：完成阶段 4：提示词条件说明与工具模式设置文案更新，文档同步；验证：fmt、文件行数、workspace clippy、pg-agent-core（含 knowledge/collaboration 测试）、graphite-company 433 通过（3 ignored）、pg-canvas-ui、pg-app、graphite-mindmap 定向测试通过。
+
+- 2026-12-30：四个阶段全部完成，文档状态归档为已实现。
+- 2026-12-30：压缩固定上下文开销：系统提示的延迟工具公告按分类仅列工具名（去逐工具摘要），精简 `developer.*` / `tool_search` 工具描述；实测「你好」请求 `input_tokens` 6123→5656（系统提示 2183→1442，工具定义 4307→3945）。

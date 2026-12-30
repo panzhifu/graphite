@@ -10,8 +10,8 @@ use std::{
 
 use pg_agent_core::{AgentError, AgentResult};
 use pg_error::AppError;
-use serde_json::Value;
 
+use crate::company_workbench::developer_output::{FileListEntry, FileListKind};
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 use crate::company_workbench::permissions::capabilities;
 
@@ -160,7 +160,7 @@ pub(super) fn collect_entries(
     workspace: &Path,
     dir: &Path,
     depth: usize,
-    out: &mut Vec<Value>,
+    out: &mut Vec<FileListEntry>,
     max: usize,
 ) {
     if depth == 0 || out.len() >= max {
@@ -183,10 +183,14 @@ pub(super) fn collect_entries(
             continue;
         }
         let rel = path.strip_prefix(workspace).unwrap_or(&path);
-        out.push(serde_json::json!({
-            "path": rel.to_string_lossy().replace('\\', "/"),
-            "kind": if is_dir { "dir" } else { "file" }
-        }));
+        out.push(FileListEntry {
+            path: rel.to_string_lossy().replace('\\', "/"),
+            kind: if is_dir {
+                FileListKind::Dir
+            } else {
+                FileListKind::File
+            },
+        });
         if is_dir {
             collect_entries(workspace, &path, depth - 1, out, max);
         }

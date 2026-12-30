@@ -3,11 +3,13 @@
 use std::fs;
 
 use pg_agent_core::AgentResult;
-use serde_json::{Value, json};
 
 use super::CodeSearchArgs;
 use super::workspace::{
     MAX_SEARCH_FILE_BYTES, collect_search_files, invalid, positive_usize, resolve_workspace, spill,
+};
+use crate::company_workbench::developer_output::{
+    CodeSearchOutput, SearchContextLine, SearchMatchOutput,
 };
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 
@@ -15,7 +17,10 @@ const MAX_SCAN_FILES: usize = 4000;
 const MAX_SCAN_MATCHES: usize = 2000;
 const MAX_CONTEXT_LINES: usize = 5;
 
-pub(super) fn search(ctx: &CompanyPermissionContext, args: &CodeSearchArgs) -> AgentResult<Value> {
+pub(super) fn search(
+    ctx: &CompanyPermissionContext,
+    args: &CodeSearchArgs,
+) -> AgentResult<CodeSearchOutput> {
     let workspace = resolve_workspace(ctx, &args.workspace)?;
     let pattern = &args.pattern;
     if pattern.is_empty() {
@@ -40,7 +45,7 @@ pub(super) fn search(ctx: &CompanyPermissionContext, args: &CodeSearchArgs) -> A
 
     let files = collect_search_files(&workspace, MAX_SCAN_FILES);
     let permission_policy = super::super::permission_config::load_project_policy(&workspace);
-    let mut matches: Vec<Value> = Vec::new();
+    let mut matches: Vec<SearchMatchOutput> = Vec::new();
     let mut scan_capped = false;
     'outer: for file in files {
         if permission_policy
@@ -76,15 +81,17 @@ pub(super) fn search(ctx: &CompanyPermissionContext, args: &CodeSearchArgs) -> A
                 scan_capped = true;
                 break 'outer;
             }
-            let mut entry = json!({
-                "path": rel,
-                "line": index + 1,
-                "column": line[..found.start()].chars().count() + 1,
-                "preview": line.chars().take(240).collect::<String>()
-            });
+            let mut entry = SearchMatchOutput {
+                path: rel.clone(),
+                line: index + 1,
+                column: line[..found.start()].chars().count() + 1,
+                preview: line.chars().take(240).collect(),
+                context_before: None,
+                context_after: None,
+            };
             if context > 0 {
-                entry["context_before"] = context_slice(&lines, index, context, true);
-                entry["context_after"] = context_slice(&lines, index, context, false);
+                entry.context_before = Some(context_slice(&lines, index, context, true));
+                entry.context_after = Some(context_slice(&lines, index, context, false));
             }
             matches.push(entry);
         }
@@ -95,10 +102,7 @@ pub(super) fn search(ctx: &CompanyPermissionContext, args: &CodeSearchArgs) -> A
         for entry in &matches {
             listing.push_str(&format!(
                 "{}:{}:{}: {}\n",
-                entry["path"].as_str().unwrap_or_default(),
-                entry["line"],
-                entry["column"],
-                entry["preview"].as_str().unwrap_or_default()
+                entry.path, entry.line, entry.column, entry.preview
             ));
         }
         spill("search", &listing).map(|path| path.display().to_string())
@@ -108,25 +112,35 @@ pub(super) fn search(ctx: &CompanyPermissionContext, args: &CodeSearchArgs) -> A
     if matches.len() > max_results {
         matches.truncate(max_results);
     }
-    Ok(json!({
-        "pattern": pattern,
-        "matches": matches,
-        "truncated": truncated,
-        "full_results_path": full_results_path
-    }))
+    Ok(CodeSearchOutput {
+        pattern: pattern.clone(),
+        matches,
+        truncated,
+        full_results_path,
+    })
 }
 
-fn context_slice(lines: &[&str], index: usize, context: usize, before: bool) -> Value {
-    let entries: Vec<Value> = if before {
+fn context_slice(
+    lines: &[&str],
+    index: usize,
+    context: usize,
+    before: bool,
+) -> Vec<SearchContextLine> {
+    if before {
         let start = index.saturating_sub(context);
         (start..index)
-            .map(|line| json!({"line": line + 1, "text": lines[line]}))
+            .map(|line| SearchContextLine {
+                line: line + 1,
+                text: lines[line].to_owned(),
+            })
             .collect()
     } else {
         let end = (index + 1 + context).min(lines.len());
         (index + 1..end)
-            .map(|line| json!({"line": line + 1, "text": lines[line]}))
+            .map(|line| SearchContextLine {
+                line: line + 1,
+                text: lines[line].to_owned(),
+            })
             .collect()
-    };
-    Value::Array(entries)
+    }
 }

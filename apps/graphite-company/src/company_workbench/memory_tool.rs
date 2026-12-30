@@ -5,7 +5,7 @@
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -282,15 +282,7 @@ impl Tool<CompanyPermissionContext> for MemoryTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            MemoryOp::Query => schema_for_type::<MemoryQueryArgs>(),
-            MemoryOp::Propose => schema_for_type::<MemoryProposeArgs>(),
-            MemoryOp::Review => schema_for_type::<MemoryReviewArgs>(),
-            MemoryOp::Supersede => schema_for_type::<MemorySupersedeArgs>(),
-            MemoryOp::Disable => schema_for_type::<MemoryDisableArgs>(),
-            MemoryOp::Forget => schema_for_type::<MemoryForgetArgs>(),
-            MemoryOp::Archive => schema_for_type::<MemoryArchiveArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {

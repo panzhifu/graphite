@@ -44,7 +44,8 @@ impl EmployeeView {
                     .await;
                 let Ok(has_pending) = weak.update(cx, |view, cx| {
                     view.refresh_unread_counts(cx);
-                    view.refresh_message_panel_if_open(cx);
+                    #[cfg(feature = "agent")]
+                    view.refresh_chat_timeline_if_active(cx);
                     view.notifications.has_pending()
                 }) else {
                     break;

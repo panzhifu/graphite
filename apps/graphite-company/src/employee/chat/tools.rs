@@ -1,7 +1,9 @@
 //! Tool-call process timeline rendered inside employee chat bubbles.
 
 use super::super::EmployeeView;
-use super::approval::{ChatToolCall, ToolCallStatus, truncate_chars};
+use super::approval::{ChatToolCall, ToolCallStatus};
+use super::tool_render;
+use super::tool_view;
 use gpui_kit::{
     AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement, Styled,
     assets::IconName,
@@ -144,7 +146,7 @@ impl EmployeeView {
                     .px(px(8.))
                     .pb(px(7.))
                     .child(field_label("参数", theme))
-                    .child(code_block(
+                    .child(tool_render::code_block(
                         &tool.arguments,
                         24,
                         2000,
@@ -204,49 +206,11 @@ fn output_block(tool: &ChatToolCall, color: Hsla, theme: &Theme) -> AnyElement {
             .text_color(theme.muted_foreground)
             .child("（无输出）")
             .into_any_element()
+    } else if let Some(view) =
+        tool_view::parse_tool_result(&tool.name, &tool.arguments, &tool.output)
+    {
+        tool_render::render_tool_view(&view, color, theme)
     } else {
-        code_block(&tool.output, 60, 4000, color, theme)
+        tool_render::code_block(&tool.output, 60, 4000, color, theme)
     }
-}
-
-fn code_block(
-    text: &str,
-    max_lines: usize,
-    max_chars: usize,
-    color: Hsla,
-    theme: &Theme,
-) -> AnyElement {
-    let char_count = text.chars().count();
-    let clipped = if char_count > max_chars {
-        truncate_chars(text, max_chars)
-    } else {
-        text.to_owned()
-    };
-    let lines: Vec<&str> = clipped.lines().collect();
-    let truncated = char_count > max_chars || lines.len() > max_lines;
-    let mut block = v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(px(1.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border.alpha(0.5))
-        .bg(theme.muted.alpha(0.22))
-        .px(px(7.))
-        .py(px(5.))
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(10.5))
-        .text_color(color);
-    for line in lines.iter().take(max_lines) {
-        block = block.child(div().min_w_0().child((*line).to_owned()));
-    }
-    if truncated {
-        block = block.child(
-            div()
-                .text_size(px(9.5))
-                .text_color(theme.muted_foreground)
-                .child("…（已截断，完整内容保存在会话日志）"),
-        );
-    }
-    block.into_any_element()
 }

@@ -227,13 +227,13 @@ pub(super) fn start(company: DirectoryStore, cx: &mut Context<EmployeeView>) -> 
                     | Action::Remember { .. }
             );
             let query_id = employee.clone();
-            let sync = matches!(action, Action::Staff(_) | Action::Department(_));
             let (saved, snapshot, people) = cx
                 .background_executor()
                 .spawn(async move {
                     let saved = action.apply(&db, &employee);
                     let snapshot = Snapshot::read(&db, &employee, &query);
-                    (saved, snapshot, sync.then(|| db.employees()))
+                    let people = db.employees();
+                    (saved, snapshot, Some(people))
                 })
                 .await;
             let current = if let Some(Ok(people)) = people {

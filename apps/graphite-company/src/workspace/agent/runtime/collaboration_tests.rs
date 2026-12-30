@@ -55,6 +55,7 @@ fn online() -> Turn {
             api_key: None,
             base_url: String::new(),
             model: "script".into(),
+            reasoning_effort: None,
         }),
         plugin_tools: vec![tests::fake_plugin_tool()],
         #[cfg(feature = "workflow")]
@@ -330,6 +331,7 @@ fn plain_follow_up_rejects_moved_collaboration_before_connecting_or_writing() {
                 api_key: None,
                 base_url: String::new(),
                 model: "script".into(),
+                reasoning_effort: None,
             }),
             ..Turn::default()
         };

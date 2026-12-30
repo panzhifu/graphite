@@ -43,6 +43,21 @@ impl Pilot {
         self.drawer = None;
     }
 
+    /// Refresh the open drawer's employee snapshot without opening a new one.
+    pub fn sync_drawer_person(
+        &mut self,
+        employee: Option<&Employee>,
+        cx: &mut Context<EmployeeView>,
+    ) {
+        let Some(person) = employee else {
+            return;
+        };
+        if let Some(drawer) = self.drawer.as_ref() {
+            let person = person.clone();
+            drawer.update(cx, |drawer, cx| drawer.sync_person(person, cx));
+        }
+    }
+
     pub fn show(
         &mut self,
         employee: Option<&Employee>,
@@ -58,6 +73,10 @@ impl Pilot {
             .as_ref()
             .is_some_and(|d| d.read(cx).person.id == person.id)
         {
+            if let Some(drawer) = self.drawer.as_ref() {
+                let person = person.clone();
+                drawer.update(cx, |drawer, cx| drawer.sync_person(person, cx));
+            }
             return;
         }
         let owner = cx.weak_entity();
@@ -204,6 +223,12 @@ impl Drawer {
         };
         drawer.request(Action::Read, cx);
         drawer
+    }
+
+    pub(super) fn sync_person(&mut self, person: Employee, cx: &mut Context<Self>) {
+        self.person = person;
+        self.request(Action::Read, cx);
+        cx.notify();
     }
 
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {

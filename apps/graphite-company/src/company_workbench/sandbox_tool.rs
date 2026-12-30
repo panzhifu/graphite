@@ -7,9 +7,10 @@ use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
 use pg_tool_runtime::{ListToolsContext, NoArgs, Tool, ToolCall, schema_for_type};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::code_tool::current_mode;
+use super::developer_output::{SandboxGetOutput, SandboxSetOutput};
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
 use super::shell_tool::audit_action;
@@ -40,10 +41,10 @@ impl SandboxOp {
     fn description(self) -> &'static str {
         match self {
             Self::Get => {
-                "Read the current session shell sandbox mode, the host OS sandbox backend and the default mode. Requires developer.shell."
+                "Read the current session shell sandbox mode, host OS backend and default mode."
             }
             Self::Set => {
-                "Switch the current session shell sandbox mode between read-only, workspace-write and danger-full-access. Requires user approval and developer.shell; the change is persisted for this session and audited."
+                "Switch the session shell sandbox mode (read-only / workspace-write / danger-full-access); requires approval, persisted and audited."
             }
         }
     }
@@ -102,7 +103,10 @@ impl Tool<CompanyPermissionContext> for SandboxModeTool {
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: json!({"type": "object"}),
+            schema: match self.op {
+                SandboxOp::Get => schema_for_type::<SandboxGetOutput>(),
+                SandboxOp::Set => schema_for_type::<SandboxSetOutput>(),
+            },
         }
     }
 
@@ -129,11 +133,12 @@ impl Tool<CompanyPermissionContext> for SandboxModeTool {
         let value = match (self.op, args) {
             (SandboxOp::Get, _) => {
                 let mode = current_mode(ctx, call.session_id);
-                json!({
-                    "mode": mode.as_str(),
-                    "backend": sandbox::backend_name(),
-                    "default_mode": SandboxMode::from_env().as_str()
+                serde_json::to_value(SandboxGetOutput {
+                    mode: mode.as_str().to_owned(),
+                    backend: sandbox::backend_name().to_owned(),
+                    default_mode: SandboxMode::from_env().as_str().to_owned(),
                 })
+                .map_err(serialize_error)?
             }
             (SandboxOp::Set, SandboxArgs::Set(SandboxSetArgs { mode })) => {
                 let mode = SandboxMode::parse(&mode).ok_or_else(|| {
@@ -155,7 +160,11 @@ impl Tool<CompanyPermissionContext> for SandboxModeTool {
                     "sandbox.mode.set",
                     &format!("mode={}", mode.as_str()),
                 );
-                json!({"mode": mode.as_str(), "backend": sandbox::backend_name()})
+                serde_json::to_value(SandboxSetOutput {
+                    mode: mode.as_str().to_owned(),
+                    backend: sandbox::backend_name().to_owned(),
+                })
+                .map_err(serialize_error)?
             }
             _ => return Err(invalid("arguments do not match sandbox operation")),
         };
@@ -165,6 +174,10 @@ impl Tool<CompanyPermissionContext> for SandboxModeTool {
 
 fn invalid(message: &str) -> AgentError {
     AgentError::InvalidArguments(format!("developer.sandbox: {message}"))
+}
+
+fn serialize_error(error: serde_json::Error) -> AgentError {
+    failed(format!("serialize tool output: {error}"))
 }
 
 fn failed(message: impl Into<String>) -> AgentError {

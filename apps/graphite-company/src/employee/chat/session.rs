@@ -59,8 +59,9 @@ pub(super) fn save_at(root: &Path, employee_id: &str, session: &Session) -> Resu
 /// each tool call's arguments, status and output.
 pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
     let mut messages: Vec<ChatMessage> = Vec::new();
-    for event in session.events() {
-        match event {
+    for record in session.records() {
+        let at = record.at;
+        match &record.event {
             SessionEvent::User { text } => messages.push(ChatMessage {
                 role: Role::User,
                 text: text.clone(),
@@ -68,6 +69,8 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 images: Vec::new(),
                 peer_from: None,
                 tools: Vec::new(),
+                at,
+                pending: false,
             }),
             SessionEvent::UserWithImages {
                 text,
@@ -82,6 +85,8 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                     .collect(),
                 peer_from: None,
                 tools: Vec::new(),
+                at,
+                pending: false,
             }),
             SessionEvent::Assistant { text } => {
                 if text.trim().is_empty() {
@@ -102,6 +107,8 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                         images: Vec::new(),
                         peer_from: None,
                         tools: Vec::new(),
+                        at,
+                        pending: false,
                     });
                 }
             }
@@ -114,6 +121,8 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 images: Vec::new(),
                 peer_from: Some(sender_name.clone()),
                 tools: Vec::new(),
+                at,
+                pending: false,
             }),
             SessionEvent::ToolCall {
                 name, arguments, ..

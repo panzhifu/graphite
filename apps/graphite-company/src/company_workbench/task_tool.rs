@@ -6,7 +6,7 @@ use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_error::{AppError, ErrorCode};
 use pg_github::{GhCli, GitHubClient};
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall};
 use serde_json::{Value, json};
 
 use super::canvas_task_repository::CanvasTaskRepository;
@@ -59,18 +59,7 @@ impl Tool<CompanyPermissionContext> for TaskTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            TaskOp::Query => schema_for_type::<TaskQueryArgs>(),
-            TaskOp::Create => schema_for_type::<TaskCreateArgs>(),
-            TaskOp::Assign => schema_for_type::<TaskAssignArgs>(),
-            TaskOp::Project => schema_for_type::<TaskProjectArgs>(),
-            TaskOp::Department => schema_for_type::<TaskDepartmentArgs>(),
-            TaskOp::Priority => schema_for_type::<TaskPriorityArgs>(),
-            TaskOp::Match => schema_for_type::<TaskMatchArgs>(),
-            TaskOp::Update => schema_for_type::<TaskUpdateArgs>(),
-            TaskOp::Review => schema_for_type::<TaskReviewArgs>(),
-            TaskOp::Cancel => schema_for_type::<TaskCancelArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {

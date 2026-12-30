@@ -381,16 +381,19 @@ fn profile_update_is_atomic_hierarchy_checked_and_supports_display_number() {
                 .is_some_and(|detail| detail.contains("display_number=GH-0099"))
     }));
 
-    // Self edits, superiors, and employees outside the reporting chain are rejected.
+    // L2 self edits, superiors, and employees outside the reporting chain are rejected.
+    let self_error = call(
+        registry.runtime(),
+        &head_access,
+        &mut ctx,
+        "company.member.update",
+        json!({"employee_id": "GH-0002", "name": "改自己"}),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
-        call(
-            registry.runtime(),
-            &head_access,
-            &mut ctx,
-            "company.member.update",
-            json!({"employee_id": "GH-0002", "name": "改自己"}),
-        )
-        .is_err()
+        self_error.contains("只有 L3 总智能体可以修改自己的档案"),
+        "{self_error}"
     );
     assert!(
         call(
@@ -413,8 +416,27 @@ fn profile_update_is_atomic_hierarchy_checked_and_supports_display_number() {
         .is_err()
     );
 
-    // Display numbers must stay unique among active employees.
+    // L3 may update its own profile.
     ctx.actor = "GH-0001".into();
+    let own = call(
+        registry.runtime(),
+        &boss_access,
+        &mut ctx,
+        "company.member.update",
+        json!({"employee_id": "GH-0001", "name": "总智能体改名", "direction": "总控"}),
+    )
+    .unwrap();
+    assert_eq!(own["profile"]["name"], "总智能体改名");
+    assert_eq!(own["profile"]["direction"], "总控");
+    let audit = ctx.permissions.audit(50).unwrap();
+    assert!(audit.iter().any(|entry| {
+        entry.actor == "GH-0001"
+            && entry.action == "member.update"
+            && entry.target == "GH-0001"
+            && entry.capability.as_deref() == Some("company.member.update")
+    }));
+
+    // Display numbers must stay unique among active employees.
     assert!(
         call(
             registry.runtime(),

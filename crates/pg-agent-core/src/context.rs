@@ -259,7 +259,8 @@ fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
         | SessionEvent::Usage { .. }
         | SessionEvent::SandboxMode { .. }
         | SessionEvent::Compaction { .. }
-        | SessionEvent::ToolsLoaded { .. } => None,
+        | SessionEvent::ToolsLoaded { .. }
+        | SessionEvent::TimelineReset { .. } => None,
     }
 }
 
@@ -337,7 +338,7 @@ pub(crate) fn summarize_events(events: &[&SessionEvent]) -> String {
 }
 
 /// Serialize a span into plain text for the compaction summarizer; tool
-/// results are capped at 2000 characters and thinking is never included.
+/// results use the head/tail pruner and thinking is never included.
 pub(crate) fn serialize_for_summary(events: &[&SessionEvent]) -> String {
     let mut lines = Vec::new();
     for event in events {
@@ -354,7 +355,7 @@ pub(crate) fn serialize_for_summary(events: &[&SessionEvent]) -> String {
                 name, arguments, ..
             } => lines.push(format!("[Assistant tool calls]: {name}({arguments})")),
             SessionEvent::ToolResult { name, output, .. } => {
-                let truncated = truncate_chars(output, 2000);
+                let truncated = prune_tool_output(output);
                 lines.push(format!("[Tool result {name}]: {truncated}"));
             }
             SessionEvent::System { text } => lines.push(format!("[System]: {text}")),
@@ -368,7 +369,8 @@ pub(crate) fn serialize_for_summary(events: &[&SessionEvent]) -> String {
             | SessionEvent::Usage { .. }
             | SessionEvent::SandboxMode { .. }
             | SessionEvent::Compaction { .. }
-            | SessionEvent::ToolsLoaded { .. } => {}
+            | SessionEvent::ToolsLoaded { .. }
+            | SessionEvent::TimelineReset { .. } => {}
         }
     }
     lines.join("\n\n")
@@ -474,7 +476,9 @@ fn summarize(events: &[&SessionEvent]) -> String {
 
     for event in events {
         match event {
-            SessionEvent::Inbox { .. } | SessionEvent::SandboxMode { .. } => {}
+            SessionEvent::Inbox { .. }
+            | SessionEvent::SandboxMode { .. }
+            | SessionEvent::TimelineReset { .. } => {}
             SessionEvent::User { text } => {
                 users += 1;
                 requests.push(truncate_chars(text, 220));
@@ -732,18 +736,18 @@ mod compaction_tests {
     use crate::session::{SessionId, ToolCallId};
 
     #[test]
-    fn serialize_truncates_tool_results_to_2000_chars() {
+    fn serialize_prunes_long_tool_results() {
         let call = ToolCallId::generate();
         let result = SessionEvent::ToolResult {
             call_id: call,
             name: "developer.file.read".into(),
-            output: "z".repeat(3000),
+            output: format!("{}{}", "a".repeat(5000), "z".repeat(5000)),
             ok: true,
         };
         let text = serialize_for_summary(&[&result]);
-        assert!(text.contains("more") || text.len() < 3200);
         assert!(text.contains("[Tool result"));
-        assert!(!text.contains(&"z".repeat(2100)));
+        assert!(text.contains("[... tool result middle pruned ...]"));
+        assert!(text.chars().count() < 6000);
     }
 
     #[test]

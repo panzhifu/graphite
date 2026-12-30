@@ -4,7 +4,6 @@ use std::{fs, path::Path};
 
 use pg_agent_core::AgentResult;
 use pg_tool_runtime::file_locks;
-use serde_json::{Value, json};
 
 use super::observe::{self, FileVersion, WriteIntent};
 use super::sandbox;
@@ -13,10 +12,17 @@ use super::workspace::{
     collect_entries, invalid, jailed_path, positive_usize, resolve_workspace,
 };
 use super::{CodeDiffArgs, CodeEditArgs, CodeListArgs, CodeReadArgs, CodeWriteArgs};
+use crate::company_workbench::developer_output::{
+    DiffFileOutput, FileEditOutput, FileListEntry, FileListOutput, FileReadOutput, FileWriteOutput,
+    WorkspaceDiffOutput,
+};
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 use pg_shell::SandboxMode;
 
-pub(super) fn list(ctx: &CompanyPermissionContext, args: &CodeListArgs) -> AgentResult<Value> {
+pub(super) fn list(
+    ctx: &CompanyPermissionContext,
+    args: &CodeListArgs,
+) -> AgentResult<FileListOutput> {
     let workspace = resolve_workspace(ctx, &args.workspace)?;
     let relative = args.path.as_deref().unwrap_or("");
     let (root, _) = jailed_path(&workspace, relative, false)?;
@@ -24,13 +30,14 @@ pub(super) fn list(ctx: &CompanyPermissionContext, args: &CodeListArgs) -> Agent
         return Err(invalid("path is not a directory"));
     }
     let depth = positive_usize(args.depth, "depth", 2)?.min(6);
-    let mut entries = Vec::new();
+    let mut entries: Vec<FileListEntry> = Vec::new();
     collect_entries(&workspace, &root, depth, &mut entries, MAX_LIST_ENTRIES);
-    Ok(json!({
-        "workspace": workspace,
-        "entries": entries,
-        "truncated": entries.len() >= MAX_LIST_ENTRIES
-    }))
+    let truncated = entries.len() >= MAX_LIST_ENTRIES;
+    Ok(FileListOutput {
+        workspace: workspace.to_string_lossy().into_owned(),
+        entries,
+        truncated,
+    })
 }
 
 fn read_utf8_versioned(path: &Path) -> AgentResult<(String, FileVersion)> {
@@ -57,7 +64,7 @@ pub(super) fn read(
     ctx: &CompanyPermissionContext,
     session_id: &str,
     args: &CodeReadArgs,
-) -> AgentResult<Value> {
+) -> AgentResult<FileReadOutput> {
     let workspace = resolve_workspace(ctx, &args.workspace)?;
     let (path, _) = jailed_path(&workspace, &args.path, false)?;
     let _lock = file_locks().lock_path_blocking(&path);
@@ -86,23 +93,27 @@ pub(super) fn read(
         .skip(start - 1)
         .take(end.saturating_sub(start) + 1)
     {
-        content.push_str(&format!("{}\\t{}\\n", index + 1, line));
+        content.push_str(&format!("{}\t{}\n", index + 1, line));
     }
-    Ok(json!({
-        "path": path.strip_prefix(&workspace).unwrap_or(&path).to_string_lossy(),
-        "total_lines": total,
-        "start_line": start,
-        "end_line": end.min(total),
-        "truncated": end < total && requested_end.is_none_or(|requested| requested > end),
-        "content": content
-    }))
+    Ok(FileReadOutput {
+        path: path
+            .strip_prefix(&workspace)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .into_owned(),
+        total_lines: total,
+        start_line: start,
+        end_line: end.min(total),
+        truncated: end < total && requested_end.is_none_or(|requested| requested > end),
+        content,
+    })
 }
 
 pub(super) fn edit(
     ctx: &mut CompanyPermissionContext,
     session_id: &str,
     args: &CodeEditArgs,
-) -> AgentResult<Value> {
+) -> AgentResult<FileEditOutput> {
     if sandbox::current_mode(ctx, session_id) == SandboxMode::ReadOnly {
         return Err(sandbox::denied("read-only mode forbids file edits"));
     }
@@ -155,18 +166,18 @@ pub(super) fn edit(
         "code.edit",
         &format!("replacements={replacements} bytes={}", updated.len()),
     );
-    Ok(json!({
-        "path": relative,
-        "replacements": replacements,
-        "bytes": updated.len()
-    }))
+    Ok(FileEditOutput {
+        path: relative,
+        replacements,
+        bytes: updated.len(),
+    })
 }
 
 pub(super) fn write(
     ctx: &mut CompanyPermissionContext,
     session_id: &str,
     args: &CodeWriteArgs,
-) -> AgentResult<Value> {
+) -> AgentResult<FileWriteOutput> {
     if sandbox::current_mode(ctx, session_id) == SandboxMode::ReadOnly {
         return Err(sandbox::denied("read-only mode forbids file writes"));
     }
@@ -204,39 +215,41 @@ pub(super) fn write(
         if created { "code.create" } else { "code.write" },
         &format!("bytes={}", content.len()),
     );
-    Ok(json!({
-        "path": relative,
-        "created": created,
-        "bytes": content.len()
-    }))
+    Ok(FileWriteOutput {
+        path: relative,
+        created,
+        bytes: content.len(),
+    })
 }
 
-pub(super) fn diff(ctx: &CompanyPermissionContext, args: &CodeDiffArgs) -> AgentResult<Value> {
+pub(super) fn diff(
+    ctx: &CompanyPermissionContext,
+    args: &CodeDiffArgs,
+) -> AgentResult<WorkspaceDiffOutput> {
     let workspace = resolve_workspace(ctx, &args.workspace)?;
     let repo = pg_worktree::WorktreeRepo::open(&workspace)
         .map_err(|error| invalid(format!("not a git repository: {error}")))?;
     let diff = repo
         .working_diff()
         .map_err(|error| invalid(format!("git diff failed: {error}")))?;
-    let files: Vec<Value> = diff
+    let files: Vec<DiffFileOutput> = diff
         .files
         .iter()
         .take(100)
-        .map(|file| {
-            json!({
-                "status": file.status,
-                "path": file.path,
-                "binary": file.binary,
-                "additions": file.additions,
-                "deletions": file.deletions,
-                "patch": file.patch.chars().take(20_000).collect::<String>()
-            })
+        .map(|file| DiffFileOutput {
+            status: file.status.clone(),
+            path: file.path.clone(),
+            binary: file.binary,
+            additions: file.additions,
+            deletions: file.deletions,
+            patch: file.patch.chars().take(20_000).collect(),
         })
         .collect();
-    Ok(json!({
-        "workspace": workspace,
-        "branch": diff.branch,
-        "files": files,
-        "truncated": diff.files.len() > 100
-    }))
+    let truncated = diff.files.len() > 100;
+    Ok(WorkspaceDiffOutput {
+        workspace: workspace.to_string_lossy().into_owned(),
+        branch: diff.branch,
+        files,
+        truncated,
+    })
 }

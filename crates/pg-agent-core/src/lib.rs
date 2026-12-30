@@ -53,8 +53,9 @@ pub use mcp::{
     public_tool_name,
 };
 pub use model_info::{
-    DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, ModelContextInfo, resolve_model_context_info,
-    resolve_model_context_window,
+    DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, ModelContextInfo, STANDARD_REASONING_LEVELS,
+    cached_model_context_info, reasoning_effort_choices, resolve_model_context_info,
+    resolve_model_context_window, resolve_reasoning_effort,
 };
 pub use openai_compatible::{OpenAiCompatibleAdapter, OpenAiCompatibleConfig};
 pub use openai_responses::{OpenAiResponsesAdapter, OpenAiResponsesConfig};

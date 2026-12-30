@@ -220,6 +220,15 @@ impl CompanyDispatcher {
     }
 }
 
+struct HashTextEmbedder(pg_memory::HashEmbedder);
+
+impl pg_tool_search::TextEmbedder for HashTextEmbedder {
+    fn embed(&self, text: &str) -> Vec<f32> {
+        use pg_memory::Embedder as _;
+        self.0.embed(text).unwrap_or_default()
+    }
+}
+
 const SEARCH_INDEX_CACHE_CAPACITY: usize = 8;
 
 struct CachedSearchIndex {
@@ -239,7 +248,10 @@ fn cached_search_index(specs: &[ToolSpec]) -> Arc<pg_tool_search::ToolSearchInde
         cache.push(entry);
         return index;
     }
-    let index = Arc::new(pg_tool_search::ToolSearchIndex::new(specs));
+    let index = Arc::new(pg_tool_search::ToolSearchIndex::new_with_embedder(
+        specs,
+        Arc::new(HashTextEmbedder(pg_memory::HashEmbedder::default())),
+    ));
     if cache.len() >= SEARCH_INDEX_CACHE_CAPACITY {
         cache.remove(0);
     }

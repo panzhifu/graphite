@@ -122,6 +122,18 @@ impl Fixture {
 }
 
 #[test]
+fn file_read_content_uses_real_tabs_and_newlines() {
+    let mut fixture = fixture();
+    let value = fixture.ok(
+        "developer.file.read",
+        json!({"workspace": fixture.worktree, "path": "file.txt"}),
+    );
+    let content = value["content"].as_str().unwrap();
+    assert_eq!(content, "1\tline1\n2\tline2\n3\tline3\n");
+    assert!(!content.contains("\\n") && !content.contains("\\t"));
+}
+
+#[test]
 fn relative_paths_reject_parent_and_absolute() {
     assert!(safe_relative("../secret").is_err());
     assert!(safe_relative("/etc/passwd").is_err());

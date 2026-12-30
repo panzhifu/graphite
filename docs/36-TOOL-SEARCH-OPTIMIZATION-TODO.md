@@ -36,7 +36,8 @@
 
 - [x] 按工具目录版本缓存 BM25 索引：`ToolSearchIndex` 预构建文档，`CompanyDispatcher` 按完整 resolved specs 快照复用（最多 8 份 LRU），插件安装或 MCP 热重载导致 specs 变化时自然失效重建
 - [x] 目录回归测试：全部 deferred 工具可按精确名发现，形象/成员/消息/记忆/部门/项目优先级/GitHub/技能市场/插件安装/终端/任务匹配/项目登记及自然语言完整请求等代表性中英文查询命中预期工具
-- [ ] 评测集：真实请求的 top-1/top-8 命中率、搜索触发率、无效参数率、轮数与 token；覆盖当前使用的模型并评估 BM25 + embedding 混合检索（后续）
+- [x] 评测集与评测 harness：38 条真实请求离线检索指标（top-1/top-8 均 100%）固化在 `company_dispatcher_tests.rs`；`employee/chat/tool_search_eval_tests.rs` 真实模型评测覆盖搜索触发率、top-1/top-8、无效参数、步数与 token；`deepseek-flash`、`qwen3.8-flash`、`glm-5.3-flash` 三个当前模型均完成 10 例评测
+- [x] 混合检索：`pg-tool-search` 支持 `TextEmbedder` 与 `ToolSearchIndex::new_with_embedder`，BM25 与 embedding 余弦融合（0.75/0.25），`graphite-company` 接入本地 `HashEmbedder`；38 条标注查询 BM25 与混合检索 top1/top8 均为 38/38
 
 ## 6. 验证与交付
 
@@ -80,3 +81,7 @@
 - 2026-12-30：按 ZCode 建议完成两项补齐：1）`pg-tool-search` 支持 `select:<name>[,<name>...]` 精确批量加载（MCP 线名归一化、顺序去重、跳过已加载、不受 limit 截断）；2）员工系统提示在“可用工具”后增加未加载 deferred 工具公告，列出准确工具名与短摘要（最多约 4000 字符，超出提示继续用 tool_search），并说明 `select:` 语法；聊天与后台消息 worker 均排除已加载工具。
 
 - 2026-12-30：按 ZCode 建议实测：系统提示公告后，`deepseek-flash` 对“整理工具搜索评测报告负责人”请求先调 `company.task.query`，随后 `tool_search` 查询 `company.task.match 匹配候选负责人`，top1 命中 `company.task.match`，并成功继续调用目标工具；系统提示 token（估算）由约 1070 增至 2183（新增未加载 deferred 工具名称+摘要公告）。
+- 2026-12-30：完成 `qwenwork/glm-5.3-flash` 全量 10 例真实模型评测：deferred 8 例搜索触发 7/8、top1 6/8、top8 7/8、无搜索场景 2/2、无效参数 0、平均 2.90 步、平均输入 18,385 / 输出 264 token（75.3 秒，无错误）；未命中项为“给所有在职员工广播一条通知”（未调用 tool_search）与“辞退一名员工”（先加载 `company.member.query` 而非 `company.member.dismiss`）。
+- 2026-12-30：完成 `qwenwork/qwen3.8-flash` 全量 10 例真实模型评测（426.1 秒）：deferred 8 例搜索触发 8/8、top1 7/8、top8 8/8、无搜索场景 2/2、无效参数 0、平均 3.10 步、平均输入 21,481 / 输出 651 token；唯一 top1 未命中为“辞退一名员工”（先加载 `company.member.query` 后加载 `company.member.dismiss`，top8 命中）。至此当前使用的三个模型评测全部完成。
+- 2026-12-30：实现并评估 BM25 + embedding 混合检索：`pg-tool-search` 新增 `TextEmbedder` 与 `ToolSearchIndex::new_with_embedder`，将归一化 BM25 与语义余弦按 0.75/0.25 融合，语义-only 候选阈值 0.2；`graphite-company::CompanyDispatcher` 缓存索引接入 `pg_memory::HashEmbedder`，38 条标注查询 BM25 与混合检索 top1/top8 均为 38/38。评测 harness 修复与扩充：`top1` 判定区分 `select:` 依赖加载顺序（目标命中即可）与普通搜索（rank=1）；默认重复采样 2 次（`GRAPHITE_EVAL_REPEATS`），新增 top8/top1/无效参数/无搜索阈值断言；用例扩至 16 条（12 deferred + 4 no-search）；对全部工具参数做 schema 校验（`pg-tool-runtime::validate_json`）并委托真实 preflight；`deepseek-flash` 扩展集（16 例，`GRAPHITE_EVAL_REPEATS=1`）通过：12/12 搜索触发、12/12 top1/top8、无搜索 4/4、无效参数 0、平均 3.38 步、平均输入 20,538 / 输出 602 token（103.7 秒）。
+- 2026-12-30：压缩固定上下文开销：延迟工具公告改为按分类列出工具名（移除逐工具摘要，上限 4000→2400 字符），精简 `developer.*` 与 `tool_search` 描述；实测「你好」`input_tokens` 6123→5656（`system_tokens` 2183→1442，`tools_tokens` 4307→3945）。

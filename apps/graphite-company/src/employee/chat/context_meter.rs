@@ -85,15 +85,24 @@ impl EmployeeView {
                 _ => None,
             })
             .last();
+        let selection = match &self.chat.target {
+            Some(target) => self
+                .config
+                .ai
+                .resolve_selection(&target.id, &target.role_ids),
+            None => self.config.ai.resolve_selection("", &[]),
+        };
         let model_config = ModelProviderConfig {
             provider: self.config.ai.provider.clone(),
             api: self.config.ai.api.clone(),
             api_key: None,
             base_url: self.config.ai.base_url.clone(),
-            model: self.config.ai.model.clone(),
+            model: selection.model,
+            reasoning_effort: selection.reasoning_effort,
         };
         let info = self.context_windows.peek(&model_config);
-        let context_window = usage_window.or_else(|| info.map(|info| info.context_window))?;
+        let context_window =
+            usage_window.or_else(|| info.as_ref().map(|info| info.context_window))?;
         let policy = self
             .config
             .context
@@ -108,7 +117,7 @@ impl EmployeeView {
                 keep_recent_tokens: policy.keep_recent_tokens,
             },
             context_window,
-            info.and_then(|info| info.max_output_tokens),
+            info.as_ref().and_then(|info| info.max_output_tokens),
         );
         context_snapshot_with_spec(session, budget, Some(&spec))
     }

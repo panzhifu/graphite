@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS company_message_deliveries (
     delivered_at INTEGER,
     completed_at INTEGER,
     depth INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 0,
     read_at INTEGER,
     PRIMARY KEY (message_id, recipient_employee_id)
 );
@@ -62,6 +63,7 @@ pub struct MessageRecord {
     pub message_id: i64,
     pub thread_id: i64,
     pub reply_to_id: Option<i64>,
+    pub reply_to_sender_id: Option<String>,
     pub sender_employee_id: String,
     pub body: String,
     pub created_at: i64,
@@ -93,6 +95,7 @@ pub struct QueuedDelivery {
     pub recipient_employee_id: String,
     pub body: String,
     pub depth: u8,
+    pub priority: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +259,10 @@ impl MessageBus {
             "ALTER TABLE company_message_deliveries ADD COLUMN read_at INTEGER",
             [],
         );
+        let _ = connection.execute(
+            "ALTER TABLE company_message_deliveries ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self { connection })
     }
 
@@ -270,6 +277,7 @@ impl MessageBus {
             sender_employee_id,
             &[(recipient_employee_id.to_owned(), depth)],
             body,
+            1,
         )
         .map(|(message_id, thread_id, _)| SentMessage {
             message_id,
@@ -284,6 +292,7 @@ impl MessageBus {
         sender_employee_id: &str,
         recipients: &[(String, u8)],
         body: &str,
+        priority: u8,
     ) -> AppResult<(i64, i64, Vec<String>)> {
         if recipients.is_empty() {
             return Err(invalid("至少需要一个收件人"));
@@ -309,9 +318,15 @@ impl MessageBus {
         for (recipient, depth) in recipients {
             tx.execute(
                 "INSERT INTO company_message_deliveries
-                    (message_id, recipient_employee_id, status, error, created_at, depth)
-                 VALUES (?1, ?2, 'queued', NULL, ?3, ?4)",
-                params![message_id, recipient, created, i64::from(*depth)],
+                    (message_id, recipient_employee_id, status, error, created_at, depth, priority)
+                 VALUES (?1, ?2, 'queued', NULL, ?3, ?4, ?5)",
+                params![
+                    message_id,
+                    recipient,
+                    created,
+                    i64::from(*depth),
+                    i64::from(priority)
+                ],
             )
             .map_err(|error| sqlite("inserting message delivery", error))?;
         }
@@ -324,17 +339,27 @@ impl MessageBus {
         ))
     }
 
+    pub fn latest_message_id(&self) -> AppResult<i64> {
+        self.connection
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM company_messages",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| sqlite("reading latest message id", error))
+    }
+
     pub fn queued_deliveries(&self, limit: usize) -> AppResult<Vec<QueuedDelivery>> {
         let limit = i64::try_from(limit.clamp(1, 256)).unwrap_or(256);
         let mut statement = self
             .connection
             .prepare(
                 "SELECT m.id, m.thread_id, m.sender_employee_id, d.recipient_employee_id,
-                        m.body, d.depth
+                        m.body, d.depth, d.priority
                  FROM company_message_deliveries d
                  JOIN company_messages m ON m.id = d.message_id
                  WHERE d.status = 'queued'
-                 ORDER BY m.id ASC, d.recipient_employee_id ASC
+                 ORDER BY d.priority ASC, m.id ASC, d.recipient_employee_id ASC
                  LIMIT ?1",
             )
             .map_err(|error| sqlite("preparing queued deliveries", error))?;
@@ -347,6 +372,7 @@ impl MessageBus {
                     recipient_employee_id: row.get(3)?,
                     body: row.get(4)?,
                     depth: row.get::<_, i64>(5)?.clamp(0, 255) as u8,
+                    priority: row.get::<_, i64>(6)?.clamp(0, 255) as u8,
                 })
             })
             .map_err(|error| sqlite("querying queued deliveries", error))?;
@@ -499,6 +525,22 @@ impl MessageBus {
         Ok(())
     }
 
+    pub fn mark_cancelled(&self, message_id: i64, recipient: &str) -> AppResult<()> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE company_message_deliveries
+                 SET status = 'cancelled', error = NULL, completed_at = ?1
+                 WHERE message_id = ?2 AND recipient_employee_id = ?3",
+                params![now(), message_id, recipient],
+            )
+            .map_err(|error| sqlite("marking message cancelled", error))?;
+        if changed != 1 {
+            return Err(invalid("消息投递记录不存在"));
+        }
+        Ok(())
+    }
+
     pub fn retry_candidate(&self, message_id: i64, actor: &str) -> AppResult<RetryMessage> {
         let message: Option<(i64, i64, String, String)> = self
             .connection
@@ -519,14 +561,14 @@ impl MessageBus {
             .connection
             .query_row(
                 "SELECT recipient_employee_id, depth FROM company_message_deliveries
-                 WHERE message_id = ?1 AND status = 'failed' ORDER BY recipient_employee_id LIMIT 1",
+                 WHERE message_id = ?1 AND status IN ('failed', 'cancelled') ORDER BY recipient_employee_id LIMIT 1",
                 params![message_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|error| sqlite("reading failed delivery", error))?;
         let Some((recipient, depth)) = recipient else {
-            return Err(invalid("只能重试已失败的投递"));
+            return Err(invalid("只能重试已失败或已取消的投递"));
         };
         Ok(RetryMessage {
             message_id,
@@ -544,12 +586,12 @@ impl MessageBus {
             .execute(
                 "UPDATE company_message_deliveries
                  SET status = 'queued', error = NULL, delivered_at = NULL, completed_at = NULL
-                 WHERE message_id = ?1 AND recipient_employee_id = ?2 AND status = 'failed'",
+                 WHERE message_id = ?1 AND recipient_employee_id = ?2 AND status IN ('failed', 'cancelled')",
                 params![message_id, recipient],
             )
             .map_err(|error| sqlite("resetting failed delivery", error))?;
         if changed != 1 {
-            return Err(invalid("只能重试已失败的投递"));
+            return Err(invalid("只能重试已失败或已取消的投递"));
         }
         Ok(())
     }
@@ -564,7 +606,8 @@ impl MessageBus {
     ) -> AppResult<Vec<MessageRecord>> {
         let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
         let mut sql = String::from(
-            "SELECT m.id, m.thread_id, m.reply_to_id, m.sender_employee_id, m.body, m.created_at
+            "SELECT m.id, m.thread_id, m.reply_to_id, m.sender_employee_id, m.body, m.created_at,
+                    (SELECT p.sender_employee_id FROM company_messages p WHERE p.id = m.reply_to_id)
              FROM company_messages m WHERE ",
         );
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
@@ -632,6 +675,7 @@ impl MessageBus {
                     message_id: row.get(0)?,
                     thread_id: row.get(1)?,
                     reply_to_id: row.get(2)?,
+                    reply_to_sender_id: row.get(6)?,
                     sender_employee_id: row.get(3)?,
                     body: row.get(4)?,
                     created_at: row.get(5)?,
@@ -654,7 +698,8 @@ impl MessageBus {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT m.id, m.thread_id, m.reply_to_id, m.sender_employee_id, m.body, m.created_at
+                "SELECT m.id, m.thread_id, m.reply_to_id, m.sender_employee_id, m.body, m.created_at,
+                        (SELECT p.sender_employee_id FROM company_messages p WHERE p.id = m.reply_to_id)
                  FROM company_messages m
                  WHERE m.sender_employee_id = ?1
                     OR EXISTS (SELECT 1 FROM company_message_deliveries d
@@ -668,6 +713,7 @@ impl MessageBus {
                     message_id: row.get(0)?,
                     thread_id: row.get(1)?,
                     reply_to_id: row.get(2)?,
+                    reply_to_sender_id: row.get(6)?,
                     sender_employee_id: row.get(3)?,
                     body: row.get(4)?,
                     created_at: row.get(5)?,

@@ -41,7 +41,7 @@ pub struct SkillPackage {
 #[derive(Debug, Clone, Serialize)]
 pub struct InstallOutcome {
     pub skill_id: String,
-    pub document_id: String,
+    pub skill_document_id: String,
     pub title: String,
     pub version: String,
     pub checksum: String,
@@ -235,7 +235,7 @@ fn outcome_of(
         skill_id: skill
             .map(|value| value.skill_id.clone())
             .unwrap_or_default(),
-        document_id: document.document_id.to_string(),
+        skill_document_id: document.document_id.to_string(),
         title: document.title.clone(),
         version: skill.map(|value| value.version.clone()).unwrap_or_default(),
         checksum: skill

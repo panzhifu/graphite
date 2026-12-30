@@ -213,6 +213,7 @@ mod tests {
             reports_to: "GH-0000".into(),
             department: Some(department.into()),
             acting: None,
+            role_ids: Vec::new(),
             skills: skills.iter().map(|skill| (*skill).into()).collect(),
             tags: Vec::new(),
         }

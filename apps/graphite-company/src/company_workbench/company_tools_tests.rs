@@ -279,7 +279,7 @@ fn runtime_bootstraps_boss_and_selects_profile_by_level() {
 #[test]
 fn gh_0000_uses_id_as_initial_name_and_other_employees_stay_employee() {
     let dir = tempfile::tempdir().unwrap();
-    crate::company_workbench::company_tools::ensure_default_boss(dir.path()).unwrap();
+    crate::company_workbench::bootstrap::ensure_default_boss(dir.path()).unwrap();
     let directory = EmployeeDirectory::open_at(dir.path()).unwrap();
     let snapshot = directory.snapshot().unwrap();
     let boss_id = graphite_company_model::EmployeeId::parse("GH-0000").unwrap();
@@ -297,7 +297,7 @@ fn gh_0000_uses_id_as_initial_name_and_other_employees_stay_employee() {
             .unwrap(),
         Some(LEVEL_BOSS)
     );
-    crate::company_workbench::company_tools::ensure_default_boss(dir.path()).unwrap();
+    crate::company_workbench::bootstrap::ensure_default_boss(dir.path()).unwrap();
     assert_eq!(
         EmployeeDirectory::open_at(dir.path())
             .unwrap()

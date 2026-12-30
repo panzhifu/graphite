@@ -28,7 +28,7 @@ const LOG_TARGET: &str = "company.message_worker";
 pub(super) struct WorkerConfig {
     root: PathBuf,
     model_config: ModelProviderConfig,
-    model_label: String,
+    ai: pg_config::AiConfig,
     budget: ContextBudget,
     context_policy: pg_config::ContextPolicyConfig,
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
@@ -122,7 +122,7 @@ fn process_job(
     busy: &BusyRegistry,
     context_windows: &ContextWindowCache,
 ) -> Result<(), String> {
-    let (sender_name, recipient_name, active) = resolve_names(&config.root, job)?;
+    let (sender_name, recipient_name, active, role_ids) = resolve_names(&config.root, job)?;
     if !active {
         bus.mark_failed(
             job.message_id,
@@ -134,10 +134,20 @@ fn process_job(
     }
     bus.mark_processing(job.message_id, &job.recipient_employee_id)
         .map_err(|error| error.to_string())?;
-    let model_info = context_windows.resolve(&config.model_config);
+    let selection = config
+        .ai
+        .resolve_selection(&job.recipient_employee_id, &role_ids);
+    let mut model_config = config.model_config.clone();
+    model_config.model = selection.model.clone();
+    model_config.reasoning_effort = selection.reasoning_effort;
+    let model_info = context_windows.resolve(&model_config);
+    model_config.reasoning_effort = pg_agent_core::resolve_reasoning_effort(
+        &model_info,
+        model_config.reasoning_effort.as_deref(),
+    );
     let policy = config
         .context_policy
-        .for_model(&config.model_config.provider, &config.model_config.model);
+        .for_model(&model_config.provider, &model_config.model);
     let context_spec = pg_agent_core::resolve_context_spec(
         pg_agent_core::ContextPolicy {
             auto: policy.auto,
@@ -150,14 +160,16 @@ fn process_job(
         model_info.context_window,
         model_info.max_output_tokens,
     );
+    let cancel = CancellationToken::default();
     let service = WorkerDeliveryService::new(
         config.root.clone(),
-        config.model_config.clone(),
-        config.model_label.clone(),
+        model_config,
+        selection.model,
         config.budget,
         context_spec,
-        CancellationToken::default(),
+        cancel,
         busy.clone(),
+        job.priority,
         config.mcp.clone(),
     );
     let request = PeerTurnRequest {
@@ -192,6 +204,9 @@ fn process_job(
         Err(error) => {
             if error.contains("正在处理其他回合") {
                 let _ = bus.requeue_processing(job.message_id, &job.recipient_employee_id);
+            } else if error.contains("已取消") {
+                bus.mark_cancelled(job.message_id, &job.recipient_employee_id)
+                    .map_err(|db_error| db_error.to_string())?;
             } else {
                 bus.mark_failed(job.message_id, &job.recipient_employee_id, &error)
                     .map_err(|db_error| db_error.to_string())?;
@@ -204,27 +219,30 @@ fn process_job(
 fn resolve_names(
     root: &std::path::Path,
     job: &QueuedDelivery,
-) -> Result<(String, String, bool), String> {
+) -> Result<(String, String, bool, Vec<String>), String> {
     let company = DirectoryCompany::open_at(root).map_err(|error| error.to_string())?;
     let snapshot = company
         .directory()
         .snapshot()
         .map_err(|error| error.to_string())?;
-    let mut names: HashMap<String, (String, bool)> = HashMap::new();
+    let mut names: HashMap<String, (String, bool, Vec<String>)> = HashMap::new();
     for node in snapshot.employees {
         let id = node.employee_id.to_string();
         let active = pg_employee::directory::is_canvas_visible(node.profile.status);
-        names.insert(id, (node.profile.name, active));
+        names.insert(
+            id,
+            (node.profile.name, active, node.profile.role_ids.clone()),
+        );
     }
     let sender_name = names
         .get(&job.sender_employee_id)
-        .map(|(name, _)| name.clone())
+        .map(|(name, _, _)| name.clone())
         .unwrap_or_else(|| job.sender_employee_id.clone());
-    let (recipient_name, active) = names
+    let (recipient_name, active, role_ids) = names
         .get(&job.recipient_employee_id)
         .cloned()
-        .unwrap_or_else(|| (job.recipient_employee_id.clone(), false));
-    Ok((sender_name, recipient_name, active))
+        .unwrap_or_else(|| (job.recipient_employee_id.clone(), false, Vec::new()));
+    Ok((sender_name, recipient_name, active, role_ids))
 }
 
 fn record_reply_audit(
@@ -319,6 +337,8 @@ impl EmployeeView {
             ai.context_max_chars,
             ai.context_keep_recent,
         );
+        let reasoning_effort = ai.reasoning_effort_value().map(str::to_owned);
+        let ai_config = ai.clone();
         self.message_worker.configure(WorkerConfig {
             root,
             model_config: ModelProviderConfig {
@@ -326,9 +346,10 @@ impl EmployeeView {
                 api: ai.api,
                 api_key,
                 base_url: ai.base_url,
-                model: ai.model.clone(),
+                model: ai.model,
+                reasoning_effort,
             },
-            model_label: ai.model,
+            ai: ai_config,
             budget,
             context_policy,
             mcp: self.mcp.clone(),

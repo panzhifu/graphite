@@ -9,7 +9,7 @@ use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::{EmployeeDirectory, is_canvas_visible};
 use pg_error::AppError;
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 

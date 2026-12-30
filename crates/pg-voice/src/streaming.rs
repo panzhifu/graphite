@@ -493,7 +493,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "uses the locally installed sherpa-onnx streaming model"]
     fn streams_partial_text_from_installed_model() {
         let model_dir = std::env::var_os("HOME").map(|home| {
             std::path::PathBuf::from(home)
@@ -520,6 +519,9 @@ mod tests {
             local_model_dir: model_dir.to_string_lossy().into_owned(),
             ..VoiceConfig::default()
         };
+        if super::streaming_available(&config).is_err() {
+            return;
+        }
         let mut session = StreamingSession::start(&config).unwrap();
         let events = session.events().clone();
         let partials = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));

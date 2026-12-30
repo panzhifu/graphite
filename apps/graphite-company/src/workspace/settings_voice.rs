@@ -2,7 +2,11 @@
 //! transcription. Secrets live in the system credential manager.
 
 use super::{Workspace, settings::dropdown_item};
-use crate::{ui_error::UiError, workspace::agent::voice_credential_key};
+use crate::ui_error::UiError;
+
+pub(crate) fn voice_credential_key() -> &'static str {
+    "graphite://voice/cloud"
+}
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled, WeakEntity,
     Window,
@@ -13,6 +17,66 @@ use gpui_kit::{
     },
     div,
 };
+
+#[cfg(target_os = "windows")]
+fn windows_speech_locales() -> &'static [(String, String)] {
+    static LOCALES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    LOCALES.get_or_init(pg_canvas_ui::voice::system_speech_locales)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_locale_hint(language: &str) -> String {
+    let lowered = language.trim().to_ascii_lowercase();
+    let requested: String = match lowered.as_str() {
+        "" => return String::new(),
+        "zh" | "zh-en" => "zh-CN".into(),
+        "en" => "en-US".into(),
+        other => other.to_owned(),
+    };
+    let locales = windows_speech_locales();
+    if locales.is_empty() {
+        return "未检测到 Windows 听写语音包：请在“设置 → 时间和语言 → 语音”安装语音包，并开启“在线语音识别”隐私设置。".into();
+    }
+    let available = locales.iter().any(|(tag, _)| {
+        tag.eq_ignore_ascii_case(&requested)
+            || tag
+                .to_ascii_lowercase()
+                .starts_with(&format!("{}-", requested.to_ascii_lowercase()))
+    });
+    let list = locales
+        .iter()
+        .map(|(tag, name)| format!("{tag}（{name}）"))
+        .collect::<Vec<_>>()
+        .join("、");
+    if available {
+        format!("当前语言对应 Windows 语音包：{requested}。已安装：{list}")
+    } else {
+        format!("当前语言 {requested} 未安装 Windows 语音包，听写按钮可能不可用。已安装：{list}")
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_dictation_item(weak: &WeakEntity<Workspace>) -> SettingItem {
+    let weak = weak.clone();
+    SettingItem::render(move |_, _, cx| {
+        let language = weak
+            .read_with(cx, |workspace, _| workspace.config.voice.language.clone())
+            .unwrap_or_else(|_| "zh".into());
+        let hint = windows_locale_hint(&language);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .child("Windows 本地模式直接调用系统听写（Windows.Media.SpeechRecognition），不需要 sherpa-onnx 模型目录或云端 API Key。"),
+            )
+            .child(div().text_xs().child(hint))
+            .into_any_element()
+    })
+    .keywords(["Windows", "听写", "语音识别", "语音包"])
+}
 use pg_error::ErrorCode;
 use std::sync::{Arc, Mutex};
 
@@ -214,6 +278,12 @@ impl Workspace {
         if cfg!(target_os = "linux") {
             groups.push(SettingGroup::new().title("本地识别").item(local));
         }
+        #[cfg(target_os = "windows")]
+        groups.push(
+            SettingGroup::new()
+                .title("Windows 系统听写")
+                .item(windows_dictation_item(weak)),
+        );
         groups.push(
             SettingGroup::new()
                 .title("云端识别")

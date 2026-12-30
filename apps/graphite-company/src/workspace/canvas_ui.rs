@@ -30,8 +30,28 @@ fn press_key(handle: AnyWindowHandle, cx: &mut AsyncApp, key: &'static str) {
         .unwrap();
 }
 
+#[allow(dead_code)]
+fn ensure_test_config_dir() {
+    if std::env::var_os("GRAPHITE_CONFIG_DIR").is_some() {
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!(
+            "graphite-ui-test-{}-{}",
+            std::process::id(),
+            env!("CARGO_PKG_NAME")
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        // SAFETY: set once before the hidden GPUI app starts; tests need an isolated config dir.
+        unsafe {
+            std::env::set_var("GRAPHITE_CONFIG_DIR", &dir);
+        }
+    });
+}
+
 fn run(exercise: fn(AnyWindowHandle, Entity<Workspace>, &mut AsyncApp)) {
-    assert!(std::env::var_os("GRAPHITE_CONFIG_DIR").is_some());
+    ensure_test_config_dir();
     let passed = Rc::new(Cell::new(false));
     let result = passed.clone();
     gpui_kit::application()

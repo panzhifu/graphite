@@ -71,6 +71,7 @@ pub struct Profile {
     pub reports_to: String,
     pub department: Option<String>,
     pub acting: Option<String>,
+    pub role_ids: Vec<String>,
     pub skills: Vec<String>,
     pub tags: Vec<Tag>,
 }
@@ -142,6 +143,7 @@ fn profile_of(candidate: DirectoryCandidate) -> Profile {
         reports_to: candidate.reports_to,
         department: candidate.department,
         acting: candidate.acting,
+        role_ids: candidate.role_ids,
         skills: candidate.skills,
         tags: candidate.tags.iter().map(tag_of).collect(),
     }
@@ -250,6 +252,7 @@ impl DirectoryCompany {
                     .cloned()
                     .unwrap_or_else(|| snapshot.meta.root.clone()),
                 start_date: node.profile.start_date.clone().unwrap_or_default(),
+                role_ids: node.profile.role_ids.clone(),
                 skill_ids: node.profile.skills.clone(),
                 skills: node
                     .profile

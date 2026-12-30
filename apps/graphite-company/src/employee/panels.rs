@@ -306,7 +306,7 @@ impl EmployeeView {
         cx.notify();
     }
 
-    fn refresh_people(
+    pub(super) fn refresh_people(
         &mut self,
         employee: Option<String>,
         window: &mut Window,
@@ -334,15 +334,25 @@ impl EmployeeView {
                         view.cache.clear(cx);
                         view.scene = EmployeeView::scene_for(&view.employees);
                         view.scene.resize(view.viewport.0, view.viewport.1);
-                        if let Some(id) = employee
+                        let sync_target = employee.clone().or_else(|| {
+                            view.scene
+                                .focused()
+                                .and_then(|index| view.employees.get(index))
+                                .map(|person| person.id.clone())
+                        });
+                        if let Some(id) = sync_target
                             && let Some(index) = view.employees.iter().position(|p| p.id == id)
                             && let Some(spot) =
                                 view.scene.spots().iter().find(|spot| spot.index == index)
                             && let Some(pilot) = &mut view.pilot
                         {
-                            view.scene.down(spot.x, spot.y, Some(index));
-                            view.scene.up(spot.x, spot.y, Some(index), Instant::now());
-                            pilot.show(view.employees.get(index), window, cx);
+                            if employee.is_some() {
+                                view.scene.down(spot.x, spot.y, Some(index));
+                                view.scene.up(spot.x, spot.y, Some(index), Instant::now());
+                                pilot.show(view.employees.get(index), window, cx);
+                            } else {
+                                pilot.sync_drawer_person(view.employees.get(index), cx);
+                            }
                         }
                     }
                 }

@@ -1,7 +1,7 @@
 # [DOC-082] 原生编程工具与 Shell 工具 TODO
 
-> 状态：进行中
-> 更新日期：2026-12-28
+> 状态：[已实现]
+> 更新日期：2026-12-30
 > 相关文档：[DOC-041 Agent 核心](09-AGENT_CORE.md)、[DOC-062 公司工作台](17-COMPANY-PILOT.md)、[DOC-077 开发者后端适配层](adr/0010-developer-backend.md)、[DOC-079 工具注册统一与公司权限 TODO](25-TOOL_RUNTIME_TODO.md)、[DOC-081 公司三层组织分级权限](adr/0012-company-permission-hierarchy.md)、[DOC-051 Agent 开发规范](11-AI_WORKFLOW.md)
 
 ## 1. 背景与目标
@@ -71,7 +71,7 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
 - [x] 读前观察与版本 CAS：借鉴 dsh `fs-observation-policy`，`code_tool` 的 `edit/write` 记录每会话观察版本，未读编辑 / 文件已变更分别返回稳定错误
 - [x] 搜索升级：借鉴 dsh `tool-fs-search` / Pi `grep`，改用 ripgrep（或内置遍历 + 正则）并支持正则、上下文行、溢出文件
 - [x] 多文件补丁：借鉴 Codex `apply_patch` / dsh preflight，新增 `developer.apply_patch`（预检 + 逐操作报告）
-- [ ] 结构化输出与展示：统一 `developer.*` 的输出 JSON schema、UI 渲染与 diff 展示
+- [x] 结构化输出与展示：`company_workbench/developer_output.rs` 为全部 `developer.*` 工具定义类型化输出契约并声明真实输出 schema，运行时校验支持 `$ref`/`$defs`/`allOf`/`anyOf`/`oneOf`；聊天工具卡片按 typed 输出渲染 diff（新增/删除/hunk 着色）、补丁操作、命令结果（退出码/耗时/诊断/截断日志路径）、搜索命中与上下文、文件列表/读取、任务/终端表格与字段卡片，未知或失败输出回退纯文本
 
 ### 阶段 4：Shell 命令策略与后台任务
 
@@ -147,6 +147,10 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
 
 - 2026-12-29：Windows 沙箱对齐 DeepSeek Harness：受限 shell 改为原生 PowerShell（`pwsh` → `powershell.exe` → `cmd.exe` 兜底）；`winsec` 拆出 `winsec/acl.rs`，移除 `LUA_TOKEN`/restricted `Users`，加入 Low 完整性与目录 Low 标签 + `FILE_DELETE_CHILD` 拒绝 ACE，并为仅 Modify 的目录补所有者完全控制以写入标签；沙箱子进程环境注入 OpenSSL、原生 OpenSSH 与 GitHub HTTPS→SSH 重写（仅用户已配置 SSH 时）。实测沙箱内 `git ls-remote origin`、`push --dry-run` 正常，越界写 `C:\Windows\Temp` 被拒；`pg-shell` 42 项、`graphite-company` 433 项（3 ignored）、`pg-agent-core` 全部测试与 workspace clippy 通过。
 
+- 2026-12-30：完成阶段 3 剩余的结构化输出与展示：新增 `company_workbench/developer_output.rs` 类型化输出契约（文件列表/读取/搜索/编辑/写入/diff/补丁、shell/后台任务/持久终端/沙箱/worktree），全部 `developer.*` 工具的 `output()` 改为真实 schemars schema，生产输出由同一批结构体序列化；`pg-tool-runtime` 输出校验补齐 `$ref`/`$defs`/`allOf`/`anyOf`/`oneOf`；聊天工具卡片新增 `employee/chat/tool_view.rs` 纯展示模型与结构化渲染，`developer.workspace.diff`、`developer.file.edit`、`developer.worktree` review/prepare 显示带 +/-/hunk 着色的 diff，`developer.apply_patch` 显示逐项操作，shell/job/terminal 显示退出码/耗时/诊断/截断日志路径与输出，搜索显示命中与上下文，文件列表/读取与任务/终端列表各用对应卡片；单测覆盖 schema 声明（18 个 developer 工具）与解析分支，`graphite-company` 全量 484 通过 / 4 ignored，`pg-tool-runtime` 24 通过，fmt、行数检查与 workspace clippy 通过；release 构建 `graphite-company` / `pg-employee` 并覆盖安装到本机 `AppData/Local/Programs/GraphiteCompany`（旧文件备份 `.20261230.bak`，`graphite-company` sha256 `897092bbf2aa41854a8b9c9a7087b578002bea31c59fb12736e2185a360b8808`，`pg-employee` sha256 `df78cad242ba3c82d6761dc7c559848ee21d300054acd3a136d6147215f32e13`）。
+
+- 2026-12-30：修复输出与卡片细节：`developer.file.read` 输出内容改用真实制表符/换行（`1\tline1\n`），移除聊天卡片反转义；`developer.file.edit` 多处替换（含 `replace_all`）时在卡片注明仅展示单次替换差异；`developer.apply_patch` 卡片补充补丁正文 diff 着色；`developer_output` 输出契约移除 `deny_unknown_fields`，兼容旧会话和新增字段；补充对应单测。
+
 ## 6. 关键风险与注意
 
 - 单文件不得超过 800 行；新模块按职责拆分。
@@ -154,3 +158,5 @@ Graphite 当前只有文件型 `developer.*` 工具（`developer.file.list/read/
 - 超时与取消必须终止整个进程树，避免 shells 遗留子进程。
 - 审批必须由宿主确定性执行，shell 不得因提示词而绕过 `ToolRisk::Shell` 审批。
 - Windows 与 Unix 的退出码、换行、shell 探测都要有可运行的测试；当前开发机为 Windows。
+
+- 2026-12-30（第二轮修复与安装）：`graphite-company` 全 feature 组合构建恢复（模块门控、bootstrap/voice key 拆分、workflow 警告清理），`--no-default-features` / `+workflow` / `+agent` / `--features workflow` / `--all-features` 的 check 与 all-features clippy 通过；workspace 全量测试 1772 通过 / 0 失败 / 8 ignored（`graphite-company --all-targets --all-features` 498 通过 / 4 ignored）；release 重新构建并覆盖安装 `graphite-company` / `pg-employee`（备份 `.20261230-2.bak`，新 `graphite-company` sha256 `692d2d6c22b2b9a740739f2504e58515fdc37aee4d5668afe794c00f2f353a2e`）。

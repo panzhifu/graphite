@@ -1,6 +1,6 @@
 //! Host-side recipient turn execution for the background employee message worker.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -18,26 +18,99 @@ use pg_employee::directory::compat::DirectoryCompany;
 
 #[derive(Clone, Default)]
 pub(crate) struct BusyRegistry {
-    active: Arc<Mutex<HashSet<String>>>,
+    active: Arc<Mutex<HashMap<String, ActiveTurn>>>,
 }
+
+#[derive(Clone)]
+struct ActiveTurn {
+    id: u64,
+    /// 0 = user turn, 1 = direct peer message, 2 = broadcast.
+    priority: u8,
+    cancel: CancellationToken,
+    #[allow(dead_code)]
+    message_id: Option<i64>,
+}
+
+static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub(super) struct BusyGuard {
     registry: BusyRegistry,
     employee_id: String,
+    turn_id: u64,
 }
 
 impl BusyRegistry {
+    /// Legacy helper: acquire a generic turn; rejects when any turn is active.
+    #[cfg(test)]
     pub(super) fn try_enter(&self, employee_id: &str) -> Result<BusyGuard, String> {
+        self.try_enter_peer(employee_id, 1, CancellationToken::default(), None)
+    }
+
+    /// Acquire the employee for a user-initiated turn. User turns have the
+    /// highest priority and preempt a running background peer turn by
+    /// cancelling its token; a running user turn still rejects.
+    pub(super) fn try_enter_user(
+        &self,
+        employee_id: &str,
+        cancel: CancellationToken,
+    ) -> Result<BusyGuard, String> {
         let mut active = self
             .active
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if !active.insert(employee_id.to_owned()) {
-            return Err(format!("员工 {employee_id} 正在处理其他回合，请稍后重试"));
+        if let Some(current) = active.get(employee_id) {
+            if current.priority == 0 {
+                return Err(format!("员工 {employee_id} 正在处理其他回合，请稍后重试"));
+            }
+            current.cancel.cancel();
         }
+        let turn_id = NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        active.insert(
+            employee_id.to_owned(),
+            ActiveTurn {
+                id: turn_id,
+                priority: 0,
+                cancel,
+                message_id: None,
+            },
+        );
         Ok(BusyGuard {
             registry: self.clone(),
             employee_id: employee_id.to_owned(),
+            turn_id,
+        })
+    }
+
+    /// Try to acquire the employee for a background peer delivery. Rejects if
+    /// any user or peer turn is currently active.
+    pub(super) fn try_enter_peer(
+        &self,
+        employee_id: &str,
+        priority: u8,
+        cancel: CancellationToken,
+        message_id: Option<i64>,
+    ) -> Result<BusyGuard, String> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if active.contains_key(employee_id) {
+            return Err(format!("员工 {employee_id} 正在处理其他回合，请稍后重试"));
+        }
+        let turn_id = NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        active.insert(
+            employee_id.to_owned(),
+            ActiveTurn {
+                id: turn_id,
+                priority,
+                cancel,
+                message_id,
+            },
+        );
+        Ok(BusyGuard {
+            registry: self.clone(),
+            employee_id: employee_id.to_owned(),
+            turn_id,
         })
     }
 
@@ -45,17 +118,39 @@ impl BusyRegistry {
         self.active
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .contains(employee_id)
+            .contains_key(employee_id)
+    }
+
+    /// Cancel the currently active turn for `employee_id`, returning whether a
+    /// turn was active.
+    pub(crate) fn cancel_active(&self, employee_id: &str) -> bool {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        active
+            .get(employee_id)
+            .map(|turn| {
+                turn.cancel.cancel();
+                true
+            })
+            .unwrap_or(false)
     }
 }
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        self.registry
+        let mut active = self
+            .registry
             .active
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&self.employee_id);
+            .unwrap_or_else(|error| error.into_inner());
+        if active
+            .get(&self.employee_id)
+            .is_some_and(|turn| turn.id == self.turn_id)
+        {
+            active.remove(&self.employee_id);
+        }
     }
 }
 
@@ -75,6 +170,7 @@ pub(crate) struct WorkerDeliveryService {
     context_spec: ContextSpec,
     cancel: CancellationToken,
     busy: BusyRegistry,
+    priority: u8,
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
 }
 
@@ -88,6 +184,7 @@ impl WorkerDeliveryService {
         context_spec: ContextSpec,
         cancel: CancellationToken,
         busy: BusyRegistry,
+        priority: u8,
         mcp: crate::company_workbench::mcp_runtime::McpRuntime,
     ) -> Self {
         Self {
@@ -98,6 +195,7 @@ impl WorkerDeliveryService {
             context_spec,
             cancel,
             busy,
+            priority,
             mcp,
         }
     }
@@ -108,7 +206,12 @@ impl PeerDelivery for WorkerDeliveryService {
         if request.depth >= MAX_AUTO_DEPTH {
             return Err("消息自动嵌套深度超过上限（最多 2 层）".into());
         }
-        let _busy = self.busy.try_enter(&request.recipient_employee_id)?;
+        let _busy = self.busy.try_enter_peer(
+            &request.recipient_employee_id,
+            self.priority,
+            self.cancel.clone(),
+            Some(request.message_id),
+        )?;
         let root = &self.root;
         let company = DirectoryCompany::open_at(root).map_err(|error| error.to_string())?;
         let profile = company
@@ -119,6 +222,7 @@ impl PeerDelivery for WorkerDeliveryService {
             name: profile.name,
             title: profile.direction,
             department: profile.department.unwrap_or_default(),
+            role_ids: profile.role_ids,
             skills: profile.skills,
         };
         let mut session = match session::load_latest_at(root, &request.recipient_employee_id)
@@ -198,7 +302,8 @@ impl PeerDelivery for WorkerDeliveryService {
             .with_model_label(self.model_label.clone())
             .with_permission(PermissionMode::Trust)
             .with_approval(Box::new(AutoDenyApproval))
-            .with_knowledge(knowledge);
+            .with_knowledge(knowledge)
+            .with_two_pass_compaction(true);
         let before = session.len();
         let result = agent.run_peer_message_stream_with_cancel(
             &mut session,
@@ -253,6 +358,35 @@ mod tests {
         assert!(registry.try_enter("GH-0002").is_ok());
         drop(guard);
         assert!(registry.try_enter("GH-0001").is_ok());
+    }
+
+    #[test]
+    fn user_turn_preempts_peer_turn_and_cancels_its_token() {
+        let registry = BusyRegistry::default();
+        let peer_cancel = CancellationToken::default();
+        let peer = registry
+            .try_enter_peer("GH-0001", 2, peer_cancel.clone(), Some(7))
+            .unwrap();
+        assert!(!peer_cancel.is_cancelled());
+        let user_cancel = CancellationToken::default();
+        let user = registry
+            .try_enter_user("GH-0001", user_cancel.clone())
+            .unwrap();
+        assert!(peer_cancel.is_cancelled());
+        assert!(registry.is_busy("GH-0001"));
+        // The preempted peer guard dropping must not release the user turn.
+        drop(peer);
+        assert!(registry.is_busy("GH-0001"));
+        // A second user turn is rejected while the first is active.
+        assert!(
+            registry
+                .try_enter_user("GH-0001", CancellationToken::default())
+                .is_err()
+        );
+        assert!(registry.cancel_active("GH-0001"));
+        assert!(user_cancel.is_cancelled());
+        drop(user);
+        assert!(!registry.is_busy("GH-0001"));
     }
 
     #[test]

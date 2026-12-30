@@ -299,3 +299,48 @@ fn excludes_already_loaded_tools() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].name, "company.member.recruit");
 }
+
+struct KeywordEmbedder;
+
+impl TextEmbedder for KeywordEmbedder {
+    fn embed(&self, text: &str) -> Vec<f32> {
+        if text.contains("alpha") || text.contains("zebra") {
+            vec![1.0, 0.0]
+        } else {
+            vec![0.0, 1.0]
+        }
+    }
+}
+
+#[test]
+fn hybrid_semantic_ranking_finds_tools_without_lexical_overlap() {
+    let specs = vec![
+        spec(
+            "company.alpha.run",
+            ToolExposure::Deferred,
+            &["alpha"],
+            "Runs the alpha workflow",
+        ),
+        spec(
+            "company.beta.read",
+            ToolExposure::Deferred,
+            &["beta"],
+            "Reads beta records",
+        ),
+    ];
+    let bm25 = ToolSearchIndex::new(&specs);
+    assert!(bm25.search(&[], "zebra", 8).is_empty());
+
+    let hybrid = ToolSearchIndex::new_with_embedder(&specs, Arc::new(KeywordEmbedder));
+    let hits = hybrid.search(&[], "zebra", 8);
+    assert_eq!(
+        hits.first().map(|hit| hit.name.as_str()),
+        Some("company.alpha.run")
+    );
+
+    let hits = hybrid.search(&[], "beta", 8);
+    assert_eq!(
+        hits.first().map(|hit| hit.name.as_str()),
+        Some("company.beta.read")
+    );
+}

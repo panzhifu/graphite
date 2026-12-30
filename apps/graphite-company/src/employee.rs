@@ -19,7 +19,15 @@ pub(crate) mod store;
 mod task_panel;
 mod unread;
 
-gpui_kit::actions!(employee_chat, [HistoryPrevious, HistoryNext]);
+gpui_kit::actions!(
+    employee_chat,
+    [
+        HistoryPrevious,
+        HistoryNext,
+        HistoryPreviousDirect,
+        HistoryNextDirect
+    ]
+);
 
 use crate::{
     canvas_view,
@@ -55,7 +63,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
 fn open_gallery(window: &mut Window, cx: &mut App) -> Entity<EmployeeView> {
     window.set_window_title("Graphite · 公司工作台");
     let config_root = pg_config::FileConfigStore::default_directory();
-    if let Err(error) = crate::company_workbench::company_tools::ensure_default_boss(&config_root) {
+    if let Err(error) = crate::company_workbench::bootstrap::ensure_default_boss(&config_root) {
         log::warn!(target: "employee", "failed to bootstrap default boss level: {error}");
     }
     if let Err(error) =
@@ -202,6 +210,8 @@ impl EmployeeView {
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
                 view.leave(cx);
+            } else {
+                view.refresh_people(None, window, cx);
             }
         })
         .detach();
@@ -304,11 +314,18 @@ impl EmployeeView {
                         {
                             view.scene.down(spot.x, spot.y, Some(index));
                             view.scene.up(spot.x, spot.y, Some(index), Instant::now());
+                            let person = view.employees.get(index).cloned();
+                            if let Some(pilot) = &mut view.pilot {
+                                pilot.sync_drawer_person(person.as_ref(), cx);
+                            }
                         } else if focused_id.is_some() {
                             if let Some(pilot) = &mut view.pilot {
                                 pilot.close();
                             }
                             view.detach_chat(cx);
+                        }
+                        if let Some(panel) = view.panel.clone() {
+                            panel.update(cx, |panel, cx| panel.refresh(cx));
                         }
                     }
                 }
@@ -484,6 +501,8 @@ impl EmployeeView {
                         view.refresh_id += 1;
                         #[cfg(feature = "agent")]
                         view.open_chat(index, window, cx);
+                        #[cfg(not(feature = "agent"))]
+                        let _ = index;
                     } else {
                         #[cfg(feature = "agent")]
                         view.detach_chat(cx);

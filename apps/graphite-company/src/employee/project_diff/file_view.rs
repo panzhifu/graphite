@@ -6,14 +6,27 @@ use gpui_kit::{
     component::{
         h_flex,
         input::{Input, Textarea},
+        text::TextView,
         v_flex,
     },
     div,
     prelude::*,
     px,
 };
+use pg_canvas_ui::scroll::floating_scrollbar;
 
 use super::ProjectDiffPanel;
+
+pub(super) fn is_markdown_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("md")
+                || extension.eq_ignore_ascii_case("markdown")
+                || extension.eq_ignore_ascii_case("mdx")
+        })
+}
 
 impl ProjectDiffPanel {
     pub(super) fn apply_file_find(&mut self, cx: &mut Context<Self>) {
@@ -220,6 +233,34 @@ impl ProjectDiffPanel {
                     ),
             )
             .into_any_element()
+        } else if is_markdown_path(&editor.path) {
+            let markdown = TextView::markdown(
+                ElementId::Name(format!("project-file-markdown-{}", editor.path).into()),
+                content,
+            )
+            .selectable(true)
+            .scrollable(false)
+            .w_full()
+            .text_size(px(13.))
+            .text_color(theme.foreground);
+            pane.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("project-file-markdown-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.review_scroll)
+                            .p_3()
+                            .child(markdown),
+                    )
+                    .child(floating_scrollbar(&self.review_scroll, cx)),
+            )
+            .into_any_element()
         } else {
             pane = pane.child(
                 h_flex()
@@ -293,5 +334,20 @@ impl ProjectDiffPanel {
             }
             pane.child(lines_box).into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_markdown_path;
+
+    #[test]
+    fn detects_markdown_extensions_case_insensitively() {
+        assert!(is_markdown_path("README.md"));
+        assert!(is_markdown_path("docs/guide.MARKDOWN"));
+        assert!(is_markdown_path("page.mdx"));
+        assert!(!is_markdown_path("src/main.rs"));
+        assert!(!is_markdown_path("notes.md.txt"));
+        assert!(!is_markdown_path("md"));
     }
 }

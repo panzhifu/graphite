@@ -4,8 +4,11 @@
 
 use gpui_kit::{
     App, WindowAppearance,
+    base::{
+        ScrollbarMode as BaseScrollbarMode, ScrollbarStyles, ScrollbarTheme, Theme as BaseTheme,
+    },
     component::{Theme, ThemeMode, ThemeRegistry, scroll::ScrollbarMode},
-    hsla,
+    hsla, px, transparent_black,
 };
 
 /// Built-in preset palettes. "Default" is gpui-kit's embedded theme; the rest
@@ -58,10 +61,53 @@ pub fn apply_theme(variant: &str, mode: ThemeMode, cx: &mut App) {
         theme.dark_theme = dark;
     });
     Theme::change(mode, None, cx);
-    tune_contrast(cx);
     // Graphite uses one scrollbar behavior everywhere: reveal on scroll/drag,
-    // fade out when idle. Override platform hover/always defaults.
+    // fade out when idle. Override platform hover/always defaults before
+    // applying the shared slim thumb style.
     Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
+    tune_contrast(cx);
+}
+
+/// Slim, pill-shaped scrollbars for Base-owned scroll containers (multiline
+/// inputs, editors) matching Graphite's floating scrollbars.
+fn tune_scrollbar_style(cx: &mut App) {
+    let (muted, primary) = {
+        let theme = Theme::global(cx);
+        (theme.muted_foreground, theme.primary)
+    };
+    let motion = BaseTheme::global(cx).scrollbar.motion();
+    let styles = ScrollbarStyles::default()
+        .track(|track| track.bg(transparent_black()).width(px(10.)))
+        .track_hover(|track| track.bg(transparent_black()).width(px(10.)))
+        .track_active(|track| track.bg(transparent_black()).width(px(10.)))
+        .thumb(|thumb| {
+            thumb
+                .bg(muted.alpha(0.28))
+                .width(px(4.))
+                .inset(px(3.))
+                .radius(px(999.))
+                .min_length(px(36.))
+        })
+        .thumb_hover(|thumb| {
+            thumb
+                .bg(muted.alpha(0.48))
+                .width(px(6.))
+                .inset(px(2.))
+                .radius(px(999.))
+                .min_length(px(36.))
+        })
+        .thumb_active(|thumb| {
+            thumb
+                .bg(primary.alpha(0.62))
+                .width(px(6.))
+                .inset(px(2.))
+                .radius(px(999.))
+                .min_length(px(36.))
+        });
+    BaseTheme::global_mut(cx).scrollbar = ScrollbarTheme::new()
+        .with_mode(BaseScrollbarMode::Scrolling)
+        .with_motion(motion)
+        .with_styles(styles);
 }
 
 /// Resolve the configured mode string ("light" / "dark" / otherwise system).
@@ -87,6 +133,7 @@ pub fn tune_contrast(cx: &mut App) {
         theme.colors.muted_foreground = muted;
         theme.colors.tab_foreground = tab;
     });
+    tune_scrollbar_style(cx);
 }
 
 #[cfg(test)]

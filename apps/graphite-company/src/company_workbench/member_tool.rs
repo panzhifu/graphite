@@ -5,7 +5,7 @@ use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::{DirectoryCompany, StaffEdit};
 use pg_error::{AppError, ErrorCode};
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall};
 use serde_json::{Value, json};
 
 use super::permission_policy::OrganizationPolicy;
@@ -59,7 +59,7 @@ impl MemberOp {
                 "Recruit a new trial employee into the company overview. Allocates the next GH-xxxx employee id, optionally sets manager, department, roles and skills. Requires company.member.manage."
             }
             Self::Update => {
-                "Atomically update an active employee's profile fields (display_number, name, direction, acting, manager, department, roles, skills). Only provided fields change; requires company.member.update and authority over a lower-level subordinate/department employee (cannot edit self)."
+                "Atomically update an active employee's profile fields (display_number, name, direction, acting, manager, department, roles, skills). Only provided fields change; requires company.member.update and authority over a lower-level subordinate/department employee; only L3 may edit their own profile."
             }
             Self::Dismiss => {
                 "Soft-dismiss an active employee (辞退): keep the node, GH id, avatar, memories, tags and history, mark the employee departed, hide them from active rosters, and block further agent runtime for that employee. Cannot dismiss GH-0000, yourself, or a same/higher-level manager. Requires company.member.manage."
@@ -72,7 +72,7 @@ impl MemberOp {
             Self::Query => json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["organization", "list", "profile", "departed"]},
+                    "action": {"type": "string", "enum": ["organization", "list", "profile", "departed"], "description": "organization: root, departments, roles and staff; list: active profiles; profile: one employee (requires employee_id); departed: departed employees."},
                     "employee_id": {"type": "string", "description": "Employee id for action=profile."}
                 },
                 "required": ["action"],
@@ -148,12 +148,7 @@ impl Tool<CompanyPermissionContext> for MemberTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            MemberOp::Query => schema_for_type::<MemberQueryArgs>(),
-            MemberOp::Recruit => schema_for_type::<MemberRecruitArgs>(),
-            MemberOp::Update => schema_for_type::<MemberUpdateArgs>(),
-            MemberOp::Dismiss => schema_for_type::<MemberDismissArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -261,7 +256,9 @@ fn query(ctx: &CompanyPermissionContext, args: &MemberQueryArgs) -> AgentResult<
                 .collect();
             Ok(json!({"departed": employees}))
         }
-        _ => Err(invalid("unsupported action")),
+        _ => Err(invalid(
+            "unsupported action; valid actions: organization, list, profile, departed",
+        )),
     }
 }
 
@@ -445,12 +442,6 @@ fn authorize_update(ctx: &CompanyPermissionContext, target: &str) -> AgentResult
     if ctx.actor == "operator" {
         return Ok(());
     }
-    if target == ctx.actor {
-        return Err(tool_error(AppError::new(
-            ErrorCode::PermissionDenied,
-            "不能通过工具修改自己的档案",
-        )));
-    }
     let capabilities = ctx
         .permissions
         .effective_capabilities(&ctx.actor)
@@ -466,6 +457,16 @@ fn authorize_update(ctx: &CompanyPermissionContext, target: &str) -> AgentResult
         .employee_level(&ctx.actor)
         .map_err(|error| tool_error(error.to_string()))?
         .unwrap_or(DEFAULT_LEVEL);
+    if target == ctx.actor {
+        return if actor_level >= LEVEL_BOSS {
+            Ok(())
+        } else {
+            Err(tool_error(AppError::new(
+                ErrorCode::PermissionDenied,
+                "只有 L3 总智能体可以修改自己的档案",
+            )))
+        };
+    }
     let target_level = ctx
         .permissions
         .employee_level(target)

@@ -58,7 +58,6 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
 }
 
 #[test]
-#[ignore = "requires a Windows desktop and an isolated GRAPHITE_CONFIG_DIR"]
 fn arrange_toolbar_and_history_shortcuts() {
     ui_test::run(setup, exercise);
 }

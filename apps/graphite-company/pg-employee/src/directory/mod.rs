@@ -122,6 +122,7 @@ pub struct Employee {
     pub status: String,
     pub reports_to: String,
     pub start_date: String,
+    pub role_ids: Vec<String>,
     pub skills: Vec<String>,
     /// Stable skill ids aligned with [`Self::skills`] display labels.
     pub skill_ids: Vec<String>,

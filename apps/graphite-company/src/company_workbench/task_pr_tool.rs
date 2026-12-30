@@ -54,6 +54,34 @@ impl Tool<CompanyPermissionContext> for TaskPullRequestTool {
         "Integrate a company task with GitHub pull requests. Actions: create (commit/push the task worktree branch and open a PR), link (bind an existing PR number/URL whose head branch matches the task branch), sync (refresh PR state; a merged PR completes the task), close (close an open PR). Requires company.task.github and gh authentication.".into()
     }
 
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "link", "sync", "close"],
+                    "description": "create: commit/push task worktree branch and open a PR; link: bind an existing PR reference (requires reference); sync: refresh PR state; close: close the open PR."
+                },
+                "task_id": {"type": "string", "description": "Company task id."},
+                "title": {"type": "string", "description": "PR title for create; defaults to task title."},
+                "body": {"type": "string", "description": "PR body for create."},
+                "commit_message": {"type": "string", "description": "Commit message used before create; defaults to PR title."},
+                "base_ref": {"type": "string", "description": "Base branch for create; defaults to project default branch."},
+                "draft": {"type": "boolean", "description": "Create the PR as draft."},
+                "reference": {"type": "string", "description": "Existing PR number, #number or GitHub PR URL for action=link."}
+            },
+            "required": ["action", "task_id"],
+            "oneOf": [
+                {"properties": {"action": {"enum": ["create"]}}, "required": ["action", "task_id"]},
+                {"properties": {"action": {"enum": ["link"]}}, "required": ["action", "task_id", "reference"]},
+                {"properties": {"action": {"enum": ["sync"]}}, "required": ["action", "task_id"]},
+                {"properties": {"action": {"enum": ["close"]}}, "required": ["action", "task_id"]}
+            ],
+            "additionalProperties": false
+        })
+    }
+
     fn risk(&self) -> ToolRisk {
         ToolRisk::Shell
     }
@@ -119,7 +147,11 @@ fn execute(ctx: &mut CompanyPermissionContext, args: TaskPullRequestArgs) -> Age
         }
         "sync" => github_flow::sync_pull_request(&root, task_id).map_err(tool_error)?,
         "close" => github_flow::close_pull_request(&root, task_id).map_err(tool_error)?,
-        _ => return Err(invalid("unsupported action")),
+        _ => {
+            return Err(invalid(
+                "unsupported action; valid actions: create, link, sync, close",
+            ));
+        }
     };
     let detail = task
         .pull_request()

@@ -112,3 +112,7 @@ cargo test --locked --package graphite-company
 `be121f8` 是本文档迁移的框架基线。后续 `01a6a0d` 提供节点内容接口，`0af8cab` 调整画布宿主，`90a8ca5` 引入应用笔记库，`4d45595` 接入编辑器笔记写入。以上记录只说明对应变更的来源。产品目录到位、三端独立编译、回归通过与合入主分支需要分别核实。
 
 相关背景见 [架构概览](02-ARCHITECTURE.md)、[目标架构](18-TARGET_ARCHITECTURE.md) 和 [工具隔离](21-PHASE2_TOOL_ISOLATION.md)。历史文档中的成员数量与旧路径对应当时的提交。
+
+## 7. 进度记录
+
+- 2026-12-30：`graphite-company` 恢复全 feature 组合构建：agent 专用模块按 feature 门控、`ensure_default_boss` 移到 `company_workbench/bootstrap.rs`、`voice_credential_key` 移到 `workspace/settings_voice.rs`、修复 workflow 未使用参数/导入；`--no-default-features`、`--no-default-features --features workflow`、`--no-default-features --features agent`、`--features workflow`、`--all-features` 的 check/clippy 通过（编辑器与导图的 workflow 构建待后续处理）。

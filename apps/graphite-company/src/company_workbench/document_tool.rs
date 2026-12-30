@@ -4,7 +4,7 @@
 use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_error::AppError;
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,7 +53,7 @@ impl DocumentOp {
     fn description(self) -> &'static str {
         match self {
             Self::Query => {
-                "List company documents or read one company Markdown document by its document_id. Company documents are stored in the application data directory, never in project repositories."
+                "List company documents or read one company Markdown document by its company document_id. Company documents live in the company_documents canvas, never in project repositories. Skill documents (IDs returned by company.skill.search as skill_document_id) belong to the skills canvas: use company.skill.load(skill_id=...) or company.skill.read_file instead."
             }
             Self::Create => {
                 "Create a company Markdown document in the company document canvas. Returns the new document_id, version and Markdown."
@@ -70,8 +70,8 @@ impl DocumentOp {
             Self::Query => json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "read"]},
-                    "document_id": {"type": "string", "description": "Document node id for action=read."},
+                    "action": {"type": "string", "enum": ["list", "read"], "description": "list: list/filter company documents; read: read one company document by company document_id."},
+                    "document_id": {"type": "string", "description": "Company document node id for action=read. Do not pass a skill_document_id from company.skill.search; use company.skill.load(skill_id=...) for skills."},
                     "query": {"type": "string", "description": "Optional case-insensitive title/content filter for action=list."}
                 },
                 "required": ["action"],
@@ -175,12 +175,7 @@ impl Tool<CompanyPermissionContext> for DocumentTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            DocumentOp::Query => schema_for_type::<DocumentQueryArgs>(),
-            DocumentOp::Create => schema_for_type::<DocumentCreateArgs>(),
-            DocumentOp::Update => schema_for_type::<DocumentUpdateArgs>(),
-            DocumentOp::Delete => schema_for_type::<DocumentDeleteArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -310,10 +305,23 @@ fn query(ctx: &CompanyPermissionContext, args: &DocumentQueryArgs) -> AgentResul
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| invalid("document_id must be a non-empty string"))?;
             let id = parse_document_id(id).map_err(tool_error)?;
-            let doc = open_docs(ctx)?.read(id).map_err(tool_error)?;
+            let docs = open_docs(ctx)?;
+            let doc = match docs.read(id) {
+                Ok(doc) => doc,
+                Err(error) => {
+                    if let Ok(Some(skill_id)) =
+                        super::skill_store::skill_id_by_document(&ctx.workspace.config_root, id)
+                    {
+                        return Err(invalid(format!(
+                            "document_id {id} is a skill document (skill_id={skill_id}), not a company document; use company.skill.load(skill_id=\"{skill_id}\") or company.skill.read_file instead"
+                        )));
+                    }
+                    return Err(tool_error(error));
+                }
+            };
             Ok(json!({"document": document_json(&doc)}))
         }
-        _ => Err(invalid("unsupported action")),
+        _ => Err(invalid("unsupported action; valid actions: list, read")),
     }
 }
 
@@ -361,8 +369,8 @@ fn document_json(doc: &CompanyDocument) -> Value {
     })
 }
 
-fn invalid(message: &str) -> AgentError {
-    AgentError::InvalidArguments(format!("company.document: {message}"))
+fn invalid(message: impl Into<String>) -> AgentError {
+    AgentError::InvalidArguments(format!("company.document: {}", message.into()))
 }
 
 fn tool_error(error: AppError) -> AgentError {
@@ -391,6 +399,36 @@ mod tests {
     }
 
     use crate::company_workbench::permission_policy::PermissionAccess;
+
+    #[test]
+    fn document_query_rejects_skill_document_id_with_skill_load_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = CompanyRuntime::open_at(dir.path(), "GH-0001").unwrap();
+        let registry = runtime.registry.clone();
+        let mut ctx = CompanyRuntime::open_at(dir.path(), "GH-0001")
+            .unwrap()
+            .context;
+        let skill = crate::company_workbench::skill_store::create_local_skill(
+            dir.path(),
+            "demo-skill",
+            "演示技能",
+            "演示描述",
+            "# 演示技能",
+        )
+        .unwrap();
+        let error = execute(
+            &runtime,
+            registry.runtime(),
+            &mut ctx,
+            "company.document.query",
+            json!({"action": "read", "document_id": skill.document_id.to_string()}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("skill document"), "{error}");
+        assert!(error.contains("demo-skill"), "{error}");
+        assert!(error.contains("company.skill.load"), "{error}");
+    }
 
     #[test]
     fn document_tools_create_read_update_list_delete_and_persist() {

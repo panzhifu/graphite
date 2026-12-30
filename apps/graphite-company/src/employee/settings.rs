@@ -4,6 +4,8 @@
 use super::EmployeeView;
 use crate::i18n::Language;
 use crate::ui_error::UiError;
+#[cfg(feature = "agent")]
+use gpui_kit::component::input::Input;
 use gpui_kit::{
     AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled, WeakEntity, Window,
     assets::IconName,
@@ -11,7 +13,6 @@ use gpui_kit::{
         ActiveTheme, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::Input,
         setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
         v_flex,
     },
@@ -19,15 +20,19 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+#[cfg(feature = "agent")]
 use pg_config::{
     AI_API_ANTHROPIC_MESSAGES, AI_API_GOOGLE_GENERATIVE_AI, AI_API_OPENAI_COMPLETIONS,
     AI_API_OPENAI_RESPONSES, AI_PROVIDER_ANTHROPIC, AI_PROVIDER_DEEPSEEK, AI_PROVIDER_GOOGLE,
     AI_PROVIDER_MOONSHOT, AI_PROVIDER_OLLAMA, AI_PROVIDER_OPENAI, AI_PROVIDER_OPENAI_COMPATIBLE,
     AI_PROVIDER_OPENROUTER, AI_PROVIDER_QWEN, AI_PROVIDER_ZAI, AiConfig,
 };
+#[cfg(feature = "agent")]
 use pg_error::ErrorCode;
+#[cfg(feature = "agent")]
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "agent")]
 fn ai_credential_key(provider: &str) -> String {
     match provider {
         AI_PROVIDER_DEEPSEEK => "graphite://agent/deepseek".into(),
@@ -99,16 +104,19 @@ impl EmployeeView {
     fn persist_settings(&mut self) -> Result<(), UiError> {
         let appearance = self.config.appearance.clone();
         let ai = self.config.ai.clone();
+        let context = self.config.context.clone();
         let updated = pg_config::update(
             &pg_config::FileConfigStore::with_default_directory(),
             |config| {
                 config.appearance = appearance.clone();
                 config.ai = ai.clone();
+                config.context = context.clone();
             },
         )
         .map_err(UiError::from)?;
         self.config.appearance = updated.appearance;
         self.config.ai = updated.ai;
+        self.config.context = updated.context;
         Ok(())
     }
 
@@ -135,6 +143,7 @@ impl EmployeeView {
         cx.notify();
     }
 
+    #[cfg(feature = "agent")]
     fn save_ai_settings(&mut self, cx: &mut Context<Self>) {
         let model = self.ai_model.read(cx).value().trim().to_owned();
         let base_url = self.ai_base_url.read(cx).value().trim().to_owned();
@@ -152,6 +161,7 @@ impl EmployeeView {
         cx.notify();
     }
 
+    #[cfg(feature = "agent")]
     fn save_ai_key(&mut self, cx: &mut Context<Self>) {
         let value = self.ai_api_key.read(cx).value().trim().to_owned();
         if value.is_empty() || !value.bytes().all(|c| c.is_ascii_graphic()) {
@@ -184,6 +194,7 @@ impl EmployeeView {
         cx.notify();
     }
 
+    #[cfg(feature = "agent")]
     fn delete_ai_key(&mut self, cx: &mut Context<Self>) {
         let provider = self.config.ai.provider.clone();
         let key = ai_credential_key(&provider);
@@ -215,9 +226,10 @@ impl EmployeeView {
         let mut pages = vec![
             self.general_settings_page(&weak),
             self.company_settings_page(&weak),
-            self.ai_settings_page(&weak),
-            self.about_settings_page(&weak),
         ];
+        #[cfg(feature = "agent")]
+        pages.push(self.ai_settings_page(&weak));
+        pages.push(self.about_settings_page(&weak));
         // Keep the page list extensible for future company-specific settings.
         let settings = Settings::new("employee-settings")
             .pages(pages.drain(..))
@@ -485,6 +497,7 @@ impl EmployeeView {
             ]))
     }
 
+    #[cfg(feature = "agent")]
     fn ai_settings_page(&self, weak: &WeakEntity<EmployeeView>) -> SettingPage {
         let ui = crate::i18n::ui();
         let providers = vec![
@@ -552,6 +565,17 @@ impl EmployeeView {
                 ("deny".into(), ui.ai_permission_deny.into()),
                 ("yolo".into(), ui.ai_permission_yolo.into()),
             ],
+        );
+        let reasoning_effort = dropdown_item(
+            ui.ai_reasoning_effort,
+            weak,
+            |view| view.config.ai.reasoning_effort.clone().into(),
+            |view, value, cx| {
+                view.config.ai.reasoning_effort = value.to_string();
+                view.apply_settings(cx);
+                view.configure_message_worker(cx);
+            },
+            crate::ai_settings::reasoning_effort_options(&self.config.ai),
         );
         let model_field = self.ai_model.clone();
         let base_url_field = self.ai_base_url.clone();
@@ -653,8 +677,26 @@ impl EmployeeView {
                 .title(ui.ai_provider)
                 .items([provider, api]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
-            SettingGroup::new().items([permission]),
+            SettingGroup::new().items([permission, reasoning_effort]),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),
+            crate::context_settings::context_budget_group(
+                weak,
+                |view| view.config.context.clone(),
+                |view, policy, cx| {
+                    view.config.context = policy;
+                    view.apply_settings(cx);
+                    view.configure_message_worker(cx);
+                },
+            ),
+            crate::ai_settings::employee_overrides_group(
+                weak,
+                |view| view.config.ai.employee_overrides.clone(),
+                |view, overrides, cx| {
+                    view.config.ai.employee_overrides = overrides;
+                    view.apply_settings(cx);
+                    view.configure_message_worker(cx);
+                },
+            ),
         ])
     }
 

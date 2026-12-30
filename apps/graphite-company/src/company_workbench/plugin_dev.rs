@@ -139,7 +139,7 @@ fn ensure_skill(config_root: &Path, company: &DirectoryCompany) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::company_workbench::company_tools::ensure_default_boss;
+    use crate::company_workbench::bootstrap::ensure_default_boss;
     use crate::company_workbench::permissions::CompanyPermissions;
 
     #[test]

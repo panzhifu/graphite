@@ -359,6 +359,7 @@ fn deepseek_stream_uses_history_refreshes_canvas_and_returns_child_result() {
         api_key: Some("local-test-only".into()),
         base_url: format!("http://{}", listener.local_addr().unwrap()),
         model: "deepseek-v4-flash".into(),
+        reasoning_effort: None,
     };
     let server = std::thread::spawn(move || {
         let mut bodies = vec![];

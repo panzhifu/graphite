@@ -20,6 +20,7 @@ pub struct AnthropicConfig {
     pub api_key: Option<String>,
     pub base_url: String,
     pub model: String,
+    pub reasoning_effort: Option<String>,
 }
 
 impl AnthropicConfig {
@@ -53,7 +54,11 @@ impl AnthropicMessagesAdapter {
         Self { config }
     }
 
-    pub fn build_request_body(request: &ModelRequest, model: &str) -> AgentResult<Value> {
+    pub fn build_request_body(
+        request: &ModelRequest,
+        model: &str,
+        reasoning_effort: Option<&str>,
+    ) -> AgentResult<Value> {
         let mut system = Vec::new();
         let mut messages: Vec<(String, Vec<Value>)> = Vec::new();
         let mut push = |role: &str, block: Value| {
@@ -130,6 +135,13 @@ impl AnthropicMessagesAdapter {
             "max_tokens": 8192,
             "messages": messages,
         });
+        if let Some(effort) = reasoning_effort
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            body["thinking"] = json!({"type": "adaptive"});
+            body["output_config"] = json!({"effort": effort});
+        }
         if !system.is_empty() {
             body["system"] = Value::String(system.join("\n\n"));
         }
@@ -200,7 +212,11 @@ impl ModelAdapter for AnthropicMessagesAdapter {
 
     fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
         self.config.validate()?;
-        let body = Self::build_request_body(request, &self.config.model)?;
+        let body = Self::build_request_body(
+            request,
+            &self.config.model,
+            self.config.reasoning_effort.as_deref(),
+        )?;
         let mut http = ureq::post(&self.config.messages_url())
             .timeout(REQUEST_TIMEOUT)
             .set("Content-Type", "application/json")
@@ -289,8 +305,13 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let body = AnthropicMessagesAdapter::build_request_body(&request, "claude").unwrap();
+        let body = AnthropicMessagesAdapter::build_request_body(&request, "claude", None).unwrap();
         assert_eq!(body["system"], "system");
+        assert!(body.get("thinking").is_none());
+        let effort =
+            AnthropicMessagesAdapter::build_request_body(&request, "claude", Some("high")).unwrap();
+        assert_eq!(effort["thinking"]["type"], "adaptive");
+        assert_eq!(effort["output_config"]["effort"], "high");
         assert_eq!(body["messages"][1]["content"][0]["type"], "tool_use");
         assert_eq!(
             body["messages"][1]["content"][0]["name"],
@@ -320,7 +341,7 @@ mod tests {
             }],
             tools: Vec::new(),
         };
-        let body = AnthropicMessagesAdapter::build_request_body(&request, "claude").unwrap();
+        let body = AnthropicMessagesAdapter::build_request_body(&request, "claude", None).unwrap();
         assert_eq!(body["messages"][0]["content"][0]["type"], "text");
         assert_eq!(body["messages"][0]["content"][1]["type"], "image");
         assert_eq!(

@@ -17,6 +17,10 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 use super::code_tool::{current_mode, jailed_path, resolve_workspace, sandbox_denied};
+use super::developer_output::{
+    CommandDiagnosis, JobKillOutput, JobListOutput, JobStatusOutput, JobSummaryOutput,
+    ShellBackgroundOutput, ShellCommandOutput, ShellToolOutput,
+};
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
 
@@ -54,7 +58,7 @@ impl Tool<CompanyPermissionContext> for ShellTool {
     }
 
     fn description(&self, _ctx: &ListToolsContext) -> String {
-        "Run one shell command in a registered project root or linked worktree. Each call starts a fresh shell (bash on POSIX; PowerShell/pwsh inside the Windows restricted-token sandbox, Git Bash only with danger-full-access); pass workdir instead of using cd. Safe read-only commands allowed by the shell policy run without approval; other commands require user approval. Non-zero exits may include a diagnosis hint for known sandbox/network limits; follow it instead of retrying with different arguments. Output is truncated to the last 2000 lines or 50KB; the full log path is returned when truncated. With run_in_background=true returns {job_id,status} and is read/killed via developer.job.*. Requires developer.shell.".into()
+        "Run one shell command in a registered project root or linked worktree (fresh shell each call; pass workdir instead of cd). Safe read-only commands skip approval; others need approval. Non-zero exits may include a diagnosis hint; follow it instead of retrying with different arguments. Output keeps the last 2000 lines/50KB with full log path when truncated. run_in_background=true returns {job_id,status} (see developer.job.*).".into()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -67,7 +71,7 @@ impl Tool<CompanyPermissionContext> for ShellTool {
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: json!({"type": "object"}),
+            schema: schema_for_type::<ShellToolOutput>(),
         }
     }
 
@@ -158,7 +162,13 @@ impl Tool<CompanyPermissionContext> for ShellTool {
                     &target,
                     &audit_detail(command, description, "background", decision, None, false),
                 );
-                return Ok(json!({"job_id": job_id, "status": "running"}).to_string());
+                return serialize_output(
+                    NAME,
+                    &ShellBackgroundOutput {
+                        job_id,
+                        status: "running".into(),
+                    },
+                );
             }
             let result = shell.run(&request, &|| call.cancellation.is_cancelled());
             // Shell commands can change any file; drop observed versions so later
@@ -178,7 +188,7 @@ impl Tool<CompanyPermissionContext> for ShellTool {
                             output.truncated,
                         ),
                     );
-                    Ok(success_json(&output).to_string())
+                    serialize_output(NAME, &shell_command_output(&output))
                 }
                 Err(ShellError::Cancelled { output }) => {
                     audit(
@@ -260,14 +270,12 @@ impl JobOp {
     fn description(self) -> &'static str {
         match self {
             Self::Output => {
-                "Read the current output tail and status of a background shell job started by this session. Requires developer.shell."
+                "Read output tail, status and exit code of a background job in this session."
             }
             Self::List => {
-                "List background shell jobs owned by this session with command, cwd, status and elapsed seconds. Requires developer.shell."
+                "List background jobs in this session with command, cwd, status and elapsed seconds."
             }
-            Self::Kill => {
-                "Kill a running background shell job owned by this session and its process tree. Requires developer.shell."
-            }
+            Self::Kill => "Kill a running background job in this session and its process tree.",
         }
     }
 
@@ -335,11 +343,7 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            JobOp::Output => schema_for_type::<JobOutputArgs>(),
-            JobOp::List => schema_for_type::<JobListArgs>(),
-            JobOp::Kill => schema_for_type::<JobKillArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -352,7 +356,11 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: json!({"type": "object"}),
+            schema: match self.op {
+                JobOp::Output => schema_for_type::<JobStatusOutput>(),
+                JobOp::List => schema_for_type::<JobListOutput>(),
+                JobOp::Kill => schema_for_type::<JobKillOutput>(),
+            },
         }
     }
 
@@ -394,33 +402,37 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
                 let output = jobs::output(job_id, call.session_id)
                     .map_err(|error| failed(error.to_string()))?;
                 let (status, exit_code) = job_status(output.status);
-                let output_text = output.output;
-                let mut value = json!({
-                    "job_id": output.job_id,
-                    "status": status,
-                    "exit_code": exit_code,
-                    "output": output_text,
-                    "truncated": output.truncated,
-                    "full_output_path": output.full_output_path.as_ref().map(|path| path.display().to_string())
-                });
-                attach_diagnosis(&mut value, exit_code, &output_text);
-                value
+                let diagnosis = command_diagnosis(exit_code, &output.output);
+                let value = JobStatusOutput {
+                    job_id: output.job_id,
+                    status: status.to_owned(),
+                    exit_code,
+                    output: output.output,
+                    truncated: output.truncated,
+                    full_output_path: output
+                        .full_output_path
+                        .as_ref()
+                        .map(|path| path.display().to_string()),
+                    diagnosis,
+                };
+                serde_json::to_value(value).map_err(|error| serialize_error(NAME, error))?
             }
             ShellJobArgs::List(_) => {
-                let summaries: Vec<Value> = jobs::list(call.session_id)
+                let jobs = jobs::list(call.session_id)
                     .into_iter()
                     .map(|summary| {
                         let (status, _) = job_status(summary.status);
-                        json!({
-                            "job_id": summary.job_id,
-                            "command": summary.command,
-                            "cwd": summary.cwd.display().to_string(),
-                            "status": status,
-                            "elapsed_secs": summary.elapsed_secs
-                        })
+                        JobSummaryOutput {
+                            job_id: summary.job_id,
+                            command: summary.command,
+                            cwd: summary.cwd.display().to_string(),
+                            status: status.to_owned(),
+                            elapsed_secs: summary.elapsed_secs,
+                        }
                     })
                     .collect();
-                json!({"jobs": summaries})
+                serde_json::to_value(JobListOutput { jobs })
+                    .map_err(|error| serialize_error(NAME, error))?
             }
             ShellJobArgs::Kill(args) => {
                 let job_id = args.job_id.trim();
@@ -436,7 +448,11 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
                     "shell.job.kill",
                     &format!("status={status}"),
                 );
-                json!({"job_id": summary.job_id, "status": status})
+                serde_json::to_value(JobKillOutput {
+                    job_id: summary.job_id,
+                    status: status.to_owned(),
+                })
+                .map_err(|error| serialize_error(NAME, error))?
             }
         };
         Ok(ToolOutput::json(value))
@@ -451,26 +467,38 @@ fn job_status(status: JobStatus) -> (&'static str, Option<i32>) {
     }
 }
 
-fn success_json(output: &ShellOutput) -> Value {
-    let mut value = json!({
-        "exit_code": output.exit_code,
-        "output": output.output,
-        "truncated": output.truncated,
-        "full_output_path": output.full_output_path.as_ref().map(|path| path.display().to_string()),
-        "wall_time_seconds": output.wall_time_secs
-    });
-    attach_diagnosis(&mut value, output.exit_code, &output.output);
-    value
+fn serialize_error(name: &str, error: serde_json::Error) -> AgentError {
+    AgentError::ToolFailed {
+        name: name.to_owned(),
+        message: format!("serialize tool output: {error}"),
+    }
 }
 
-/// Adds a structured environment/policy failure fact when the command exited
-/// non-zero and its output matches a known sandbox or network signature.
-fn attach_diagnosis(value: &mut Value, exit_code: Option<i32>, output: &str) {
+fn serialize_output<T: Serialize>(name: &str, value: &T) -> AgentResult<String> {
+    serde_json::to_string(value).map_err(|error| serialize_error(name, error))
+}
+
+fn command_diagnosis(exit_code: Option<i32>, output: &str) -> Option<CommandDiagnosis> {
     if exit_code == Some(0) {
-        return;
+        return None;
     }
-    if let Some(diagnosis) = pg_shell::diagnose_failure(output) {
-        value["diagnosis"] = json!({"kind": diagnosis.kind, "hint": diagnosis.hint});
+    pg_shell::diagnose_failure(output).map(|diagnosis| CommandDiagnosis {
+        kind: diagnosis.kind.to_owned(),
+        hint: diagnosis.hint.to_owned(),
+    })
+}
+
+fn shell_command_output(output: &ShellOutput) -> ShellCommandOutput {
+    ShellCommandOutput {
+        exit_code: output.exit_code,
+        output: output.output.clone(),
+        truncated: output.truncated,
+        full_output_path: output
+            .full_output_path
+            .as_ref()
+            .map(|path| path.display().to_string()),
+        wall_time_seconds: output.wall_time_secs,
+        diagnosis: command_diagnosis(output.exit_code, &output.output),
     }
 }
 

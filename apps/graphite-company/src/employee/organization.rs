@@ -151,6 +151,10 @@ fn value(input: &Entity<InputState>, cx: &App) -> String {
 }
 
 impl Management {
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.run(None, cx);
+    }
+
     pub(super) fn new(store: DirectoryStore, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);

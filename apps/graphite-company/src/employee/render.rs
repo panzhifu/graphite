@@ -121,20 +121,18 @@ impl EmployeeView {
     ) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let active = self.resize_drag.is_some_and(|drag| drag.target == target);
-        let hover = theme.primary.alpha(0.28);
-        let active_color = theme.primary.alpha(0.45);
+        let line_color = if active {
+            theme.primary.alpha(0.7)
+        } else {
+            theme.border.alpha(0.55)
+        };
         div()
             .id(id)
+            .relative()
             .w(px(RESIZE_HANDLE_WIDTH))
             .h_full()
             .flex_shrink_0()
             .cursor(gpui_kit::CursorStyle::ResizeColumn)
-            .bg(if active {
-                active_color
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .hover(move |style| style.bg(hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &gpui_kit::MouseDownEvent, _, cx| {
@@ -145,6 +143,14 @@ impl EmployeeView {
                     });
                     cx.notify();
                 }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(1.)).h_full().bg(line_color)),
             )
             .into_any_element()
     }
@@ -381,6 +387,7 @@ impl Render for EmployeeView {
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
+                        #[cfg(feature = "agent")]
                         if view.close_context_panel(cx) {
                             cx.stop_propagation();
                             return;

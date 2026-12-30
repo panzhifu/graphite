@@ -639,3 +639,53 @@ fn company_default_sandbox_mode_applies_without_session_override() {
         .unwrap();
     assert_eq!(get(&registry, &mut context), "workspace-write");
 }
+
+#[test]
+fn developer_tools_declare_structured_output_schemas() {
+    let registry = CompanyToolRegistry::new();
+    let cases: &[(&str, &[&str])] = &[
+        ("developer.file.list", &["entries", "truncated"]),
+        ("developer.file.read", &["content", "total_lines"]),
+        ("developer.code.search", &["matches", "pattern"]),
+        ("developer.file.edit", &["replacements", "bytes"]),
+        ("developer.file.write", &["created", "bytes"]),
+        ("developer.workspace.diff", &["files", "patch"]),
+        ("developer.apply_patch", &["operations", "applied"]),
+        ("developer.shell", &["exit_code", "job_id"]),
+        ("developer.job.output", &["job_id", "exit_code"]),
+        ("developer.job.list", &["jobs", "elapsed_secs"]),
+        ("developer.job.kill", &["job_id", "status"]),
+        ("developer.terminal.open", &["terminal_id", "shell"]),
+        (
+            "developer.terminal.send",
+            &["terminal_id", "wall_time_seconds"],
+        ),
+        ("developer.terminal.close", &["closed"]),
+        ("developer.terminal.list", &["terminals", "exited"]),
+        ("developer.sandbox.get", &["mode", "default_mode"]),
+        ("developer.sandbox.set", &["mode", "backend"]),
+        ("developer.worktree", &["outcome", "patch", "worktrees"]),
+    ];
+    for (name, fields) in cases {
+        let spec = registry
+            .runtime()
+            .output(name)
+            .unwrap_or_else(|| panic!("missing output schema for {name}"));
+        let text = spec.schema.to_string();
+        assert!(
+            spec.schema.as_object().is_some_and(|object| {
+                object.get("properties").is_some()
+                    || object.get("anyOf").is_some()
+                    || object.get("oneOf").is_some()
+                    || object.get("$ref").is_some()
+            }),
+            "{name} still declares a placeholder output schema: {text}"
+        );
+        for field in *fields {
+            assert!(
+                text.contains(&format!("\"{field}\"")),
+                "{name} output schema is missing `{field}`: {text}"
+            );
+        }
+    }
+}

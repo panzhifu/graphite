@@ -134,7 +134,7 @@ impl Tool<CanvasContext> for WorkflowStartTool {
     fn execute(
         &self,
         ctx: &mut CanvasContext,
-        call: &ToolCall<'_>,
+        _call: &ToolCall<'_>,
         args: WorkflowStartArgs,
     ) -> AgentResult<ToolOutput> {
         let entry = NodeId::parse(args.entry.trim())
@@ -209,8 +209,8 @@ impl Tool<CanvasContext> for WorkflowStatusTool {
 
     fn execute(
         &self,
-        ctx: &mut CanvasContext,
-        call: &ToolCall<'_>,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
         args: WorkflowRunIdArgs,
     ) -> AgentResult<ToolOutput> {
         let run_id = args.run_id;
@@ -263,8 +263,8 @@ impl Tool<CanvasContext> for WorkflowEventsTool {
 
     fn execute(
         &self,
-        ctx: &mut CanvasContext,
-        call: &ToolCall<'_>,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
         args: WorkflowEventsArgs,
     ) -> AgentResult<ToolOutput> {
         let run_id = args.run_id;
@@ -310,8 +310,8 @@ impl Tool<CanvasContext> for WorkflowStepTool {
 
     fn execute(
         &self,
-        ctx: &mut CanvasContext,
-        call: &ToolCall<'_>,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
         args: WorkflowRunIdArgs,
     ) -> AgentResult<ToolOutput> {
         let run_id = args.run_id;
@@ -371,8 +371,8 @@ impl Tool<CanvasContext> for WorkflowRunTool {
 
     fn execute(
         &self,
-        ctx: &mut CanvasContext,
-        call: &ToolCall<'_>,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
         args: WorkflowRunIdArgs,
     ) -> AgentResult<ToolOutput> {
         let run_id = args.run_id;
@@ -432,8 +432,8 @@ impl Tool<CanvasContext> for WorkflowCancelTool {
 
     fn execute(
         &self,
-        ctx: &mut CanvasContext,
-        call: &ToolCall<'_>,
+        _ctx: &mut CanvasContext,
+        _call: &ToolCall<'_>,
         args: WorkflowRunIdArgs,
     ) -> AgentResult<ToolOutput> {
         let run_id = args.run_id;

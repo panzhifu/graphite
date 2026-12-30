@@ -78,6 +78,7 @@ pub(crate) fn request_body(
     model: &str,
     thinking_disabled: bool,
     stream: bool,
+    reasoning_effort: Option<&str>,
 ) -> AgentResult<Value> {
     let mut messages = Vec::with_capacity(request.messages.len());
     for message in &request.messages {
@@ -131,6 +132,12 @@ pub(crate) fn request_body(
     }
     if thinking_disabled {
         body["thinking"] = json!({"type":"disabled"});
+    }
+    if let Some(effort) = reasoning_effort
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        body["reasoning_effort"] = json!(effort);
     }
     Ok(body)
 }

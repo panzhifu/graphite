@@ -62,7 +62,42 @@ impl Tool<CompanyPermissionContext> for GithubQueryTool {
     }
 
     fn description(&self, _ctx: &ListToolsContext) -> String {
-        "Read GitHub through the local gh CLI: search repositories/issues/code, list or view issues, list pull requests, or view one pull request. Requires company.github.read.".into()
+        "Read GitHub through the local gh CLI. Valid actions: search_repositories (query), search_issues (query, optional include_prs), search_code (query), list_issues (repository, optional state/search), view_issue (repository, number), list_pull_requests (repository, optional state/search), view_pull_request (repository, number). Requires company.github.read.".into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "search_repositories",
+                        "search_issues",
+                        "search_code",
+                        "list_issues",
+                        "view_issue",
+                        "list_pull_requests",
+                        "view_pull_request"
+                    ],
+                    "description": "search_repositories/search_issues/search_code require query. list_issues/list_pull_requests/view_issue/view_pull_request require repository; view_* also require number."
+                },
+                "query": {"type": "string", "description": "Search query for search_* actions."},
+                "repository": {"type": "string", "description": "GitHub repository owner/name or URL. Required for list_* and view_*."},
+                "number": {"type": "integer", "minimum": 1, "description": "Issue/PR number for view_issue or view_pull_request."},
+                "state": {"type": "string", "description": "State filter for list issues/PRs (open, closed, all; PRs also merged)."},
+                "search": {"type": "string", "description": "Optional keyword filter for list issues/PRs."},
+                "include_prs": {"type": "boolean", "description": "Include pull requests in search_issues results."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum results (default 20)."}
+            },
+            "required": ["action"],
+            "oneOf": [
+                {"properties": {"action": {"enum": ["search_repositories", "search_issues", "search_code"]}}, "required": ["action", "query"]},
+                {"properties": {"action": {"enum": ["list_issues", "list_pull_requests"]}}, "required": ["action", "repository"]},
+                {"properties": {"action": {"enum": ["view_issue", "view_pull_request"]}}, "required": ["action", "repository", "number"]}
+            ],
+            "additionalProperties": false
+        })
     }
 
     fn risk(&self) -> ToolRisk {
@@ -103,7 +138,31 @@ impl Tool<CompanyPermissionContext> for GithubWriteTool {
     }
 
     fn description(&self, _ctx: &ListToolsContext) -> String {
-        "Write to GitHub through the local gh CLI: create an issue, comment on an issue, or comment on a pull request. Requires company.github.write and user approval.".into()
+        "Write to GitHub through the local gh CLI. Valid actions: create_issue (repository, title, optional body/labels); comment_issue (repository, number, body); comment_pull_request (repository, number, body). Requires company.github.write and user approval.".into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["create_issue", "comment_issue", "comment_pull_request"],
+                    "description": "create_issue requires repository and title (body/labels optional); comment_issue and comment_pull_request require repository, number and body."
+                },
+                "repository": {"type": "string", "description": "GitHub repository owner/name or URL."},
+                "number": {"type": "integer", "minimum": 1, "description": "Issue or pull request number for comment actions."},
+                "title": {"type": "string", "description": "Issue title for create_issue."},
+                "body": {"type": "string", "description": "Issue/comment body; required for comment actions."},
+                "labels": {"type": "array", "items": {"type": "string"}, "description": "Optional labels for create_issue."}
+            },
+            "required": ["action", "repository"],
+            "oneOf": [
+                {"properties": {"action": {"enum": ["create_issue"]}}, "required": ["action", "repository", "title"]},
+                {"properties": {"action": {"enum": ["comment_issue", "comment_pull_request"]}}, "required": ["action", "repository", "number", "body"]}
+            ],
+            "additionalProperties": false
+        })
     }
 
     fn risk(&self) -> ToolRisk {
@@ -200,7 +259,9 @@ fn query_typed<G: GitHubOps + GitHubGenericOps>(
                 .map_err(github_error)?;
             Ok(json!({"pull_request": pull_request}))
         }
-        other => Err(invalid(&format!("unknown action {other}"))),
+        other => Err(invalid(&format!(
+            "unknown action {other}; valid actions: search_repositories, search_issues, search_code, list_issues, view_issue, list_pull_requests, view_pull_request"
+        ))),
     }
 }
 
@@ -278,7 +339,9 @@ fn write_typed<G: GitHubOps + GitHubGenericOps>(
                 "number": number
             }))
         }
-        other => Err(invalid(&format!("unknown action {other}"))),
+        other => Err(invalid(&format!(
+            "unknown action {other}; valid actions: create_issue, comment_issue, comment_pull_request"
+        ))),
     }
 }
 

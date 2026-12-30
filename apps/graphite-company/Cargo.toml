@@ -5,7 +5,7 @@ edition.workspace = true
 
 [features]
 default = ["agent"]
-agent = ["dep:pg-agent-core", "dep:pg-agent-canvas-host"]
+agent = ["dep:pg-agent-core", "dep:pg-agent-canvas-host", "dep:pg-hooks", "dep:pg-memory", "dep:pg-tool-search"]
 # Optional graph execution engine. Mind-map builds do not need it.
 workflow = ["dep:pg-workflow"]
 
@@ -29,9 +29,9 @@ pg-model.workspace = true
 pg-notify.workspace = true
 pg-tool-api.workspace = true
 pg-tool-runtime.workspace = true
-pg-tool-search.workspace = true
-pg-memory.workspace = true
-pg-hooks.workspace = true
+pg-tool-search = { workspace = true, optional = true }
+pg-memory = { workspace = true, optional = true }
+pg-hooks = { workspace = true, optional = true }
 pg-canvas-ui.workspace = true
 pg-shell.workspace = true
 pg-worktree.workspace = true

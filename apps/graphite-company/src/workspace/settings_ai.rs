@@ -153,6 +153,14 @@ impl Workspace {
             ],
         );
 
+        let reasoning_effort = dropdown_item(
+            ui.ai_reasoning_effort,
+            weak,
+            |w| w.config.ai.reasoning_effort.clone().into(),
+            |w, value: SharedString| w.config.ai.reasoning_effort = value.to_string(),
+            crate::ai_settings::reasoning_effort_options(&self.config.ai),
+        );
+
         let key_field = self.ai_api_key.clone();
         let save_key_weak = weak.clone();
         let delete_key_weak = weak.clone();
@@ -202,8 +210,24 @@ impl Workspace {
                 .title(ui.ai_provider)
                 .items([provider, api]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
-            SettingGroup::new().item(permission),
+            SettingGroup::new().items([permission, reasoning_effort]),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),
+            crate::context_settings::context_budget_group(
+                weak,
+                |workspace| workspace.config.context.clone(),
+                |workspace, policy, cx| {
+                    workspace.config.context = policy;
+                    workspace.apply_preferences(cx);
+                },
+            ),
+            crate::ai_settings::employee_overrides_group(
+                weak,
+                |workspace| workspace.config.ai.employee_overrides.clone(),
+                |workspace, overrides, cx| {
+                    workspace.config.ai.employee_overrides = overrides;
+                    workspace.apply_preferences(cx);
+                },
+            ),
         ])
     }
 

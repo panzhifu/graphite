@@ -442,12 +442,12 @@ fn lock_error() -> WorkflowError {
 mod tests {
     use super::*;
     use pg_agent_canvas_host::CanvasContext;
-    use pg_agent_core::{MockModelAdapter, ModelResponse, ToolSpec};
+    use pg_agent_core::{MockModelAdapter, ModelResponse};
     use pg_model::{
         Action, ActorId, AttrValue, Command, Decision, DocumentId, EdgeId, EventId, KindId, NodeId,
         Policy, Principal, PrincipalKind, ResolvedCommand, Transaction, TransactionId, Transform2D,
     };
-    use pg_tool_runtime::{Tool, ToolCall};
+    use pg_tool_runtime::ToolCall;
     use pg_workflow::{
         WORKFLOW_END_KIND, WORKFLOW_ENTRY_KEY, WORKFLOW_INFO_KIND, WORKFLOW_MAX_DEPTH_KEY,
         WORKFLOW_OUTPUT_KEY, WORKFLOW_PROMPT_KEY, WORKFLOW_START_KIND, WORKFLOW_SUBGRAPH_KIND,

@@ -725,7 +725,26 @@ fn save_preferences(
         c.plugins.clone_from(&config.plugins);
         c.ai.clone_from(&config.ai);
         c.voice.clone_from(&config.voice);
+        c.context.clone_from(&config.context);
     })
+}
+
+#[test]
+fn context_policy_survives_preference_save_and_reload() {
+    use pg_config::ConfigStore;
+    let dir = std::env::temp_dir().join(format!("graphite-context-{}", DocumentId::new()));
+    let store = pg_config::FileConfigStore::new(&dir);
+    let mut config = store.load().unwrap();
+    config.context.soft_limit_tokens = 64_000;
+    config.context.threshold_percent = 75;
+    config.context.keep_recent_tokens = 8_000;
+    save_preferences(&store, &config).unwrap();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.context.soft_limit_tokens, 64_000);
+    assert_eq!(loaded.context.threshold_percent, 75);
+    assert_eq!(loaded.context.keep_recent_tokens, 8_000);
+    std::fs::remove_file(store.path()).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]

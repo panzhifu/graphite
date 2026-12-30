@@ -26,9 +26,9 @@ fn request(names: &[&str]) -> ModelRequest {
 fn bodies(req: &ModelRequest) -> [Value; 4] {
     [
         DeepSeekAdapter::build_request_body(req, "test"),
-        OpenAiCompatibleAdapter::build_request_body(req, "test", false),
+        OpenAiCompatibleAdapter::build_request_body(req, "test", false, None),
         DeepSeekAdapter::build_request_body_with_stream(req, "test", true),
-        OpenAiCompatibleAdapter::build_request_body_with_stream(req, "test", true, true),
+        OpenAiCompatibleAdapter::build_request_body_with_stream(req, "test", true, true, None),
     ]
 }
 
@@ -247,6 +247,7 @@ fn normal_and_streaming_transports_fail_before_opening_the_connection() {
         model: "offline".into(),
         api_key: None,
         thinking_disabled: false,
+        reasoning_effort: None,
     });
     let req = request(&["invalid name"]);
     for adapter in [&deepseek as &dyn ModelAdapter, &compatible] {
@@ -266,8 +267,8 @@ fn encoded_limit_applies_to_the_whole_name_across_frames() {
     let namespace = format!("{}.x", "z".repeat(61));
     let escaped = format!("a__{}", "y".repeat(59));
     for local in [&namespace, &escaped] {
-        let body =
-            DeepSeekAdapter::try_build_request_body(&request(&[local]), "test", true).unwrap();
+        let body = DeepSeekAdapter::try_build_request_body(&request(&[local]), "test", true, None)
+            .unwrap();
         let wire = body["tools"][0]["function"]["name"].as_str().unwrap();
         assert_eq!(wire.len(), 64);
         let sse = delta(0, wire, "{") + &delta(0, "x", "}");

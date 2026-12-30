@@ -29,6 +29,7 @@ pub struct DirectoryCandidate {
     pub reports_to: String,
     pub department: Option<String>,
     pub acting: Option<String>,
+    pub role_ids: Vec<String>,
     pub skills: Vec<String>,
     pub tags: Vec<DirectoryTag>,
 }
@@ -166,6 +167,7 @@ fn candidate(snapshot: &DirectorySnapshot, node: &EmployeeNode) -> Option<Direct
         reports_to: reports_to(snapshot, node),
         department: node.profile.department.as_ref().map(|d| d.name.clone()),
         acting: node.profile.acting.clone(),
+        role_ids: node.profile.role_ids.clone(),
         skills: node.profile.skills.clone(),
         tags: tag_of(snapshot, node),
     })

@@ -1,6 +1,6 @@
 # [DOC-084] 上下文预算策略改造 TODO
 
-> 状态：[进行中]  
+> 状态：[已实现]  
 > 目标：采用 DSH 自适应公式 + Pi 工程约束 + 软上限的混合上下文预算策略，替换当前固定字符/事件硬裁剪。  
 > 相关：[09-AGENT-CORE.md](09-AGENT-CORE.md)、[17-COMPANY-PILOT.md](17-COMPANY-PILOT.md)、[25-TOOL_RUNTIME_TODO.md](25-TOOL_RUNTIME_TODO.md)
 
@@ -74,7 +74,7 @@ retainTokens = keepRecentTokens（默认 20000，可由模型覆盖）
 - [x] 员工对话 / 后台 peer worker 从 `ContextWindowCache` 读取完整 `ModelContextInfo`，按 `ContextPolicyConfig::for_model` + `resolve_context_spec` 构造 `ContextSpec` 传给 `AgentLoop`。
 - [x] 上下文统计 `context_snapshot_with_spec` 使用同一 `ContextSpec`：圆环按 `threshold_tokens`，明细显示有效窗口、阈值/保留量、模型窗口占比、本地裁剪预算。
 - [x] 本机 `config.json` 备份并写入 `context` 配置（备份：`~/.local/share/graphite-migrations/context-policy-20261228-233337/config.json`）。
-- [ ] 设置页暴露 context 数值编辑（当前通过 `config.json` 配置；功能可用，UI 后续补充）。
+- [x] 设置页暴露 context 数值编辑：AI 设置页新增「上下文预算」分组（自动压缩、有效窗口软上限、压缩阈值百分比、输出预留余量、最小预留、保留最近原文），Workspace 与公司员工设置页共用 `context_settings.rs`，修改即持久化到 `config.json`（设置页说明模型窗口与最大输出 token 仍自动从 `/models` 读取，`model_overrides` 继续在 `config.json` 配置）。
 
 ### 5. 文档、验证、安装
 - [x] 更新 `docs/09-AGENT-CORE.md`、`docs/17-COMPANY-PILOT.md`、`docs/25-TOOL_RUNTIME_TODO.md`、`GLOSSARY.md`、`docs/00-DOCUMENT_INDEX.md`。
@@ -90,3 +90,5 @@ retainTokens = keepRecentTokens（默认 20000，可由模型覆盖）
 - 2026-12-28：完成模型元数据（max_output_tokens）、pg-config `context` 配置与覆盖合并、`ContextPolicy`/`ContextSpec` 解析与测试；完成 AgentLoop token 策略压缩（LLM 结构化摘要 + 失败回退）、`SessionEvent::Compaction`、工具结果裁剪、溢出强制压缩重试；完成公司员工对话/后台 worker 接入与上下文圆环/明细细化；写入本机配置备份。
 - 完成文档更新、验证与 release 安装：fmt/check_file_lines/workspace clippy 通过；测试 pg-config 15、pg-agent-core 82+37+9+6+2、graphite-company 443、pg-app 234、graphite-mindmap 217；安装 sha256 `8c25a7a69d0cdfa70c44f41165531c0570f456e4ad9a75b692b2eba0116dde70`。
 - 进行中：Codex 浅克隆（对象已接收，后台 `git checkout` 因网络约 10-20KB/s 仍在执行）。
+- 2026-12-30：完成设置页 context 数值编辑：新增 `apps/graphite-company/src/context_settings.rs`，接入 Workspace AI 设置页与公司员工设置页 AI 页；修复 Workspace `save_preferences` 未持久化 `context` 的问题并补充保存/重载测试，员工设置持久化与后台消息 worker 同步更新；fmt、clippy、graphite-company 全量测试通过。
+- 2026-12-30：上下文预算设置页改为显式表单：5 个数值输入 + `model_overrides` JSON 输入（解析校验），新增「保存上下文预算」「恢复默认」按钮与内联错误提示，仅在保存/恢复时写 `config.json`（不再每次按键持久化）；自动压缩开关保留；补充 `parse_policy` 单元测试（合法策略、范围错误、无效 JSON）。

@@ -4,6 +4,8 @@
 //! The lookup is best-effort: endpoints that omit capacity metadata return
 //! `None` and callers fall back to [`DEFAULT_CONTEXT_WINDOW`].
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -14,10 +16,131 @@ pub const DEFAULT_CONTEXT_WINDOW: usize = 128_000;
 pub const MIN_CONTEXT_WINDOW: usize = 1_024;
 
 /// Capacity metadata declared by a provider/model route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelContextInfo {
     pub context_window: usize,
     pub max_output_tokens: Option<usize>,
+    /// Declared reasoning support; `None` when the endpoint does not say.
+    pub reasoning: Option<bool>,
+    /// Declared reasoning effort ids (empty when the endpoint does not say).
+    pub reasoning_levels: Vec<String>,
+}
+
+impl ModelContextInfo {
+    /// Whether the endpoint declares an effort as supported. Unknown metadata accepts it.
+    pub fn supports_reasoning_effort(&self, effort: &str) -> bool {
+        let effort = effort.trim();
+        if effort.is_empty() {
+            return false;
+        }
+        if !self.reasoning_levels.is_empty() {
+            return self
+                .reasoning_levels
+                .iter()
+                .any(|level| level.eq_ignore_ascii_case(effort));
+        }
+        self.reasoning != Some(false)
+    }
+}
+
+/// Fallback reasoning effort levels when the endpoint declares none.
+pub const STANDARD_REASONING_LEVELS: [&str; 5] = ["off", "low", "medium", "high", "max"];
+
+const REASONING_ORDER: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Selectable reasoning effort ids for a model route in canonical order.
+pub fn reasoning_effort_choices(info: Option<&ModelContextInfo>) -> Vec<String> {
+    let Some(info) = info else {
+        return STANDARD_REASONING_LEVELS
+            .iter()
+            .map(|level| (*level).to_owned())
+            .collect();
+    };
+    if !info.reasoning_levels.is_empty() {
+        let mut declared: Vec<String> = Vec::new();
+        for level in &info.reasoning_levels {
+            let level = level.trim();
+            if !level.is_empty()
+                && !declared
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(level))
+            {
+                declared.push(level.to_owned());
+            }
+        }
+        declared.sort_by_key(|level| {
+            REASONING_ORDER
+                .iter()
+                .position(|candidate| candidate.eq_ignore_ascii_case(level))
+                .unwrap_or(REASONING_ORDER.len())
+        });
+        return declared;
+    }
+    if info.reasoning == Some(false) {
+        return Vec::new();
+    }
+    STANDARD_REASONING_LEVELS
+        .iter()
+        .map(|level| (*level).to_owned())
+        .collect()
+}
+
+/// Validate a requested effort against declared model metadata.
+/// Unsupported efforts fall back to the endpoint default (`None`).
+pub fn resolve_reasoning_effort(
+    info: &ModelContextInfo,
+    requested: Option<&str>,
+) -> Option<String> {
+    let effort = requested?.trim();
+    if effort.is_empty() {
+        return None;
+    }
+    if info.supports_reasoning_effort(effort) {
+        return Some(effort.to_owned());
+    }
+    log::warn!(
+        target: "agent.model",
+        "model does not support reasoning effort '{effort}'; using endpoint default"
+    );
+    None
+}
+
+fn push_reasoning_level(levels: &mut Vec<String>, level: &str) {
+    let level = level.trim();
+    if !level.is_empty()
+        && !levels
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(level))
+    {
+        levels.push(level.to_owned());
+    }
+}
+
+fn parse_reasoning_levels(entry: &Value) -> Vec<String> {
+    let mut levels = Vec::new();
+    if let Some(items) = entry.get("reasoning_levels").and_then(Value::as_array) {
+        for item in items {
+            if let Some(level) = item.as_str() {
+                push_reasoning_level(&mut levels, level);
+            }
+        }
+    }
+    if levels.is_empty()
+        && let Some(items) = entry
+            .get("supported_reasoning_levels")
+            .and_then(Value::as_array)
+    {
+        for item in items {
+            if let Some(level) = item
+                .get("effort")
+                .and_then(Value::as_str)
+                .or_else(|| item.as_str())
+            {
+                push_reasoning_level(&mut levels, level);
+            }
+        }
+    }
+    levels
 }
 
 const MODELS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -158,9 +281,12 @@ pub(crate) fn extract_model_context_info(body: &Value, model: &str) -> Option<Mo
             return None;
         }
         let context_window = lookup_window(entry)?;
+        let reasoning_levels = parse_reasoning_levels(entry);
         Some(ModelContextInfo {
             context_window,
             max_output_tokens: lookup_output_limit(entry),
+            reasoning: entry.get("reasoning").and_then(Value::as_bool),
+            reasoning_levels,
         })
     })
 }
@@ -248,6 +374,41 @@ pub fn resolve_model_context_info(
     Ok(extract_model_context_info(&body, &config.model))
 }
 
+fn model_info_cache() -> &'static Mutex<HashMap<String, Option<ModelContextInfo>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<ModelContextInfo>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn model_info_cache_key(config: &ModelProviderConfig) -> String {
+    format!(
+        "{}\n{}\n{}\n{}",
+        config.provider.trim().to_ascii_lowercase(),
+        normalized_api(config),
+        config.base_url.trim().trim_end_matches('/'),
+        config.model.trim()
+    )
+}
+
+/// Process-wide cached model metadata lookup for UI callers. A definitive
+/// miss is cached as `None`; network errors are not distinguished and are
+/// also cached so rendering stays bounded.
+pub fn cached_model_context_info(config: &ModelProviderConfig) -> Option<ModelContextInfo> {
+    let key = model_info_cache_key(config);
+    if let Some(hit) = model_info_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&key)
+    {
+        return hit.clone();
+    }
+    let info = resolve_model_context_info(config).ok().flatten();
+    model_info_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(key, info.clone());
+    info
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +422,7 @@ mod tests {
             api_key: None,
             base_url: base_url.into(),
             model: model.into(),
+            reasoning_effort: None,
         }
     }
 
@@ -318,12 +480,46 @@ mod tests {
         let magpie = serde_json::json!({
             "data": [
                 {"id": "other", "context_window": 8_000},
-                {"id": "qwenwork/deepseek-flash", "context_window": 1_000_000}
+                {
+                    "id": "qwenwork/deepseek-flash",
+                    "context_window": 1_000_000,
+                    "reasoning": true,
+                    "reasoning_levels": ["high", "max", "low"]
+                }
             ]
         });
         assert_eq!(
             extract_context_window(&magpie, "qwenwork/deepseek-flash"),
             Some(1_000_000)
+        );
+        let info = extract_model_context_info(&magpie, "qwenwork/deepseek-flash").unwrap();
+        assert_eq!(info.reasoning, Some(true));
+        assert_eq!(info.reasoning_levels, vec!["high", "max", "low"]);
+        assert!(info.supports_reasoning_effort("max"));
+        assert!(!info.supports_reasoning_effort("medium"));
+        assert_eq!(
+            reasoning_effort_choices(Some(&info)),
+            vec!["low", "high", "max"]
+        );
+        assert_eq!(resolve_reasoning_effort(&info, Some("medium")), None);
+        assert_eq!(
+            resolve_reasoning_effort(&info, Some("max")),
+            Some("max".to_owned())
+        );
+        let unsupported = serde_json::json!({
+            "data": [{
+                "id": "no-reasoning",
+                "context_window": 128_000,
+                "reasoning": false
+            }]
+        });
+        let no_reasoning = extract_model_context_info(&unsupported, "no-reasoning").unwrap();
+        assert_eq!(no_reasoning.reasoning, Some(false));
+        assert_eq!(no_reasoning.reasoning_levels, Vec::<String>::new());
+        assert_eq!(resolve_reasoning_effort(&no_reasoning, Some("high")), None);
+        assert_eq!(
+            reasoning_effort_choices(Some(&no_reasoning)),
+            Vec::<String>::new()
         );
         assert_eq!(extract_context_window(&magpie, "missing"), None);
 

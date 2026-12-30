@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pg_employee::directory::compat::DirectoryCompany;
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::NodeId;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -84,6 +85,23 @@ pub fn document_id(config_root: &Path, skill_id: &str) -> AppResult<Option<NodeI
         }),
         None => Ok(None),
     }
+}
+
+/// Return the skill id owning a skill-canvas document, if any.
+pub fn skill_id_by_document(config_root: &Path, document_id: NodeId) -> AppResult<Option<String>> {
+    let workspace = CompanyWorkspace::new(config_root);
+    let connection = open_connection(&workspace)?;
+    let skill_id: Option<String> = connection
+        .query_row(
+            "SELECT skill_id FROM company_skill_documents WHERE document_id = ?1",
+            params![document_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| {
+            AppError::new(ErrorCode::StorageIoError, "读取技能文档索引失败").with_source(error)
+        })?;
+    Ok(skill_id)
 }
 
 pub fn bind_document(config_root: &Path, skill_id: &str, document_id: NodeId) -> AppResult<()> {
@@ -193,6 +211,122 @@ pub fn ensure_skill(
     let connection = open_connection(&workspace)?;
     store_mapping(&connection, skill_id, document.document_id)?;
     Ok(document)
+}
+
+/// Content patch for editing an installed skill document in place.
+pub struct SkillContentPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub markdown: Option<String>,
+}
+
+/// Create a local skill node on the skills canvas and bind its mapping.
+pub fn create_local_skill(
+    config_root: &Path,
+    skill_id: &str,
+    title: &str,
+    description: &str,
+    markdown: &str,
+) -> AppResult<CompanyDocument> {
+    validate_skill_id(skill_id)?;
+    let workspace = CompanyWorkspace::new(config_root);
+    if read_skill(config_root, skill_id)?.is_some() {
+        return Err(invalid(format!("技能已存在：{skill_id}")));
+    }
+    let title = title.trim();
+    let title = if title.is_empty() { skill_id } else { title };
+    let mut draft = SkillDraft::local(skill_id, title, description.trim(), markdown);
+    let timestamp = now();
+    draft.installed_at = timestamp;
+    draft.updated_at = timestamp;
+    let mut docs = workspace.open_skills()?;
+    let document = docs.create_skill(draft)?;
+    let connection = open_connection(&workspace)?;
+    store_mapping(&connection, skill_id, document.document_id)?;
+    Ok(document)
+}
+
+/// Update an installed skill's content/metadata, preserving source metadata.
+pub fn edit_skill_content(
+    config_root: &Path,
+    skill_id: &str,
+    patch: SkillContentPatch,
+    expected_version: Option<u64>,
+) -> AppResult<CompanyDocument> {
+    validate_skill_id(skill_id)?;
+    let workspace = CompanyWorkspace::new(config_root);
+    let Some(doc) = read_skill(config_root, skill_id)? else {
+        return Err(invalid(format!("技能文档不存在：{skill_id}")));
+    };
+    if let Some(expected) = expected_version
+        && doc.version != expected
+    {
+        return Err(AppError::new(
+            ErrorCode::StaleData,
+            "skill version does not match expected_version",
+        )
+        .with_field("skill_id", skill_id.to_owned())
+        .with_field("expected_version", expected.to_string())
+        .with_field("actual_version", doc.version.to_string()));
+    }
+    let Some(summary) = doc.skill.as_ref() else {
+        return Err(invalid("节点不是技能文档"));
+    };
+    let title = patch
+        .title
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| doc.title.clone());
+    let description = patch
+        .description
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_else(|| summary.description.clone());
+    let markdown = patch.markdown.unwrap_or_else(|| doc.markdown.clone());
+    let draft = SkillDraft {
+        skill_id: skill_id.to_owned(),
+        title,
+        description,
+        version: summary.version.clone(),
+        markdown,
+        enabled: summary.enabled,
+        source_kind: summary.source_kind.clone(),
+        source_uri: summary.source_uri.clone(),
+        source_ref: summary.source_ref.clone(),
+        checksum: String::new(),
+        resources: summary.resources.clone(),
+        installed_at: summary.installed_at,
+        updated_at: now(),
+    };
+    let mut docs = workspace.open_skills()?;
+    docs.replace_skill(doc.document_id, draft)
+}
+
+/// Delete a skill node and its mapping. Returns whether a node was removed.
+pub fn delete_skill(config_root: &Path, skill_id: &str) -> AppResult<bool> {
+    validate_skill_id(skill_id)?;
+    let Some(document_id) = remove_mapping(config_root, skill_id)? else {
+        return Ok(false);
+    };
+    let workspace = CompanyWorkspace::new(config_root);
+    workspace.open_skills()?.delete(document_id)?;
+    Ok(true)
+}
+
+/// Active employees whose profile still lists `skill_id`.
+pub fn skill_assigned_employees(config_root: &Path, skill_id: &str) -> AppResult<Vec<String>> {
+    let company = DirectoryCompany::open_at(config_root)
+        .map_err(|error| AppError::new(ErrorCode::StorageIoError, error.to_string()))?;
+    let snapshot = company
+        .directory()
+        .snapshot()
+        .map_err(|error| AppError::new(ErrorCode::StorageIoError, error.to_string()))?;
+    Ok(snapshot
+        .employees
+        .into_iter()
+        .filter(|node| pg_employee::directory::is_canvas_visible(node.profile.status))
+        .filter(|node| node.profile.skills.iter().any(|item| item == skill_id))
+        .map(|node| node.employee_id.to_string())
+        .collect())
 }
 
 #[cfg(test)]

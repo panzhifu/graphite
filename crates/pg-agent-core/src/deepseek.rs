@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     StopReason,
@@ -20,6 +20,7 @@ pub struct DeepSeekConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
+    pub reasoning_effort: Option<String>,
 }
 
 impl DeepSeekConfig {
@@ -28,6 +29,7 @@ impl DeepSeekConfig {
             api_key: api_key.into(),
             base_url: "https://api.deepseek.com".into(),
             model: "deepseek-chat".into(),
+            reasoning_effort: None,
         }
     }
 
@@ -136,6 +138,7 @@ impl DeepSeekAdapter {
             base_url: std::env::var("DEEPSEEK_BASE_URL")
                 .unwrap_or_else(|_| "https://api.deepseek.com".into()),
             model: std::env::var("DSH_MODEL").unwrap_or_else(|_| "deepseek-chat".into()),
+            reasoning_effort: None,
         };
         Ok(Self::new(config))
     }
@@ -155,15 +158,23 @@ impl DeepSeekAdapter {
         model: &str,
         stream: bool,
     ) -> Value {
-        Self::try_build_request_body(request, model, stream).unwrap_or(Value::Null)
+        Self::try_build_request_body(request, model, stream, None).unwrap_or(Value::Null)
     }
 
     pub fn try_build_request_body(
         request: &ModelRequest,
         model: &str,
         stream: bool,
+        reasoning_effort: Option<&str>,
     ) -> AgentResult<Value> {
-        request_body(request, model, true, stream)
+        let effort = reasoning_effort
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let mut body = request_body(request, model, effort.is_none(), stream, effort)?;
+        if effort.is_some() {
+            body["thinking"] = json!({"type":"enabled"});
+        }
+        Ok(body)
     }
 
     pub fn parse_response_body(body: &str) -> AgentResult<ModelResponse> {
@@ -215,7 +226,12 @@ impl ModelAdapter for DeepSeekAdapter {
     fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
         self.config.validate()?;
 
-        let body = Self::try_build_request_body(request, &self.config.model, false)?;
+        let body = Self::try_build_request_body(
+            request,
+            &self.config.model,
+            false,
+            self.config.reasoning_effort.as_deref(),
+        )?;
         let response = ureq::post(&self.config.chat_completions_url())
             .timeout(std::time::Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {}", self.config.api_key))
@@ -245,7 +261,12 @@ impl ModelAdapter for DeepSeekAdapter {
         self.config.validate()?;
         check_cancelled(cancellation)?;
 
-        let body = Self::try_build_request_body(request, &self.config.model, true)?;
+        let body = Self::try_build_request_body(
+            request,
+            &self.config.model,
+            true,
+            self.config.reasoning_effort.as_deref(),
+        )?;
         let post = ureq::post(&self.config.chat_completions_url())
             .timeout(std::time::Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {}", self.config.api_key))
@@ -498,6 +519,18 @@ mod tests {
         assert_eq!(body["stream"], false);
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["tools"][0]["function"]["name"], "echo");
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert!(body.get("reasoning_effort").is_none());
+
+        let effort = DeepSeekAdapter::try_build_request_body(
+            &request(),
+            "deepseek-chat",
+            false,
+            Some("max"),
+        )
+        .unwrap();
+        assert_eq!(effort["thinking"]["type"], "enabled");
+        assert_eq!(effort["reasoning_effort"], "max");
     }
 
     #[test]

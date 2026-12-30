@@ -25,6 +25,7 @@ fn openai(base_url: String) -> OpenAiCompatibleAdapter {
         model: "local-test".into(),
         api_key: None,
         thinking_disabled: true,
+        reasoning_effort: None,
     })
 }
 

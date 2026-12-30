@@ -340,6 +340,7 @@ keys! {
         ai_base_url;
         ai_api_key;
         ai_permission;
+        ai_reasoning_effort;
         ai_key_hint;
         ai_save_settings;
         ai_save_key;

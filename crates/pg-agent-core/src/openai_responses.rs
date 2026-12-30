@@ -19,6 +19,7 @@ pub struct OpenAiResponsesConfig {
     pub api_key: Option<String>,
     pub base_url: String,
     pub model: String,
+    pub reasoning_effort: Option<String>,
 }
 
 impl OpenAiResponsesConfig {
@@ -52,7 +53,11 @@ impl OpenAiResponsesAdapter {
         Self { config }
     }
 
-    pub fn build_request_body(request: &ModelRequest, model: &str) -> AgentResult<Value> {
+    pub fn build_request_body(
+        request: &ModelRequest,
+        model: &str,
+        reasoning_effort: Option<&str>,
+    ) -> AgentResult<Value> {
         let mut instructions = Vec::new();
         let mut input = Vec::new();
         for message in &request.messages {
@@ -108,6 +113,12 @@ impl OpenAiResponsesAdapter {
             "model": model,
             "input": input,
         });
+        if let Some(effort) = reasoning_effort
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            body["reasoning"] = json!({"effort": effort});
+        }
         if !instructions.is_empty() {
             body["instructions"] = Value::String(instructions.join("\n\n"));
         }
@@ -203,7 +214,11 @@ impl ModelAdapter for OpenAiResponsesAdapter {
 
     fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
         self.config.validate()?;
-        let body = Self::build_request_body(request, &self.config.model)?;
+        let body = Self::build_request_body(
+            request,
+            &self.config.model,
+            self.config.reasoning_effort.as_deref(),
+        )?;
         let mut http = ureq::post(&self.config.responses_url())
             .timeout(REQUEST_TIMEOUT)
             .set("Content-Type", "application/json");
@@ -306,8 +321,12 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let body = OpenAiResponsesAdapter::build_request_body(&request, "gpt").unwrap();
+        let body = OpenAiResponsesAdapter::build_request_body(&request, "gpt", None).unwrap();
         assert_eq!(body["instructions"], "sys");
+        assert!(body.get("reasoning").is_none());
+        let effort =
+            OpenAiResponsesAdapter::build_request_body(&request, "gpt", Some("high")).unwrap();
+        assert_eq!(effort["reasoning"]["effort"], "high");
         assert_eq!(body["input"][1]["type"], "function_call");
         assert_eq!(body["input"][1]["name"], "canvas__create_node");
         assert_eq!(body["input"][2]["type"], "function_call_output");
@@ -327,7 +346,7 @@ mod tests {
             }],
             tools: Vec::new(),
         };
-        let body = OpenAiResponsesAdapter::build_request_body(&request, "gpt").unwrap();
+        let body = OpenAiResponsesAdapter::build_request_body(&request, "gpt", None).unwrap();
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
         assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
         assert_eq!(

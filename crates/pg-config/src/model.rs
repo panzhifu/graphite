@@ -232,6 +232,32 @@ pub struct AiConfig {
     pub context_max_chars: usize,
     #[serde(default = "default_context_keep_recent")]
     pub context_keep_recent: usize,
+    /// Reasoning effort passed through to the provider (empty = model default).
+    pub reasoning_effort: String,
+    /// Per-employee or per-role model and reasoning-effort overrides.
+    #[serde(default)]
+    pub employee_overrides: Vec<AiEmployeeOverride>,
+}
+
+/// Model and reasoning-effort override matched by employee id or role id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiEmployeeOverride {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub employee_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub role_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
+/// Effective model and reasoning effort for one employee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiSelection {
+    pub model: String,
+    pub reasoning_effort: Option<String>,
 }
 
 fn default_ai_api() -> String {
@@ -330,7 +356,54 @@ impl AiConfig {
             context_max_events: default_context_max_events(),
             context_max_chars: default_context_max_chars(),
             context_keep_recent: default_context_keep_recent(),
+            reasoning_effort: String::new(),
+            employee_overrides: Vec::new(),
         }
+    }
+
+    /// Configured reasoning effort, or `None` to follow the model default.
+    pub fn reasoning_effort_value(&self) -> Option<&str> {
+        let value = self.reasoning_effort.trim();
+        (!value.is_empty()).then_some(value)
+    }
+
+    /// Resolve the effective model and reasoning effort for an employee.
+    ///
+    /// Role overrides apply in listed order first; employee overrides apply
+    /// last, so the most specific match wins.
+    pub fn resolve_selection(&self, employee_id: &str, role_ids: &[String]) -> AiSelection {
+        let mut selection = AiSelection {
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort_value().map(str::to_owned),
+        };
+        for entry in &self.employee_overrides {
+            let role = entry.role_id.trim();
+            if !role.is_empty() && role_ids.iter().any(|assigned| assigned.trim() == role) {
+                apply_override(entry, &mut selection);
+            }
+        }
+        for entry in &self.employee_overrides {
+            let employee = entry.employee_id.trim();
+            if !employee.is_empty() && employee == employee_id.trim() {
+                apply_override(entry, &mut selection);
+            }
+        }
+        selection
+    }
+}
+
+fn apply_override(entry: &AiEmployeeOverride, selection: &mut AiSelection) {
+    if let Some(model) = entry
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        selection.model = model.to_owned();
+    }
+    if let Some(effort) = &entry.reasoning_effort {
+        let effort = effort.trim();
+        selection.reasoning_effort = (!effort.is_empty()).then(|| effort.to_owned());
     }
 }
 

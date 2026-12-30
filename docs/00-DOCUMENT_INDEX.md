@@ -59,11 +59,11 @@
 | DOC-042 | `docs/adr/0006-application-tools.md` | 工具的统一注册与调用 | 设计中 |
 | DOC-078 | [`docs/24-AGENT_SKILLS.md`](24-AGENT_SKILLS.md) | Agent Skills 标准与 Graphite 接入规范 | 项目规范 + 设计中 |
 | DOC-079 | [`docs/25-TOOL_RUNTIME_TODO.md`](25-TOOL_RUNTIME_TODO.md) | 工具注册统一与公司权限 TODO | 进行中 |
-| DOC-082 | [`docs/26-DEVELOPER_TOOLS_TODO.md`](26-DEVELOPER_TOOLS_TODO.md) | 原生编程工具与 Shell 工具 TODO | 进行中 |
+| DOC-082 | [`docs/26-DEVELOPER_TOOLS_TODO.md`](26-DEVELOPER_TOOLS_TODO.md) | 原生编程工具与 Shell 工具 TODO | 已实现 |
 | DOC-083 | [`docs/27-GITHUB-PR.md`](27-GITHUB-PR.md) | GitHub Pull Request 集成 | 已实现 |
-| DOC-084 | [`docs/28-CONTEXT-POLICY-TODO.md`](28-CONTEXT-POLICY-TODO.md) | 上下文预算策略改造 TODO | 进行中 |
+| DOC-084 | [`docs/28-CONTEXT-POLICY-TODO.md`](28-CONTEXT-POLICY-TODO.md) | 上下文预算策略改造 TODO | 已实现 |
 | DOC-085 | [`docs/29-UNIFIED-TASK-DEPARTMENT-TODO.md`](29-UNIFIED-TASK-DEPARTMENT-TODO.md) | 部门系统与统一任务系统 TODO | 设计中 |
-| DOC-086 | [`docs/30-TOKEN-OPTIMIZATION-TODO.md`](30-TOKEN-OPTIMIZATION-TODO.md) | Token 上下文优化 TODO | 进行中 |
+| DOC-086 | [`docs/30-TOKEN-OPTIMIZATION-TODO.md`](30-TOKEN-OPTIMIZATION-TODO.md) | Token 上下文优化 TODO | 已实现 |
 | DOC-087 | [`docs/31-AGENT-ENV-TODO.md`](31-AGENT-ENV-TODO.md) | Agent 通用环境与失败引导 TODO | 已完成 |
 | DOC-060 | `docs/15-WORKFLOW_RUNTIME.md` | 图工作流运行时 | 已实现 |
 
@@ -80,6 +80,7 @@
 | DOC-090 | [`docs/34-TYPED-TOOLS-VECTOR-MEMORY-REVIEW-TODO.md`](34-TYPED-TOOLS-VECTOR-MEMORY-REVIEW-TODO.md) | 类型化工具、Tokio 文件锁、向量记忆与代码审阅 TODO | 已实现 |
 | DOC-091 | [`docs/35-INTERJECTION-CONFLICT-CLEANUP-TODO.md`](35-INTERJECTION-CONFLICT-CLEANUP-TODO.md) | 插话交互与功能冲突清理 TODO | 已实现 |
 | DOC-092 | [`docs/36-TOOL-SEARCH-OPTIMIZATION-TODO.md`](36-TOOL-SEARCH-OPTIMIZATION-TODO.md) | 工具搜索排序、MCP 纳入与元数据优化 TODO | 进行中 |
+| DOC-093 | [`docs/37-CONVERSATION-HISTORY-TODO.md`](37-CONVERSATION-HISTORY-TODO.md) | 公司对话流统一、回合取消、输入历史与 L3 Skill 管理 TODO | 已实现 |
 
 旧引用 `DOC-AGENT-COMPANY` 对应 DOC-063。文件名前缀同为 `12-` 的 [SQLite 设计](12-SQLITE_STORAGE.md) 仍为 DOC-022。开发入口见 [DOC-074](22-WORKSPACE_APPS.md)。
 

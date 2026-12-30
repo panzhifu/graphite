@@ -62,6 +62,7 @@ fn stores_messages_deliveries_and_thread_replies() {
     assert_eq!(thread[1].message_id, reply_id);
     assert_eq!(thread[1].reply_to_id, Some(created.message_id));
     assert_eq!(thread[1].sender_employee_id, "GH-0001");
+    assert_eq!(thread[1].reply_to_sender_id.as_deref(), Some("GH-0003"));
     let boss_inbox = bus.query("GH-0001", "inbox", None, None, 10).unwrap();
     assert_eq!(boss_inbox.len(), 1);
     let boss_sent = bus.query("GH-0001", "sent", None, None, 10).unwrap();
@@ -151,4 +152,59 @@ fn unread_counts_track_delivered_and_reply_messages_until_read() {
     assert_eq!(bus.unread_counts().unwrap().get("GH-0003"), Some(&1));
     bus.mark_read("GH-0003").unwrap();
     assert!(bus.unread_counts().unwrap().is_empty());
+}
+
+#[test]
+fn queued_deliveries_prioritize_direct_over_broadcast_then_fifo() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    let broadcast = bus
+        .create_many(
+            "GH-0002",
+            &[("GH-0001".to_owned(), 0), ("GH-0003".to_owned(), 0)],
+            "广播",
+            2,
+        )
+        .unwrap();
+    let direct = bus
+        .create_direct("GH-0003", "GH-0001", "直接消息", 0)
+        .unwrap();
+    let jobs = bus.queued_deliveries(10).unwrap();
+    assert_eq!(jobs.len(), 3);
+    assert_eq!(jobs[0].message_id, direct.message_id);
+    assert_eq!(jobs[0].priority, 1);
+    assert_eq!(jobs[1].message_id, broadcast.0);
+    assert_eq!(jobs[1].priority, 2);
+    assert_eq!(jobs[2].message_id, broadcast.0);
+}
+
+#[test]
+fn cancelled_delivery_is_retryable_and_not_unread() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    let created = bus.create_direct("GH-0003", "GH-0001", "你好", 0).unwrap();
+    bus.mark_processing(created.message_id, "GH-0001").unwrap();
+    assert_eq!(bus.unread_counts().unwrap().get("GH-0001"), Some(&1));
+    bus.mark_cancelled(created.message_id, "GH-0001").unwrap();
+    assert!(!bus.unread_counts().unwrap().contains_key("GH-0001"));
+    let cancelled = bus
+        .query("GH-0001", "inbox", None, Some("cancelled"), 10)
+        .unwrap();
+    assert_eq!(cancelled.len(), 1);
+    let retry = bus.retry_candidate(created.message_id, "GH-0003").unwrap();
+    assert_eq!(retry.recipient_employee_id, "GH-0001");
+    bus.reset_for_retry(retry.message_id, &retry.recipient_employee_id)
+        .unwrap();
+    let queued = bus
+        .query("GH-0001", "inbox", None, Some("queued"), 10)
+        .unwrap();
+    assert_eq!(queued.len(), 1);
+}
+
+#[test]
+fn latest_message_id_tracks_created_messages() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    assert_eq!(bus.latest_message_id().unwrap(), 0);
+    let first = bus.create_direct("GH-0003", "GH-0001", "one", 0).unwrap();
+    assert_eq!(bus.latest_message_id().unwrap(), first.message_id);
+    let second = bus.create_direct("GH-0003", "GH-0001", "two", 0).unwrap();
+    assert_eq!(bus.latest_message_id().unwrap(), second.message_id);
 }

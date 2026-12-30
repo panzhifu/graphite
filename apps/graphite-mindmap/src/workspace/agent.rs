@@ -180,6 +180,7 @@ impl Workspace {
                     api_key: None,
                     base_url: ai.base_url.clone(),
                     model: ai.model.clone(),
+                    reasoning_effort: ai.reasoning_effort_value().map(str::to_owned),
                 }),
                 settings: None,
                 delegate: false,

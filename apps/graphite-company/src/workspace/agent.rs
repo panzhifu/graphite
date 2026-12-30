@@ -13,6 +13,7 @@ mod workflow_panel;
 mod workflow_tools;
 pub(crate) mod worktree_tool;
 
+use super::settings_voice::voice_credential_key;
 use super::{AppState, Workspace};
 use approval::Activity;
 use collaboration::{Mode, Streams};
@@ -41,10 +42,6 @@ use pg_workflow::WorkflowHost;
 use runtime::Event;
 #[cfg(feature = "workflow")]
 use std::sync::{Arc, Mutex};
-
-pub(crate) fn voice_credential_key() -> &'static str {
-    "graphite://voice/cloud"
-}
 
 /// Credential key for an AI provider. DeepSeek keeps its legacy key so saved
 /// secrets survive the provider expansion.
@@ -220,6 +217,7 @@ impl Workspace {
                     api_key: None,
                     base_url: ai.base_url.clone(),
                     model: ai.model.clone(),
+                    reasoning_effort: ai.reasoning_effort_value().map(str::to_owned),
                 }),
                 settings: None,
                 mode: Mode::default(),

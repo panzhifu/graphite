@@ -21,8 +21,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::developer_output::{
+    ApplyPatchOutput, CodeSearchOutput, FileEditOutput, FileListOutput, FileReadOutput,
+    FileWriteOutput, WorkspaceDiffOutput,
+};
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
+
+fn serialize_output<T: Serialize>(name: &str, value: T) -> AgentResult<Value> {
+    serde_json::to_value(value).map_err(|error| AgentError::ToolFailed {
+        name: name.to_owned(),
+        message: format!("serialize tool output: {error}"),
+    })
+}
 
 pub(crate) use observe::clear_session;
 pub(crate) use sandbox::{current_mode, denied as sandbox_denied};
@@ -79,25 +90,25 @@ impl CodeOp {
     fn description(self) -> &'static str {
         match self {
             Self::List => {
-                "List files under a registered project root or linked worktree. Read-only, path-jailed, ignores build/VCS directories. Requires developer.fs.read."
+                "List files under a registered project root or linked worktree; read-only, path-jailed, ignores build/VCS directories."
             }
             Self::Read => {
-                "Read a UTF-8 text file from a registered project root or linked worktree with line numbers (start_line/end_line, max 500 lines, 256 KiB). Reading records the observed version for later edits. Requires developer.fs.read."
+                "Read a UTF-8 file with line numbers (start_line/end_line, max 500 lines, 256 KiB); records the observed version for later edits."
             }
             Self::Search => {
-                "Search file contents with a regular expression (or literal text when literal=true) across a registered project root or linked worktree; supports context lines and spills the full match list to a file when truncated. Requires developer.fs.read."
+                "Search files with a regular expression (literal=true for text); supports context lines and spills the full match list when truncated."
             }
             Self::Edit => {
-                "Replace exact text in an existing file inside a registered project root or linked worktree. The file must have been read in this session and be unchanged since then. Fails unless old_text matches exactly once unless replace_all=true. Requires developer.fs.write."
+                "Replace exact text in an existing file read earlier in this session; fails if changed externally, and old_text must match once unless replace_all=true."
             }
             Self::Write => {
-                "Create or overwrite a UTF-8 file inside a registered project root or linked worktree; parent directories are created. Existing files must have been read in this session and require overwrite=true. Requires developer.fs.write."
+                "Create or overwrite a UTF-8 file (parents created); existing files must have been read in this session and require overwrite=true."
             }
             Self::Diff => {
-                "Return the working-tree diff (branch, changed files, additions/deletions, patch) for a registered project root or linked worktree. Requires developer.fs.read."
+                "Return the working-tree diff (branch, changed files, additions/deletions, patch) for a registered project root or linked worktree."
             }
             Self::ApplyPatch => {
-                "Apply a Codex-style multi-file patch (`*** Begin Patch` ... `*** End Patch` with Add/Update/Delete/Move File) inside a registered project root or linked worktree. Modified or deleted files must have been read in this session and be unchanged; all operations are preflighted before any write. Requires developer.fs.write."
+                "Apply a Codex-style multi-file patch (*** Begin Patch ... with Add/Update/Delete/Move File); files must be read earlier in this session and unchanged; all ops are preflighted."
             }
         }
     }
@@ -290,15 +301,7 @@ impl Tool<CompanyPermissionContext> for CodeTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            CodeOp::List => schema_for_type::<CodeListArgs>(),
-            CodeOp::Read => schema_for_type::<CodeReadArgs>(),
-            CodeOp::Search => schema_for_type::<CodeSearchArgs>(),
-            CodeOp::Edit => schema_for_type::<CodeEditArgs>(),
-            CodeOp::Write => schema_for_type::<CodeWriteArgs>(),
-            CodeOp::Diff => schema_for_type::<CodeDiffArgs>(),
-            CodeOp::ApplyPatch => schema_for_type::<CodeApplyPatchArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -311,7 +314,15 @@ impl Tool<CompanyPermissionContext> for CodeTool {
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: json!({"type": "object"}),
+            schema: match self.op {
+                CodeOp::List => schema_for_type::<FileListOutput>(),
+                CodeOp::Read => schema_for_type::<FileReadOutput>(),
+                CodeOp::Search => schema_for_type::<CodeSearchOutput>(),
+                CodeOp::Edit => schema_for_type::<FileEditOutput>(),
+                CodeOp::Write => schema_for_type::<FileWriteOutput>(),
+                CodeOp::Diff => schema_for_type::<WorkspaceDiffOutput>(),
+                CodeOp::ApplyPatch => schema_for_type::<ApplyPatchOutput>(),
+            },
         }
     }
 
@@ -365,15 +376,28 @@ impl Tool<CompanyPermissionContext> for CodeTool {
             return Err(AgentError::Cancelled);
         }
         let session_id = call.session_id;
+        let name = self.op.name();
         let value = match (self.op, args) {
-            (CodeOp::List, CodeArgs::List(args)) => files::list(ctx, &args)?,
-            (CodeOp::Read, CodeArgs::Read(args)) => files::read(ctx, session_id, &args)?,
-            (CodeOp::Search, CodeArgs::Search(args)) => search::search(ctx, &args)?,
-            (CodeOp::Edit, CodeArgs::Edit(args)) => files::edit(ctx, session_id, &args)?,
-            (CodeOp::Write, CodeArgs::Write(args)) => files::write(ctx, session_id, &args)?,
-            (CodeOp::Diff, CodeArgs::Diff(args)) => files::diff(ctx, &args)?,
+            (CodeOp::List, CodeArgs::List(args)) => {
+                serialize_output(name, files::list(ctx, &args)?)?
+            }
+            (CodeOp::Read, CodeArgs::Read(args)) => {
+                serialize_output(name, files::read(ctx, session_id, &args)?)?
+            }
+            (CodeOp::Search, CodeArgs::Search(args)) => {
+                serialize_output(name, search::search(ctx, &args)?)?
+            }
+            (CodeOp::Edit, CodeArgs::Edit(args)) => {
+                serialize_output(name, files::edit(ctx, session_id, &args)?)?
+            }
+            (CodeOp::Write, CodeArgs::Write(args)) => {
+                serialize_output(name, files::write(ctx, session_id, &args)?)?
+            }
+            (CodeOp::Diff, CodeArgs::Diff(args)) => {
+                serialize_output(name, files::diff(ctx, &args)?)?
+            }
             (CodeOp::ApplyPatch, CodeArgs::ApplyPatch(args)) => {
-                patch::apply_patch(ctx, session_id, &args)?
+                serialize_output(name, patch::apply_patch(ctx, session_id, &args)?)?
             }
             _ => return Err(workspace::invalid("arguments do not match code operation")),
         };

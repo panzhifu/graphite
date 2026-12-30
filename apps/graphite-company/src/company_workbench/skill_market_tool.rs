@@ -3,7 +3,7 @@
 
 use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
-use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,7 +70,7 @@ impl SkillOp {
     fn description(self) -> &'static str {
         match self {
             Self::Search => {
-                "List installed company skills and search configured skill market sources (local directories, GitHub repositories and JSON registries). Optional query filters by id/title/description; source_id restricts market results to one source."
+                "List installed company skills and search configured skill market sources (local directories, GitHub repositories and JSON registries). Optional query filters by id/title/description; source_id restricts market results to one source. Installed entries include skill_document_id, the id on the skills canvas; use company.skill.load or company.skill.read_file for skill documents, never company.document.query."
             }
             Self::Install => {
                 "Install or update a skill from a configured market source into the standalone company skills canvas, including its SKILL.md and references/scripts/assets resource assets. Requires company.skill.manage and user approval."
@@ -91,7 +91,7 @@ impl SkillOp {
                 "List configured skill market sources (local directory, GitHub repository, or JSON registry)."
             }
             Self::SourceManage => {
-                "Add, remove or synchronize skill market sources. action=add requires kind plus path (local), repo (github) or url (registry); action=remove requires source_id; action=sync refreshes the source cache (or all sources when source_id is omitted). Requires company.skill.manage and user approval."
+                "Add, remove or synchronize skill market sources. action=add requires kind and source_id plus path (local), repo (github) or url (registry); action=remove requires source_id; action=sync refreshes the source cache (or all sources when source_id is omitted). Requires company.skill.manage and user approval."
             }
         }
     }
@@ -148,15 +148,70 @@ impl SkillOp {
             Self::SourceManage => json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["add", "remove", "sync"]},
-                    "kind": {"type": "string", "enum": ["local", "github", "registry"]},
-                    "source_id": {"type": "string"},
-                    "path": {"type": "string"},
-                    "repo": {"type": "string"},
-                    "branch": {"type": "string"},
-                    "url": {"type": "string"}
+                    "action": {
+                        "type": "string",
+                        "enum": ["add", "remove", "sync"],
+                        "description": "add: add a source (requires kind and source_id plus path for local, repo for github, or url for registry); remove: delete a source (requires source_id); sync: refresh cached source (source_id optional, omitted syncs all)."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["local", "github", "registry"],
+                        "description": "Source kind for action=add. local requires path; github requires repo; registry requires url."
+                    },
+                    "source_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Unique source id. Required for action=add and action=remove; optional for action=sync."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Local directory path when action=add and kind=local; optional subdirectory for github."
+                    },
+                    "repo": {
+                        "type": "string",
+                        "description": "GitHub repository (owner/name or URL) when action=add and kind=github."
+                    },
+                    "branch": {
+                        "type": "string",
+                        "description": "Optional branch for action=add and kind=github."
+                    },
+                    "url": {
+                        "type": "string",
+                        "description": "Registry JSON URL when action=add and kind=registry."
+                    }
                 },
                 "required": ["action"],
+                "oneOf": [
+                    {
+                        "properties": {
+                            "action": {"enum": ["add"]},
+                            "kind": {"enum": ["local"]}
+                        },
+                        "required": ["action", "kind", "source_id", "path"]
+                    },
+                    {
+                        "properties": {
+                            "action": {"enum": ["add"]},
+                            "kind": {"enum": ["github"]}
+                        },
+                        "required": ["action", "kind", "source_id", "repo"]
+                    },
+                    {
+                        "properties": {
+                            "action": {"enum": ["add"]},
+                            "kind": {"enum": ["registry"]}
+                        },
+                        "required": ["action", "kind", "source_id", "url"]
+                    },
+                    {
+                        "properties": {"action": {"enum": ["remove"]}},
+                        "required": ["action", "source_id"]
+                    },
+                    {
+                        "properties": {"action": {"enum": ["sync"]}},
+                        "required": ["action"]
+                    }
+                ],
                 "additionalProperties": false
             }),
         }
@@ -270,16 +325,7 @@ impl Tool<CompanyPermissionContext> for SkillMarketTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            SkillOp::Search => schema_for_type::<SkillSearchArgs>(),
-            SkillOp::Install => schema_for_type::<SkillInstallArgs>(),
-            SkillOp::Update => schema_for_type::<SkillUpdateArgs>(),
-            SkillOp::Uninstall => schema_for_type::<SkillUninstallArgs>(),
-            SkillOp::SetEnabled => schema_for_type::<SkillSetEnabledArgs>(),
-            SkillOp::ReadFile => schema_for_type::<SkillReadFileArgs>(),
-            SkillOp::SourceQuery => schema_for_type::<SkillSourceQueryArgs>(),
-            SkillOp::SourceManage => schema_for_type::<SkillSourceManageArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -390,7 +436,7 @@ fn execute(
                     "source_uri": skill.source_uri,
                     "checksum": skill.checksum,
                     "resource_count": skill.resource_count,
-                    "document_id": document.document_id.to_string(),
+                    "skill_document_id": document.document_id.to_string(),
                 }));
             }
             let market = skill_market::search_market(root, query, source_id).map_err(tool_error)?;
@@ -440,7 +486,7 @@ fn execute(
             audit(ctx, skill_id, "skill.uninstall", "ok");
             Ok(json!({
                 "uninstalled": skill_id,
-                "document_id": document.document_id.to_string(),
+                "skill_document_id": document.document_id.to_string(),
                 "title": document.title,
             }))
         }
@@ -462,7 +508,7 @@ fn execute(
             Ok(json!({
                 "skill_id": skill_id,
                 "enabled": enabled,
-                "document_id": document.document_id.to_string(),
+                "skill_document_id": document.document_id.to_string(),
                 "title": document.title,
             }))
         }
@@ -536,7 +582,9 @@ fn execute(
                         "synced": serde_json::to_value(reports).map_err(|error| invalid(format!("serialize reports: {error}")))?,
                     }))
                 }
-                other => Err(invalid(format!("unsupported action {other}"))),
+                other => Err(invalid(format!(
+                    "unsupported action {other}; valid actions: add, remove, sync"
+                ))),
             }
         }
         _ => Err(invalid("tool arguments do not match operation")),
@@ -677,6 +725,8 @@ mod tests {
         )
         .unwrap();
         assert!(installed.contains("\"resource_count\":1"));
+        assert!(installed.contains("\"skill_document_id\""));
+        assert!(!installed.contains("\"document_id\""));
         let file = call(
             &mut ctx,
             SkillOp::ReadFile,

@@ -121,6 +121,11 @@ pub enum SessionEvent {
     SandboxMode {
         mode: String,
     },
+    /// UI-only timeline baseline: a new chat session ignores peer messages
+    /// with ids at or below this value. Never sent to the model.
+    TimelineReset {
+        message_id: i64,
+    },
     /// Provider-reported usage sampled with the request that produced it,
     /// plus heuristic request breakdown for context-meter display.
     Usage {
@@ -151,6 +156,10 @@ pub enum SessionEvent {
 pub struct SessionRecord {
     pub seq: SessionSeq,
     pub event: SessionEvent,
+    /// Wall-clock seconds when this record was appended. Older JSONL records
+    /// omit the field and deserialize as `None`.
+    #[serde(default)]
+    pub at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -240,7 +249,11 @@ impl Session {
             .unwrap_or(SessionSeq::FIRST);
         let index = self.records.len();
         self.index.insert(seq, index);
-        self.records.push(SessionRecord { seq, event });
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .ok();
+        self.records.push(SessionRecord { seq, event, at });
         seq
     }
 
@@ -291,6 +304,8 @@ impl Session {
         struct StoredRecord {
             seq: SessionSeq,
             event: SessionEvent,
+            #[serde(default)]
+            at: Option<i64>,
             collaboration: Option<Snapshot>,
         }
 
@@ -302,10 +317,11 @@ impl Session {
             let StoredRecord {
                 seq,
                 event,
+                at,
                 collaboration,
             } = serde_json::from_str(line)?;
             session.collaboration = collaboration;
-            let record = SessionRecord { seq, event };
+            let record = SessionRecord { seq, event, at };
             if record.seq.get() != session.len() as u64 {
                 return Err(AgentError::InvalidEvent(format!(
                     "unexpected sequence {}",

@@ -5,6 +5,26 @@ use super::approval::{self, ChatEvent, ChatToolCall, PendingApproval, Role, erro
 use gpui_kit::{Context, Window};
 use pg_agent_core::SessionEvent;
 
+fn tool_changes_people(name: &str) -> bool {
+    matches!(
+        name,
+        "company.member.recruit"
+            | "company.member.update"
+            | "company.member.dismiss"
+            | "company.avatar.save"
+            | "company.avatar.rollback"
+            | "company.skill.manage_own"
+            | "company.skill.install"
+            | "company.skill.update"
+            | "company.skill.uninstall"
+            | "company.skill.set_enabled"
+            | "company.permission"
+            | "company.department.create"
+            | "company.department.update"
+            | "company.department.query"
+    ) || name.starts_with("company.memory.")
+}
+
 impl EmployeeView {
     pub(super) fn handle_chat_event(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
         match event {
@@ -21,7 +41,7 @@ impl EmployeeView {
                 {
                     message.text.push_str(&delta);
                 }
-                self.chat.scroll.scroll_to_bottom();
+                self.follow_chat_bottom();
                 cx.notify();
             }
             ChatEvent::Reasoning(delta) => {
@@ -37,7 +57,7 @@ impl EmployeeView {
                 {
                     message.reasoning.push_str(&delta);
                 }
-                self.chat.scroll.scroll_to_bottom();
+                self.follow_chat_bottom();
                 cx.notify();
             }
             ChatEvent::ToolCall { name, arguments } => {
@@ -46,7 +66,7 @@ impl EmployeeView {
                 }
                 let message = approval::assistant_message_mut(&mut self.chat.messages);
                 message.tools.push(ChatToolCall::new(name, &arguments));
-                self.chat.scroll.scroll_to_bottom();
+                self.follow_chat_bottom();
                 cx.notify();
             }
             ChatEvent::ToolResult { name, ok, output } => {
@@ -55,7 +75,7 @@ impl EmployeeView {
                 }
                 let message = approval::assistant_message_mut(&mut self.chat.messages);
                 approval::record_tool_result(message, &name, ok, output);
-                self.chat.scroll.scroll_to_bottom();
+                self.follow_chat_bottom();
                 cx.notify();
             }
             ChatEvent::ToolProgress { name, progress } => {
@@ -82,7 +102,6 @@ impl EmployeeView {
                     arguments,
                     reply,
                 });
-                self.chat.messages_open = false;
                 cx.notify();
             }
             ChatEvent::Finished(session, result, save_error) => {
@@ -91,10 +110,7 @@ impl EmployeeView {
                     matches!(
                         event,
                         SessionEvent::ToolResult { name, ok: true, .. }
-                            if name == "company.member.recruit"
-                                || name == "company.member.update"
-                                || name == "company.member.dismiss"
-                                || name == "company.avatar.save"
+                            if tool_changes_people(name)
                     )
                 });
                 self.chat.session = *session;
@@ -132,7 +148,7 @@ impl EmployeeView {
                     self.begin_chat_turn(text, attachments, cx);
                     return;
                 }
-                self.chat.scroll.scroll_to_bottom();
+                self.follow_chat_bottom();
                 cx.notify();
             }
             ChatEvent::Failed(message) => {
@@ -161,12 +177,23 @@ impl EmployeeView {
     }
 
     pub(super) fn cancel_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.chat.target.as_ref() {
+            self.chat_busy.cancel_active(&target.id);
+        }
         if let Some(pending) = self.chat.approval.take() {
             let _ = pending.reply.send(false);
         }
         self.chat.cancel.cancel();
         self.finish_chat(None, cx);
+        self.refresh_chat_timeline_if_active(cx);
         self.restore_unsent_interjections(window, cx);
+    }
+
+    pub(super) fn cancel_active_turn(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.chat.target.as_ref() {
+            self.chat_busy.cancel_active(&target.id);
+        }
+        cx.notify();
     }
 
     pub(super) fn resolve_chat_approval(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -174,5 +201,31 @@ impl EmployeeView {
             let _ = pending.reply.send(allow);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tool_changes_people;
+
+    #[test]
+    fn profile_and_skill_mutations_refresh_people() {
+        for name in [
+            "company.member.update",
+            "company.skill.manage_own",
+            "company.skill.uninstall",
+            "company.avatar.rollback",
+            "company.permission",
+            "company.memory.forget",
+        ] {
+            assert!(tool_changes_people(name), "{name}");
+        }
+        for name in [
+            "company.skill.load",
+            "company.member.query",
+            "developer.shell",
+        ] {
+            assert!(!tool_changes_people(name), "{name}");
+        }
     }
 }

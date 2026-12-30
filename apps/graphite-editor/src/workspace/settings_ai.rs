@@ -24,6 +24,41 @@ use pg_config::{
 use pg_error::ErrorCode;
 use std::sync::{Arc, Mutex};
 
+fn reasoning_effort_label(level: &str) -> String {
+    match level {
+        "off" => "off · 关闭思考".into(),
+        "minimal" => "minimal · 极低".into(),
+        "low" => "low · 低".into(),
+        "medium" => "medium · 中".into(),
+        "high" => "high · 高".into(),
+        "xhigh" => "xhigh · 超高".into(),
+        "max" => "max · 最高".into(),
+        other => other.to_owned(),
+    }
+}
+
+fn reasoning_effort_options(ai: &pg_config::AiConfig) -> Vec<(SharedString, SharedString)> {
+    let config = pg_agent_core::ModelProviderConfig {
+        provider: ai.provider.clone(),
+        api: ai.api.clone(),
+        api_key: None,
+        base_url: ai.base_url.clone(),
+        model: ai.model.clone(),
+        reasoning_effort: None,
+    };
+    let info = pg_agent_core::cached_model_context_info(&config);
+    let levels = pg_agent_core::reasoning_effort_choices(info.as_ref());
+    let mut options = vec![(
+        SharedString::from(""),
+        SharedString::from("默认（跟随模型）"),
+    )];
+    for level in levels {
+        let label = reasoning_effort_label(&level);
+        options.push((SharedString::from(level), SharedString::from(label)));
+    }
+    options
+}
+
 impl Workspace {
     pub(crate) fn ai_inputs(
         config: &pg_config::AppConfig,
@@ -153,6 +188,14 @@ impl Workspace {
             ],
         );
 
+        let reasoning_effort = dropdown_item(
+            ui.ai_reasoning_effort,
+            weak,
+            |w| w.config.ai.reasoning_effort.clone().into(),
+            |w, value: SharedString| w.config.ai.reasoning_effort = value.to_string(),
+            reasoning_effort_options(&self.config.ai),
+        );
+
         let key_field = self.ai_api_key.clone();
         let save_key_weak = weak.clone();
         let delete_key_weak = weak.clone();
@@ -202,7 +245,7 @@ impl Workspace {
                 .title(ui.ai_provider)
                 .items([provider, api]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
-            SettingGroup::new().item(permission),
+            SettingGroup::new().items([permission, reasoning_effort]),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),
         ])
     }

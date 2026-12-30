@@ -11,6 +11,8 @@ use graphite_mindmap_model as mindmap;
 static INFO_PLIST: [u8; include_bytes!("../../../assets/macos/Info.plist").len()] =
     *include_bytes!("../../../assets/macos/Info.plist");
 mod actions;
+#[cfg(feature = "agent")]
+mod ai_settings;
 mod app_state;
 mod app_state_event_feed;
 mod app_state_plugins;
@@ -24,6 +26,8 @@ mod clipboard_ui;
 #[allow(dead_code)]
 mod company_workbench;
 mod context_menu;
+#[cfg(feature = "agent")]
+mod context_settings;
 mod creation;
 #[cfg(test)]
 mod store_ui_tests;
@@ -188,6 +192,16 @@ fn launch(
                     Some("EmployeeChat > Input"),
                 ),
                 KeyBinding::new("down", employee::HistoryNext, Some("EmployeeChat > Input")),
+                KeyBinding::new(
+                    "ctrl-p",
+                    employee::HistoryPreviousDirect,
+                    Some("EmployeeChat > Input"),
+                ),
+                KeyBinding::new(
+                    "ctrl-n",
+                    employee::HistoryNextDirect,
+                    Some("EmployeeChat > Input"),
+                ),
             ]);
 
             // Register bundled palettes, then apply the configured one + mode.

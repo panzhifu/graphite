@@ -25,6 +25,7 @@ pub struct OpenAiCompatibleConfig {
     pub base_url: String,
     pub model: String,
     pub thinking_disabled: bool,
+    pub reasoning_effort: Option<String>,
 }
 
 impl OpenAiCompatibleConfig {
@@ -92,8 +93,15 @@ impl OpenAiCompatibleAdapter {
         request: &ModelRequest,
         model: &str,
         thinking_disabled: bool,
+        reasoning_effort: Option<&str>,
     ) -> Value {
-        Self::build_request_body_with_stream(request, model, thinking_disabled, false)
+        Self::build_request_body_with_stream(
+            request,
+            model,
+            thinking_disabled,
+            false,
+            reasoning_effort,
+        )
     }
 
     /// Returns JSON null for an invalid request. The transport uses the checked builder.
@@ -102,8 +110,9 @@ impl OpenAiCompatibleAdapter {
         model: &str,
         thinking_disabled: bool,
         stream: bool,
+        reasoning_effort: Option<&str>,
     ) -> Value {
-        Self::try_build_request_body(request, model, thinking_disabled, stream)
+        Self::try_build_request_body(request, model, thinking_disabled, stream, reasoning_effort)
             .unwrap_or(Value::Null)
     }
 
@@ -112,8 +121,9 @@ impl OpenAiCompatibleAdapter {
         model: &str,
         thinking_disabled: bool,
         stream: bool,
+        reasoning_effort: Option<&str>,
     ) -> AgentResult<Value> {
-        request_body(request, model, thinking_disabled, stream)
+        request_body(request, model, thinking_disabled, stream, reasoning_effort)
     }
 
     pub fn parse_response_body(body: &str) -> AgentResult<ModelResponse> {
@@ -271,6 +281,7 @@ impl ModelAdapter for OpenAiCompatibleAdapter {
             &self.config.model,
             self.config.thinking_disabled,
             false,
+            self.config.reasoning_effort.as_deref(),
         )?;
         let response = self
             .post(false)
@@ -303,6 +314,7 @@ impl ModelAdapter for OpenAiCompatibleAdapter {
             &self.config.model,
             self.config.thinking_disabled,
             true,
+            self.config.reasoning_effort.as_deref(),
         )?;
         stream_http(
             self.post(true),
@@ -433,6 +445,7 @@ mod tests {
             base_url: "https://api.example.com".into(),
             model: "gpt-test".into(),
             thinking_disabled: false,
+            reasoning_effort: None,
         }
     }
 
@@ -477,13 +490,13 @@ mod tests {
 
     #[test]
     fn request_body_respects_thinking_and_wire_names() {
-        let body = OpenAiCompatibleAdapter::build_request_body(&request(), "gpt-test", false);
+        let body = OpenAiCompatibleAdapter::build_request_body(&request(), "gpt-test", false, None);
         assert_eq!(body["model"], "gpt-test");
         assert_eq!(body["stream"], false);
         assert!(body.get("thinking").is_none());
         assert_eq!(body["tools"][0]["function"]["name"], "canvas__create_node");
 
-        let body = OpenAiCompatibleAdapter::build_request_body(&request(), "gpt-test", true);
+        let body = OpenAiCompatibleAdapter::build_request_body(&request(), "gpt-test", true, None);
         assert_eq!(body["thinking"]["type"], "disabled");
 
         let streamed = OpenAiCompatibleAdapter::build_request_body_with_stream(
@@ -491,9 +504,15 @@ mod tests {
             "gpt-test",
             false,
             true,
+            None,
         );
         assert_eq!(streamed["stream"], true);
         assert_eq!(streamed["stream_options"]["include_usage"], true);
+        assert!(streamed.get("reasoning_effort").is_none());
+
+        let effort =
+            OpenAiCompatibleAdapter::build_request_body(&request(), "gpt-test", false, Some("max"));
+        assert_eq!(effort["reasoning_effort"], "max");
     }
 
     #[test]
@@ -624,7 +643,7 @@ mod tests {
             }],
             tools: Vec::new(),
         };
-        let body = OpenAiCompatibleAdapter::build_request_body(&request, "vision", false);
+        let body = OpenAiCompatibleAdapter::build_request_body(&request, "vision", false, None);
         assert_eq!(body["messages"][0]["role"], "user");
         assert_eq!(body["messages"][0]["content"][0]["type"], "text");
         assert_eq!(body["messages"][0]["content"][1]["type"], "image_url");

@@ -15,14 +15,7 @@ impl Tool<CompanyPermissionContext> for AvatarTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            AvatarOp::Spec => schema_for_type::<AvatarSpecArgs>(),
-            AvatarOp::Read => schema_for_type::<AvatarReadArgs>(),
-            AvatarOp::Eval => schema_for_type::<AvatarEvalArgs>(),
-            AvatarOp::Preview => schema_for_type::<AvatarPreviewArgs>(),
-            AvatarOp::Save => schema_for_type::<AvatarSaveArgs>(),
-            AvatarOp::Rollback => schema_for_type::<AvatarRollbackArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {

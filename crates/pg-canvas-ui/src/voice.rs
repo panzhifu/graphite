@@ -25,6 +25,24 @@ use pg_config::VoiceConfig;
 
 use recognizer::make_speech_state;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use gpui_kit::component::speech::SystemRecognizer;
+
+/// Speech recognition locales provided by the operating system recognizer.
+pub fn system_speech_locales() -> Vec<(String, String)> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        SystemRecognizer::supported_locales()
+            .into_iter()
+            .map(|locale| (locale.tag().to_string(), locale.name().to_string()))
+            .collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Vec::new()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceInputEvent {
     /// A voice session started; callers can snapshot their input baseline.
@@ -148,7 +166,16 @@ fn describe_error(error: &SpeechError) -> String {
     match error {
         SpeechError::PermissionDenied => "没有麦克风访问权限".into(),
         SpeechError::NoInputDevice => "没有找到可用的麦克风输入设备".into(),
-        SpeechError::Unsupported => "当前环境不支持语音输入".into(),
+        SpeechError::Unsupported => {
+            #[cfg(target_os = "windows")]
+            {
+                "Windows 系统听写不可用：请在系统设置中安装对应语言的语音包，并开启“在线语音识别”隐私设置".into()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                "当前环境不支持语音输入".into()
+            }
+        }
         SpeechError::Input(error) => format!("录音失败：{error}"),
         SpeechError::Recognizer(error) => format!("语音识别失败：{error}"),
     }

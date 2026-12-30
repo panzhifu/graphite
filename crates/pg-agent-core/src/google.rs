@@ -19,6 +19,7 @@ pub struct GoogleGenerativeAiConfig {
     pub api_key: Option<String>,
     pub base_url: String,
     pub model: String,
+    pub reasoning_effort: Option<String>,
 }
 
 impl GoogleGenerativeAiConfig {
@@ -38,6 +39,17 @@ impl GoogleGenerativeAiConfig {
     }
 }
 
+fn gemini_thinking_level(effort: &str) -> Option<&'static str> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "minimal" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" | "max" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        _ => None,
+    }
+}
+
 pub struct GoogleGenerativeAiAdapter {
     config: GoogleGenerativeAiConfig,
 }
@@ -47,7 +59,10 @@ impl GoogleGenerativeAiAdapter {
         Self { config }
     }
 
-    pub fn build_request_body(request: &ModelRequest) -> AgentResult<Value> {
+    pub fn build_request_body(
+        request: &ModelRequest,
+        reasoning_effort: Option<&str>,
+    ) -> AgentResult<Value> {
         let mut system = Vec::new();
         let mut contents: Vec<(String, Vec<Value>)> = Vec::new();
         let mut push = |role: &str, part: Value| {
@@ -99,6 +114,13 @@ impl GoogleGenerativeAiAdapter {
             .map(|(role, parts)| json!({"role":role,"parts":parts}))
             .collect();
         let mut body = json!({"contents": contents});
+        if let Some(level) = reasoning_effort
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(gemini_thinking_level)
+        {
+            body["generationConfig"] = json!({"thinkingConfig": {"thinkingLevel": level}});
+        }
         if !system.is_empty() {
             body["systemInstruction"] = json!({"parts":[{"text": system.join("\n\n")}]});
         }
@@ -160,7 +182,7 @@ impl ModelAdapter for GoogleGenerativeAiAdapter {
 
     fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse> {
         self.config.validate()?;
-        let body = Self::build_request_body(request)?;
+        let body = Self::build_request_body(request, self.config.reasoning_effort.as_deref())?;
         let mut http = ureq::post(&self.config.generate_url())
             .timeout(REQUEST_TIMEOUT)
             .set("Content-Type", "application/json");
@@ -255,8 +277,14 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let body = GoogleGenerativeAiAdapter::build_request_body(&request).unwrap();
+        let body = GoogleGenerativeAiAdapter::build_request_body(&request, None).unwrap();
         assert_eq!(body["systemInstruction"]["parts"][0]["text"], "sys");
+        assert!(body.get("generationConfig").is_none());
+        let effort = GoogleGenerativeAiAdapter::build_request_body(&request, Some("max")).unwrap();
+        assert_eq!(
+            effort["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "high"
+        );
         assert_eq!(
             body["contents"][0]["parts"][1]["functionResponse"]["name"],
             "canvas__create_node"
@@ -277,7 +305,7 @@ mod tests {
             }],
             tools: Vec::new(),
         };
-        let body = GoogleGenerativeAiAdapter::build_request_body(&request).unwrap();
+        let body = GoogleGenerativeAiAdapter::build_request_body(&request, None).unwrap();
         assert_eq!(body["contents"][0]["parts"][0]["text"], "see me");
         assert_eq!(
             body["contents"][0]["parts"][1]["inlineData"]["mimeType"],

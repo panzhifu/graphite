@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 use super::code_tool::{
     clear_session, current_mode, jailed_path, resolve_workspace, sandbox_denied,
 };
+use super::developer_output::{
+    TerminalCloseOutput, TerminalInfoOutput, TerminalListOutput, TerminalOpenOutput,
+    TerminalSendOutput,
+};
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
 use super::shell_tool::{append_output, audit_action};
@@ -52,17 +56,15 @@ impl TerminalOp {
     fn description(self) -> &'static str {
         match self {
             Self::Open => {
-                "Open a persistent shell terminal (bash/sh; PowerShell in the Windows sandbox, Git Bash/PowerShell/cmd when unrestricted) in a registered project root or linked worktree; environment variables and cd persist across developer.terminal.send calls. Requires developer.shell and approval."
+                "Open a persistent shell terminal in a registered project root or linked worktree; env and cwd persist across developer.terminal.send calls. Requires approval."
             }
             Self::Send => {
-                "Run one command in a persistent terminal opened by this session and return exit_code/output/truncated/full_output_path. Safe read-only commands allowed by the shell policy run without approval; denied commands are rejected; read-only sandbox mode only allows policy-allowed read-only commands. Requires developer.shell."
+                "Run one command in a persistent terminal opened by this session; returns exit_code/output/truncated/full_output_path. Safe read-only commands skip approval; denied commands are rejected."
             }
             Self::Close => {
-                "Close a persistent terminal owned by this session and terminate its process tree. Requires developer.shell."
+                "Close a persistent terminal owned by this session and terminate its process tree."
             }
-            Self::List => {
-                "List persistent terminals owned by this session. Requires developer.shell."
-            }
+            Self::List => "List persistent terminals owned by this session.",
         }
     }
 
@@ -170,12 +172,7 @@ impl Tool<CompanyPermissionContext> for TerminalTool {
     }
 
     fn schema(&self, _ctx: &ListToolsContext) -> Value {
-        match self.op {
-            TerminalOp::Open => schema_for_type::<TerminalOpenArgs>(),
-            TerminalOp::Send => schema_for_type::<TerminalSendArgs>(),
-            TerminalOp::Close => schema_for_type::<TerminalCloseArgs>(),
-            TerminalOp::List => schema_for_type::<TerminalListArgs>(),
-        }
+        self.op.parameters()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -188,7 +185,12 @@ impl Tool<CompanyPermissionContext> for TerminalTool {
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: json!({"type": "object"}),
+            schema: match self.op {
+                TerminalOp::Open => schema_for_type::<TerminalOpenOutput>(),
+                TerminalOp::Send => schema_for_type::<TerminalSendOutput>(),
+                TerminalOp::Close => schema_for_type::<TerminalCloseOutput>(),
+                TerminalOp::List => schema_for_type::<TerminalListOutput>(),
+            },
         }
     }
 
@@ -226,41 +228,47 @@ impl Tool<CompanyPermissionContext> for TerminalTool {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
+        let name = self.op.name();
         let value = match args {
-            TerminalArgs::Open(args) => open(ctx, call, &args)?,
+            TerminalArgs::Open(args) => serialize_value(name, open(ctx, call, &args)?)?,
             TerminalArgs::Send(args) => {
                 call.emit_progress(ToolProgress::text(format!(
                     "终端执行：{}",
                     args.command.chars().take(120).collect::<String>()
                 )));
-                send(ctx, call, &args)?
+                serialize_value(name, send(ctx, call, &args)?)?
             }
-            TerminalArgs::Close(args) => close(ctx, call, &args)?,
+            TerminalArgs::Close(args) => serialize_value(name, close(ctx, call, &args)?)?,
             TerminalArgs::List(_) => {
-                let terminals: Vec<Value> = terminal::list(call.session_id)
+                let terminals = terminal::list(call.session_id)
                     .into_iter()
-                    .map(|info| {
-                        json!({
-                            "terminal_id": info.terminal_id,
-                            "shell": info.shell,
-                            "cwd": info.cwd.display().to_string(),
-                            "commands": info.commands,
-                            "exited": info.exited
-                        })
+                    .map(|info| TerminalInfoOutput {
+                        terminal_id: info.terminal_id,
+                        shell: info.shell.to_owned(),
+                        cwd: info.cwd.display().to_string(),
+                        commands: info.commands,
+                        exited: info.exited,
                     })
                     .collect();
-                json!({"terminals": terminals})
+                serialize_value(name, TerminalListOutput { terminals })?
             }
         };
         Ok(ToolOutput::json(value))
     }
 }
 
+fn serialize_value<T: Serialize>(name: &str, value: T) -> AgentResult<Value> {
+    serde_json::to_value(value).map_err(|error| AgentError::ToolFailed {
+        name: name.to_owned(),
+        message: format!("serialize tool output: {error}"),
+    })
+}
+
 fn open(
     ctx: &mut CompanyPermissionContext,
     call: &ToolCall<'_>,
     args: &TerminalOpenArgs,
-) -> AgentResult<Value> {
+) -> AgentResult<TerminalOpenOutput> {
     let workspace_arg = args.workspace.trim();
     if workspace_arg.is_empty() {
         return Err(invalid("workspace must be a non-empty string"));
@@ -295,18 +303,18 @@ fn open(
             }
         ),
     );
-    Ok(json!({
-        "terminal_id": info.terminal_id,
-        "shell": info.shell,
-        "cwd": dir.display().to_string()
-    }))
+    Ok(TerminalOpenOutput {
+        terminal_id: info.terminal_id,
+        shell: info.shell.to_owned(),
+        cwd: dir.display().to_string(),
+    })
 }
 
 fn send(
     ctx: &mut CompanyPermissionContext,
     call: &ToolCall<'_>,
     args: &TerminalSendArgs,
-) -> AgentResult<Value> {
+) -> AgentResult<TerminalSendOutput> {
     let terminal_id = args.terminal_id.trim();
     if terminal_id.is_empty() {
         return Err(invalid("terminal_id must be a non-empty string"));
@@ -382,14 +390,17 @@ fn send(
                     output.truncated,
                 ),
             );
-            Ok(json!({
-                "terminal_id": output.terminal_id,
-                "exit_code": output.exit_code,
-                "output": output.output,
-                "truncated": output.truncated,
-                "full_output_path": output.full_output_path.as_ref().map(|path| path.display().to_string()),
-                "wall_time_seconds": output.wall_time_secs
-            }))
+            Ok(TerminalSendOutput {
+                terminal_id: output.terminal_id,
+                exit_code: output.exit_code,
+                output: output.output,
+                truncated: output.truncated,
+                full_output_path: output
+                    .full_output_path
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+                wall_time_seconds: output.wall_time_secs,
+            })
         }
         Err(ShellError::Cancelled { output }) => {
             audit_action(
@@ -438,7 +449,7 @@ fn close(
     ctx: &mut CompanyPermissionContext,
     call: &ToolCall<'_>,
     args: &TerminalCloseArgs,
-) -> AgentResult<Value> {
+) -> AgentResult<TerminalCloseOutput> {
     let terminal_id = args.terminal_id.trim();
     if terminal_id.is_empty() {
         return Err(invalid("terminal_id must be a non-empty string"));
@@ -450,7 +461,10 @@ fn close(
         "shell.terminal.close",
         "closed",
     );
-    Ok(json!({"terminal_id": terminal_id, "closed": true}))
+    Ok(TerminalCloseOutput {
+        terminal_id: terminal_id.to_owned(),
+        closed: true,
+    })
 }
 
 fn policy_name(decision: ShellDecision) -> &'static str {

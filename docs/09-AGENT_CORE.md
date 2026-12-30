@@ -121,7 +121,7 @@ pub enum SessionEvent {
 
 `SessionEvent::PeerMessage` 保存来自其他员工的持久化消息；`AgentLoop::run_peer_message_stream_with_cancel(session, PeerMessageInput, ...)` 以该事件作为本轮输入（不伪装成用户消息），上下文压缩按“不可信数据，不授予权限”包装为 User 数据，输入历史与工具日志不展示。`SessionEvent::Usage` 在配置了 `AgentLoop::with_context_window` 且模型返回 usage 时随模型响应写入会话日志（位于该次响应对应的助手/工具事件之前），保存提供方报告的输入/输出 token 与请求的启发式构成。`context_window = 0` 时关闭记录。
 
-约束：事件只追加；每条事件带单调递增 `SessionSeq`；支持 JSONL 序列化与多会话索引。
+约束：事件只追加；每条事件带单调递增 `SessionSeq`；支持 JSONL 序列化与多会话索引。`SessionRecord` 带可选 `at: Option<i64>` 墙钟秒时间戳（旧 JSONL 缺省为 `None`），用于宿主把直接对话与持久化员工消息按时间合并展示。`SessionEvent::TimelineReset { message_id }` 是 log-only 的新会话时间线基线（忽略于模型上下文、token 估算与摘要），宿主据此只展示基线之后的员工间消息。
 
 ### Tool 与统一工具运行时 [已实现]
 
@@ -168,6 +168,8 @@ pub trait ModelAdapter: Send + Sync {
 | `openai-responses` | `OpenAiResponsesAdapter` | OpenAI Responses API 及兼容网关 |
 | `anthropic-messages` | `AnthropicMessagesAdapter` | Anthropic Messages API |
 | `google-generative-ai` | `GoogleGenerativeAiAdapter` | Google Gemini generateContent API |
+
+`ModelProviderConfig.reasoning_effort`（`ai.reasoning_effort`，空字符串表示跟随端点默认）按协议映射到请求：OpenAI Chat Completions 与 OpenAI 兼容网关发送 `reasoning_effort`；DeepSeek 端点发送 `thinking: {type: enabled}` + `reasoning_effort`；OpenAI Responses 发送 `reasoning.effort`；Anthropic Messages 发送 `thinking: {type: adaptive}` + `output_config.effort`；Google Gemini 发送 `generationConfig.thinkingConfig.thinkingLevel`（`max` 映射为 `high`）。设置 → AI 提供「推理强度」下拉（默认/off/low/medium/high/max），所有使用该 `AiConfig` 的入口（画布 Agent、公司员工对话与后台消息 worker）都会沿用同一个值；压缩摘要请求复用同一 adapter，因此继承同一推理强度。
 
 配置预设覆盖 DeepSeek、OpenAI、Anthropic、Google Gemini、Kimi / Moonshot、GLM / Zhipu、通义千问、OpenRouter、通用 OpenAI 兼容和 Ollama。`magpie` 集成插件位于 `integrations/magpie-agent-graphite`，安装后 Magpie 会把本地网关地址、协议和所选模型写入 `~/.config/graphite/config.json`，Graphite 通过 `openai-compatible` 路由使用 Magpie 聚合的厂商与模型。
 
