@@ -182,7 +182,7 @@ impl Drawer {
             .bg(cx.theme().muted.alpha(0.45))
             .rounded(px(10.))
             .child(detail(
-                format!("为 {} 录入 · 保存后待核实", self.person.name),
+                format!("为 {} 录入 · 保存时自动核实", self.person.name),
                 cx,
             ))
             .child(

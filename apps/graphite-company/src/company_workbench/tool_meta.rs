@@ -147,8 +147,8 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
         "company.memory.propose" => deferred_meta(
             "memory",
             MEMORY,
-            &["提交", "提议", "新增", "待核实", "propose", "add"],
-            "提交一条待核实长期记忆。",
+            &["提交", "提议", "新增", "自动核实", "propose", "add", "remember"],
+            "自动检查并保存一条长期记忆（直接生效，可在档案中查看管理）。",
         ),
         "company.memory.review" => deferred_meta(
             "memory",
@@ -189,6 +189,12 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
         "company.department.create" | "company.department.update" => ToolMeta::direct("department")
             .with_keywords(&["部门", "组织", "department"])
             .with_guidance("部门：创建或更新部门。"),
+        "company.department.delete" => deferred_meta(
+            "department",
+            &["部门", "组织", "department", "organization"],
+            &["删除", "移除", "delete", "remove"],
+            "删除没有子部门、员工、岗位引用和未结束任务的部门。",
+        ),
         "company.project.register" => deferred_meta(
             "project",
             PROJECT,

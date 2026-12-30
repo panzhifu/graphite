@@ -392,7 +392,7 @@ impl EmployeeView {
                 theme,
             ))
             .child(meter_row(
-                "本地裁剪预算",
+                "上下文投影字符",
                 format!(
                     "{} / {} 字符 ({}%)",
                     format_tokens(snapshot.local_chars),

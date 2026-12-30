@@ -190,6 +190,7 @@ impl Management {
         for item in &org.departments {
             let id = item.id;
             let expected = item.clone();
+            let delete_target = item.clone();
             let parent = item
                 .parent_id
                 .map_or(org.root.as_str(), |p| department(org, p));
@@ -240,6 +241,15 @@ impl Management {
                         Style::Plain,
                         cx,
                         move |d, w, c| d.begin(Change::Department(Some(expected.clone())), w, c),
+                    ))
+                    .child(self.button(
+                        ("org-dept-delete", id as usize),
+                        "删除",
+                        Style::Danger,
+                        cx,
+                        move |d, w, c| {
+                            d.begin(Change::DeleteDepartment(delete_target.clone()), w, c)
+                        },
                     )),
             );
         }
@@ -341,6 +351,27 @@ impl Management {
                         })),
                 );
         }
+        if let Change::DeleteDepartment(department) = &form.kind {
+            return v_flex()
+                .gap_3()
+                .w_full()
+                .child(title("删除部门"))
+                .child(note(
+                    format!("确认删除部门「{}」？没有子部门、员工、岗位引用和未结束任务的部门才能删除，删除后不可恢复。", department.name),
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.button("org-cancel", "取消", Style::Plain, cx, |d, _, c| {
+                            d.back(c)
+                        }))
+                        .child(self.button("org-confirm-delete-department", "确认删除", Style::Danger, cx, |d, _, c| {
+                            d.save(c)
+                        })),
+                );
+        }
         let (heading, label) = match form.kind {
             Change::Root(_) => ("修改组织顶层", "顶层名称"),
             Change::Trial => ("登记试用员工", "姓名"),
@@ -349,7 +380,7 @@ impl Management {
             Change::Supervisor { .. } => ("设置部门总管", "部门总管工号"),
             Change::Role(None) => ("新建岗位", "岗位名称"),
             Change::Role(Some(_)) => ("编辑岗位", "岗位名称"),
-            Change::Dismiss { .. } => unreachable!("handled above"),
+            Change::Dismiss { .. } | Change::DeleteDepartment(_) => unreachable!("handled above"),
         };
         let mut body = v_flex()
             .gap_3()
@@ -361,7 +392,10 @@ impl Management {
                 body=body.child(field("试用方向（可留空）","org-extra",&form.extra))
                     .child(note(format!("只在试用库登记，工号自动分配。初始汇报给 {}，不分配部门和岗位，不启动 Agent。",org.root),cx));
             }
-            Change::Root(_) | Change::Dismiss { .. } | Change::Supervisor { .. } => {}
+            Change::Root(_)
+            | Change::Dismiss { .. }
+            | Change::DeleteDepartment(_)
+            | Change::Supervisor { .. } => {}
             Change::Department(_) | Change::Role(_) => {
                 let is_role = matches!(form.kind, Change::Role(_));
                 if let Change::Role(role) = &form.kind {

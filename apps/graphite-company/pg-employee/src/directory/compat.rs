@@ -13,6 +13,8 @@ use super::{DirectoryError, Employee, EmployeeDirectory, EmployeeEdit};
 use crate::Model;
 use crate::memory::Memory;
 
+mod memory_compat;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Department {
     pub id: i64,
@@ -385,6 +387,10 @@ impl DirectoryCompany {
         self.directory
             .edit_department(id, name, parent_id)
             .map_err(err)
+    }
+
+    pub fn delete_department(&self, id: i64) -> Result<(), String> {
+        self.directory.delete_department(id).map_err(err)
     }
 
     pub fn edit_department_if_current(

@@ -76,10 +76,10 @@ impl MemoryOp {
                 "Search or inspect an employee's long-term memories. Verified active memories are ranked with the framework Knowledge retrieval; pending, disabled and archived memories are not injected into conversations. Querying another employee requires department or boss read authority."
             }
             Self::Propose => {
-                "Propose a new long-term memory (project, module, summary, evidence) for the current employee or a subordinate. The entry is saved as pending and requires a supervisor or human to verify it before it can be recalled."
+                "Propose a new long-term memory (project, module, summary, evidence) for the current employee or a subordinate. The entry is automatically checked, deduplicated and saved as verified so it can be recalled immediately; manage it from the employee profile memories panel."
             }
             Self::Review => {
-                "Verify a subordinate employee's pending memory by memory_id. Requires company.memory.verify and cannot verify one's own memory. Verified memories become eligible for Knowledge recall."
+                "Verify a subordinate employee's legacy pending memory by memory_id. Requires company.memory.verify and cannot verify one's own memory. New memories are already auto-verified on creation."
             }
             Self::Supersede => {
                 "Replace an old verified memory with another verified memory of the same employee, project and module. The old record is kept as superseded history and stops being recalled. Requires company.memory.supersede and supervisor authority; asks the user for approval."

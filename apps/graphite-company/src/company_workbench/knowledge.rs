@@ -218,9 +218,9 @@ impl KnowledgeStore for EmployeeKnowledgeStore {
     }
 
     fn replace(&self, _expected: u64, _item: KnowledgeItem) -> AgentResult<()> {
-        // Employee memories require explicit human verification (pending ->
-        // verified) through the employee drawer/CLI; the agent runtime may
-        // only read verified memories until a dedicated proposal tool exists.
+        // Employee memories are written and auto-verified through the
+        // employee memory tools/drawer/CLI; the knowledge runtime itself only
+        // reads verified memories and never rewrites them.
         Err(AgentError::InvalidArguments(
             "employee knowledge is read-only during conversation".into(),
         ))

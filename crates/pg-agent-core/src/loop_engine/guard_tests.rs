@@ -329,6 +329,61 @@ fn two_pass_compaction_runs_prefix_then_tail_summary() {
     assert_eq!(summary.as_deref(), Some("pass-2"));
 }
 
+#[test]
+fn second_compaction_merges_previous_summary() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let adapter = TwoPassAdapter {
+        summary_calls: calls.clone(),
+    };
+    let engine =
+        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_context_spec(crate::ContextSpec {
+            auto: true,
+            context_window: 1_000,
+            max_output_tokens: Some(100),
+            effective_window: 1_000,
+            reserve_tokens: 100,
+            threshold_tokens: 80,
+            retain_tokens: 20,
+        });
+    let mut session = Session::new(SessionId::new("merge-summary"));
+    for index in 0..12 {
+        session.append(SessionEvent::User {
+            text: format!("history-{index} {}", "x".repeat(300)),
+        });
+        session.append(SessionEvent::Assistant {
+            text: format!("answer-{index} {}", "y".repeat(300)),
+        });
+    }
+    assert_eq!(
+        engine.run_turn(&mut session, "first").unwrap(),
+        TurnEndReason::Completed
+    );
+    for index in 12..24 {
+        session.append(SessionEvent::User {
+            text: format!("history-{index} {}", "x".repeat(300)),
+        });
+        session.append(SessionEvent::Assistant {
+            text: format!("answer-{index} {}", "y".repeat(300)),
+        });
+    }
+    assert_eq!(
+        engine.run_turn(&mut session, "second").unwrap(),
+        TurnEndReason::Completed
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1].contains("# Previous checkpoint summary"));
+    assert!(calls[1].contains("pass-1"));
+    let summaries: Vec<_> = session
+        .events()
+        .filter_map(|event| match event {
+            SessionEvent::Compaction { summary, .. } => Some(summary.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(summaries.last().map(String::as_str), Some("pass-2"));
+}
+
 struct ProgressDispatcher;
 
 impl ToolDispatcher for ProgressDispatcher {

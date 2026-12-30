@@ -395,7 +395,7 @@ fn token_policy_compacts_history_and_persists_checkpoint() {
     let last_request = requests.lock().unwrap().last().cloned().unwrap();
     assert!(last_request.messages.iter().any(|message| matches!(
         message,
-        Message::System { text } if text.contains("<compacted-summary>")
+        Message::User { text } if text.contains("<compacted-summary>")
             && text.contains("summarized goals")
     )));
     assert!(

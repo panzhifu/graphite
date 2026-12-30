@@ -55,10 +55,11 @@ impl AgentLoop {
         if cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
+        let previous = crate::context::latest_compaction_summary(session);
         let summary = if self.two_pass_compaction && older.len() > 2 {
-            self.two_pass_summary(&older)
+            self.two_pass_summary(&older, previous.as_deref())
         } else {
-            self.single_pass_summary(&older)
+            self.single_pass_summary(&older, previous.as_deref())
         };
         if cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
@@ -95,19 +96,35 @@ impl AgentLoop {
         }
     }
 
-    fn single_pass_summary(&self, events: &[&SessionEvent]) -> String {
+    fn deterministic_summary(&self, events: &[&SessionEvent], previous: Option<&str>) -> String {
+        let body = crate::context::summarize_events(events);
+        match previous
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+        {
+            Some(previous) => format!("{previous}\n\n{body}"),
+            None => body,
+        }
+    }
+
+    fn single_pass_summary(&self, events: &[&SessionEvent], previous: Option<&str>) -> String {
         let conversation = crate::context::serialize_for_summary(events);
+        let previous_section = previous
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .map(|summary| format!("# Previous checkpoint summary\n{summary}\n\n"))
+            .unwrap_or_default();
         let summary = self.summarize_request(format!(
-            "# Conversation\n{conversation}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
+            "{previous_section}# Conversation\n{conversation}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
         ));
         if summary.is_empty() {
-            crate::context::summarize_events(events)
+            self.deterministic_summary(events, previous)
         } else {
             summary
         }
     }
 
-    fn two_pass_summary(&self, events: &[&SessionEvent]) -> String {
+    fn two_pass_summary(&self, events: &[&SessionEvent], previous: Option<&str>) -> String {
         let weights: Vec<u64> = events
             .iter()
             .map(|event| crate::token_meter::event_delta_tokens(event) as u64)
@@ -125,18 +142,18 @@ impl AgentLoop {
         }
         split = crate::context::snap_split_to_tool_boundaries(events, split);
         if split == 0 || split >= events.len() {
-            return self.single_pass_summary(events);
+            return self.single_pass_summary(events, previous);
         }
         let prefix = &events[..split];
         let tail = &events[split..];
-        let note1 = self.single_pass_summary(prefix);
+        let note1 = self.single_pass_summary(prefix, previous);
         let trimmed_note: String = note1.chars().take(60_000).collect();
         let tail_text = crate::context::serialize_for_summary(tail);
         let summary = self.summarize_request(format!(
             "# Earlier checkpoint note\n{trimmed_note}\n\n# Recent tail\n{tail_text}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
         ));
         if summary.is_empty() {
-            crate::context::summarize_events(events)
+            self.deterministic_summary(events, previous)
         } else {
             summary
         }

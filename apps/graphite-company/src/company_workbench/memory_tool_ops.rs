@@ -227,7 +227,7 @@ pub(super) fn propose(
     let evidence = required_str(&args.evidence, "evidence")?.to_owned();
     let company = open_company(ctx)?;
     let id = company
-        .remember(&employee_id, &project, &module, &summary, &evidence)
+        .remember_auto(&employee_id, &project, &module, &summary, &evidence)
         .map_err(tool_error)?;
     audit(
         ctx,
@@ -236,11 +236,18 @@ pub(super) fn propose(
         Some(capabilities::MEMORY_PROPOSE),
         Some(&format!("memory_id={id} project={project} module={module}")),
     )?;
+    audit(
+        ctx,
+        &employee_id,
+        "memory.auto_verify",
+        Some(capabilities::MEMORY_VERIFY),
+        Some(&format!("memory_id={id} source=auto")),
+    )?;
     Ok(json!({
         "employee_id": employee_id,
         "memory_id": id,
-        "status": "pending",
-        "message": "记忆已提交为待核实状态，核实前不会注入对话上下文。"
+        "status": "verified",
+        "message": "记忆已自动核实并保存，可在员工档案 → 工作记忆查看和管理。"
     }))
 }
 

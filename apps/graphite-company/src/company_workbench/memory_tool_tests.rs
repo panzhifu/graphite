@@ -87,7 +87,7 @@ fn call(
 }
 
 #[test]
-fn employee_proposes_pending_memory_and_supervisor_verifies() {
+fn employee_propose_auto_verifies_and_deduplicates_memory() {
     let (dir, registry, mut ctx) = setup();
     let employee = PermissionAccess::for_employee(&ctx.permissions, "GH-0003").unwrap();
     let proposed = call(
@@ -104,17 +104,8 @@ fn employee_proposes_pending_memory_and_supervisor_verifies() {
     )
     .unwrap();
     let id = proposed["memory_id"].as_i64().unwrap();
-    assert_eq!(proposed["status"], "pending");
+    assert_eq!(proposed["status"], "verified");
 
-    let found = call(
-        registry.runtime(),
-        &employee,
-        &mut ctx,
-        "company.memory.query",
-        json!({"action":"search","status":"pending"}),
-    )
-    .unwrap();
-    assert_eq!(found["count"], 1);
     let verified = call(
         registry.runtime(),
         &employee,
@@ -123,33 +114,43 @@ fn employee_proposes_pending_memory_and_supervisor_verifies() {
         json!({"action":"search","query":"渲染"}),
     )
     .unwrap();
-    assert_eq!(verified["count"], 0, "pending memory must not be recalled");
-
-    // Employee cannot self-verify.
-    let self_review = call(
+    assert_eq!(
+        verified["count"], 1,
+        "auto-verified memory must be recallable"
+    );
+    let pending = call(
         registry.runtime(),
         &employee,
         &mut ctx,
-        "company.memory.review",
-        json!({"employee_id":"GH-0003","memory_id":id}),
-    );
-    assert!(self_review.is_err());
-
-    // Supervisor can verify a subordinate's pending memory.
-    ctx.actor = "GH-0002".into();
-    let supervisor = PermissionAccess::for_employee(&ctx.permissions, "GH-0002").unwrap();
-    let reviewed = call(
-        registry.runtime(),
-        &supervisor,
-        &mut ctx,
-        "company.memory.review",
-        json!({"employee_id":"GH-0003","memory_id":id}),
+        "company.memory.query",
+        json!({"action":"search","status":"pending"}),
     )
     .unwrap();
-    assert_eq!(reviewed["status"], "verified");
-    let audit = ctx.permissions.audit(10).unwrap();
+    assert_eq!(pending["count"], 0);
+
+    let duplicate = call(
+        registry.runtime(),
+        &employee,
+        &mut ctx,
+        "company.memory.propose",
+        json!({
+            "project": "graphite",
+            "module": "渲染",
+            "summary": "缓存文本布局",
+            "evidence": "性能测试"
+        }),
+    )
+    .unwrap();
+    assert_eq!(duplicate["memory_id"], id);
+    assert_eq!(duplicate["status"], "verified");
+
+    let audit = ctx.permissions.audit(20).unwrap();
     assert!(audit.iter().any(|entry| entry.action == "memory.propose"));
-    assert!(audit.iter().any(|entry| entry.action == "memory.verify"));
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "memory.auto_verify")
+    );
     let _ = dir;
 }
 

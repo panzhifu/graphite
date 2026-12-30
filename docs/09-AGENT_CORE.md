@@ -204,7 +204,7 @@ pub struct AgentLoop {
 
 流程：写入 Session → 按 `ContextBudget` 压缩为请求消息 → 模型返回文本或 ToolCall → 执行工具并写回 `ToolResult` → 循环直到模型不再发起工具调用、取消或错误 → `TurnEnd`。与 dsh 核心循环一致，普通对话/AI 面板不设内置步数上限；仅协作子代理等有界嵌入场景可通过 `with_step_limit(Some(n))` 显式选择步数上限。`ai.max_steps` 配置项和设置页「最大步数」已删除（旧配置读取时忽略该字段）。
 
-上下文压缩只投影到 `ModelRequest`，不修改 append-only Session；最近若干事件优先保留，较早事件折叠为确定性摘要，长工具结果会被截断。
+上下文压缩只投影到 `ModelRequest`，不修改 append-only Session，也不做每轮摘要：未达到压缩阈值时按原文完整渲染事件（长工具结果仍在模型视图做 8192/4096/1024 头尾裁剪，Session 日志保留原文）；真正达到阈值时才由 AgentLoop 写入 `SessionEvent::Compaction` checkpoint，之后投影为带 preamble 的 User 背景 checkpoint + `first_kept_seq` 之后的事件原文，不再二次切分摘要；再次压缩会把上一份 checkpoint 摘要合并进摘要请求。旧版固定预算 `compress_session` 仅在事件数或字符数超出预算时才折叠较早事件。
 
 ### 待发输入（PendingInput）[已实现]
 
@@ -308,5 +308,5 @@ Agent 不直接修改文档，写工具构造事务并通过宿主提交。查�
   `reserve = max(reserveTokens, maxOutputTokens + headroomTokens)`；
   `threshold = min(effectiveWindow * thresholdPercent / 100, effectiveWindow - reserve)`；
   `retain = min(keepRecentTokens, threshold / 2)`。
-- `AgentLoop::with_context_spec` 在每步模型请求前测量上下文（provider usage 锚点 + 尾部估算；压缩后回退投影估算），达到阈值时生成结构化 LLM checkpoint（Goal/Constraints/Progress/Key Decisions/Next Steps/Critical Context），写入 `SessionEvent::Compaction { summary, first_kept_seq, tokens_before }`；摘要失败回退确定性结构化摘要；工具结果按 8192/4096/1024 头尾裁剪，摘要输入工具结果截断 2000 字符；上下文溢出类错误最多强制压缩重试一次。
-- `compress_session` / `compress_session_with_spec` 优先使用最新 compaction 边界与 `<compacted-summary>`；`context_snapshot_with_spec` 用同一策略计算圆环百分比与明细。
+- `AgentLoop::with_context_spec` 在每步模型请求前测量上下文（provider usage 锚点 + 尾部估算；压缩后回退投影估算），达到阈值时生成结构化 LLM checkpoint（Goal/Constraints/Progress/Key Decisions/Next Steps/Critical Context），写入 `SessionEvent::Compaction { summary, first_kept_seq, tokens_before }`；再次压缩时把上一份 checkpoint 摘要传入摘要请求并要求合并保留，摘要失败回退确定性结构化摘要（同样保留旧摘要）；工具结果按 8192/4096/1024 头尾裁剪，上下文溢出类错误最多强制压缩重试一次。
+- `compress_session_with_spec` 未达阈值时完整保留历史原文；有 checkpoint 时输出带 preamble 的 User 背景消息 `<compacted-summary>` + `first_kept_seq` 后事件原文，不再按 `retain_tokens` 每轮切分或二次摘要。`compress_session` 仅在超出预算时折叠旧事件。`context_snapshot_with_spec` 用同一策略计算圆环百分比与投影字符明细（字符上限按阈值估算）。

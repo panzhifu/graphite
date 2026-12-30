@@ -35,6 +35,32 @@ fn archived(session: &EditSession, project: &str) -> bool {
         .any(|item| item.project == project)
 }
 
+fn validate_memory_fields(
+    project: &str,
+    module: &str,
+    summary: &str,
+    evidence: &str,
+) -> Result<(), DirectoryError> {
+    field(project, "项目", 128).map_err(DirectoryError::Invalid)?;
+    field(module, "模块", 128).map_err(DirectoryError::Invalid)?;
+    field(summary, "摘要", 512).map_err(DirectoryError::Invalid)?;
+    field(evidence, "凭证", 1024).map_err(DirectoryError::Invalid)?;
+    Ok(())
+}
+
+fn same_memory(
+    memory: &EmployeeMemory,
+    project: &str,
+    module: &str,
+    summary: &str,
+    evidence: &str,
+) -> bool {
+    memory.project == project
+        && memory.module == module
+        && memory.summary == summary
+        && memory.evidence == evidence
+}
+
 impl EmployeeDirectory {
     pub fn add_memory(
         &self,
@@ -44,10 +70,7 @@ impl EmployeeDirectory {
         summary: &str,
         evidence: &str,
     ) -> Result<i64, DirectoryError> {
-        field(project, "项目", 128).map_err(DirectoryError::Invalid)?;
-        field(module, "模块", 128).map_err(DirectoryError::Invalid)?;
-        field(summary, "摘要", 512).map_err(DirectoryError::Invalid)?;
-        field(evidence, "凭证", 1024).map_err(DirectoryError::Invalid)?;
+        validate_memory_fields(project, module, summary, evidence)?;
         let mut session = EditSession::begin(self)?;
         require_visible(&session, employee_id)?;
         if archived(&session, project) {
@@ -58,12 +81,11 @@ impl EmployeeDirectory {
         let mut node = session.employee(employee_id).cloned().ok_or_else(|| {
             DirectoryError::NotFound(format!("试用库中没有在职员工 {employee_id}"))
         })?;
-        if node.memories.iter().any(|memory| {
-            memory.project == project
-                && memory.module == module
-                && memory.summary == summary
-                && memory.evidence == evidence
-        }) {
+        if node
+            .memories
+            .iter()
+            .any(|memory| same_memory(memory, project, module, summary, evidence))
+        {
             return Err(DirectoryError::Invalid(
                 "该员工在此项目和模块已有相同摘要和凭证，请查阅原记忆".into(),
             ));
@@ -83,6 +105,94 @@ impl EmployeeDirectory {
         session.put_employee(node, None)?;
         session.commit(self)?;
         Ok(id)
+    }
+
+    /// Insert a memory after automatic validation. An identical non-superseded
+    /// memory is returned as-is (and upgraded from pending to verified); new
+    /// rows are stored as verified so they are immediately eligible for recall.
+    pub fn add_memory_verified(
+        &self,
+        employee_id: &EmployeeId,
+        project: &str,
+        module: &str,
+        summary: &str,
+        evidence: &str,
+    ) -> Result<i64, DirectoryError> {
+        validate_memory_fields(project, module, summary, evidence)?;
+        let mut session = EditSession::begin(self)?;
+        require_visible(&session, employee_id)?;
+        if archived(&session, project) {
+            return Err(DirectoryError::Invalid(
+                "项目已归档，请先恢复项目再提交记忆".into(),
+            ));
+        }
+        let mut node = session.employee(employee_id).cloned().ok_or_else(|| {
+            DirectoryError::NotFound(format!("试用库中没有在职员工 {employee_id}"))
+        })?;
+        if let Some(existing) = node.memories.iter_mut().find(|memory| {
+            memory.status != MemoryStatus::Superseded
+                && same_memory(memory, project, module, summary, evidence)
+        }) {
+            let id = existing.id;
+            if existing.status == MemoryStatus::Pending {
+                existing.status = MemoryStatus::Verified;
+                session.put_employee(node, None)?;
+                session.commit(self)?;
+            }
+            return Ok(id);
+        }
+        let id = max_memory_id(&session) + 1;
+        node.memories.push(EmployeeMemory {
+            id,
+            project: project.to_owned(),
+            module: module.to_owned(),
+            summary: summary.to_owned(),
+            evidence: evidence.to_owned(),
+            status: MemoryStatus::Verified,
+            created_at: now_secs(),
+            superseded_at: None,
+            superseded_by: None,
+        });
+        session.put_employee(node, None)?;
+        session.commit(self)?;
+        Ok(id)
+    }
+
+    /// Auto-verify legacy pending memories that are not in archived projects.
+    pub fn auto_verify_pending_memories(&self) -> Result<usize, DirectoryError> {
+        let mut session = EditSession::begin(self)?;
+        let archived_projects: std::collections::HashSet<String> = session
+            .meta()
+            .archived_projects
+            .iter()
+            .map(|item| item.project.clone())
+            .collect();
+        let mut changed_nodes = Vec::new();
+        let mut verified = 0usize;
+        for node in session.employees() {
+            let mut node = node.clone();
+            let mut changed = false;
+            for memory in &mut node.memories {
+                if memory.status == MemoryStatus::Pending
+                    && !archived_projects.contains(&memory.project)
+                {
+                    memory.status = MemoryStatus::Verified;
+                    verified += 1;
+                    changed = true;
+                }
+            }
+            if changed {
+                changed_nodes.push(node);
+            }
+        }
+        if verified == 0 {
+            return Ok(0);
+        }
+        for node in changed_nodes {
+            session.put_employee(node, None)?;
+        }
+        session.commit(self)?;
+        Ok(verified)
     }
 
     pub fn verify_memory(&self, employee_id: &EmployeeId, id: i64) -> Result<(), DirectoryError> {

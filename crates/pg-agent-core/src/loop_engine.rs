@@ -39,7 +39,7 @@ pub use types::{
 
 pub const DEFAULT_MAX_STEPS: usize = 60;
 
-const COMPACTION_INSTRUCTION: &str = "You are a compaction engine for an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint so another model can continue the work without missing essential context. Output ONLY Markdown with these sections in order:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nUse terse bullets and preserve exact file paths, commands, errors, identifiers and user preferences. Do not mention this summarization request and do not call tools. Preserve design decisions, rejected alternatives, constraints and acceptance criteria when present.";
+const COMPACTION_INSTRUCTION: &str = "You are a compaction engine for an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint so another model can continue the work without missing essential context. If a previous checkpoint summary is provided, merge it with the new conversation and preserve all still-valid details instead of dropping them. Output ONLY Markdown with these sections in order:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nUse terse bullets and preserve exact file paths, commands, errors, identifiers and user preferences. Do not mention this summarization request and do not call tools. Preserve design decisions, rejected alternatives, constraints and acceptance criteria when present.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]

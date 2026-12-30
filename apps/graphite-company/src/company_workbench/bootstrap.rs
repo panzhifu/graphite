@@ -13,6 +13,9 @@ pub fn ensure_default_boss(config_root: &Path) -> Result<(), String> {
         .map_err(|error| format!("无法打开公司权限库：{error}"))?;
     let directory = EmployeeDirectory::open_at(config_root)
         .map_err(|error| format!("无法打开员工总览：{error}"))?;
+    if let Err(error) = directory.auto_verify_pending_memories() {
+        log::warn!(target: "employee", "failed to auto-verify pending memories: {error}");
+    }
     let snapshot = directory
         .snapshot()
         .map_err(|error| format!("无法读取员工总览：{error}"))?;

@@ -20,23 +20,25 @@ pub enum DepartmentOp {
     Query,
     Create,
     Update,
+    Delete,
 }
 
 impl DepartmentOp {
-    pub const ALL: [Self; 3] = [Self::Query, Self::Create, Self::Update];
+    pub const ALL: [Self; 4] = [Self::Query, Self::Create, Self::Update, Self::Delete];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Query => "company.department.query",
             Self::Create => "company.department.create",
             Self::Update => "company.department.update",
+            Self::Delete => "company.department.delete",
         }
     }
 
     fn capability(self) -> &'static str {
         match self {
             Self::Query => capabilities::MEMBER_READ,
-            Self::Create | Self::Update => capabilities::MEMBER_MANAGE,
+            Self::Create | Self::Update | Self::Delete => capabilities::MEMBER_MANAGE,
         }
     }
 
@@ -44,6 +46,7 @@ impl DepartmentOp {
         match self {
             Self::Query => ToolRisk::ReadOnly,
             Self::Create | Self::Update => ToolRisk::Write,
+            Self::Delete => ToolRisk::Destructive,
         }
     }
 
@@ -57,6 +60,9 @@ impl DepartmentOp {
             }
             Self::Update => {
                 "Update a department node's name, parent department and supervisor. Requires company.member.manage."
+            }
+            Self::Delete => {
+                "Delete an empty department node. Rejected when it still has child departments, members, referenced roles or non-terminal tasks. Requires company.member.manage and asks the user for approval."
             }
         }
     }
@@ -92,6 +98,14 @@ impl DepartmentOp {
                 "required": ["department_id"],
                 "additionalProperties": false
             }),
+            Self::Delete => json!({
+                "type": "object",
+                "properties": {
+                    "department_id": {"type": "integer", "minimum": 1}
+                },
+                "required": ["department_id"],
+                "additionalProperties": false
+            }),
         }
     }
 }
@@ -116,6 +130,7 @@ pub enum DepartmentArgs {
     Query(DepartmentQueryArgs),
     Create(DepartmentCreateArgs),
     Update(DepartmentUpdateArgs),
+    Delete(DepartmentDeleteArgs),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -147,6 +162,12 @@ pub struct DepartmentUpdateArgs {
     #[serde(default, skip_serializing_if = "NullableField::is_missing")]
     #[schemars(with = "Option<String>")]
     pub supervisor: NullableField<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DepartmentDeleteArgs {
+    pub department_id: i64,
 }
 
 impl Tool<CompanyPermissionContext> for DepartmentTool {
@@ -196,6 +217,11 @@ impl Tool<CompanyPermissionContext> for DepartmentTool {
                 .map_err(|error| {
                     AgentError::InvalidArguments(format!("invalid arguments: {error}"))
                 }),
+            DepartmentOp::Delete => serde_json::from_value::<DepartmentDeleteArgs>(arguments)
+                .map(DepartmentArgs::Delete)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
         }
     }
 
@@ -212,6 +238,7 @@ impl Tool<CompanyPermissionContext> for DepartmentTool {
             DepartmentArgs::Query(args) => query(ctx, &args)?,
             DepartmentArgs::Create(args) => create(ctx, &args)?,
             DepartmentArgs::Update(args) => update(ctx, &args)?,
+            DepartmentArgs::Delete(args) => delete(ctx, &args)?,
         };
         Ok(ToolOutput::json(value))
     }
@@ -368,6 +395,63 @@ fn update(ctx: &mut CompanyPermissionContext, args: &DepartmentUpdateArgs) -> Ag
     }))
 }
 
+fn delete(ctx: &mut CompanyPermissionContext, args: &DepartmentDeleteArgs) -> AgentResult<Value> {
+    let id = args.department_id;
+    if id <= 0 {
+        return Err(invalid("department_id must be a positive integer"));
+    }
+    let company = open_company(ctx)?;
+    let snapshot = company
+        .directory()
+        .snapshot()
+        .map_err(|error| tool_error(AppError::new(ErrorCode::StorageIoError, error.to_string())))?;
+    let current = snapshot
+        .department(id)
+        .cloned()
+        .ok_or_else(|| invalid(&format!("unknown department_id: {id}")))?;
+    let repository = CanvasTaskRepository::open_in_workspace(&ctx.workspace).map_err(tool_error)?;
+    let tasks = TaskLedger::new(repository).list().map_err(tool_error)?;
+    let open_tasks: Vec<_> = tasks
+        .iter()
+        .filter(|task| {
+            !task.status().is_terminal()
+                && task
+                    .department_id()
+                    .and_then(|department| department.as_str().parse::<i64>().ok())
+                    == Some(id)
+        })
+        .map(|task| format!("{} {}", task.id(), task.title()))
+        .collect();
+    if !open_tasks.is_empty() {
+        let preview = open_tasks
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        return Err(invalid(&format!(
+            "部门「{}」仍有 {} 个未结束任务（{preview}），请先取消或变更任务部门",
+            current.name,
+            open_tasks.len()
+        )));
+    }
+    company
+        .delete_department(id)
+        .map_err(|error| directory_error("delete department", error))?;
+    record_audit(
+        ctx,
+        &format!("department:{id}"),
+        "department.delete",
+        &format!("name={}", current.name),
+    )?;
+    refresh_org(ctx, &company)?;
+    Ok(json!({
+        "department_id": id,
+        "name": current.name,
+        "deleted": true,
+    }))
+}
+
 fn open_company(ctx: &CompanyPermissionContext) -> AgentResult<DirectoryCompany> {
     DirectoryCompany::open_at(&ctx.workspace.config_root)
         .map_err(|error| tool_error(AppError::new(ErrorCode::StorageIoError, error)))
@@ -514,6 +598,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(listed["departments"].as_array().unwrap().len(), 2);
+        let blocked = call(
+            &runtime,
+            &mut ctx,
+            "company.department.delete",
+            json!({"department_id": id}),
+        );
+        assert!(
+            blocked.is_err(),
+            "department with child must not be deleted"
+        );
+        let deleted = call(
+            &runtime,
+            &mut ctx,
+            "company.department.delete",
+            json!({"department_id": child["department_id"].as_i64().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        let after = call(
+            &runtime,
+            &mut ctx,
+            "company.department.query",
+            json!({"action": "list"}),
+        )
+        .unwrap();
+        assert_eq!(after["departments"].as_array().unwrap().len(), 1);
+        call(
+            &runtime,
+            &mut ctx,
+            "company.task.create",
+            json!({"title": "部门删除阻塞任务", "department_id": id}),
+        )
+        .unwrap();
+        let blocked_by_task = call(
+            &runtime,
+            &mut ctx,
+            "company.department.delete",
+            json!({"department_id": id}),
+        );
+        assert!(
+            blocked_by_task.is_err(),
+            "department with open task must not be deleted"
+        );
         let audit = ctx.permissions.audit(20).unwrap();
         assert!(
             audit
@@ -524,6 +651,11 @@ mod tests {
             audit
                 .iter()
                 .any(|entry| entry.action == "department.update")
+        );
+        assert!(
+            audit
+                .iter()
+                .any(|entry| entry.action == "department.delete")
         );
         let _ = (CompanyToolRegistry::new(), PermissionAccess::operator());
         let _: &ToolRegistry<CompanyPermissionContext, PermissionAccess> =

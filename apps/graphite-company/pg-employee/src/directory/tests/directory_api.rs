@@ -1,4 +1,5 @@
 use super::*;
+use graphite_company_model::MemoryStatus;
 #[test]
 fn add_trial_allocates_first_free_id_including_departed() {
     let fixture = Fixture::new();
@@ -250,4 +251,130 @@ fn display_number_recycles_from_departed_but_internal_identity_stays_unique() {
         snapshot.employee(&second).unwrap().profile.display_number,
         "GH-0002"
     );
+}
+
+#[test]
+fn add_memory_verified_is_idempotent_and_auto_verifies_legacy_pending() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    directory
+        .add_employee(&id("GH-0001"), EmploymentStatus::Active, None, &edit("甲"))
+        .unwrap();
+    let first = directory
+        .add_memory_verified(&id("GH-0001"), "项目", "模块", "自动结论", "自动凭证")
+        .unwrap();
+    let same = directory
+        .add_memory_verified(&id("GH-0001"), "项目", "模块", "自动结论", "自动凭证")
+        .unwrap();
+    assert_eq!(first, same);
+    let node = directory
+        .snapshot()
+        .unwrap()
+        .employee(&id("GH-0001"))
+        .unwrap()
+        .clone();
+    assert_eq!(node.memories.len(), 1);
+    assert_eq!(node.memories[0].status, MemoryStatus::Verified);
+    assert_eq!(
+        directory
+            .recall(&id("GH-0001"), "项目", "模块", "", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let legacy = directory
+        .add_memory(&id("GH-0001"), "项目", "模块", "旧待核实", "旧凭证")
+        .unwrap();
+    let upgraded = directory
+        .add_memory_verified(&id("GH-0001"), "项目", "模块", "旧待核实", "旧凭证")
+        .unwrap();
+    assert_eq!(legacy, upgraded);
+    let node = directory
+        .snapshot()
+        .unwrap()
+        .employee(&id("GH-0001"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        node.memories
+            .iter()
+            .find(|memory| memory.id == legacy)
+            .unwrap()
+            .status,
+        MemoryStatus::Verified
+    );
+
+    let pending = directory
+        .add_memory(&id("GH-0001"), "项目", "模块", "启动迁移", "迁移凭证")
+        .unwrap();
+    assert_eq!(directory.auto_verify_pending_memories().unwrap(), 1);
+    let node = directory
+        .snapshot()
+        .unwrap()
+        .employee(&id("GH-0001"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        node.memories
+            .iter()
+            .find(|memory| memory.id == pending)
+            .unwrap()
+            .status,
+        MemoryStatus::Verified
+    );
+    assert_eq!(directory.auto_verify_pending_memories().unwrap(), 0);
+}
+
+#[test]
+fn delete_department_requires_empty_references_and_removes_node() {
+    let fixture = Fixture::new();
+    let directory = fixture.open();
+    let empty = directory.add_department("空部门", None).unwrap();
+    directory.add_role("empty-role", "空岗位", empty).unwrap();
+    directory.delete_department(empty).unwrap();
+    assert!(directory.snapshot().unwrap().department(empty).is_none());
+    assert!(
+        directory
+            .snapshot()
+            .unwrap()
+            .departments
+            .iter()
+            .all(|department| department.id != empty)
+    );
+    assert!(directory.delete_department(empty).is_err());
+
+    let parent = directory.add_department("父部门", None).unwrap();
+    let child = directory.add_department("子部门", Some(parent)).unwrap();
+    let child_error = directory.delete_department(parent).unwrap_err();
+    assert!(child_error.to_string().contains("子部门"));
+    directory.delete_department(child).unwrap();
+    directory.delete_department(parent).unwrap();
+
+    let staffed = directory.add_department("有人员部门", None).unwrap();
+    directory.add_role("staffed-role", "岗位", staffed).unwrap();
+    let mut person = edit("甲");
+    person.role_ids = vec!["staffed-role".into()];
+    directory
+        .add_employee(
+            &id("GH-0001"),
+            EmploymentStatus::Active,
+            Some(graphite_company_model::DepartmentRef {
+                id: staffed,
+                name: "有人员部门".into(),
+            }),
+            &person,
+        )
+        .unwrap();
+    let member_error = directory.delete_department(staffed).unwrap_err();
+    assert!(member_error.to_string().contains("员工"));
+    directory.set_department(&id("GH-0001"), None).unwrap();
+    let role_error = directory.delete_department(staffed).unwrap_err();
+    assert!(role_error.to_string().contains("岗位"));
+    let mut freed = edit("甲");
+    freed.role_ids.clear();
+    directory
+        .update_profile(&id("GH-0001"), None, &freed, None, None)
+        .unwrap();
+    directory.delete_department(staffed).unwrap();
 }

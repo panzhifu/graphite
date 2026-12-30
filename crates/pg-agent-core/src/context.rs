@@ -91,19 +91,25 @@ pub fn compress_session(
         .filter(|(seq, _)| *seq >= boundary)
         .map(|(_, event)| event)
         .collect();
+    let total_chars: usize = events.iter().map(rendered_event_chars).sum();
+    let over_budget = events.len() > budget.max_events || total_chars > budget.max_chars;
     let recent_budget_chars = (budget.max_chars * 2 / 3).max(1024);
     let mut selected = 0usize;
     let mut selected_chars = 0usize;
-    for event in events.iter().rev() {
-        if selected >= budget.keep_recent.min(budget.max_events) {
-            break;
+    if over_budget {
+        for event in events.iter().rev() {
+            if selected >= budget.keep_recent.min(budget.max_events) {
+                break;
+            }
+            let chars = rendered_event_chars(event);
+            if selected > 0 && selected_chars.saturating_add(chars) > recent_budget_chars {
+                break;
+            }
+            selected += 1;
+            selected_chars = selected_chars.saturating_add(chars);
         }
-        let chars = rendered_event_chars(event);
-        if selected > 0 && selected_chars.saturating_add(chars) > recent_budget_chars {
-            break;
-        }
-        selected += 1;
-        selected_chars = selected_chars.saturating_add(chars);
+    } else {
+        selected = events.len();
     }
     let mut split = events.len().saturating_sub(selected);
     split = snap_split_to_tool_boundaries(&events, split);
@@ -114,9 +120,7 @@ pub fn compress_session(
         text: system_prompt.to_string(),
     }];
     if let Some((_, summary)) = checkpoint {
-        messages.push(Message::System {
-            text: format!("<compacted-summary>\n{summary}\n</compacted-summary>"),
-        });
+        messages.push(checkpoint_message(&summary));
     }
 
     if !older.is_empty() {
@@ -410,54 +414,43 @@ pub(crate) fn prepare_compaction(
     Some((first_kept_seq, older))
 }
 
-/// Token-policy projection: use the latest compaction checkpoint plus recent
-/// events within the retained token budget.
+fn checkpoint_message(summary: &str) -> Message {
+    Message::User {
+        text: format!(
+            "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Do not acknowledge this checkpoint: respond to the messages that follow it, or, when none follow, continue the task from the next steps in <compacted-summary>.\n\n<compacted-summary>\n{summary}\n</compacted-summary>"
+        ),
+    }
+}
+
+/// Token-policy projection: keep the full history verbatim until the agent
+/// loop writes a compaction checkpoint, then project the checkpoint plus the
+/// events from its retained tail onward.
 pub(crate) fn compress_session_with_spec(
     session: &Session,
-    spec: &crate::ContextSpec,
+    _spec: &crate::ContextSpec,
     system_prompt: &str,
 ) -> Vec<Message> {
     let checkpoint = latest_compaction(session);
     let boundary = checkpoint.as_ref().map(|(seq, _)| *seq).unwrap_or(0);
-    let events: Vec<(u64, &SessionEvent)> = paired_events(session)
-        .into_iter()
-        .filter(|(seq, _)| *seq >= boundary)
-        .collect();
-    let mut split = 0usize;
-    let mut accumulated = 0usize;
-    for (index, (_, event)) in events.iter().enumerate().rev() {
-        let tokens = crate::token_meter::event_delta_tokens(event);
-        accumulated = accumulated.saturating_add(tokens);
-        if accumulated > spec.retain_tokens.max(1) {
-            split = index;
-            break;
-        }
-    }
-    let refs: Vec<&SessionEvent> = events.iter().map(|(_, event)| *event).collect();
-    split = snap_split_to_tool_boundaries(&refs, split);
-    let (older, recent) = events.split_at(split);
     let mut messages = vec![Message::System {
         text: system_prompt.to_string(),
     }];
     if let Some((_, summary)) = checkpoint {
-        messages.push(Message::System {
-            text: format!("<compacted-summary>\n{summary}\n</compacted-summary>"),
-        });
+        messages.push(checkpoint_message(&summary));
     }
-    if !older.is_empty() {
-        let older_events: Vec<&SessionEvent> = older.iter().map(|(_, event)| *event).collect();
-        let limit = spec.retain_tokens.saturating_mul(4).max(1024);
-        messages.push(Message::System {
-            text: truncate_chars(&summarize(&older_events), limit),
-        });
-    }
-    let limit = spec.retain_tokens.saturating_mul(4).max(1024);
-    for (_, event) in recent {
-        if let Some(message) = compress_event(event, limit) {
+    for (_, event) in paired_events(session)
+        .into_iter()
+        .filter(|(seq, _)| *seq >= boundary)
+    {
+        if let Some(message) = compress_event(event, usize::MAX) {
             messages.push(message);
         }
     }
     messages
+}
+
+pub(crate) fn latest_compaction_summary(session: &Session) -> Option<String> {
+    latest_compaction(session).map(|(_, summary)| summary)
 }
 
 /// Structured deterministic checkpoint for events that leave the recent tail.
@@ -571,214 +564,6 @@ fn summarize(events: &[&SessionEvent]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::session::{SessionId, ToolCallId};
-    use serde_json::json;
-
-    fn session_with_events(count: usize) -> Session {
-        let mut session = Session::new(SessionId::new("test"));
-        for index in 0..count {
-            session.append(SessionEvent::User {
-                text: format!("message-{index}"),
-            });
-        }
-        session
-    }
-
-    #[test]
-    fn default_budget_is_stable() {
-        let budget = ContextBudget::default();
-        assert_eq!(budget.max_events, 200);
-        assert_eq!(budget.max_chars, 100_000);
-        assert_eq!(budget.keep_recent, 30);
-    }
-
-    #[test]
-    fn budget_normalizes_invalid_values() {
-        let budget = ContextBudget::new(0, 0, 100).normalized();
-        assert_eq!(budget.max_events, 1);
-        assert!(budget.max_chars >= 1024);
-        assert_eq!(budget.keep_recent, 1);
-    }
-
-    #[test]
-    fn short_session_is_not_summarized() {
-        let session = session_with_events(3);
-        let messages = compress_session(&session, ContextBudget::default(), "system");
-        assert_eq!(messages.len(), 4);
-        assert_eq!(
-            messages[0],
-            Message::System {
-                text: "system".into()
-            }
-        );
-        assert!(!messages.iter().any(|m| matches!(m, Message::System { text } if text.starts_with("Earlier conversation checkpoint"))));
-    }
-
-    #[test]
-    fn long_session_keeps_recent_and_summarizes_older() {
-        let session = session_with_events(30);
-        let budget = ContextBudget::new(64, 24_000, 5);
-        let messages = compress_session(&session, budget, "system");
-        assert!(messages.iter().any(|m| matches!(m, Message::System { text } if text.starts_with("Earlier conversation checkpoint"))));
-        let last = messages.last().unwrap();
-        assert_eq!(
-            last,
-            &Message::User {
-                text: "message-29".into()
-            }
-        );
-    }
-
-    #[test]
-    fn checkpoint_preserves_requests_actions_and_failures() {
-        let mut session = Session::new(SessionId::new("structured"));
-        session.append(SessionEvent::User {
-            text: "修复登录接口".into(),
-        });
-        let call = ToolCallId::generate();
-        session.append(SessionEvent::ToolCall {
-            id: call.clone(),
-            name: "developer.file.read".into(),
-            arguments: json!({"path": "src/login.rs"}),
-        });
-        session.append(SessionEvent::ToolResult {
-            call_id: call,
-            name: "developer.file.read".into(),
-            output: "permission denied".into(),
-            ok: false,
-        });
-        session.append(SessionEvent::Assistant {
-            text: "需要先确认权限".into(),
-        });
-        for index in 0..8 {
-            session.append(SessionEvent::User {
-                text: format!("follow-up-{index}"),
-            });
-        }
-        let messages = compress_session(&session, ContextBudget::new(64, 24_000, 3), "system");
-        let summary = messages
-            .iter()
-            .find_map(|message| match message {
-                Message::System { text } if text.starts_with("Earlier conversation checkpoint") => {
-                    Some(text)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!(summary.contains("修复登录接口"));
-        assert!(summary.contains("src/login.rs"));
-        assert!(summary.contains("permission denied"));
-    }
-
-    #[test]
-    fn long_tool_result_is_pruned_or_bounded() {
-        let mut session = Session::new(SessionId::new("test"));
-        let call = ToolCallId::generate();
-        session.append(SessionEvent::ToolCall {
-            id: call.clone(),
-            name: "canvas.query_graph".into(),
-            arguments: json!({}),
-        });
-        session.append(SessionEvent::ToolResult {
-            call_id: call,
-            name: "canvas.query_graph".into(),
-            output: "x".repeat(9000),
-            ok: true,
-        });
-        let messages = compress_session(&session, ContextBudget::default(), "system");
-        let result = messages
-            .iter()
-            .find_map(|m| match m {
-                Message::ToolResult { output, .. } => Some(output),
-                _ => None,
-            })
-            .unwrap();
-        assert!(result.contains("tool result middle pruned"));
-        assert!(result.starts_with(&"x".repeat(100)));
-        assert!(result.ends_with(&"x".repeat(100)));
-        assert!(result.chars().count() < 6000);
-    }
-
-    #[test]
-    fn tight_character_budget_still_bounds_single_tool_result() {
-        let mut session = Session::new(SessionId::new("test"));
-        let call = ToolCallId::generate();
-        session.append(SessionEvent::ToolCall {
-            id: call.clone(),
-            name: "canvas.query_graph".into(),
-            arguments: json!({}),
-        });
-        session.append(SessionEvent::ToolResult {
-            call_id: call,
-            name: "canvas.query_graph".into(),
-            output: "x".repeat(5000),
-            ok: true,
-        });
-        let messages = compress_session(&session, ContextBudget::new(64, 1200, 4), "system");
-        let result = messages
-            .iter()
-            .find_map(|m| match m {
-                Message::ToolResult { output, .. } => Some(output),
-                _ => None,
-            })
-            .unwrap();
-        assert!(result.chars().count() <= 1100);
-        assert!(result.ends_with('…'));
-    }
-}
-
+mod compaction_tests;
 #[cfg(test)]
-mod compaction_tests {
-    use super::*;
-    use crate::context_policy::{ContextPolicy, resolve_context_spec};
-    use crate::session::{SessionId, ToolCallId};
-
-    #[test]
-    fn serialize_prunes_long_tool_results() {
-        let call = ToolCallId::generate();
-        let result = SessionEvent::ToolResult {
-            call_id: call,
-            name: "developer.file.read".into(),
-            output: format!("{}{}", "a".repeat(5000), "z".repeat(5000)),
-            ok: true,
-        };
-        let text = serialize_for_summary(&[&result]);
-        assert!(text.contains("[Tool result"));
-        assert!(text.contains("[... tool result middle pruned ...]"));
-        assert!(text.chars().count() < 6000);
-    }
-
-    #[test]
-    fn spec_projection_uses_checkpoint_and_retained_tail() {
-        let mut session = Session::new(SessionId::new("checkpoint"));
-        session.append(SessionEvent::User { text: "old".into() });
-        session.append(SessionEvent::Compaction {
-            summary: "checkpoint summary".into(),
-            first_kept_seq: 1,
-            tokens_before: 500,
-        });
-        session.append(SessionEvent::User {
-            text: "recent".into(),
-        });
-        let spec = resolve_context_spec(ContextPolicy::default(), 1_000_000, Some(32_768));
-        let messages = compress_session_with_spec(&session, &spec, "system");
-        assert!(matches!(
-            &messages[0],
-            Message::System { text } if text == "system"
-        ));
-        assert!(matches!(
-            &messages[1],
-            Message::System { text } if text.contains("checkpoint summary")
-        ));
-        assert!(!messages.iter().any(|message| matches!(
-            message,
-            Message::User { text } if text == "old"
-        )));
-        assert!(messages.iter().any(|message| matches!(
-            message,
-            Message::User { text } if text == "recent"
-        )));
-    }
-}
+mod tests;

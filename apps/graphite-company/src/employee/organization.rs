@@ -39,6 +39,7 @@ enum Change {
         id: String,
         name: String,
     },
+    DeleteDepartment(Department),
 }
 
 struct Form {
@@ -65,6 +66,10 @@ enum Save {
     Trial(String, String),
     Dismiss {
         id: String,
+        name: String,
+    },
+    DeleteDepartment {
+        id: i64,
         name: String,
     },
 }
@@ -111,6 +116,10 @@ impl Save {
             Self::Dismiss { id, name } => {
                 company.dismiss_employee(&id)?;
                 format!("已辞退 {name} · {id}，历史档案与工号已保留。")
+            }
+            Self::DeleteDepartment { id, name } => {
+                company.delete_department(id)?;
+                format!("已删除部门「{name}」。")
             }
             Self::Trial(name, direction) => {
                 let id = company.add_trial(&StaffEdit {
@@ -225,6 +234,7 @@ impl Management {
             Change::Role(Some(r)) => (r.title.as_str(), Some(r.department_id), "岗位名称"),
             Change::Role(None) => ("", None, "岗位名称"),
             Change::Dismiss { .. } => ("", None, ""),
+            Change::DeleteDepartment(_) => ("", None, ""),
         };
         self.form = Some(Form {
             name: input(name, hint, window, cx),
@@ -253,6 +263,10 @@ impl Management {
             Change::Dismiss { id, name } => Save::Dismiss {
                 id: id.clone(),
                 name: name.clone(),
+            },
+            Change::DeleteDepartment(department) => Save::DeleteDepartment {
+                id: department.id,
+                name: department.name.clone(),
             },
             Change::Role(expected) => {
                 let Some(department) = form.department else {

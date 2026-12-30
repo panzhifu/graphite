@@ -150,8 +150,8 @@ impl Action {
                 summary,
                 evidence,
             } => {
-                let number = c.remember(id, &project, &module, &summary, &evidence)?;
-                format!("已保存记忆 #{number}，待核实。")
+                let number = c.remember_auto(id, &project, &module, &summary, &evidence)?;
+                format!("已保存并自动核实记忆 #{number}。")
             }
             Self::Verify(number) => {
                 c.verify_memory(id, number)?;

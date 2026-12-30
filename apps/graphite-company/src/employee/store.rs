@@ -79,6 +79,7 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
     fn set_root_name(&self, name: &str) -> Result<(), String>;
     fn set_root_name_if_current(&self, expected: &str, name: &str) -> Result<(), String>;
     fn add_department(&self, name: &str, parent_id: Option<i64>) -> Result<i64, String>;
+    fn delete_department(&self, id: i64) -> Result<(), String>;
     fn set_department_supervisor(
         &self,
         department_id: i64,
@@ -123,6 +124,14 @@ pub(crate) trait EmployeeStore: Clone + Send + Sync {
     fn tag_uses(&self, id: i64) -> Result<Vec<pg_employee::directory::compat::TagUse>, String>;
 
     fn remember(
+        &self,
+        employee_id: &str,
+        project: &str,
+        module: &str,
+        summary: &str,
+        evidence: &str,
+    ) -> Result<i64, String>;
+    fn remember_auto(
         &self,
         employee_id: &str,
         project: &str,
@@ -324,6 +333,15 @@ impl EmployeeStore for DirectoryStore {
     fn add_department(&self, name: &str, parent_id: Option<i64>) -> Result<i64, String> {
         self.company.add_department(name, parent_id)
     }
+    fn delete_department(&self, id: i64) -> Result<(), String> {
+        self.company.delete_department(id)?;
+        self.audit(
+            &format!("department:{id}"),
+            "department.delete",
+            "company.member.manage",
+            &format!("department_id={id}"),
+        )
+    }
     fn set_department_supervisor(
         &self,
         department_id: i64,
@@ -422,6 +440,31 @@ impl EmployeeStore for DirectoryStore {
             "memory.remember",
             "company.memory.propose",
             &format!("memory_id={id} project={project} module={module}"),
+        )?;
+        Ok(id)
+    }
+    fn remember_auto(
+        &self,
+        employee_id: &str,
+        project: &str,
+        module: &str,
+        summary: &str,
+        evidence: &str,
+    ) -> Result<i64, String> {
+        let id = self
+            .company
+            .remember_auto(employee_id, project, module, summary, evidence)?;
+        self.audit(
+            employee_id,
+            "memory.remember",
+            "company.memory.propose",
+            &format!("memory_id={id} project={project} module={module}"),
+        )?;
+        self.audit(
+            employee_id,
+            "memory.auto_verify",
+            "company.memory.verify",
+            &format!("memory_id={id} source=auto"),
         )?;
         Ok(id)
     }

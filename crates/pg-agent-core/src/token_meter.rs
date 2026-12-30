@@ -294,7 +294,7 @@ pub fn context_snapshot_with_spec(
     let (local_chars, local_max_chars, _local_message_tokens) = if let Some(spec) = spec {
         let messages = crate::context::compress_session_with_spec(session, spec, "");
         let chars = messages.iter().skip(1).map(message_chars).sum();
-        (chars, spec.retain_tokens.saturating_mul(4).max(1024), 0)
+        (chars, spec.threshold_tokens.saturating_mul(4).max(1024), 0)
     } else {
         local_budget_usage(session, budget)
     };
@@ -517,6 +517,7 @@ mod policy_snapshot_tests {
         assert_eq!(snapshot.effective_window, 128_000);
         assert_eq!(snapshot.threshold_tokens, 87_040);
         assert_eq!(snapshot.retain_tokens, 20_000);
+        assert_eq!(snapshot.local_max_chars, spec.threshold_tokens * 4);
         assert_eq!(snapshot.percent(), 100);
         assert_eq!(snapshot.provider_percent(), 9);
     }

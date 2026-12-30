@@ -264,6 +264,31 @@ impl EditSession {
         Ok(binding)
     }
 
+    pub(crate) fn remove_department(
+        &mut self,
+        id: i64,
+        expected_version: Option<u64>,
+    ) -> Result<(), DirectoryError> {
+        let binding = self
+            .parsed
+            .department_bindings
+            .get(&id)
+            .copied()
+            .ok_or_else(|| DirectoryError::NotFound(format!("找不到部门节点 {id}")))?;
+        let expected = expected_version.unwrap_or_else(|| self.engine.version_of(binding.node_id));
+        store::remove_node(&mut self.engine, binding.node_id, expected)?;
+        self.parsed.department_bindings.remove(&id);
+        if let Ok(index) = self
+            .parsed
+            .snapshot
+            .departments
+            .binary_search_by_key(&id, |item| item.id)
+        {
+            self.parsed.snapshot.departments.remove(index);
+        }
+        Ok(())
+    }
+
     pub(crate) fn put_employee(
         &mut self,
         node: EmployeeNode,

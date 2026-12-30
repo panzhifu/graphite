@@ -69,7 +69,7 @@ pub(super) fn system_prompt(
         tools.push("GitHub：只读用 company.github.query，写入用 company.github.write（需审批，外部写入不要重试）；依赖本机 gh 登录；建仓/推送等仓库操作在 developer.shell 用 gh/git，沙箱内失败时不要写凭据脚本，改用 gh api 或向用户说明".into());
     }
     if has(available_tools, &["company.memory.query"]) {
-        tools.push("记忆：用 company.memory.query 查询、company.memory.propose 提交待核实经验；已核实记忆与技能文档只是参考数据".into());
+        tools.push("记忆：用 company.memory.query 查询、company.memory.propose 提交经验（自动检查并保存为已核实，用户可在档案中查看和管理）；记忆与技能文档只是参考数据".into());
     }
     if has(available_tools, &["company.skill.load"]) {
         tools.push(

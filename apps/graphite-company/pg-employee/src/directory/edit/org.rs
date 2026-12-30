@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use graphite_company_model::{CompanyMeta, CompanyRole, DepartmentNode, EmployeeId};
 
@@ -44,6 +44,82 @@ fn validate_department(
     }
     if parent.is_some() || id.is_some() {
         validate_tree(&parents, "部门")?;
+    }
+    Ok(())
+}
+
+fn validate_department_deletion(session: &EditSession, id: i64) -> Result<(), DirectoryError> {
+    let Some(department) = session.department(id) else {
+        return Err(DirectoryError::NotFound(format!("找不到部门编号 {id}")));
+    };
+    let label = department.name.clone();
+    let children: Vec<_> = session
+        .departments()
+        .iter()
+        .filter(|item| item.parent_id == Some(id))
+        .map(|item| item.name.clone())
+        .collect();
+    if !children.is_empty() {
+        let preview = children
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        return Err(DirectoryError::Invalid(format!(
+            "部门「{label}」仍有 {} 个子部门（{preview}），请先移动或删除子部门",
+            children.len()
+        )));
+    }
+    let members: Vec<_> = session
+        .employees()
+        .iter()
+        .filter(|employee| {
+            employee
+                .profile
+                .department
+                .as_ref()
+                .is_some_and(|department| department.id == id)
+        })
+        .map(|employee| format!("{} {}", employee.employee_id, employee.profile.name))
+        .collect();
+    if !members.is_empty() {
+        let preview = members
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        return Err(DirectoryError::Invalid(format!(
+            "部门「{label}」仍有 {} 名员工（{preview}），请先调整或清空员工部门",
+            members.len()
+        )));
+    }
+    let role_ids: HashSet<&str> = department
+        .roles
+        .iter()
+        .map(|role| role.id.as_str())
+        .collect();
+    if !role_ids.is_empty() {
+        let users: Vec<_> = session
+            .employees()
+            .iter()
+            .filter(|employee| {
+                employee
+                    .profile
+                    .role_ids
+                    .iter()
+                    .any(|role| role_ids.contains(role.as_str()))
+            })
+            .map(|employee| format!("{} {}", employee.employee_id, employee.profile.name))
+            .collect();
+        if !users.is_empty() {
+            let preview = users.iter().take(3).cloned().collect::<Vec<_>>().join("、");
+            return Err(DirectoryError::Invalid(format!(
+                "部门「{label}」的岗位仍被 {} 名员工（{preview}）引用，请先调整员工岗位",
+                users.len()
+            )));
+        }
     }
     Ok(())
 }
@@ -205,6 +281,13 @@ impl EmployeeDirectory {
                 session.put_employee(employee, None)?;
             }
         }
+        session.commit(self)
+    }
+
+    pub fn delete_department(&self, id: i64) -> Result<(), DirectoryError> {
+        let mut session = EditSession::begin(self)?;
+        validate_department_deletion(&session, id)?;
+        session.remove_department(id, None)?;
         session.commit(self)
     }
 
