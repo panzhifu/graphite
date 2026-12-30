@@ -101,6 +101,18 @@ fn plugin_tools_share_schema_search_and_capability_gate() {
         .execute(TOOL_SEARCH_NAME, &json!({"query": "演示搜索"}))
         .unwrap();
     assert!(found.contains("plugin.demo.search"), "{found}");
+    let plugin_dispatcher = registry.dispatcher(
+        CompanyProfile::Boss,
+        PermissionAccess::operator(),
+        context(CompanyPermissions::in_memory().unwrap()),
+    );
+    let found_plugin = plugin_dispatcher
+        .execute(TOOL_SEARCH_NAME, &json!({"query": "插件"}))
+        .unwrap();
+    assert!(
+        found_plugin.contains("plugin.demo.search"),
+        "{found_plugin}"
+    );
     assert!(
         dispatcher
             .specs()

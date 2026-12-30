@@ -185,6 +185,11 @@ pub(crate) fn meta_from_descriptor(descriptor: &PluginToolDescriptor) -> ToolMet
     {
         keywords.push(descriptor.plugin_id.clone());
     }
+    for keyword in ["plugin", "插件"] {
+        if !keywords.iter().any(|existing| existing == keyword) {
+            keywords.push(keyword.to_owned());
+        }
+    }
     let mut meta = ToolMeta {
         exposure,
         category,
