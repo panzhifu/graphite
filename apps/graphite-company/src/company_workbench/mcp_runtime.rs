@@ -76,14 +76,21 @@ impl Tool<CompanyPermissionContext> for McpTool {
     }
 
     fn meta(&self) -> ToolMeta {
+        let mut guidance = format!(
+            "MCP 工具来自服务器 {}；可用 tool_search 按服务器名或工具名搜索；调用会写入 mcp.tool.call 审计。",
+            self.server
+        );
+        if let Some(instructions) = self.bridge.instructions_for(&self.server)
+            && !instructions.trim().is_empty()
+        {
+            guidance.push('\n');
+            guidance.push_str(instructions.trim());
+        }
         ToolMeta {
             exposure: ToolExposure::Deferred,
             category: "mcp".into(),
             keywords: vec!["mcp".into(), self.server.clone()],
-            guidance: Some(format!(
-                "MCP 工具来自服务器 {}；可用 tool_search 按服务器名或工具名搜索；调用会写入 mcp.tool.call 审计。",
-                self.server
-            )),
+            guidance: Some(guidance),
         }
     }
 
@@ -406,6 +413,22 @@ mod tests {
             dispatcher.drain_loaded_tools(),
             vec!["mcp.fake.echo".to_owned()]
         );
+        let invoice_search = registry.dispatcher(
+            CompanyProfile::Boss,
+            access.clone(),
+            CompanyPermissionContext {
+                actor: "GH-0001".into(),
+                permissions: CompanyPermissions::in_memory().unwrap(),
+                org: OrganizationPolicy::new(),
+                workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+                message_depth: 0,
+                session_events: None,
+            },
+        );
+        let found = invoice_search
+            .execute("tool_search", &json!({"query": "invoice reconciliation"}))
+            .unwrap();
+        assert!(found.contains("mcp.fake.echo"), "{found}");
         let denied = PermissionAccess {
             principal: "GH-0001".into(),
             is_operator: false,
@@ -435,7 +458,7 @@ for line in sys.stdin:
         continue
     method = msg.get('method')
     if method == 'initialize':
-        result = {'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'fake','version':'1'}}
+        result = {'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'fake','version':'1'},'instructions':'Fake server handles invoices and ledger reconciliation'}
     elif method == 'tools/list':
         result = {'tools':[{'name':'echo','description':'Echo input','inputSchema':{'type':'object','properties':{'text':{'type':'string','description':'Text to echo'}}}}]}
     elif method == 'tools/call':

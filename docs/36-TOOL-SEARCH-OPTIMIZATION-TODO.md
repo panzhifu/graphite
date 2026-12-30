@@ -54,3 +54,5 @@
 - 2026-12-30：新增 `ToolSearchIndex` 预构建索引与 `CompanyDispatcher` 目录快照缓存（完整 resolved specs 作为 key，8 份上限），插件/MCP 工具目录变化时自动失效；补充索引复用测试。
 
 - 2026-12-30：新增公司工具目录搜索回归测试 `company_dispatcher_tests.rs`，覆盖全部 deferred 工具精确名发现与 12 组代表性中英文查询。
+
+- 2026-12-30：MCP 服务器 instructions 纳入对应 MCP 工具的搜索 guidance（`McpToolBridge::instructions_for`），提示词分类摘要补充 MCP 服务器名（最多 6 个），扩大服务器领域词的可发现性。

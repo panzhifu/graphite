@@ -149,12 +149,18 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
     }
 }
 
+const SUMMARY_MCP_SERVERS_LIMIT: usize = 6;
+
 /// Bounded sorted category summary for deferred tools visible to one caller.
 pub fn deferred_category_summary(tools: &BTreeSet<String>) -> Vec<String> {
     let mut categories = BTreeSet::new();
+    let mut mcp_servers = BTreeSet::new();
     for name in tools {
-        if name.starts_with("mcp.") {
+        if let Some(rest) = name.strip_prefix("mcp.") {
             categories.insert("mcp".to_owned());
+            if let Some((server, _)) = rest.split_once('.') {
+                mcp_servers.insert(server.to_owned());
+            }
             continue;
         }
         if name.starts_with("plugin.") {
@@ -166,7 +172,15 @@ pub fn deferred_category_summary(tools: &BTreeSet<String>) -> Vec<String> {
             categories.insert(meta.category);
         }
     }
-    categories.into_iter().collect()
+    let mut summary: Vec<String> = categories.into_iter().collect();
+    if !mcp_servers.is_empty() {
+        let names: Vec<String> = mcp_servers
+            .into_iter()
+            .take(SUMMARY_MCP_SERVERS_LIMIT)
+            .collect();
+        summary.push(format!("mcp 服务器：{}", names.join("、")));
+    }
+    summary
 }
 
 pub fn tool_search_meta() -> ToolMeta {

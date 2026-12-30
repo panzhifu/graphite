@@ -165,5 +165,6 @@ mod tests {
             scroll.contains("member") && scroll.contains("mcp"),
             "{scroll}"
         );
+        assert!(scroll.contains("mcp 服务器：github"), "{scroll}");
     }
 }

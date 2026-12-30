@@ -577,6 +577,14 @@ impl McpToolBridge {
             .join("\n\n")
     }
 
+    /// Instructions advertised by one MCP server, if any.
+    pub fn instructions_for(&self, server: &str) -> Option<&str> {
+        self.instructions
+            .iter()
+            .find(|(name, _)| name == server)
+            .map(|(_, text)| text.as_str())
+    }
+
     pub fn call(
         &self,
         name: &str,
