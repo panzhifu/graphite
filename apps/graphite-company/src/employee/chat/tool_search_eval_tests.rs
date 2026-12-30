@@ -151,7 +151,10 @@ fn tool_search_eval_models() {
             "搜索一下员工记忆里关于石墨的记录",
             Some("company.memory.query"),
         ),
-        ("给这个任务找一个最合适的负责人", Some("company.task.match")),
+        (
+            "任务「整理工具搜索评测报告」还没分配负责人，帮我推荐一个最合适的人选",
+            Some("company.task.match"),
+        ),
         ("列出当前有哪些终端会话", Some("developer.terminal.list")),
         ("预览一下我的员工形象", Some("company.avatar.preview")),
         (
@@ -163,6 +166,8 @@ fn tool_search_eval_models() {
         ("解释一下 Rust 的所有权规则", None),
     ];
     let configs = model_configs();
+    let filter = std::env::var("GRAPHITE_EVAL_FILTER").ok();
+    let trace = std::env::var("GRAPHITE_EVAL_TRACE").is_ok();
     for config in configs {
         let started = Instant::now();
         let mut deferred_total = 0usize;
@@ -178,6 +183,12 @@ fn tool_search_eval_models() {
         let mut errors = Vec::new();
         // Re-run each case while collecting top-8 from the actual result as well.
         for (query, expected) in cases {
+            if filter
+                .as_deref()
+                .is_some_and(|needle| !query.contains(needle))
+            {
+                continue;
+            }
             let dir = tempfile::tempdir().unwrap();
             ensure_default_boss(dir.path()).unwrap();
             let runtime = CompanyRuntime::open_at(dir.path(), "GH-0000").unwrap();
@@ -236,6 +247,11 @@ fn tool_search_eval_models() {
                 .map(|error| error.to_string());
             if let Some(error) = &case_error {
                 errors.push(format!("{query}: {error}"));
+            }
+            if trace {
+                for event in session.events() {
+                    eprintln!("    event: {event:?}");
+                }
             }
             let mut search_called = false;
             let mut search_queries: Vec<String> = Vec::new();

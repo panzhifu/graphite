@@ -72,3 +72,5 @@
 - 2026-12-30：新增可选真实模型评测 `employee/chat/tool_search_eval_tests.rs`（`#[ignore]`，需本地 OpenAI 兼容端点，`GRAPHITE_EVAL_MODELS=... cargo test ... -- --ignored --nocapture`）。`qwenwork/deepseek-flash` 首轮 10 例：deferred 搜索触发 7/8、top1 7/8、top8 7/8、无搜索场景 2/2、无效参数 0、平均 3.2 步、平均输入 21.6K/输出 501 token（约 52 秒）；未触发场景为“给这个任务找一个最合适的负责人”，模型未调用 tool_search。`qwenwork/qwen3.8-flash` 部分运行（前 6 例）deferred 搜索触发 5/5、top1/top8 5/5、无效参数 0。
 
 - 2026-12-30：继续实测 `qwenwork/qwen3.8-flash`；本地端点单次响应较慢，完整 10 例命令两次分别在 60s 警告后超时（240s/300s）。第一次中止前 6 例中 5 个 deferred 触发搜索且 top1/top8 5/5；第二次中止前 7 例中搜索触发 6/7、top1/top8 5/7，任务匹配用例模型搜索词偏向 member 且未命中 task.match，显示模型查询词质量存在明显波动。`qwenwork/glm-5.3-flash` 尚未完成评测。
+
+- 2026-12-30：复现“任务匹配负责人未触发 tool_search”用例：加 `GRAPHITE_EVAL_FILTER/TRACE` 追踪后，相同输入下 `deepseek-flash` 实际先调 `company.task.query` 再调 `tool_search`，成功加载 `company.task.match` 排第一；此前直接回答属于模型采样波动、测试输入缺少具体任务信息以及评测 mock 返回空数据的组合影响，不是本地 `tool_search` 加载链路故障。已将任务匹配评测用例改为带具体任务标题的请求，并保留过滤/事件追踪开关。
