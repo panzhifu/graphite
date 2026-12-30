@@ -33,6 +33,12 @@ pub struct SkillDocument {
     /// True when the installed content was edited locally and differs from its source package.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locally_modified: bool,
+    /// Company-wide skill visible to every active employee.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub global: bool,
+    /// Always inject the full skill markdown into eligible employees' prompts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub always_load: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<SkillResource>,
     pub installed_at: i64,
@@ -80,6 +86,8 @@ impl SkillDocument {
             source_ref: String::new(),
             checksum: String::new(),
             locally_modified: false,
+            global: false,
+            always_load: false,
             resources: Vec::new(),
             installed_at: 0,
             updated_at: 0,

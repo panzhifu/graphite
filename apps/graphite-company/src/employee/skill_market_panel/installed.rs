@@ -78,7 +78,12 @@ impl SkillMarketPanel {
                         .text_size(px(11.))
                         .text_color(theme.muted_foreground)
                         .truncate()
-                        .child(skill.skill_id.clone()),
+                        .child(format!(
+                            "{}{}{}",
+                            skill.skill_id,
+                            if skill.global { " · 全局" } else { "" },
+                            if skill.always_load { " · 常驻" } else { "" }
+                        )),
                 )
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     panel.selected = Some(selection.clone());
@@ -115,9 +120,13 @@ impl SkillMarketPanel {
                 let id = skill.skill_id.clone();
                 let enable = !skill.enabled;
                 let toggle_id = id.clone();
+                let global_id = id.clone();
+                let always_id = id.clone();
                 let update_id = id.clone();
                 let force_id = id.clone();
                 let uninstall_id = id.clone();
+                let global = skill.global;
+                let always_load = skill.always_load;
                 let actions = h_flex()
                     .gap_2()
                     .flex_wrap()
@@ -132,6 +141,44 @@ impl SkillMarketPanel {
                                 Ok(format!(
                                     "已{}技能 {id}",
                                     if enable { "启用" } else { "停用" }
+                                ))
+                            });
+                        },
+                    ))
+                    .child(self.action_button(
+                        format!("installed-global-{}", skill.skill_id),
+                        if global {
+                            "取消全局"
+                        } else {
+                            "设为全局"
+                        },
+                        cx,
+                        move |panel, cx| {
+                            let id = global_id.clone();
+                            panel.execute(cx, move |root| {
+                                skill_bundle::set_skill_global(root, &id, !global)?;
+                                Ok(format!(
+                                    "已{}全局技能 {id}",
+                                    if global { "取消" } else { "设为" }
+                                ))
+                            });
+                        },
+                    ))
+                    .child(self.action_button(
+                        format!("installed-always-{}", skill.skill_id),
+                        if always_load {
+                            "取消常驻"
+                        } else {
+                            "设为常驻"
+                        },
+                        cx,
+                        move |panel, cx| {
+                            let id = always_id.clone();
+                            panel.execute(cx, move |root| {
+                                skill_bundle::set_skill_always_load(root, &id, !always_load)?;
+                                Ok(format!(
+                                    "已{}常驻技能 {id}",
+                                    if always_load { "取消" } else { "设为" }
                                 ))
                             });
                         },
@@ -235,6 +282,24 @@ impl SkillMarketPanel {
                             "已启用".into()
                         } else {
                             "已停用".into()
+                        },
+                        cx,
+                    ))
+                    .child(self.detail_row(
+                        "作用范围",
+                        if skill.global {
+                            "全局（所有在职员工）".into()
+                        } else {
+                            "仅已分配员工".into()
+                        },
+                        cx,
+                    ))
+                    .child(self.detail_row(
+                        "注入方式",
+                        if skill.always_load {
+                            "常驻（每轮注入完整正文）".into()
+                        } else {
+                            "按需加载（摘要目录）".into()
                         },
                         cx,
                     ))

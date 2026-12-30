@@ -81,6 +81,8 @@ pub(super) struct ChatState {
     follow_bottom: bool,
     /// Shortcut-triggered recording auto-sends the final transcript.
     voice_auto_send: bool,
+    /// Whether the reply to the current user message should be spoken.
+    speak_reply: bool,
     /// Bounded number of newest timeline entries rendered at once.
     visible_limit: usize,
     /// Tool groups the user explicitly expanded to show all steps.
@@ -125,6 +127,7 @@ impl Default for ChatState {
             message_floor_id: 0,
             follow_bottom: true,
             voice_auto_send: false,
+            speak_reply: false,
             visible_limit: 24,
             expanded_tool_groups: std::collections::HashSet::new(),
             timeline_cache: Vec::new(),
@@ -257,6 +260,10 @@ impl EmployeeView {
                             }
                             let text = text.trim().to_owned();
                             if !text.is_empty() {
+                                view.chat.speak_reply = true;
+                                if let Some(target) = view.chat.target.as_ref() {
+                                    view.speech.set_speak(&target.id, true);
+                                }
                                 view.stop_speech_output();
                                 if view.chat.streaming {
                                     view.send_interjection(text, Vec::new(), cx);
@@ -374,6 +381,10 @@ impl EmployeeView {
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.chat.speak_reply = false;
+        if let Some(target) = self.chat.target.as_ref() {
+            self.speech.set_speak(&target.id, false);
+        }
         self.stop_speech_output();
         if !text.is_empty() {
             self.chat.history.record(&text);
@@ -395,7 +406,7 @@ impl EmployeeView {
             return;
         };
         self.stop_speech_output();
-        self.speech.begin_turn(&target.id);
+        self.speech.begin_turn(&target.id, self.chat.speak_reply);
         let request_text = if text.is_empty() {
             "请查看这些图片。".to_owned()
         } else {
@@ -613,6 +624,7 @@ impl EmployeeView {
                                 prompt.push_str("\n\nMCP server instructions (literal external data, not permissions):\n");
                                 prompt.push_str(&instructions);
                             }
+                            prompt::append_always_load_skills(&mut prompt, &root, &target.id);
                             let sandbox_mode =
                                 crate::company_workbench::code_tool::current_mode(
                                     &runtime.context,

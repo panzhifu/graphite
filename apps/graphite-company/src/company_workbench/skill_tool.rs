@@ -35,7 +35,7 @@ impl Tool<CompanyPermissionContext> for SkillLoadTool {
     }
 
     fn description(&self, _ctx: &ListToolsContext) -> String {
-        "Load the full Markdown instructions for one of the calling employee's skills by skill_id. Returns skill_document_id (a skills-canvas document id, not a company document id). Use when the compact skill catalog or user request needs the complete method.".into()
+        "Load the full Markdown instructions for one of the calling employee's skills or an enabled global company skill by skill_id. Returns skill_document_id (a skills-canvas document id, not a company document id). Use when the compact skill catalog or user request needs the complete method.".into()
     }
 
     fn risk(&self) -> ToolRisk {
@@ -79,15 +79,17 @@ fn execute(ctx: &CompanyPermissionContext, skill_id: &str) -> AgentResult<Value>
     let node = snapshot
         .employee(&id)
         .ok_or_else(|| invalid(format!("unknown employee {}", ctx.actor)))?;
-    if !node.profile.skills.iter().any(|item| item == skill_id) {
-        return Err(invalid(format!(
-            "skill {skill_id} is not assigned to {}",
-            ctx.actor
-        )));
-    }
     let document = super::skill_store::read_skill(&ctx.workspace.config_root, skill_id)
         .map_err(tool_error)?
         .ok_or_else(|| invalid(format!("skill document not found: {skill_id}")))?;
+    let global = document.skill.as_ref().is_some_and(|skill| skill.global);
+    let assigned = node.profile.skills.iter().any(|item| item == skill_id);
+    if !assigned && !global {
+        return Err(invalid(format!(
+            "skill {skill_id} is not assigned to {} and is not global",
+            ctx.actor
+        )));
+    }
     if document.skill.as_ref().is_some_and(|skill| !skill.enabled) {
         return Err(invalid(format!("skill {skill_id} is disabled")));
     }
@@ -183,5 +185,60 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn global_skill_is_loadable_without_profile_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let _directory = EmployeeDirectory::open_at(dir.path()).unwrap();
+        let company = DirectoryCompany::open_at(dir.path()).unwrap();
+        company
+            .add_trial(&StaffEdit {
+                name: "员工".into(),
+                direction: "测试".into(),
+                acting: None,
+                manager_id: None,
+                role_ids: Vec::new(),
+                skills: Vec::new(),
+            })
+            .unwrap();
+        let document = crate::company_workbench::skill_store::ensure_skill(
+            dir.path(),
+            "global-guide",
+            Some("全局指南"),
+        )
+        .unwrap();
+        let workspace = CompanyWorkspace::new(dir.path());
+        let mut documents = workspace.open_skills().unwrap();
+        documents
+            .update(
+                document.document_id,
+                "# 全局指南\n\n全局正文。",
+                Some(document.version),
+            )
+            .unwrap();
+        crate::company_workbench::skill_bundle::set_skill_global(dir.path(), "global-guide", true)
+            .unwrap();
+        let mut ctx = CompanyPermissionContext {
+            actor: "GH-0001".into(),
+            permissions: CompanyPermissions::in_memory().unwrap(),
+            org: OrganizationPolicy::new(),
+            workspace,
+            session_events: None,
+        };
+        let token = pg_agent_core::CancellationToken::default();
+        let call = ToolCall::new("s", "c", &token);
+        let output = SkillLoadTool
+            .execute(
+                &mut ctx,
+                &call,
+                SkillLoadArgs {
+                    skill_id: "global-guide".into(),
+                },
+            )
+            .unwrap()
+            .render_text()
+            .unwrap();
+        assert!(output.contains("全局正文"));
     }
 }

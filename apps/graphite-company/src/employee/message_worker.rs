@@ -183,6 +183,7 @@ fn process_job(
         recipient_employee_id: job.recipient_employee_id.clone(),
         recipient_name: recipient_name.clone(),
         body: job.body.clone(),
+        task_id: job.task_id.clone(),
     };
     match service.deliver(request) {
         Ok(reply) => {

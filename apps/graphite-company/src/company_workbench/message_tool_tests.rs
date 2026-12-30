@@ -267,3 +267,51 @@ fn department_broadcast_targets_subtree_and_checks_scope() {
         .is_err()
     );
 }
+
+#[test]
+fn message_can_reference_task_id_and_query_resolves_task_summary() {
+    let (_dir, registry, mut ctx, employee) = setup();
+    let repository =
+        crate::company_workbench::canvas_task_repository::CanvasTaskRepository::open_in_workspace(
+            &ctx.workspace,
+        )
+        .unwrap();
+    let mut ledger = crate::company_workbench::ledger::TaskLedger::new(repository);
+    let task = ledger
+        .create(
+            crate::company_workbench::task::Task::new("日语学习任务", None, None, Vec::new())
+                .unwrap(),
+        )
+        .unwrap();
+    let task_id = task.id().to_string();
+    let sent = call(
+        registry.runtime(),
+        &employee,
+        &mut ctx,
+        "company.message.send",
+        json!({"to":"小蓝总","body":"请处理这个任务","task_id":task_id}),
+    )
+    .unwrap();
+    assert_eq!(sent["task_id"], task_id);
+    let thread_id = sent["thread_id"].as_i64().unwrap();
+    let thread = call(
+        registry.runtime(),
+        &employee,
+        &mut ctx,
+        "company.message.query",
+        json!({"scope":"thread","thread_id":thread_id}),
+    )
+    .unwrap();
+    let message = &thread["messages"][0];
+    assert_eq!(message["task_id"], task_id);
+    assert_eq!(message["task"]["title"], "日语学习任务");
+    assert_eq!(message["task"]["status"], "Proposed");
+    let invalid = call(
+        registry.runtime(),
+        &employee,
+        &mut ctx,
+        "company.message.send",
+        json!({"to":"小蓝总","body":"坏引用","task_id":"not-a-task-id"}),
+    );
+    assert!(invalid.is_err());
+}

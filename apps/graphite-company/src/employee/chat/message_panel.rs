@@ -1,8 +1,12 @@
 //! Persistent employee-message loading for the unified chat timeline.
 
 use super::super::EmployeeView;
+use crate::company_workbench::canvas_task_repository::CanvasTaskRepository;
+use crate::company_workbench::ledger::TaskLedger;
 use crate::company_workbench::message_bus::{MessageBus, MessageRecord};
+use crate::company_workbench::workspace_store::CompanyWorkspace;
 use gpui_kit::Context;
+use std::collections::HashMap;
 
 pub(super) fn session_timeline_floor(session: &pg_agent_core::Session) -> i64 {
     session
@@ -83,8 +87,34 @@ pub(super) fn load_employee_messages(employee_id: &str) -> Result<Vec<MessageRec
         return Ok(Vec::new());
     }
     let bus = MessageBus::open(&path).map_err(|error| error.to_string())?;
-    bus.involving(employee_id, 100)
-        .map_err(|error| error.to_string())
+    let mut messages = bus
+        .involving(employee_id, 100)
+        .map_err(|error| error.to_string())?;
+    if messages.iter().any(|message| message.task_id.is_some()) {
+        let workspace = CompanyWorkspace::new(&root);
+        if let Ok(repository) = CanvasTaskRepository::open_in_workspace(&workspace)
+            && let Ok(tasks) = TaskLedger::new(repository).list()
+        {
+            let summaries: HashMap<String, (String, String)> = tasks
+                .into_iter()
+                .map(|task| {
+                    (
+                        task.id().to_string(),
+                        (task.title().to_owned(), task.status().to_string()),
+                    )
+                })
+                .collect();
+            for message in &mut messages {
+                if let Some(id) = message.task_id.as_deref()
+                    && let Some((title, status)) = summaries.get(id)
+                {
+                    message.task_title = Some(title.clone());
+                    message.task_status = Some(status.clone());
+                }
+            }
+        }
+    }
+    Ok(messages)
 }
 
 #[cfg(test)]

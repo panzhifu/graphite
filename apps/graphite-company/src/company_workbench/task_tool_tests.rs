@@ -71,6 +71,7 @@ fn task_document_lifecycle_links_pins_and_review() {
         }),
     );
     let task_id = task["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(task["task"]["task_id"].as_str().unwrap(), task_id);
     assert_eq!(task["task"]["status"], "Ready");
     let token = pg_agent_core::CancellationToken::default();
     let tool_call = ToolCall::new("s", "c", &token);

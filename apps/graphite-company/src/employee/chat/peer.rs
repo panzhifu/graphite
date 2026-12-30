@@ -311,6 +311,7 @@ impl PeerDelivery for WorkerDeliveryService {
             );
             prompt.push_str(&instructions);
         }
+        prompt::append_always_load_skills(&mut prompt, root, &target.id);
         let dispatcher = crate::company_workbench::mcp_runtime::AuditMcpDispatcher::new(
             runtime.into_dispatcher_with_loaded(loaded_tools),
             target.id.clone(),
@@ -329,16 +330,23 @@ impl PeerDelivery for WorkerDeliveryService {
             .with_knowledge(knowledge)
             .with_two_pass_compaction(true);
         let before = session.len();
-        self.speech.begin_turn(&target.id);
+        self.speech.begin_turn(&target.id, false);
         let speech = self.speech.clone();
         let speech_id = target.id.clone();
+        let body = match request.task_id.as_deref() {
+            Some(task_id) => format!(
+                "[关联任务 task_id={task_id}] 需要操作该任务时请直接使用此 task_id，不要重新搜索任务；如果工作包含具体产出，请按任务/项目要求执行。\n{}",
+                request.body
+            ),
+            None => request.body.clone(),
+        };
         let result = agent.run_peer_message_stream_with_cancel(
             &mut session,
             PeerMessageInput {
                 message_id: u64::try_from(request.message_id).unwrap_or_default(),
                 sender_employee_id: request.sender_employee_id.clone(),
                 sender_name: request.sender_name.clone(),
-                body: request.body.clone(),
+                body,
             },
             &mut |event| {
                 match event {

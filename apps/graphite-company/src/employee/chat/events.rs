@@ -217,6 +217,8 @@ impl EmployeeView {
     }
 
     pub(super) fn finish_chat(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.chat.speak_reply = false;
+        self.stop_speech_output();
         if let Some(target) = self.chat.target.as_ref() {
             self.speech.fail_turn(&target.id);
         }

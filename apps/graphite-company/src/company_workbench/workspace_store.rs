@@ -125,6 +125,8 @@ pub struct CompanySkillSummary {
     pub source_ref: String,
     pub checksum: String,
     pub locally_modified: bool,
+    pub global: bool,
+    pub always_load: bool,
     pub installed_at: i64,
     pub updated_at: i64,
     pub resources: Vec<SkillResource>,
@@ -144,6 +146,8 @@ pub struct SkillDraft {
     pub source_ref: String,
     pub checksum: String,
     pub locally_modified: bool,
+    pub global: bool,
+    pub always_load: bool,
     pub resources: Vec<SkillResource>,
     pub installed_at: i64,
     pub updated_at: i64,
@@ -168,6 +172,8 @@ impl SkillDraft {
             source_ref: String::new(),
             checksum: String::new(),
             locally_modified: false,
+            global: false,
+            always_load: false,
             resources: Vec::new(),
             installed_at: 0,
             updated_at: 0,
@@ -248,6 +254,8 @@ impl CompanyDocuments {
                 source_ref: skill.source_ref.clone(),
                 checksum: skill.checksum.clone(),
                 locally_modified: skill.locally_modified,
+                global: skill.global,
+                always_load: skill.always_load,
                 installed_at: skill.installed_at,
                 updated_at: skill.updated_at,
                 resources: skill.resources.clone(),
@@ -367,6 +375,30 @@ impl CompanyDocuments {
         document_id: NodeId,
         enabled: bool,
     ) -> AppResult<CompanyDocument> {
+        self.update_skill(document_id, |skill| skill.enabled = enabled)
+    }
+
+    pub fn set_skill_global(
+        &mut self,
+        document_id: NodeId,
+        global: bool,
+    ) -> AppResult<CompanyDocument> {
+        self.update_skill(document_id, |skill| skill.global = global)
+    }
+
+    pub fn set_skill_always_load(
+        &mut self,
+        document_id: NodeId,
+        always_load: bool,
+    ) -> AppResult<CompanyDocument> {
+        self.update_skill(document_id, |skill| skill.always_load = always_load)
+    }
+
+    fn update_skill(
+        &mut self,
+        document_id: NodeId,
+        mutate: impl FnOnce(&mut SkillDocument),
+    ) -> AppResult<CompanyDocument> {
         let node = self
             .engine
             .document()
@@ -383,7 +415,7 @@ impl CompanyDocuments {
             ));
         };
         let mut skill = *skill;
-        skill.enabled = enabled;
+        mutate(&mut skill);
         let content = CompanyContent::Skill(Box::new(skill))
             .content()
             .map_err(|_| {
@@ -560,6 +592,8 @@ fn build_skill_document(draft: SkillDraft) -> AppResult<SkillDocument> {
         source_ref: draft.source_ref,
         checksum: draft.checksum,
         locally_modified: draft.locally_modified,
+        global: draft.global,
+        always_load: draft.always_load,
         resources: draft.resources,
         installed_at: draft.installed_at,
         updated_at: draft.updated_at,

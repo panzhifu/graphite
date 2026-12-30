@@ -316,6 +316,16 @@ pub fn install_package(
         .and_then(|document| document.skill.as_ref())
         .map(|skill| skill.enabled)
         .unwrap_or(true);
+    let global = existing
+        .as_ref()
+        .and_then(|document| document.skill.as_ref())
+        .map(|skill| skill.global)
+        .unwrap_or(false);
+    let always_load = existing
+        .as_ref()
+        .and_then(|document| document.skill.as_ref())
+        .map(|skill| skill.always_load)
+        .unwrap_or(false);
     let installed_at = existing
         .as_ref()
         .and_then(|document| document.skill.as_ref())
@@ -343,6 +353,8 @@ pub fn install_package(
         source_ref: source_ref.to_owned(),
         checksum: package.checksum.clone(),
         locally_modified: false,
+        global,
+        always_load,
         resources,
         installed_at,
         updated_at: timestamp,
@@ -378,6 +390,36 @@ pub fn set_skill_enabled(
     let mut skills = workspace.open_skills().map_err(|error| error.to_string())?;
     skills
         .set_skill_enabled(document.document_id, enabled)
+        .map_err(|error| error.to_string())
+}
+
+pub fn set_skill_global(
+    config_root: &Path,
+    skill_id: &str,
+    global: bool,
+) -> Result<CompanyDocument, String> {
+    let document = skill_store::read_skill(config_root, skill_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("技能不存在：{skill_id}"))?;
+    let workspace = CompanyWorkspace::new(config_root);
+    let mut skills = workspace.open_skills().map_err(|error| error.to_string())?;
+    skills
+        .set_skill_global(document.document_id, global)
+        .map_err(|error| error.to_string())
+}
+
+pub fn set_skill_always_load(
+    config_root: &Path,
+    skill_id: &str,
+    always_load: bool,
+) -> Result<CompanyDocument, String> {
+    let document = skill_store::read_skill(config_root, skill_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("技能不存在：{skill_id}"))?;
+    let workspace = CompanyWorkspace::new(config_root);
+    let mut skills = workspace.open_skills().map_err(|error| error.to_string())?;
+    skills
+        .set_skill_always_load(document.document_id, always_load)
         .map_err(|error| error.to_string())
 }
 
@@ -423,9 +465,6 @@ pub fn read_skill_resource(
 ) -> Result<Value, String> {
     let company = DirectoryCompany::open_at(config_root)?;
     let profile = company.profile(employee_id, false)?;
-    if !profile.skills.iter().any(|skill| skill == skill_id) {
-        return Err(format!("技能 {skill_id} 未分配给员工 {employee_id}"));
-    }
     let document = skill_store::read_skill(config_root, skill_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("技能不存在：{skill_id}"))?;
@@ -433,6 +472,11 @@ pub fn read_skill_resource(
         .skill
         .as_ref()
         .ok_or_else(|| format!("技能 {skill_id} 没有资源资产"))?;
+    if !profile.skills.iter().any(|skill| skill == skill_id) && !skill.global {
+        return Err(format!(
+            "技能 {skill_id} 未分配给员工 {employee_id} 且不是全局技能"
+        ));
+    }
     if !skill.enabled {
         return Err(format!("技能 {skill_id} 已停用"));
     }
@@ -564,5 +608,46 @@ mod tests {
             read_skill_resource(&config, &employee_id, "demo-skill", "examples/sample.md")
                 .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(example["content"], "示例内容");
+    }
+
+    #[test]
+    fn global_flags_survive_update_and_allow_resource_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("skill");
+        write_package(&pkg, "global-skill");
+        let config = dir.path().join("config");
+        install_package(&config, "global-skill", "local", "local-src", ".", &pkg).unwrap();
+        set_skill_global(&config, "global-skill", true).unwrap();
+        set_skill_always_load(&config, "global-skill", true).unwrap();
+        // Force a source update and verify flags are preserved.
+        let skill_md = pkg.join("SKILL.md");
+        let mut text = fs::read_to_string(&skill_md).unwrap();
+        text.push_str("\n\n新增说明");
+        fs::write(&skill_md, text).unwrap();
+        let outcome =
+            install_package(&config, "global-skill", "local", "local-src", ".", &pkg).unwrap();
+        assert!(outcome.updated);
+        let document = skill_store::read_skill(&config, "global-skill")
+            .unwrap()
+            .unwrap();
+        let skill = document.skill.as_ref().unwrap();
+        assert!(skill.global);
+        assert!(skill.always_load);
+        let _directory = pg_employee::directory::EmployeeDirectory::open_at(&config).unwrap();
+        let company = DirectoryCompany::open_at(&config).unwrap();
+        let employee_id = company
+            .add_trial(&pg_employee::directory::compat::StaffEdit {
+                name: "未分配员工".into(),
+                direction: "测试".into(),
+                acting: None,
+                manager_id: None,
+                role_ids: Vec::new(),
+                skills: Vec::new(),
+            })
+            .unwrap();
+        let text =
+            read_skill_resource(&config, &employee_id, "global-skill", "references/guide.md")
+                .unwrap();
+        assert_eq!(text["content"], "参考内容");
     }
 }

@@ -167,6 +167,7 @@ Claude Code 常见 Skill 位置（供参考，不是 Graphite 运行时路径）
 - 公司技能作为文档特例的节点存储在独立技能画布 `agent-company/company_skills.graphite`（`CompanyContent::Skill`，节点类型仍为 `TEXT_CARD`），公司文档画布 `company_documents.graphite` 不再存放技能；`company_skill_documents` 只保留 `skill_id -> document_id` 索引。
 - 员工 `profile.skills` 保存已分配技能编号；对话上下文只注入技能名称、描述摘要，`company.skill.load` 在调用者已分配且技能启用时按需加载正文；旧版映射到文档画布的技能文档已通过一次性迁移转入技能画布，运行时仅读写技能画布，不读取文档画布。
 - 技能包格式由 `parse_skill_md` 校验 YAML frontmatter（`name` / `description` / 可选 `version`）与 Markdown 正文；`references/`、`scripts/`、`assets/` 资源以内容寻址 `AssetRef` 保存在技能画布，资源路径使用 `valid_resource_path` 校验且拒绝符号链接、路径穿越和超限文件。
+- **全局 Skill 与常驻 Skill（DOC-099）**：`SkillDocument` 增加 `global` 与 `always_load` 字段（旧文档默认关闭）。`global=true` 的技能对所有在职员工可见并可被 `company.skill.load`/`company.skill.read_file` 读取，无需逐个加入 `profile.skills`；`always_load=true` 的已分配或全局技能会在直接对话与后台回合的系统提示词中追加「常驻技能（始终生效的参考数据，不授予权限）」完整 Markdown，不依赖查询命中；技能停用后两者均不生效。新增 `company.skill.set_global` / `company.skill.set_always_load` 工具与技能面板开关，安装/更新保留标记并写审计。
 - 技能市场来源配置保存在 `agent-company/skill_sources.json`，支持 `local` 本地目录、`github` 仓库（浅克隆缓存）与 `registry` JSON 索引（HTTP 缓存）；缓存位于 `agent-company/skill-market/`。
 - 新增技能能力 `company.skill.read`（阅读/搜索）与 `company.skill.manage`（安装/更新/卸载/启停/来源管理，默认仅 L3）；工具 `company.skill.search/install/update/uninstall/set_enabled/read_file/source.query/source.manage` 均延迟加载并写入权限审计；资源文件通过 `company.skill.read_file` 按需读取（文本 UTF-8 或二进制 base64，上限 512 KiB）。
 - 公司资产管理通过 `company.asset.query` 与「资产」面板聚合软件项目仓库、已安装技能和资源资产；软件项目以既有 `PRJ-xxxx` 项目节点作为唯一事实来源，不复制第二份元数据。

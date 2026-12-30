@@ -443,6 +443,8 @@ fn execute(
                     "description": skill.description,
                     "version": skill.version,
                     "enabled": skill.enabled,
+                    "global": skill.global,
+                    "always_load": skill.always_load,
                     "source_kind": skill.source_kind,
                     "source_uri": skill.source_uri,
                     "checksum": skill.checksum,

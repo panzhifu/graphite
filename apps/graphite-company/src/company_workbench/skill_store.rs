@@ -294,6 +294,8 @@ pub fn edit_skill_content(
         source_ref: summary.source_ref.clone(),
         checksum: summary.checksum.clone(),
         locally_modified: true,
+        global: summary.global,
+        always_load: summary.always_load,
         resources: summary.resources.clone(),
         installed_at: summary.installed_at,
         updated_at: now(),

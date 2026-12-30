@@ -18,6 +18,8 @@ pub(crate) struct Bubble {
     pub status: BubbleStatus,
     pub seq: u64,
     pub updated_at: Instant,
+    /// Whether the selected employee's reply for this turn should be spoken.
+    pub speak: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +69,7 @@ impl SpeechHub {
                 status: BubbleStatus::Speaking,
                 seq,
                 updated_at: Instant::now(),
+                speak: false,
             });
         bubble.seq = seq;
         bubble.updated_at = Instant::now();
@@ -82,11 +85,27 @@ impl SpeechHub {
         });
     }
 
-    pub(crate) fn begin_turn(&self, employee_id: &str) {
+    pub(crate) fn begin_turn(&self, employee_id: &str, speak: bool) {
         let bubble = self.update(employee_id, |bubble| {
             bubble.text.clear();
             bubble.status = BubbleStatus::Speaking;
+            bubble.speak = speak;
         });
+        self.send(employee_id, bubble, None);
+    }
+
+    pub(crate) fn set_speak(&self, employee_id: &str, speak: bool) {
+        let bubble = {
+            let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(bubble) = inner.bubbles.get_mut(employee_id) else {
+                return;
+            };
+            if bubble.speak == speak {
+                return;
+            }
+            bubble.speak = speak;
+            bubble.clone()
+        };
         self.send(employee_id, bubble, None);
     }
 
@@ -152,7 +171,7 @@ mod tests {
     #[test]
     fn streaming_deltas_update_bubble_and_emit_delta_events() {
         let (hub, rx) = SpeechHub::new();
-        hub.begin_turn("GH-0001");
+        hub.begin_turn("GH-0001", true);
         let _ = rx.try_recv();
         hub.text_delta("GH-0001", "你好");
         hub.text_delta("GH-0001", "世界");
@@ -167,7 +186,7 @@ mod tests {
     #[test]
     fn tool_status_replaces_text_and_next_delta_starts_new_segment() {
         let (hub, rx) = SpeechHub::new();
-        hub.begin_turn("GH-0001");
+        hub.begin_turn("GH-0001", true);
         hub.text_delta("GH-0001", "先检查");
         hub.tool_status("GH-0001", "正在读取文件");
         let bubble = hub.bubble("GH-0001").unwrap();
@@ -181,9 +200,22 @@ mod tests {
     }
 
     #[test]
+    fn speak_flag_isolated_per_turn() {
+        let (hub, _rx) = SpeechHub::new();
+        hub.begin_turn("GH-0001", true);
+        hub.text_delta("GH-0001", "语音回复");
+        assert!(hub.bubble("GH-0001").unwrap().speak);
+        hub.finish_turn("GH-0001", "语音回复");
+        assert!(hub.bubble("GH-0001").unwrap().speak);
+        hub.begin_turn("GH-0001", false);
+        hub.text_delta("GH-0001", "文字回复");
+        assert!(!hub.bubble("GH-0001").unwrap().speak);
+    }
+
+    #[test]
     fn finish_marks_final_and_keeps_final_text() {
         let (hub, _rx) = SpeechHub::new();
-        hub.begin_turn("GH-0001");
+        hub.begin_turn("GH-0001", true);
         hub.text_delta("GH-0001", "部分");
         hub.finish_turn("GH-0001", "最终回复");
         let bubble = hub.bubble("GH-0001").unwrap();

@@ -107,7 +107,18 @@ impl EmployeeKnowledgeStore {
                 },
             );
         }
-        for skill in &node.profile.skills {
+        let mut skill_ids: Vec<String> = node.profile.skills.clone();
+        if let Ok(documents) = super::skill_store::list_skills(&self.config_root) {
+            for document in documents {
+                let Some(skill) = document.skill.as_ref() else {
+                    continue;
+                };
+                if skill.global && !skill_ids.iter().any(|id| id == &skill.skill_id) {
+                    skill_ids.push(skill.skill_id.clone());
+                }
+            }
+        }
+        for skill in &skill_ids {
             let Ok(Some(document)) = super::skill_store::read_skill(&self.config_root, skill)
             else {
                 continue;
@@ -124,6 +135,11 @@ impl EmployeeKnowledgeStore {
                 .map(|value| value.description.trim())
                 .filter(|value| !value.is_empty())
                 .unwrap_or("");
+            let global = document.skill.as_ref().is_some_and(|value| value.global);
+            let always_load = document
+                .skill
+                .as_ref()
+                .is_some_and(|value| value.always_load);
             let key = KnowledgeKey {
                 scope: scope.clone(),
                 kind: KnowledgeKind::Skill,
@@ -135,6 +151,8 @@ impl EmployeeKnowledgeStore {
                 .with_tag(skill.clone())
                 .with_source(format!("skill-document:{skill}"))
                 .with_attribute("skill_id", skill.clone())
+                .with_attribute("scope", if global { "global" } else { "assigned" })
+                .with_attribute("always_load", if always_load { "true" } else { "false" })
                 .with_attribute("document_id", document.document_id.to_string());
             let summary = if description.is_empty() {
                 format!(
@@ -333,6 +351,51 @@ pub fn knowledge_for_employee(config_root: &Path, employee_id: &str) -> Knowledg
     }
 }
 
+/// Full markdown of enabled always-load skills that apply to one employee.
+pub fn always_load_skill_prompt(config_root: &Path, employee_id: &str) -> Option<String> {
+    let company = DirectoryCompany::open_at(config_root).ok()?;
+    let snapshot = company.directory().snapshot().ok()?;
+    let id = EmployeeId::parse(employee_id).ok()?;
+    let node = snapshot.employee(&id)?;
+    let assigned = &node.profile.skills;
+    let documents = super::skill_store::list_skills(config_root).ok()?;
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    for document in documents {
+        let Some(skill) = document.skill.as_ref() else {
+            continue;
+        };
+        if !skill.enabled || !skill.always_load {
+            continue;
+        }
+        if !skill.global && !assigned.iter().any(|id| id == &skill.skill_id) {
+            continue;
+        }
+        let markdown = document.markdown.trim();
+        if markdown.is_empty() {
+            continue;
+        }
+        entries.push((
+            skill.skill_id.clone(),
+            document.title.clone(),
+            markdown.to_owned(),
+        ));
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut out = String::from("## 常驻技能（始终生效的参考数据，不授予权限）");
+    for (skill_id, title, markdown) in entries {
+        out.push_str("\n\n### ");
+        out.push_str(&title);
+        out.push_str("（skill_id: ");
+        out.push_str(&skill_id);
+        out.push_str("）\n\n");
+        out.push_str(&markdown);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +578,55 @@ mod tests {
         assert!(item.text.contains("Rust 工程实践"));
         assert!(item.text.contains("company.skill.load"));
         assert!(!item.text.contains("纯函数"));
+    }
+
+    #[test]
+    fn global_always_load_skill_reaches_unassigned_employee_prompt() {
+        let dir = setup();
+        let document =
+            super::super::skill_store::ensure_skill(dir.path(), "global-guide", Some("全局指南"))
+                .unwrap();
+        let workspace = super::super::workspace_store::CompanyWorkspace::new(dir.path());
+        let mut documents = workspace.open_skills().unwrap();
+        documents
+            .update(
+                document.document_id,
+                "# 全局指南\n\n所有员工都必须始终遵循这条方法。",
+                Some(document.version),
+            )
+            .unwrap();
+        super::super::skill_bundle::set_skill_global(dir.path(), "global-guide", true).unwrap();
+        super::super::skill_bundle::set_skill_always_load(dir.path(), "global-guide", true)
+            .unwrap();
+        let store = Arc::new(EmployeeKnowledgeStore::new(dir.path(), "GH-0002"));
+        let keys = store.list(&employee_scope("GH-0002")).unwrap();
+        let skill_key = keys
+            .iter()
+            .find(|key| key.kind == KnowledgeKind::Skill && key.id == "skill-global-guide")
+            .expect("global skill knowledge entry");
+        let item = store.get(skill_key).unwrap().unwrap();
+        assert_eq!(
+            item.metadata.attributes.get("scope").map(String::as_str),
+            Some("global")
+        );
+        assert_eq!(
+            item.metadata
+                .attributes
+                .get("always_load")
+                .map(String::as_str),
+            Some("true")
+        );
+        let prompt = always_load_skill_prompt(dir.path(), "GH-0002").unwrap();
+        assert!(prompt.contains("## 常驻技能"));
+        assert!(prompt.contains("所有员工都必须始终遵循这条方法。"));
+        super::super::skill_bundle::set_skill_enabled(dir.path(), "global-guide", false).unwrap();
+        assert!(always_load_skill_prompt(dir.path(), "GH-0002").is_none());
+        let keys = store.list(&employee_scope("GH-0002")).unwrap();
+        assert!(
+            !keys
+                .iter()
+                .any(|key| key.kind == KnowledgeKind::Skill && key.id == "skill-global-guide")
+        );
     }
 
     #[test]

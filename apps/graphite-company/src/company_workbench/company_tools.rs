@@ -201,6 +201,11 @@ impl CompanyToolRegistry {
         for tool in SkillMarketTool::all() {
             register_tool(&mut runtime, tool);
         }
+        register_tool(&mut runtime, super::skill_flags_tool::SetSkillGlobalTool);
+        register_tool(
+            &mut runtime,
+            super::skill_flags_tool::SetSkillAlwaysLoadTool,
+        );
         register_tool(&mut runtime, PluginInstallTool);
         register_tool(&mut runtime, ShellTool);
         for tool in ShellJobTool::all() {

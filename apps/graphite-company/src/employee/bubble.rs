@@ -45,7 +45,8 @@ impl EmployeeView {
         } = update;
         let selected = self.selected_employee_id();
         let is_selected = selected.as_deref() == Some(employee_id.as_str());
-        if is_selected {
+        let speak = is_selected && bubble.speak;
+        if speak {
             if bubble.status == BubbleStatus::Speaking && bubble.text.is_empty() && delta.is_none()
             {
                 self.tts.stop_all();

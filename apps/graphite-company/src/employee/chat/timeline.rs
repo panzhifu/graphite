@@ -28,6 +28,9 @@ pub(super) struct TimelineEntry {
     pub(super) images: Vec<ChatImage>,
     pub(super) tools: Vec<ChatToolCall>,
     pub(super) status: Option<String>,
+    pub(super) task_id: Option<String>,
+    pub(super) task_title: Option<String>,
+    pub(super) task_status: Option<String>,
     pub(super) can_cancel: bool,
     pub(super) streaming: bool,
 }
@@ -75,6 +78,9 @@ impl TimelineKey {
             record.sender_employee_id.hash(&mut hasher);
             record.reply_to_sender_id.hash(&mut hasher);
             record.body.len().hash(&mut hasher);
+            record.task_id.hash(&mut hasher);
+            record.task_title.hash(&mut hasher);
+            record.task_status.hash(&mut hasher);
             record.deliveries.len().hash(&mut hasher);
             for delivery in &record.deliveries {
                 delivery.recipient_employee_id.hash(&mut hasher);
@@ -136,6 +142,9 @@ pub(super) fn build_timeline(
                     images: message.images.clone(),
                     tools: Vec::new(),
                     status: None,
+                    task_id: None,
+                    task_title: None,
+                    task_status: None,
                     can_cancel: false,
                     streaming: false,
                 },
@@ -153,6 +162,9 @@ pub(super) fn build_timeline(
                     images: Vec::new(),
                     tools: message.tools.clone(),
                     status: None,
+                    task_id: None,
+                    task_title: None,
+                    task_status: None,
                     can_cancel: false,
                     streaming: streaming && last_assistant == Some(index),
                 },
@@ -213,6 +225,9 @@ pub(super) fn build_timeline(
                 images: Vec::new(),
                 tools: Vec::new(),
                 status,
+                task_id: record.task_id.clone(),
+                task_title: record.task_title.clone(),
+                task_status: record.task_status.clone(),
                 can_cancel,
                 streaming: false,
             },
@@ -263,6 +278,9 @@ mod tests {
             reply_to_sender_id: reply_sender.map(str::to_owned),
             sender_employee_id: sender.into(),
             body: body.into(),
+            task_id: None,
+            task_title: None,
+            task_status: None,
             created_at: at,
             deliveries: vec![DeliveryRecord {
                 recipient_employee_id: recipient.into(),
@@ -336,5 +354,17 @@ mod tests {
             .unwrap();
         assert_eq!(processing.status.as_deref(), Some("processing"));
         assert!(processing.can_cancel);
+    }
+
+    #[test]
+    fn task_reference_fields_are_propagated_to_timeline_entries() {
+        let mut rec = record(11, "GH-0000", "GH-0001", "请处理任务", 30, None, None);
+        rec.task_id = Some("task-123".into());
+        rec.task_title = Some("日语学习任务".into());
+        rec.task_status = Some("Ready".into());
+        let timeline = build_timeline(&[], &[rec], "GH-0001", "甲", &roster(), false);
+        assert_eq!(timeline[0].task_id.as_deref(), Some("task-123"));
+        assert_eq!(timeline[0].task_title.as_deref(), Some("日语学习任务"));
+        assert_eq!(timeline[0].task_status.as_deref(), Some("Ready"));
     }
 }

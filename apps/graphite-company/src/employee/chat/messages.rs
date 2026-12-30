@@ -229,6 +229,39 @@ impl EmployeeView {
                         .child("（没有回复内容）"),
                 );
             }
+            if let Some(task_id) = &entry.task_id {
+                let mut label = String::from("任务");
+                if let Some(title) = entry
+                    .task_title
+                    .as_deref()
+                    .filter(|title| !title.is_empty())
+                {
+                    label.push_str(" · ");
+                    label.push_str(title);
+                }
+                if let Some(status) = entry
+                    .task_status
+                    .as_deref()
+                    .filter(|status| !status.is_empty())
+                {
+                    label.push_str(" · ");
+                    label.push_str(status);
+                }
+                label.push_str(" · ");
+                label.push_str(task_id);
+                content = content.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .rounded(px(8.))
+                        .bg(theme.primary.alpha(0.08))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .text_size(px(10.5))
+                        .text_color(theme.primary)
+                        .child(label),
+                );
+            }
             let mut header_text = entry.sender_name.clone();
             if let Some(recipient) = &entry.recipient_name {
                 header_text.push_str(&format!(" → {recipient}"));

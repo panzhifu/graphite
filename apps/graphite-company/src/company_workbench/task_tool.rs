@@ -193,6 +193,7 @@ fn query(ctx: &CompanyPermissionContext, args: &TaskQueryArgs) -> AgentResult<Va
                 .map(|task| {
                     json!({
                         "task_id": task.id().to_string(),
+                        "id": task.id().to_string(),
                         "title": task.title(),
                         "status": task.status().to_string(),
                         "priority": task.priority().as_str(),
@@ -553,7 +554,12 @@ fn validate_task_assignee(
 }
 
 fn task_json(task: &Task) -> AgentResult<Value> {
-    serde_json::to_value(task).map_err(|error| invalid(&format!("serialize task: {error}")))
+    let mut value =
+        serde_json::to_value(task).map_err(|error| invalid(&format!("serialize task: {error}")))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("task_id".into(), json!(task.id().to_string()));
+    }
+    Ok(value)
 }
 
 fn required_text<'a>(value: &'a str, key: &str) -> AgentResult<&'a str> {

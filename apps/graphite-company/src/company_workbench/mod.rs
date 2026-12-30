@@ -67,6 +67,7 @@ pub mod sandbox_tool;
 #[cfg(feature = "agent")]
 pub mod shell_tool;
 pub mod skill_bundle;
+pub mod skill_flags_tool;
 mod skill_git;
 #[cfg(feature = "agent")]
 pub mod skill_manage_tool;

@@ -13,7 +13,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::message_bus::{MessageBus, authorize_direct_message, validate_body};
+use super::canvas_task_repository::CanvasTaskRepository;
+use super::ledger::TaskLedger;
+use super::message_bus::{MessageBus, MessageRecord, authorize_direct_message, validate_body};
+use super::model::TaskId;
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::{DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
 
@@ -58,13 +61,13 @@ impl MessageOp {
                 "Query persisted company employee messages: inbox, sent, or one thread. Returns sender/recipient profiles, bodies, delivery status, errors and timestamps."
             }
             Self::Send => {
-                "Queue a persistent direct message to another active employee by employee id, display number, or exact name. The background worker delivers it in order when the recipient is idle and stores the recipient's final reply in the same thread. Cross-department messages require company.message.cross_department. Use company.message.query to read replies later."
+                "Queue a persistent direct message to another active employee by employee id, display number, or exact name. Optional task_id attaches a structured task reference so the recipient can operate on that task directly without searching. The background worker delivers it in order when the recipient is idle and stores the recipient's final reply in the same thread. Cross-department messages require company.message.cross_department. Use company.message.query to read replies later."
             }
             Self::Retry => {
                 "Requeue a failed delivery of a message you previously sent. Only the original sender may retry; the recipient must still be active and allowed by the message policy."
             }
             Self::Broadcast => {
-                "Queue one department broadcast to every active employee in a department and its sub-departments (excluding the sender). Requires company.message.broadcast_department; department heads may broadcast to their own department subtree, while the boss may choose any department. Each recipient gets an independent queued delivery and reply in the same thread."
+                "Queue one department broadcast to every active employee in a department and its sub-departments (excluding the sender). Optional task_id attaches a structured task reference. Requires company.message.broadcast_department; department heads may broadcast to their own department subtree, while the boss may choose any department. Each recipient gets an independent queued delivery and reply in the same thread."
             }
         }
     }
@@ -85,7 +88,8 @@ impl MessageOp {
                 "type": "object",
                 "properties": {
                     "to": {"type": "string", "description": "Recipient employee id (GH-xxxx), display number, or exact name."},
-                    "body": {"type": "string", "description": "Message body (1-8000 characters)."}
+                    "body": {"type": "string", "description": "Message body (1-8000 characters)."},
+                    "task_id": {"type": "string", "description": "Optional existing task id attached to this message; use it instead of describing or searching the task again."}
                 },
                 "required": ["to", "body"],
                 "additionalProperties": false
@@ -102,7 +106,8 @@ impl MessageOp {
                 "type": "object",
                 "properties": {
                     "department": {"type": "string", "description": "Department name; optional for department heads (defaults to own department), required for the boss."},
-                    "body": {"type": "string", "description": "Broadcast body (1-8000 characters)."}
+                    "body": {"type": "string", "description": "Broadcast body (1-8000 characters)."},
+                    "task_id": {"type": "string", "description": "Optional existing task id attached to this broadcast."}
                 },
                 "required": ["body"],
                 "additionalProperties": false
@@ -152,6 +157,8 @@ pub struct MessageQueryArgs {
 pub struct MessageSendArgs {
     pub to: String,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -166,6 +173,8 @@ pub struct MessageBroadcastArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub department: Option<String>,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 impl Tool<CompanyPermissionContext> for MessageTool {
@@ -294,9 +303,10 @@ fn query(ctx: &CompanyPermissionContext, args: &MessageQueryArgs) -> AgentResult
         .map(|value| value.clamp(1, 100) as usize)
         .unwrap_or(20);
     let bus = open_bus(ctx)?;
-    let messages = bus
+    let mut messages = bus
         .query(&ctx.actor, scope, thread_id, status, limit)
         .map_err(tool_error)?;
+    attach_task_metadata(ctx, &mut messages);
     let company = open_company(ctx)?;
     let roster = roster(&company)?;
     let rows: Vec<Value> = messages
@@ -312,6 +322,7 @@ fn send(ctx: &mut CompanyPermissionContext, args: &MessageSendArgs) -> AgentResu
         return Err(invalid("to must be a non-empty string"));
     }
     let body = validate_body(args.body.trim()).map_err(tool_error)?;
+    let task_id = resolve_task_reference(ctx, args.task_id.as_deref())?;
     let company = open_company(ctx)?;
     let recipient = company
         .profile(to, true)
@@ -324,15 +335,17 @@ fn send(ctx: &mut CompanyPermissionContext, args: &MessageSendArgs) -> AgentResu
         .map_err(tool_error)?;
     let mut bus = open_bus(ctx)?;
     let created = bus
-        .create_direct(&ctx.actor, &recipient_id, &body)
+        .create_direct(&ctx.actor, &recipient_id, &body, task_id.as_deref())
         .map_err(tool_error)?;
     audit(
         ctx,
         &recipient_id,
         "message.send",
         &format!(
-            "thread={} message={}",
-            created.thread_id, created.message_id
+            "thread={} message={} task={}",
+            created.thread_id,
+            created.message_id,
+            task_id.as_deref().unwrap_or("-")
         ),
     );
     let roster = roster(&company)?;
@@ -377,6 +390,7 @@ fn retry(ctx: &mut CompanyPermissionContext, args: &MessageRetryArgs) -> AgentRe
         message_id: retry.message_id,
         thread_id: retry.thread_id,
         recipient_employee_id: retry.recipient_employee_id,
+        task_id: retry.task_id,
     };
     Ok(queued_json(&created, &roster))
 }
@@ -386,6 +400,7 @@ fn broadcast(
     args: &MessageBroadcastArgs,
 ) -> AgentResult<Value> {
     let body = validate_body(args.body.trim()).map_err(tool_error)?;
+    let task_id = resolve_task_reference(ctx, args.task_id.as_deref())?;
     let company = open_company(ctx)?;
     let snapshot = company.directory().snapshot().map_err(|error| {
         tool_error(AppError::new(
@@ -455,7 +470,7 @@ fn broadcast(
     }
     let mut bus = open_bus(ctx)?;
     let (message_id, thread_id, ids) = bus
-        .create_many(&ctx.actor, &recipients, &body, 2)
+        .create_many(&ctx.actor, &recipients, &body, task_id.as_deref(), 2)
         .map_err(tool_error)?;
     let target_label = format!("department:{}", target.0);
     if let Err(error) = ctx.permissions.record_audit(
@@ -480,6 +495,7 @@ fn broadcast(
         "status": "queued",
         "department": {"id": target.0, "name": target.1},
         "recipient_count": ids.len(),
+        "task_id": task_id,
         "recipients": ids.iter().map(|id| employee_json(&roster, id)).collect::<Vec<_>>(),
         "message": "部门广播已进入后台投递队列；每位收件人的回复写入同一线程后可用 company.message.query 查看。"
     }))
@@ -517,6 +533,7 @@ fn queued_json(
         "thread_id": created.thread_id,
         "message_id": created.message_id,
         "recipient": employee_json(roster, &created.recipient_employee_id),
+        "task_id": created.task_id,
         "status": "queued",
         "message": "消息已进入后台投递队列；回复写入同一线程后可用 company.message.query 查看。"
     })
@@ -579,12 +596,21 @@ fn message_json(
     message: &super::message_bus::MessageRecord,
     roster: &HashMap<String, EmployeeInfo>,
 ) -> Value {
+    let task = message.task_id.as_ref().map(|id| {
+        json!({
+            "task_id": id,
+            "title": message.task_title,
+            "status": message.task_status,
+        })
+    });
     json!({
         "message_id": message.message_id,
         "thread_id": message.thread_id,
         "reply_to_id": message.reply_to_id,
         "sender": employee_json(roster, &message.sender_employee_id),
         "body": message.body,
+        "task_id": message.task_id,
+        "task": task,
         "created_at": message.created_at,
         "deliveries": message.deliveries.iter().map(|delivery| json!({
             "recipient": employee_json(roster, &delivery.recipient_employee_id),
@@ -595,6 +621,48 @@ fn message_json(
             "completed_at": delivery.completed_at,
         })).collect::<Vec<_>>()
     })
+}
+
+fn resolve_task_reference(
+    ctx: &CompanyPermissionContext,
+    task_id: Option<&str>,
+) -> AgentResult<Option<String>> {
+    let Some(raw) = task_id.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let id = TaskId::parse(raw).map_err(|_| invalid("invalid task_id"))?;
+    let repository = CanvasTaskRepository::open_in_workspace(&ctx.workspace).map_err(tool_error)?;
+    let task = TaskLedger::new(repository).get(id).map_err(tool_error)?;
+    Ok(Some(task.id().to_string()))
+}
+
+fn attach_task_metadata(ctx: &CompanyPermissionContext, messages: &mut [MessageRecord]) {
+    if !messages.iter().any(|message| message.task_id.is_some()) {
+        return;
+    }
+    let Ok(repository) = CanvasTaskRepository::open_in_workspace(&ctx.workspace) else {
+        return;
+    };
+    let Ok(tasks) = TaskLedger::new(repository).list() else {
+        return;
+    };
+    let summaries: HashMap<String, (String, String)> = tasks
+        .into_iter()
+        .map(|task| {
+            (
+                task.id().to_string(),
+                (task.title().to_owned(), task.status().to_string()),
+            )
+        })
+        .collect();
+    for message in messages {
+        if let Some(id) = message.task_id.as_deref()
+            && let Some((title, status)) = summaries.get(id)
+        {
+            message.task_title = Some(title.clone());
+            message.task_status = Some(status.clone());
+        }
+    }
 }
 
 fn audit(ctx: &mut CompanyPermissionContext, target: &str, action: &str, detail: &str) {

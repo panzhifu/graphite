@@ -255,6 +255,18 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
             &["启用", "停用", "禁用", "开关", "enable", "disable"],
             "启用或停用已安装技能。",
         ),
+        "company.skill.set_global" => deferred_meta(
+            "skill",
+            SKILL,
+            &["全局", "共享", "global", "all"],
+            "将已安装技能设为全局技能（所有员工可见可加载）。",
+        ),
+        "company.skill.set_always_load" => deferred_meta(
+            "skill",
+            SKILL,
+            &["常驻", "始终", "读取", "always", "load", "pin"],
+            "将技能设为常驻技能（每轮始终注入完整正文）。",
+        ),
         "company.skill.read_file" => deferred_meta(
             "skill",
             SKILL,
@@ -335,7 +347,7 @@ pub fn company_tool_meta(name: &str) -> ToolMeta {
             .with_guidance("Git 工作区：需要隔离分支时使用 developer.worktree。"),
         "company.task" | "company.task.pull_request" => ToolMeta::direct("task")
             .with_keywords(&["任务", "流转", "审阅", "pull request", "pr", "task"])
-            .with_guidance("任务：查询/创建/分派/匹配负责人/流转任务；PR 关联用 company.task.pull_request。"),
+            .with_guidance("任务：查询/创建/分派/匹配负责人/流转任务；task_id 稳定，已知时直接传 task_id 不要重复 list 搜索；给下属发消息用 task_id 参数；PR 关联用 company.task.pull_request。"),
         "company.project.query" => ToolMeta::direct("project")
             .with_keywords(&["项目", "仓库", "project", "repository"])
             .with_guidance("项目：查询已登记项目；维护操作在需要时通过 tool_search 发现。"),
