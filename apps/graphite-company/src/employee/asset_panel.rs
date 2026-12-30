@@ -282,6 +282,14 @@ impl AssetPanel {
                                 skill.checksum.clone()
                             },
                         ));
+                        rows.push((
+                            "本地修改".into(),
+                            if skill.locally_modified {
+                                "是（更新前需确认覆盖）".into()
+                            } else {
+                                "否".into()
+                            },
+                        ));
                         rows.push(("文档节点".into(), skill.document_id.clone()));
                     }
                 }

@@ -182,6 +182,7 @@ impl Render for EmployeeView {
             || self.task_panel.is_some()
             || self.document_panel.is_some()
             || self.asset_panel.is_some()
+            || self.skill_market_panel.is_some()
             || self.plugin_panel.is_some();
         let drawer = if side_panel_open {
             None
@@ -404,6 +405,7 @@ impl Render for EmployeeView {
                             || view.task_panel.is_some()
                             || view.document_panel.is_some()
                             || view.asset_panel.is_some()
+                            || view.skill_market_panel.is_some()
                             || view.plugin_panel.is_some()
                         {
                             view.close_side_panels(None, window, cx);
@@ -482,6 +484,17 @@ impl Render for EmployeeView {
                         )
                     })
                     .when_some(self.asset_panel.as_ref(), |row, panel| {
+                        row.child(
+                            div()
+                                .h_full()
+                                .w(px(width))
+                                .flex_shrink_0()
+                                .py(px(10.))
+                                .pr(px(10.))
+                                .child(panel.clone()),
+                        )
+                    })
+                    .when_some(self.skill_market_panel.as_ref(), |row, panel| {
                         row.child(
                             div()
                                 .h_full()

@@ -292,7 +292,8 @@ pub fn edit_skill_content(
         source_kind: summary.source_kind.clone(),
         source_uri: summary.source_uri.clone(),
         source_ref: summary.source_ref.clone(),
-        checksum: String::new(),
+        checksum: summary.checksum.clone(),
+        locally_modified: true,
         resources: summary.resources.clone(),
         installed_at: summary.installed_at,
         updated_at: now(),
@@ -310,6 +311,41 @@ pub fn delete_skill(config_root: &Path, skill_id: &str) -> AppResult<bool> {
     let workspace = CompanyWorkspace::new(config_root);
     workspace.open_skills()?.delete(document_id)?;
     Ok(true)
+}
+
+/// Create placeholder skill documents for every skill id assigned to an
+/// employee profile but missing a skills-canvas document. Returns how many
+/// placeholders were created.
+pub fn ensure_profile_skills(config_root: &Path) -> AppResult<usize> {
+    let overview = config_root.join("agent-company/overview");
+    if !overview.is_dir() {
+        return Ok(0);
+    }
+    let company = DirectoryCompany::open_at(config_root)
+        .map_err(|error| AppError::new(ErrorCode::StorageIoError, error.to_string()))?;
+    let profiles = company
+        .profiles()
+        .map_err(|error| AppError::new(ErrorCode::StorageIoError, error))?;
+    let mut created = 0usize;
+    for profile in profiles {
+        for skill in profile.skills {
+            if !graphite_company_model::valid_skill_id(&skill) {
+                log::warn!(target: "company.skill", "skip invalid profile skill id: {skill}");
+                continue;
+            }
+            match read_skill(config_root, &skill) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    ensure_skill(config_root, &skill, None)?;
+                    created += 1;
+                }
+                Err(error) => {
+                    log::warn!(target: "company.skill", "skip unreadable skill {skill}: {error}");
+                }
+            }
+        }
+    }
+    Ok(created)
 }
 
 /// Active employees whose profile still lists `skill_id`.
@@ -332,6 +368,36 @@ pub fn skill_assigned_employees(config_root: &Path, skill_id: &str) -> AppResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ensure_profile_skills_creates_missing_placeholders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let _directory = pg_employee::directory::EmployeeDirectory::open_at(root).unwrap();
+        let company = DirectoryCompany::open_at(root).unwrap();
+        create_local_skill(root, "existing-skill", "已有技能", "说明", "# 已有技能\n").unwrap();
+        let employee_id = company
+            .add_trial(&pg_employee::directory::compat::StaffEdit {
+                name: "测试员工".into(),
+                direction: "测试".into(),
+                acting: None,
+                manager_id: None,
+                role_ids: Vec::new(),
+                skills: vec!["existing-skill".into(), "missing-skill".into()],
+            })
+            .unwrap();
+        assert!(read_skill(root, "missing-skill").unwrap().is_none());
+        let created = ensure_profile_skills(root).unwrap();
+        assert_eq!(created, 1);
+        assert!(read_skill(root, "missing-skill").unwrap().is_some());
+        assert_eq!(
+            ensure_profile_skills(root).unwrap(),
+            0,
+            "existing placeholders must not be recreated"
+        );
+        let profile = company.profile(&employee_id, false).unwrap();
+        assert_eq!(profile.skills, vec!["existing-skill", "missing-skill"]);
+    }
 
     #[test]
     fn ensure_skill_reuses_mapping_and_recreates_missing_node() {

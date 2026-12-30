@@ -713,7 +713,11 @@ pub fn install_from_source(
     }
 }
 
-pub fn update_skill(config_root: &Path, skill_id: &str) -> Result<InstallOutcome, String> {
+pub fn update_skill(
+    config_root: &Path,
+    skill_id: &str,
+    force: bool,
+) -> Result<InstallOutcome, String> {
     let document = skill_store::read_skill(config_root, skill_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("技能不存在：{skill_id}"))?;
@@ -723,6 +727,13 @@ pub fn update_skill(config_root: &Path, skill_id: &str) -> Result<InstallOutcome
         .ok_or_else(|| format!("技能 {skill_id} 缺少技能元数据"))?;
     if skill.source_uri.is_empty() {
         return Err(format!("技能 {skill_id} 没有记录市场来源，无法更新"));
+    }
+    let locally_modified =
+        skill.locally_modified || (!skill.source_uri.is_empty() && skill.checksum.is_empty());
+    if locally_modified && !force {
+        return Err(format!(
+            "技能 {skill_id} 已被本地修改，继续更新会覆盖本地内容；确认覆盖请设置 force=true"
+        ));
     }
     let preferred = if skill.source_kind == "registry" {
         None

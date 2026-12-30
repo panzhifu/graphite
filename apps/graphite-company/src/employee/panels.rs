@@ -6,6 +6,7 @@ use super::{
     plugin_panel::{PluginPanel, PluginPanelEvent},
     project_canvas::{ProjectCanvas, ProjectCanvasEvent},
     project_diff::{ProjectDiffPanel, ProjectDiffPanelEvent},
+    skill_market_panel::{SkillMarketPanel, SkillMarketPanelEvent},
     store::EmployeeStore as _,
     task_panel::{TaskPanel, TaskPanelEvent},
 };
@@ -84,6 +85,28 @@ impl EmployeeView {
         )
         .detach();
         self.plugin_panel = Some(panel);
+        cx.notify();
+    }
+
+    pub(super) fn open_skill_market_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        let panel = cx.new(|cx| SkillMarketPanel::new(window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |view, source, event: &SkillMarketPanelEvent, window, cx| {
+                if view.skill_market_panel.as_ref() != Some(source) {
+                    return;
+                }
+                if matches!(event, SkillMarketPanelEvent::Close) {
+                    view.close_side_panels(None, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.skill_market_panel = Some(panel);
         cx.notify();
     }
 
@@ -216,6 +239,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.asset_panel = None;
+        self.skill_market_panel = None;
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| DocumentPanel::new_with_selection(window, canvas, selected, cx));
         cx.subscribe_in(
@@ -225,8 +249,9 @@ impl EmployeeView {
                 if view.document_panel.as_ref() != Some(source) {
                     return;
                 }
-                if matches!(event, DocumentPanelEvent::Close) {
-                    view.close_side_panels(None, window, cx);
+                match event {
+                    DocumentPanelEvent::Close => view.close_side_panels(None, window, cx),
+                    DocumentPanelEvent::OpenSkillMarket => view.open_skill_market_panel(window, cx),
                 }
             },
         )
@@ -257,6 +282,7 @@ impl EmployeeView {
         self.task_panel = None;
         self.document_panel = None;
         self.asset_panel = None;
+        self.skill_market_panel = None;
         self.plugin_panel = None;
         self.focus.focus(window, cx);
         if employee.is_some() {

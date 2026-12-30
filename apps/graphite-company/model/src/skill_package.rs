@@ -103,10 +103,25 @@ pub fn parse_skill_md(text: &str) -> Result<SkillPackageManifest, String> {
         return Err("SKILL.md description 超过 1024 字符".into());
     }
     let body = rest.join("\n").trim().to_owned();
+    const GENERIC_HEADINGS: [&str; 8] = [
+        "when to use this skill",
+        "when to use",
+        "instructions",
+        "overview",
+        "introduction",
+        "usage",
+        "about",
+        "getting started",
+    ];
     let derived_title = body
         .lines()
         .find_map(|line| line.strip_prefix("# ").map(str::trim))
-        .filter(|line| !line.is_empty())
+        .filter(|line| {
+            !line.is_empty()
+                && !GENERIC_HEADINGS
+                    .iter()
+                    .any(|generic| line.eq_ignore_ascii_case(generic))
+        })
         .map(str::to_owned)
         .unwrap_or_else(|| name.clone());
     Ok(SkillPackageManifest {
@@ -146,6 +161,21 @@ mod tests {
         assert_eq!(manifest.version, "1.2.0");
         assert_eq!(manifest.title, "Rust 工程实践");
         assert!(manifest.body.starts_with("# Rust 工程实践"));
+    }
+
+    #[test]
+    fn prefers_explicit_title_and_falls_back_for_generic_headings() {
+        let titled = parse_skill_md(
+            "---\nname: demo\ndescription: 说明\ntitle: 明确标题\n---\n\n# 正文标题\n",
+        )
+        .unwrap();
+        assert_eq!(titled.title, "明确标题");
+
+        let generic = parse_skill_md(
+            "---\nname: internal-comms\ndescription: 说明\n---\n\n# When to use this skill\n\n正文\n",
+        )
+        .unwrap();
+        assert_eq!(generic.title, "internal-comms");
     }
 
     #[test]

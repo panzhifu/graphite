@@ -15,6 +15,7 @@ mod project_canvas;
 mod project_diff;
 mod render;
 mod settings;
+mod skill_market_panel;
 pub(crate) mod store;
 mod task_panel;
 mod unread;
@@ -49,6 +50,7 @@ use pg_employee::directory::Employee;
 use plugin_panel::PluginPanel;
 use project_canvas::ProjectCanvas;
 use project_diff::ProjectDiffPanel;
+use skill_market_panel::SkillMarketPanel;
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use store::EmployeeStore as _;
 use task_panel::TaskPanel;
@@ -94,6 +96,7 @@ pub(crate) struct EmployeeView {
     task_panel: Option<Entity<TaskPanel>>,
     document_panel: Option<Entity<DocumentPanel>>,
     asset_panel: Option<Entity<AssetPanel>>,
+    skill_market_panel: Option<Entity<SkillMarketPanel>>,
     plugin_panel: Option<Entity<PluginPanel>>,
     project_canvas: Option<Entity<ProjectCanvas>>,
     project_diff: Option<Entity<ProjectDiffPanel>>,
@@ -164,6 +167,7 @@ impl EmployeeView {
             task_panel: None,
             document_panel: None,
             asset_panel: None,
+            skill_market_panel: None,
             plugin_panel: None,
             project_canvas: None,
             project_diff: None,
@@ -354,6 +358,7 @@ impl EmployeeView {
         self.task_panel = None;
         self.document_panel = None;
         self.asset_panel = None;
+        self.skill_market_panel = None;
         self.plugin_panel = None;
         self.project_canvas = None;
         self.project_diff = None;
@@ -412,6 +417,7 @@ impl EmployeeView {
         self.task_panel = None;
         self.document_panel = None;
         self.asset_panel = None;
+        self.skill_market_panel = None;
         self.plugin_panel = None;
         self.project_canvas = None;
         self.project_diff = None;

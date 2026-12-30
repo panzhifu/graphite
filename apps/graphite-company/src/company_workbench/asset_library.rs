@@ -33,6 +33,7 @@ pub struct SkillAsset {
     pub source_kind: String,
     pub source_uri: String,
     pub checksum: String,
+    pub locally_modified: bool,
     pub resource_count: usize,
     pub document_id: String,
 }
@@ -190,6 +191,9 @@ pub fn query_assets(
             .sort_by(|left, right| left.project_id.cmp(&right.project_id));
     }
     if matches!(kind, "all" | "skill") {
+        if let Err(error) = skill_store::ensure_profile_skills(config_root) {
+            log::warn!(target: "company.skill", "repair profile skill documents failed: {error}");
+        }
         for document in skill_store::list_skills(config_root).map_err(|error| error.to_string())? {
             let Some(skill) = &document.skill else {
                 continue;
@@ -212,6 +216,7 @@ pub fn query_assets(
                     source_kind: skill.source_kind.clone(),
                     source_uri: skill.source_uri.clone(),
                     checksum: skill.checksum.clone(),
+                    locally_modified: skill.locally_modified,
                     resource_count: skill.resource_count,
                     document_id: document.document_id.to_string(),
                 });

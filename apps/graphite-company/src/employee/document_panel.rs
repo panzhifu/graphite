@@ -17,6 +17,7 @@ use pg_model::NodeId;
 
 pub(super) enum DocumentPanelEvent {
     Close,
+    OpenSkillMarket,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +167,7 @@ fn load_documents(canvas: DocumentCanvas) -> Result<Vec<CompanyDocument>, String
 impl Render for DocumentPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let header = h_flex()
+        let mut header = h_flex()
             .w_full()
             .h(px(64.))
             .flex_shrink_0()
@@ -182,7 +183,16 @@ impl Render for DocumentPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.canvas.title()),
             )
-            .child(div().flex_1())
+            .child(div().flex_1());
+        if self.canvas == DocumentCanvas::Skills {
+            header = header.child(self.button(
+                "document-open-skill-market",
+                "技能市场",
+                cx,
+                |_, cx| cx.emit(DocumentPanelEvent::OpenSkillMarket),
+            ));
+        }
+        let header = header
             .child(self.button("document-refresh", "刷新", cx, |panel, cx| {
                 panel.reload(cx)
             }))

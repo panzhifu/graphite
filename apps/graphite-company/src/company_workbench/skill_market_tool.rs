@@ -76,7 +76,7 @@ impl SkillOp {
                 "Install or update a skill from a configured market source into the standalone company skills canvas, including its SKILL.md and references/scripts/assets resource assets. Requires company.skill.manage and user approval."
             }
             Self::Update => {
-                "Re-fetch an installed skill from its recorded market source and update it when checksum changed. Requires company.skill.manage and user approval."
+                "Re-fetch an installed skill from its recorded market source and update it when the source changed. Refuses locally modified skills unless force=true is set. Requires company.skill.manage and user approval."
             }
             Self::Uninstall => {
                 "Remove an installed skill node and its index mapping. Refuses while the skill is assigned to any employee. Requires company.skill.manage and user approval."
@@ -85,7 +85,7 @@ impl SkillOp {
                 "Enable or disable an installed skill. Disabled skills are hidden from knowledge summaries and company.skill.load. Requires company.skill.manage."
             }
             Self::ReadFile => {
-                "Read a bundled resource file (references/..., scripts/..., assets/...) of a skill assigned to the calling employee. Returns UTF-8 text or base64 for binary resources up to 512 KiB."
+                "Read a bundled resource file (examples/..., references/..., scripts/..., assets/... or another bundled directory) of a skill assigned to the calling employee. Returns UTF-8 text or base64 for binary resources up to 512 KiB."
             }
             Self::SourceQuery => {
                 "List configured skill market sources (local directory, GitHub repository, or JSON registry)."
@@ -116,7 +116,16 @@ impl SkillOp {
                 "required": ["source_id", "skill_id"],
                 "additionalProperties": false
             }),
-            Self::Update | Self::Uninstall => json!({
+            Self::Update => json!({
+                "type": "object",
+                "properties": {
+                    "skill_id": {"type": "string"},
+                    "force": {"type": "boolean", "description": "Overwrite a locally modified skill with the source version."}
+                },
+                "required": ["skill_id"],
+                "additionalProperties": false
+            }),
+            Self::Uninstall => json!({
                 "type": "object",
                 "properties": {"skill_id": {"type": "string"}},
                 "required": ["skill_id"],
@@ -267,6 +276,8 @@ pub struct SkillInstallArgs {
 #[serde(deny_unknown_fields)]
 pub struct SkillUpdateArgs {
     pub skill_id: String,
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -465,7 +476,7 @@ fn execute(
         }
         (SkillOp::Update, SkillMarketArgs::Update(args)) => {
             let skill_id = required_str(&args.skill_id, "skill_id")?;
-            let outcome = skill_market::update_skill(root, skill_id)
+            let outcome = skill_market::update_skill(root, skill_id, args.force)
                 .map_err(|error| tool_error_with(op.name(), error))?;
             audit(
                 ctx,

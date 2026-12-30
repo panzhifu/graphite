@@ -19,9 +19,9 @@ use super::workspace_store::{CompanyDocument, CompanyWorkspace, SkillDraft};
 
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-const MAX_FILES: usize = 128;
+const MAX_FILES: usize = 256;
 const MAX_READ_BYTES: usize = 512 * 1024;
-const RESOURCE_ROOTS: [&str; 3] = ["references", "scripts", "assets"];
+const IGNORED_RESOURCE_DIRS: [&str; 2] = ["target", "node_modules"];
 
 #[derive(Debug, Clone)]
 pub struct PackageFile {
@@ -178,6 +178,30 @@ fn walk_resources(
     Ok(())
 }
 
+fn resource_roots(root: &Path) -> Result<Vec<String>, String> {
+    let mut roots = Vec::new();
+    let entries = fs::read_dir(root)
+        .map_err(|error| format!("读取技能目录 {} 失败：{error}", root.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取技能目录条目失败：{error}"))?;
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || IGNORED_RESOURCE_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|error| format!("读取技能资源目录 {name} 失败：{error}"))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("技能资源不能是符号链接：{name}"));
+        }
+        if metadata.is_dir() {
+            roots.push(name);
+        }
+    }
+    roots.sort();
+    Ok(roots)
+}
+
 /// Read and validate a local skill package directory.
 pub fn load_package(root: &Path) -> Result<SkillPackage, String> {
     if !root.is_dir() {
@@ -201,8 +225,8 @@ pub fn load_package(root: &Path) -> Result<SkillPackage, String> {
         parse_skill_md(&text).map_err(|error| format!("{}: {error}", skill_path.display()))?;
     let mut files = Vec::new();
     let mut total = 0usize;
-    for root_name in RESOURCE_ROOTS {
-        walk_resources(root, root_name, &mut files, &mut total)?;
+    for root_name in resource_roots(root)? {
+        walk_resources(root, &root_name, &mut files, &mut total)?;
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     let mut hasher = Sha256::new();
@@ -268,6 +292,7 @@ pub fn install_package(
         skill_store::read_skill(config_root, skill_id).map_err(|error| error.to_string())?;
     if let Some(document) = &existing
         && let Some(skill) = &document.skill
+        && !skill.locally_modified
         && !skill.checksum.is_empty()
         && skill.checksum == package.checksum
     {
@@ -317,6 +342,7 @@ pub fn install_package(
         source_uri: source_uri.to_owned(),
         source_ref: source_ref.to_owned(),
         checksum: package.checksum.clone(),
+        locally_modified: false,
         resources,
         installed_at,
         updated_at: timestamp,
@@ -456,6 +482,7 @@ mod tests {
     fn write_package(root: &Path, name: &str) {
         fs::create_dir_all(root.join("references")).unwrap();
         fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::create_dir_all(root.join("examples")).unwrap();
         fs::write(
             root.join("SKILL.md"),
             format!("---\nname: {name}\ndescription: 测试技能\nversion: 1.0.0\n---\n\n# 测试技能\n\n正文"),
@@ -463,6 +490,7 @@ mod tests {
         .unwrap();
         fs::write(root.join("references/guide.md"), "参考内容").unwrap();
         fs::write(root.join("scripts/run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+        fs::write(root.join("examples/sample.md"), "示例内容").unwrap();
     }
 
     #[test]
@@ -472,7 +500,7 @@ mod tests {
         write_package(&pkg, "demo-skill");
         let package = load_package(&pkg).unwrap();
         assert_eq!(package.manifest.name, "demo-skill");
-        assert_eq!(package.files.len(), 2);
+        assert_eq!(package.files.len(), 3);
         assert!(
             package
                 .files
@@ -485,8 +513,16 @@ mod tests {
                 .iter()
                 .any(|file| file.path == "scripts/run.sh")
         );
+        assert!(
+            package
+                .files
+                .iter()
+                .any(|file| file.path == "examples/sample.md")
+        );
         assert!(!package.checksum.is_empty());
         assert!(!valid_resource_path("../escape.md"));
+        assert!(!valid_resource_path(".hidden/file"));
+        assert!(valid_resource_path("examples/sample.md"));
     }
 
     #[test]
@@ -497,13 +533,13 @@ mod tests {
         let config = dir.path().join("config");
         let outcome =
             install_package(&config, "demo-skill", "local", "local-src", ".", &pkg).unwrap();
-        assert_eq!(outcome.resource_count, 2);
+        assert_eq!(outcome.resource_count, 3);
         assert!(!outcome.up_to_date);
         let document = skill_store::read_skill(&config, "demo-skill")
             .unwrap()
             .unwrap();
         let skill = document.skill.as_ref().unwrap();
-        assert_eq!(skill.resources.len(), 2);
+        assert_eq!(skill.resources.len(), 3);
         assert_eq!(skill.version, "1.0.0");
         // Idempotent reinstall reports up-to-date without a new version.
         let again =
@@ -524,5 +560,9 @@ mod tests {
         let text = read_skill_resource(&config, &employee_id, "demo-skill", "references/guide.md")
             .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(text["content"], "参考内容");
+        let example =
+            read_skill_resource(&config, &employee_id, "demo-skill", "examples/sample.md")
+                .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(example["content"], "示例内容");
     }
 }

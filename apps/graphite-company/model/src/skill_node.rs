@@ -30,6 +30,9 @@ pub struct SkillDocument {
     pub source_ref: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub checksum: String,
+    /// True when the installed content was edited locally and differs from its source package.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locally_modified: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<SkillResource>,
     pub installed_at: i64,
@@ -55,6 +58,10 @@ fn default_enabled() -> bool {
     true
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl SkillDocument {
     pub fn new(
         skill_id: impl Into<String>,
@@ -72,6 +79,7 @@ impl SkillDocument {
             source_uri: String::new(),
             source_ref: String::new(),
             checksum: String::new(),
+            locally_modified: false,
             resources: Vec::new(),
             installed_at: 0,
             updated_at: 0,
@@ -91,20 +99,24 @@ pub fn valid_skill_id(skill_id: &str) -> bool {
         && !skill_id.contains("--")
 }
 
-/// Resource paths are relative, slash-separated paths with no traversal.
+/// Resource paths are relative, slash-separated paths with no traversal or
+/// hidden components. Any top-level directory name is allowed.
 pub fn valid_resource_path(path: &str) -> bool {
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
         return false;
     }
     let mut components = path.split('/');
     let Some(first) = components.next() else {
         return false;
     };
-    if !matches!(first, "references" | "scripts" | "assets") {
+    if first.is_empty() || first.starts_with('.') {
         return false;
     }
     components.all(|component| {
-        !component.is_empty() && component != "." && component != ".." && !component.contains('\0')
+        !component.is_empty()
+            && component != "."
+            && component != ".."
+            && !component.starts_with('.')
     })
 }
 

@@ -30,7 +30,7 @@ fn local_source_search_and_source_config_round_trip() {
     assert_eq!(outcome.resource_count, 1);
     let result = search_market(&config, None, Some("local-dev")).unwrap();
     assert!(result.skills[0].installed);
-    let update = update_skill(&config, "demo-skill").unwrap();
+    let update = update_skill(&config, "demo-skill", false).unwrap();
     assert!(update.up_to_date);
     let sources = remove_source(&config, "local-dev").unwrap();
     assert!(sources.is_empty());
@@ -122,6 +122,62 @@ fn github_source_syncs_and_installs_from_a_repository() {
     let outcome = install_from_source(&config, "github-dev", "git-skill", None).unwrap();
     assert_eq!(outcome.resource_count, 1);
     assert_eq!(outcome.skill_id, "git-skill");
+}
+
+#[test]
+fn update_refuses_locally_modified_skill_unless_forced() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let skills_root = dir.path().join("market");
+    let skill_dir = skills_root.join("demo");
+    fs::create_dir_all(skill_dir.join("examples")).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: 演示技能\nversion: 1.0.0\n---\n\n# 演示技能\n\n原文",
+    )
+    .unwrap();
+    fs::write(skill_dir.join("examples/a.md"), "example").unwrap();
+    add_source(
+        &config,
+        SkillSource::Local {
+            id: "local-dev".into(),
+            path: skills_root.to_string_lossy().into_owned(),
+        },
+    )
+    .unwrap();
+    let outcome = install_from_source(&config, "local-dev", "demo-skill", None).unwrap();
+    assert_eq!(outcome.resource_count, 1);
+    skill_store::edit_skill_content(
+        &config,
+        "demo-skill",
+        skill_store::SkillContentPatch {
+            title: Some("中文技能".into()),
+            description: Some("中文化".into()),
+            markdown: Some("# 中文技能\n\n本地译文".into()),
+        },
+        None,
+    )
+    .unwrap();
+    let edited = skill_store::read_skill(&config, "demo-skill")
+        .unwrap()
+        .unwrap();
+    assert!(edited.skill.as_ref().unwrap().locally_modified);
+
+    let refused = update_skill(&config, "demo-skill", false).unwrap_err();
+    assert!(refused.contains("本地修改"), "{refused}");
+    let forced = update_skill(&config, "demo-skill", true).unwrap();
+    assert!(!forced.up_to_date);
+    let restored = skill_store::read_skill(&config, "demo-skill")
+        .unwrap()
+        .unwrap();
+    let skill = restored.skill.as_ref().unwrap();
+    assert!(!skill.locally_modified);
+    assert_eq!(restored.title, "演示技能");
+    assert!(restored.markdown.contains("原文"));
+    let resource = skill_store::read_skill(&config, "demo-skill")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resource.skill.as_ref().unwrap().resources.len(), 1);
 }
 
 #[test]

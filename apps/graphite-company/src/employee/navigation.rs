@@ -20,14 +20,16 @@ impl EmployeeView {
             .map(|panel| panel.read(cx).canvas());
         let document_active =
             document_canvas == Some(crate::employee::document_panel::DocumentCanvas::Documents);
-        let skill_active =
-            document_canvas == Some(crate::employee::document_panel::DocumentCanvas::Skills);
+        let skill_active = document_canvas
+            == Some(crate::employee::document_panel::DocumentCanvas::Skills)
+            || self.skill_market_panel.is_some();
         let employee_active = self.panel.is_none()
             && self.task_panel.is_none()
             && !document_active
             && !skill_active
             && !asset_active
             && self.plugin_panel.is_none()
+            && self.skill_market_panel.is_none()
             && self.project_canvas.is_none();
         let project_active = self.project_canvas.is_some();
         let task_active = self.task_panel.is_some();
