@@ -74,6 +74,17 @@ fn representative_queries_find_expected_deferred_tools() {
         ("终端", &["developer.terminal.open"]),
         ("任务匹配", &["company.task.match"]),
         ("project register", &["company.project.register"]),
+        (
+            "帮我把 Tide 项目的优先级调到最高",
+            &["company.project.update"],
+        ),
+        ("给所有在职员工广播一条通知", &["company.message.broadcast"]),
+        ("查看我的工作记忆", &["company.memory.query"]),
+        ("搜索可以安装的技能", &["company.skill.search"]),
+        ("查看 GitHub issue", &["company.github.query"]),
+        ("打开项目目录终端", &["developer.terminal.open"]),
+        ("招聘一个新员工", &["company.member.recruit"]),
+        ("把任务分配给最合适的人", &["company.task.match"]),
     ];
     for (query, expected) in cases {
         let value = search(&registry, query);
