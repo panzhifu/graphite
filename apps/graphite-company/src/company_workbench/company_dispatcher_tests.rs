@@ -85,3 +85,28 @@ fn representative_queries_find_expected_deferred_tools() {
         }
     }
 }
+
+#[test]
+fn search_index_cache_reuses_catalog_and_invalidates_changes() {
+    let registry = Arc::new(CompanyToolRegistry::new());
+    let resolved = registry.resolve(CompanyProfile::Boss, &PermissionAccess::operator());
+    let specs = resolved.specs();
+    let first = cached_search_index(specs);
+    let second = cached_search_index(specs);
+    assert!(Arc::ptr_eq(&first, &second));
+
+    let mut changed = specs.to_vec();
+    changed.push(pg_agent_core::ToolSpec {
+        name: "company.temporary.searchable".into(),
+        description: "Temporary tool for cache invalidation".into(),
+        parameters: json!({"type": "object"}),
+        risk: pg_agent_core::ToolRisk::ReadOnly,
+        meta: pg_tool_api::ToolMeta::deferred("temporary"),
+        ..Default::default()
+    });
+    let third = cached_search_index(&changed);
+    assert!(!Arc::ptr_eq(&first, &third));
+    let again = cached_search_index(&changed);
+    assert!(Arc::ptr_eq(&third, &again));
+    assert!(Arc::ptr_eq(&cached_search_index(specs), &first));
+}
