@@ -7,7 +7,9 @@
  *
  * - Windows: Windows Runtime toast via powershell.exe; clicking the toast (or
  *   its "回到终端" action) activates the terminal window that owns this run
- *   through a per-user `pi-task-notify://` protocol handler.
+ *   through a per-user `pi-task-notify://` protocol handler. The handler is a
+ *   `wscript.exe` launcher that starts the focus helper hidden, so no console
+ *   window appears when the toast is clicked.
  * - Kitty: OSC 99
  * - Other terminals: OSC 777
  *
@@ -18,7 +20,7 @@
  */
 
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -27,8 +29,17 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 const CONFIG_DIR = join(homedir(), ".pi", "agent");
 const CONFIG_PATH = join(CONFIG_DIR, "pi-task-notify.json");
 const FOCUS_SCRIPT_PATH = join(CONFIG_DIR, "pi-task-notify-focus.ps1");
+const FOCUS_LAUNCHER_PATH = join(CONFIG_DIR, "pi-task-notify-focus.vbs");
 const FOCUS_PROTOCOL = "pi-task-notify";
 const PREVIEW_LIMIT = 120;
+
+function windowsPaths(): { powershell: string; wscript: string } {
+	const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+	return {
+		powershell: join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+		wscript: join(systemRoot, "System32", "wscript.exe"),
+	};
+}
 
 interface NotifyConfig {
 	enabled: boolean;
@@ -82,7 +93,10 @@ using System.Runtime.InteropServices;
 
 public static class PiTaskNotifyFocus
 {
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -90,7 +104,34 @@ public static class PiTaskNotifyFocus
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const byte VK_MENU = 0x12;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
+    public static long FindWindowForPid(int pid)
+    {
+        long found = 0;
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+        {
+            uint windowPid;
+            GetWindowThreadProcessId(hWnd, out windowPid);
+            if ((int)windowPid == pid && IsWindowVisible(hWnd))
+            {
+                found = hWnd.ToInt64();
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 
     public static bool Activate(long value)
     {
@@ -98,16 +139,36 @@ public static class PiTaskNotifyFocus
         IntPtr hwnd = new IntPtr(value);
         if (!IsWindow(hwnd)) return false;
         if (IsIconic(hwnd)) ShowWindowAsync(hwnd, 9);
+        else ShowWindowAsync(hwnd, 5);
+        if (GetForegroundWindow() == hwnd) return true;
+
+        bool ok = ForceForeground(hwnd);
+        if (!ok)
+        {
+            keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+            keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            ok = ForceForeground(hwnd);
+        }
+        if (!ok)
+        {
+            SwitchToThisWindow(hwnd, true);
+            ok = GetForegroundWindow() == hwnd;
+        }
+        return ok;
+    }
+
+    private static bool ForceForeground(IntPtr hwnd)
+    {
         IntPtr foreground = GetForegroundWindow();
         uint foregroundPid;
         uint foregroundThread = GetWindowThreadProcessId(foreground, out foregroundPid);
         uint currentThread = GetCurrentThreadId();
         AttachThreadInput(currentThread, foregroundThread, true);
-        ShowWindowAsync(hwnd, 5);
+        BringWindowToTop(hwnd);
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         bool ok = SetForegroundWindow(hwnd);
-        if (ok) BringWindowToTop(hwnd);
         AttachThreadInput(currentThread, foregroundThread, false);
-        return ok;
+        return ok && GetForegroundWindow() == hwnd;
     }
 }
 "@
@@ -117,7 +178,12 @@ $targetPid = 0
 if ($Uri -match "hwnd=(\d+)") { $hwndValue = [long]$Matches[1] }
 if ($Uri -match "pid=(\d+)") { $targetPid = [int]$Matches[1] }
 
-$activated = [PiTaskNotifyFocus]::Activate($hwndValue)
+$activated = $false
+if ($hwndValue -ne 0) { $activated = [PiTaskNotifyFocus]::Activate($hwndValue) }
+if (-not $activated -and $targetPid -gt 0) {
+    $windowHandle = [PiTaskNotifyFocus]::FindWindowForPid($targetPid)
+    if ($windowHandle -ne 0) { $activated = [PiTaskNotifyFocus]::Activate($windowHandle) }
+}
 if (-not $activated -and $targetPid -gt 0) {
     $target = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
     if ($target -and $target.MainWindowHandle -ne 0) {
@@ -130,8 +196,28 @@ if (-not $activated -and $targetPid -gt 0) {
         $activated = [bool]$shell.AppActivate($targetPid)
     } catch {}
 }
-exit 0
+if ($activated) { exit 0 }
+exit 1
 `;
+}
+
+function vbsString(value: string): string {
+	return `"${value.replace(/"/g, '""')}"`;
+}
+
+function focusLauncherScript(powershell: string): string {
+	return [
+		"Option Explicit",
+		"Dim sh, ps, helper, uri, command",
+		'Set sh = CreateObject("WScript.Shell")',
+		"If WScript.Arguments.Count = 0 Then WScript.Quit 0",
+		"uri = WScript.Arguments(0)",
+		`ps = ${vbsString(powershell)}`,
+		`helper = ${vbsString(FOCUS_SCRIPT_PATH)}`,
+		'command = Chr(34) & ps & Chr(34) & " -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File " & Chr(34) & helper & Chr(34) & " " & Chr(34) & uri & Chr(34)',
+		"sh.Run command, 0, False",
+		"",
+	].join("\r\n");
 }
 
 function registerWindowsFocusIntegration(): boolean {
@@ -140,14 +226,14 @@ function registerWindowsFocusIntegration(): boolean {
 	try {
 		mkdirSync(dirname(FOCUS_SCRIPT_PATH), { recursive: true });
 		writeFileSync(FOCUS_SCRIPT_PATH, focusScript(), "utf8");
-		const powershell = join(
-			process.env.SystemRoot ?? "C:\\Windows",
-			"System32",
-			"WindowsPowerShell",
-			"v1.0",
-			"powershell.exe",
-		);
-		const command = `"${powershell}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${FOCUS_SCRIPT_PATH}" "%1"`;
+		const { powershell, wscript } = windowsPaths();
+		let command: string;
+		if (existsSync(wscript)) {
+			writeFileSync(FOCUS_LAUNCHER_PATH, focusLauncherScript(powershell), "utf8");
+			command = `"${wscript}" //nologo "${FOCUS_LAUNCHER_PATH}" "%1"`;
+		} else {
+			command = `"${powershell}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${FOCUS_SCRIPT_PATH}" "%1"`;
+		}
 		const key = `HKCU\\Software\\Classes\\${FOCUS_PROTOCOL}`;
 		const reg = (args: string[]) => {
 			execFileSync("reg.exe", args, { windowsHide: true, timeout: 5000, stdio: "ignore" });
