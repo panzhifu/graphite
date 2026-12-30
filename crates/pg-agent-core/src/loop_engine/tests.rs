@@ -1,5 +1,5 @@
 use super::*;
-use crate::pending::{PendingInput, UserInput};
+use crate::interjection::{Interjection, InterjectionBuffer};
 use crate::{AGENT_SESSION_VERSION, ContextBudget, SessionId, ToolRisk, context_snapshot};
 use serde_json::json;
 use std::collections::VecDeque;
@@ -408,19 +408,19 @@ fn token_policy_compacts_history_and_persists_checkpoint() {
 
 struct StepAdapter {
     requests: std::sync::Arc<std::sync::Mutex<Vec<ModelRequest>>>,
-    pending: PendingInput,
+    interjections: InterjectionBuffer,
     responses: Mutex<VecDeque<ModelResponse>>,
-    /// Pending input queued at the start of the model call with this index.
-    queue_on_call: Vec<Option<UserInput>>,
+    /// Interjections pushed at the start of the model call with this index.
+    inject_on_call: Vec<Vec<Interjection>>,
 }
 
 impl StepAdapter {
-    fn new(pending: PendingInput, queue_on_call: Vec<Option<UserInput>>) -> Self {
+    fn new(interjections: InterjectionBuffer, inject_on_call: Vec<Vec<Interjection>>) -> Self {
         Self {
             requests: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            pending,
+            interjections,
             responses: Mutex::new(VecDeque::new()),
-            queue_on_call,
+            inject_on_call,
         }
     }
 
@@ -441,8 +441,10 @@ impl ModelAdapter for StepAdapter {
             requests.push(request.clone());
             requests.len() - 1
         };
-        if let Some(Some(input)) = self.queue_on_call.get(call_index) {
-            self.pending.push(input.clone());
+        if let Some(inputs) = self.inject_on_call.get(call_index) {
+            for input in inputs {
+                self.interjections.push(input.clone());
+            }
         }
         self.responses
             .lock()
@@ -453,32 +455,35 @@ impl ModelAdapter for StepAdapter {
 }
 
 #[test]
-fn queued_input_joins_the_turn_at_the_next_step_boundary() {
-    let pending = PendingInput::new();
+fn interjection_joins_the_turn_at_the_next_step_boundary() {
+    let interjections = InterjectionBuffer::new();
     let adapter = StepAdapter::new(
-        pending.clone(),
-        vec![Some(UserInput::text("顺便也检查测试")), None],
+        interjections.clone(),
+        vec![vec![Interjection::text("顺便也检查测试")], Vec::new()],
     )
     .respond(ModelResponse::tool_call("echo", json!({"text": "tool"})))
     .respond(ModelResponse::text("done"));
     let requests = adapter.requests.clone();
     let engine =
-        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_pending_input(pending.clone());
+        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_interjections(interjections.clone());
 
     let mut session = Session::new(SessionId::new("steer"));
-    let mut injected = Vec::new();
+    let mut batches = 0usize;
+    let mut delivered = Vec::new();
     engine
         .run_turn_stream(&mut session, "开始", &mut |event| {
-            if let AgentStreamEvent::InputInjected { id, input } = event {
-                injected.push((id, input.text));
+            if let AgentStreamEvent::InterjectionsDelivered { items } = event {
+                batches += 1;
+                delivered.extend(items.into_iter().map(|(id, input)| (id, input.text)));
             }
             Ok(())
         })
         .unwrap();
 
-    assert!(!pending.has_items());
-    assert_eq!(injected.len(), 1);
-    assert_eq!(injected[0].1, "顺便也检查测试");
+    assert!(interjections.is_empty());
+    assert_eq!(batches, 1);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].1, "顺便也检查测试");
     let requests = requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
     let texts: Vec<String> = requests[1]
@@ -505,20 +510,63 @@ fn queued_input_joins_the_turn_at_the_next_step_boundary() {
 }
 
 #[test]
-fn queued_input_during_the_final_response_reopens_the_turn() {
-    let pending = PendingInput::new();
-    let adapter = StepAdapter::new(pending.clone(), vec![Some(UserInput::text("等一下"))])
-        .respond(ModelResponse::text("第一段"))
-        .respond(ModelResponse::text("第二段"));
+fn multiple_interjections_deliver_in_one_batch() {
+    let interjections = InterjectionBuffer::new();
+    let adapter = StepAdapter::new(
+        interjections.clone(),
+        vec![
+            vec![Interjection::text("第一条"), Interjection::text("第二条")],
+            Vec::new(),
+        ],
+    )
+    .respond(ModelResponse::tool_call("echo", json!({"text": "tool"})))
+    .respond(ModelResponse::text("done"));
+    let engine =
+        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_interjections(interjections.clone());
+    let mut session = Session::new(SessionId::new("batch"));
+    let mut batches = 0usize;
+    engine
+        .run_turn_stream(&mut session, "开始", &mut |event| {
+            if let AgentStreamEvent::InterjectionsDelivered { items } = event {
+                batches += 1;
+                let texts: Vec<&str> = items.iter().map(|(_, input)| input.text.as_str()).collect();
+                assert_eq!(texts, vec!["第一条", "第二条"]);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(batches, 1);
+    assert!(interjections.is_empty());
+    let users = session
+        .events()
+        .filter_map(|event| match event {
+            SessionEvent::User { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(users.iter().any(|text| text.contains("第一条")));
+    assert!(users.iter().any(|text| text.contains("第二条")));
+}
+
+#[test]
+fn interjection_during_the_final_response_reopens_the_turn() {
+    let interjections = InterjectionBuffer::new();
+    let adapter = StepAdapter::new(
+        interjections.clone(),
+        vec![vec![Interjection::text("等一下")]],
+    )
+    .respond(ModelResponse::text("第一段"))
+    .respond(ModelResponse::text("第二段"));
     let requests = adapter.requests.clone();
     let engine =
-        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_pending_input(pending.clone());
+        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_interjections(interjections.clone());
 
     let mut session = Session::new(SessionId::new("reopen"));
     let reason = engine.run_turn(&mut session, "开始").unwrap();
 
     assert_eq!(reason, TurnEndReason::Completed);
-    assert!(!pending.has_items());
+    assert!(interjections.is_empty());
     assert_eq!(requests.lock().unwrap().len(), 2);
     let answers: Vec<String> = session
         .events()
@@ -531,17 +579,17 @@ fn queued_input_during_the_final_response_reopens_the_turn() {
 }
 
 #[test]
-fn queued_input_with_images_is_persisted_with_the_user_message() {
-    let pending = PendingInput::new();
-    let queued = UserInput {
+fn interjection_with_images_is_persisted_with_the_user_message() {
+    let interjections = InterjectionBuffer::new();
+    let queued = Interjection {
         text: "看这张图".into(),
         images: vec![ModelImage::new("image/png", "aGVsbG8=")],
     };
-    let adapter = StepAdapter::new(pending.clone(), vec![Some(queued)])
+    let adapter = StepAdapter::new(interjections.clone(), vec![vec![queued]])
         .respond(ModelResponse::text("first"))
         .respond(ModelResponse::text("second"));
     let engine =
-        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_pending_input(pending.clone());
+        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_interjections(interjections.clone());
 
     let mut session = Session::new(SessionId::new("images"));
     engine.run_turn(&mut session, "开始").unwrap();
@@ -556,21 +604,25 @@ fn queued_input_with_images_is_persisted_with_the_user_message() {
 }
 
 #[test]
-fn queued_input_behind_the_step_limit_stays_with_the_host() {
-    let pending = PendingInput::new();
-    let adapter = StepAdapter::new(pending.clone(), vec![Some(UserInput::text("晚到的"))])
-        .respond(ModelResponse::text("等不到这一步"));
+fn interjection_behind_the_step_limit_stays_with_the_host() {
+    let interjections = InterjectionBuffer::new();
+    let adapter = StepAdapter::new(
+        interjections.clone(),
+        vec![vec![Interjection::text("晚到的")]],
+    )
+    .respond(ModelResponse::text("等不到这一步"));
     let engine = AgentLoop::new(Box::new(adapter), EchoDispatcher)
         .with_step_limit(Some(1))
-        .with_pending_input(pending.clone());
+        .with_interjections(interjections.clone());
 
     let mut session = Session::new(SessionId::new("limit"));
     let reason = engine.run_turn(&mut session, "开始").unwrap();
 
     assert_eq!(reason, TurnEndReason::MaxSteps);
-    let leftover = pending.take_front().expect("leftover queued input");
-    assert_eq!(leftover.1, UserInput::text("晚到的"));
-    assert!(pending.take_front().is_none());
+    let leftover = interjections.drain();
+    assert_eq!(leftover.len(), 1);
+    assert_eq!(leftover[0].1, Interjection::text("晚到的"));
+    assert!(interjections.is_empty());
     assert!(
         !session
             .events()
@@ -579,12 +631,13 @@ fn queued_input_behind_the_step_limit_stays_with_the_host() {
 }
 
 #[test]
-fn cancelled_turn_leaves_queued_input_to_the_host() {
-    let pending = PendingInput::new();
-    let adapter = StepAdapter::new(pending.clone(), Vec::new()).respond(ModelResponse::text("x"));
+fn cancelled_turn_leaves_unsent_interjection_to_the_host() {
+    let interjections = InterjectionBuffer::new();
+    let adapter =
+        StepAdapter::new(interjections.clone(), Vec::new()).respond(ModelResponse::text("x"));
     let engine =
-        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_pending_input(pending.clone());
-    let queued = pending.push(UserInput::text("还在排队"));
+        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_interjections(interjections.clone());
+    let queued = interjections.push(Interjection::text("还没送达"));
 
     let mut session = Session::new(SessionId::new("cancel"));
     let token = CancellationToken::default();
@@ -595,15 +648,15 @@ fn cancelled_turn_leaves_queued_input_to_the_host() {
 
     assert!(matches!(error, AgentError::Cancelled));
     assert_eq!(
-        pending.snapshot(),
-        vec![(queued, UserInput::text("还在排队"))]
+        interjections.drain(),
+        vec![(queued, Interjection::text("还没送达"))]
     );
 }
 
 #[test]
-fn a_turn_without_a_pending_handle_ignores_nothing_and_completes() {
+fn a_turn_without_an_interjection_buffer_completes() {
     let adapter =
-        StepAdapter::new(PendingInput::new(), Vec::new()).respond(ModelResponse::text("ok"));
+        StepAdapter::new(InterjectionBuffer::new(), Vec::new()).respond(ModelResponse::text("ok"));
     let engine = AgentLoop::new(Box::new(adapter), EchoDispatcher);
     let mut session = Session::new(SessionId::new("plain"));
     assert_eq!(
@@ -613,27 +666,28 @@ fn a_turn_without_a_pending_handle_ignores_nothing_and_completes() {
 }
 
 #[test]
-fn cloned_loops_do_not_inherit_pending_input() {
-    let pending = PendingInput::new();
-    let adapter = StepAdapter::new(pending.clone(), Vec::new()).respond(ModelResponse::text("x"));
+fn cloned_loops_do_not_inherit_interjections() {
+    let interjections = InterjectionBuffer::new();
+    let adapter =
+        StepAdapter::new(interjections.clone(), Vec::new()).respond(ModelResponse::text("x"));
     let engine =
-        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_pending_input(pending.clone());
+        AgentLoop::new(Box::new(adapter), EchoDispatcher).with_interjections(interjections.clone());
 
     let derived = engine.clone();
 
-    assert!(derived.pending_input.is_none());
-    assert!(engine.pending_input.is_some());
+    assert!(derived.interjections.is_none());
+    assert!(engine.interjections.is_some());
 }
 
 #[test]
-fn subagent_built_from_a_host_loop_keeps_pending_input_for_the_host() {
-    let pending = PendingInput::new();
-    let queued = pending.push(UserInput::text("给主 Agent 的"));
+fn subagent_built_from_a_host_loop_keeps_interjections_for_the_host() {
+    let interjections = InterjectionBuffer::new();
+    let queued = interjections.push(Interjection::text("给主 Agent 的"));
 
     let child_model = MockModelAdapter::new();
     child_model.push_response(ModelResponse::text("子任务完成"));
-    let host_loop =
-        AgentLoop::new(Box::new(child_model), EchoDispatcher).with_pending_input(pending.clone());
+    let host_loop = AgentLoop::new(Box::new(child_model), EchoDispatcher)
+        .with_interjections(interjections.clone());
     let spawner = crate::LocalSubAgentSpawner::new(host_loop, 1);
 
     let parent = Session::new(SessionId::new("parent"));
@@ -643,8 +697,8 @@ fn subagent_built_from_a_host_loop_keeps_pending_input_for_the_host() {
 
     assert_eq!(result.reason, TurnEndReason::Completed);
     assert_eq!(
-        pending.snapshot(),
-        vec![(queued, UserInput::text("给主 Agent 的"))]
+        interjections.drain(),
+        vec![(queued, Interjection::text("给主 Agent 的"))]
     );
     assert!(!result.session.events().any(
         |event| matches!(event, SessionEvent::User { text } if text.contains("给主 Agent 的"))

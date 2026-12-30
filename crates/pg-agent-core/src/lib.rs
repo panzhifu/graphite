@@ -9,13 +9,13 @@ mod context_policy;
 mod deepseek;
 mod error;
 mod google;
+mod interjection;
 mod knowledge;
 mod loop_engine;
 mod mcp;
 mod model_info;
 mod openai_compatible;
 mod openai_responses;
-mod pending;
 mod permission;
 mod provider;
 mod session;
@@ -38,15 +38,15 @@ pub use context_policy::{ContextPolicy, ContextSpec, resolve_context_spec};
 pub use deepseek::{DeepSeekAdapter, DeepSeekConfig};
 pub use error::{AgentError, AgentResult};
 pub use google::{GoogleGenerativeAiAdapter, GoogleGenerativeAiConfig};
+pub use interjection::{Interjection, InterjectionBuffer, InterjectionId};
 pub use knowledge::{
     Knowledge, KnowledgeAction, KnowledgeArchive, KnowledgeAudit, KnowledgeBudget,
     KnowledgeFileStore, KnowledgeHit, KnowledgeItem, KnowledgeKey, KnowledgeKind,
-    KnowledgeMetadata, KnowledgeOutcome, KnowledgeQuery, KnowledgeStore,
+    KnowledgeMetadata, KnowledgeOutcome, KnowledgeQuery, KnowledgeStore, combine_lexical_semantic,
 };
 pub use loop_engine::{
     AgentLoop, Message, MockModelAdapter, ModelAction, ModelAdapter, ModelRequest, ModelResponse,
-    PeerMessageInput, StopReason, TokenUsage, TurnEndReason, TurnHook, TurnHookPayload,
-    format_interjection,
+    PeerMessageInput, StopReason, TokenUsage, TurnEndReason, format_interjection,
 };
 pub use mcp::{
     McpClient, McpConfig, McpRemoteTool, McpServerConfig, McpToolBridge, McpToolDispatcher,
@@ -58,7 +58,6 @@ pub use model_info::{
 };
 pub use openai_compatible::{OpenAiCompatibleAdapter, OpenAiCompatibleConfig};
 pub use openai_responses::{OpenAiResponsesAdapter, OpenAiResponsesConfig};
-pub use pending::{InputId, PendingInput, UserInput};
 pub use permission::{
     AllowAllApproval, ApprovalRequest, ApprovalResolver, DenyAllApproval, PermissionDecision,
     PermissionMode, PermissionPolicy, ToolRisk,
@@ -76,5 +75,5 @@ pub use subagent::{
 pub use token_meter::{
     ContextBreakdown, ContextSnapshot, context_snapshot, context_snapshot_with_spec,
 };
-pub use tool::{NoTools, ToolDispatcher, ToolInvocation};
+pub use tool::{NoTools, ToolDispatcher, ToolInvocation, ToolPreflight};
 pub use vision::ModelImage;

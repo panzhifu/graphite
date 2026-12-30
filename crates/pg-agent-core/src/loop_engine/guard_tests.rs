@@ -154,34 +154,56 @@ fn tool_search_loadout_is_written_to_session_events() {
     )));
 }
 
-struct RecordingHook {
-    events: Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl TurnHook for RecordingHook {
-    fn before_turn(&self, payload: &TurnHookPayload) {
-        self.events
-            .lock()
-            .unwrap()
-            .push(format!("before:{}", payload.model));
-    }
-
-    fn after_turn(&self, _payload: &TurnHookPayload, outcome: &TurnEndReason) {
-        self.events
-            .lock()
-            .unwrap()
-            .push(format!("after:{outcome:?}"));
-    }
-}
-
 #[test]
-fn turn_hooks_fire_before_and_after_completed_and_error_turns() {
+fn lifecycle_hooks_fire_before_and_after_completed_and_error_turns() {
+    use pg_hooks::{HookDispatcher, HookExecutor, HookInput, HookOutput, HookRuntime, HookSpec};
+
+    struct RecordingExecutor(Arc<std::sync::Mutex<Vec<String>>>);
+    impl HookExecutor for RecordingExecutor {
+        fn run(&self, spec: &HookSpec, input: &HookInput) -> Result<HookOutput, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{}:{:?}", spec.name, input.event));
+            Ok(HookOutput::allow())
+        }
+    }
+
+    fn runtime(events: Arc<std::sync::Mutex<Vec<String>>>) -> HookRuntime {
+        HookRuntime::new(
+            HookDispatcher::new(vec![
+                HookSpec::new(
+                    "start",
+                    pg_hooks::HookEvent::SessionStart,
+                    None,
+                    "start",
+                    pg_hooks::HookSource::User,
+                ),
+                HookSpec::new(
+                    "before",
+                    pg_hooks::HookEvent::BeforeTurn,
+                    None,
+                    "before",
+                    pg_hooks::HookSource::User,
+                ),
+                HookSpec::new(
+                    "after",
+                    pg_hooks::HookEvent::AfterTurn,
+                    None,
+                    "after",
+                    pg_hooks::HookSource::User,
+                ),
+            ]),
+            Arc::new(RecordingExecutor(events)),
+            true,
+        )
+    }
+
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let model = MockModelAdapter::new();
     model.push_response(ModelResponse::text("done"));
-    let engine = AgentLoop::new(Box::new(model), EchoDispatcher).with_turn_hook(RecordingHook {
-        events: events.clone(),
-    });
+    let engine =
+        AgentLoop::new(Box::new(model), EchoDispatcher).with_hooks(runtime(events.clone()));
     let mut session = Session::new(SessionId::new("hook-turn"));
     assert_eq!(
         engine.run_turn(&mut session, "go").unwrap(),
@@ -189,19 +211,25 @@ fn turn_hooks_fire_before_and_after_completed_and_error_turns() {
     );
     assert_eq!(
         &*events.lock().unwrap(),
-        &["before:mock".to_owned(), "after:Completed".to_owned()]
+        &[
+            "start:SessionStart".to_owned(),
+            "before:BeforeTurn".to_owned(),
+            "after:AfterTurn".to_owned()
+        ]
     );
 
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let engine =
-        AgentLoop::new(Box::new(ErrorAdapter), EchoDispatcher).with_turn_hook(RecordingHook {
-            events: events.clone(),
-        });
+        AgentLoop::new(Box::new(ErrorAdapter), EchoDispatcher).with_hooks(runtime(events.clone()));
     let mut session = Session::new(SessionId::new("hook-error"));
     assert!(engine.run_turn(&mut session, "go").is_err());
     assert_eq!(
         &*events.lock().unwrap(),
-        &["before:error".to_owned(), "after:Error".to_owned()]
+        &[
+            "start:SessionStart".to_owned(),
+            "before:BeforeTurn".to_owned(),
+            "after:AfterTurn".to_owned()
+        ]
     );
 }
 

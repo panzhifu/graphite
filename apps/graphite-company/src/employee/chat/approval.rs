@@ -2,8 +2,8 @@
 
 use super::images::ChatImage;
 use pg_agent_core::{
-    AgentError, AgentResult, ApprovalResolver, CancellationToken, InputId, Session, TurnEndReason,
-    UserInput,
+    AgentError, AgentResult, ApprovalResolver, CancellationToken, Interjection, InterjectionId,
+    Session, TurnEndReason,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -205,9 +205,8 @@ pub(super) enum ChatEvent {
         name: String,
         progress: String,
     },
-    Injected {
-        id: InputId,
-        input: UserInput,
+    InterjectionsDelivered {
+        items: Vec<(InterjectionId, Interjection)>,
     },
     Approval {
         id: u64,
@@ -312,6 +311,26 @@ impl ApprovalResolver for ChatApproval {
             tool,
             arguments,
         )
+    }
+
+    fn approve_explicit(&self, tool: &str, arguments: &serde_json::Value) -> AgentResult<bool> {
+        request_human_approval(
+            &self.events,
+            &self.cancel,
+            self.agent.as_deref(),
+            tool,
+            arguments,
+        )
+    }
+
+    fn approve_explicit_for(
+        &self,
+        agent: &str,
+        tool: &str,
+        arguments: &serde_json::Value,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<bool> {
+        request_human_approval(&self.events, cancellation, Some(agent), tool, arguments)
     }
 }
 

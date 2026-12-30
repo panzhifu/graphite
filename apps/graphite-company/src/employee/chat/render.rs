@@ -263,7 +263,7 @@ impl EmployeeView {
                     .small()
                     .icon(IconName::ArrowUp)
                     .tooltip(if self.chat.streaming {
-                        "排队发送（当前步骤结束后送达）"
+                        "插话（下一步送达）"
                     } else {
                         "发送"
                     })
@@ -273,9 +273,6 @@ impl EmployeeView {
         let mut column = v_flex().w_full().gap_2();
         if let Some(panel) = voice_panel(&voice, cx) {
             column = column.child(panel);
-        }
-        if let Some(strip) = self.chat_pending_strip(cx) {
-            column = column.child(strip);
         }
         if let Some(strip) = self.chat_attachment_strip(cx) {
             column = column.child(strip);

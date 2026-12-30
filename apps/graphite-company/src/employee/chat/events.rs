@@ -1,0 +1,178 @@
+//! Chat event handling, completion and cancellation flows.
+
+use super::super::EmployeeView;
+use super::approval::{self, ChatEvent, ChatToolCall, PendingApproval, Role, error_message};
+use gpui_kit::{Context, Window};
+use pg_agent_core::SessionEvent;
+
+impl EmployeeView {
+    pub(super) fn handle_chat_event(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
+        match event {
+            ChatEvent::Delta(delta) => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                if let Some(message) = self
+                    .chat
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|message| message.role == Role::Assistant)
+                {
+                    message.text.push_str(&delta);
+                }
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::Reasoning(delta) => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                if let Some(message) = self
+                    .chat
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|message| message.role == Role::Assistant)
+                {
+                    message.reasoning.push_str(&delta);
+                }
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::ToolCall { name, arguments } => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                let message = approval::assistant_message_mut(&mut self.chat.messages);
+                message.tools.push(ChatToolCall::new(name, &arguments));
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::ToolResult { name, ok, output } => {
+                if self.chat.cancel.is_cancelled() {
+                    return;
+                }
+                let message = approval::assistant_message_mut(&mut self.chat.messages);
+                approval::record_tool_result(message, &name, ok, output);
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::ToolProgress { name, progress } => {
+                self.apply_tool_progress(name, progress, cx);
+            }
+            ChatEvent::InterjectionsDelivered { items } => {
+                self.apply_interjections_delivered(items, cx);
+            }
+            ChatEvent::Approval {
+                id,
+                agent,
+                tool,
+                arguments,
+                reply,
+            } => {
+                if self.chat.cancel.is_cancelled() {
+                    let _ = reply.send(false);
+                    return;
+                }
+                self.chat.approval = Some(PendingApproval {
+                    id,
+                    agent,
+                    tool,
+                    arguments,
+                    reply,
+                });
+                self.chat.messages_open = false;
+                cx.notify();
+            }
+            ChatEvent::Finished(session, result, save_error) => {
+                let previous_len = self.chat.session.len();
+                let members_changed = session.events().skip(previous_len).any(|event| {
+                    matches!(
+                        event,
+                        SessionEvent::ToolResult { name, ok: true, .. }
+                            if name == "company.member.recruit"
+                                || name == "company.member.update"
+                                || name == "company.member.dismiss"
+                                || name == "company.avatar.save"
+                    )
+                });
+                self.chat.session = *session;
+                self.chat.streaming = false;
+                self.chat.approval = None;
+                approval::mark_unfinished_tools(
+                    &mut self.chat.messages,
+                    "未完成（回复已结束或被取消）",
+                );
+                if members_changed && !self.chat.cancel.is_cancelled() {
+                    self.refresh_employees_in_place(cx);
+                }
+                if self.chat.cancel.is_cancelled() {
+                    if let Some(error) = save_error {
+                        self.chat.error = Some(format!("会话保存失败 · {error}"));
+                    }
+                    cx.notify();
+                    return;
+                }
+                if let Err(error) = &result {
+                    self.chat_failed(error_message(error), cx);
+                    return;
+                }
+                if let Some(last) = self.chat.messages.last_mut()
+                    && last.role == Role::Assistant
+                    && last.text.trim().is_empty()
+                {
+                    last.text = "（没有回复内容）".into();
+                }
+                if let Some(error) = save_error {
+                    self.chat.error = Some(format!("会话保存失败 · {error}"));
+                }
+                if let Some((texts, attachments)) = self.drain_unsent_interjections() {
+                    let text = texts.join("\n\n");
+                    self.begin_chat_turn(text, attachments, cx);
+                    return;
+                }
+                self.chat.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            ChatEvent::Failed(message) => {
+                self.chat.approval = None;
+                if !self.chat.cancel.is_cancelled() {
+                    self.chat_failed(message, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn chat_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.finish_chat(Some(message), cx);
+    }
+
+    pub(super) fn finish_chat(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.chat.streaming = false;
+        self.chat.error = error;
+        approval::mark_unfinished_tools(&mut self.chat.messages, "未完成（回复失败或被取消）");
+        if self.chat.messages.last().is_some_and(|last| {
+            last.role == Role::Assistant && last.text.trim().is_empty() && last.tools.is_empty()
+        }) {
+            self.chat.messages.pop();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pending) = self.chat.approval.take() {
+            let _ = pending.reply.send(false);
+        }
+        self.chat.cancel.cancel();
+        self.finish_chat(None, cx);
+        self.restore_unsent_interjections(window, cx);
+    }
+
+    pub(super) fn resolve_chat_approval(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if let Some(pending) = self.chat.approval.take() {
+            let _ = pending.reply.send(allow);
+        }
+        cx.notify();
+    }
+}

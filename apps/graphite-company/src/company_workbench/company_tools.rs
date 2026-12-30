@@ -4,11 +4,12 @@
 //! visible and executable set; effective capability checks stay live through
 //! `PermissionAccess` and the runtime capability gate.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pg_agent_core::{
-    AgentError, AgentResult, CancellationToken, ToolDispatcher, ToolInvocation, ToolRisk, ToolSpec,
+    AgentError, AgentResult, CancellationToken, ToolDispatcher, ToolInvocation, ToolPreflight,
+    ToolRisk, ToolSpec,
 };
 use pg_model::PluginRegistry;
 use pg_tool_api::{ToolCapability, ToolExposure};
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use super::skill_market_tool::SkillMarketTool;
 use super::tool_meta::register_tool;
 use super::tool_search::{
-    TOOL_SEARCH_NAME, description_preview, is_subagent_tool, tool_search_spec,
+    TOOL_SEARCH_NAME, ToolSearchArgs, description_preview, is_subagent_tool, tool_search_spec,
 };
 
 use crate::workspace::agent::worktree_tool::WorktreeTool;
@@ -332,6 +333,7 @@ impl CompanyToolRegistry {
     ) -> CompanyDispatcher {
         let context = Self::list_context(profile, &access);
         let resolved = self.resolve_with_context(profile, &access, &context);
+        let config_root = ctx.workspace.config_root.clone();
         CompanyDispatcher {
             registry: self.clone(),
             profile,
@@ -340,6 +342,7 @@ impl CompanyToolRegistry {
             loaded: Mutex::new(loaded),
             pending_loaded: Mutex::new(Vec::new()),
             ctx: Mutex::new(ctx),
+            config_root,
         }
     }
 }
@@ -509,6 +512,7 @@ pub struct CompanyDispatcher {
     loaded: Mutex<Vec<String>>,
     pending_loaded: Mutex<Vec<String>>,
     ctx: Mutex<CompanyPermissionContext>,
+    config_root: PathBuf,
 }
 
 impl CompanyDispatcher {
@@ -559,30 +563,9 @@ impl CompanyDispatcher {
     }
 
     fn execute_tool_search(&self, arguments: &Value) -> AgentResult<String> {
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| AgentError::InvalidArguments("arguments must be an object".into()))?;
-        if let Some(key) = object
-            .keys()
-            .find(|key| !matches!(key.as_str(), "query" | "limit"))
-        {
-            return Err(AgentError::InvalidArguments(format!(
-                "unknown argument {key}"
-            )));
-        }
-        let query = object
-            .get("query")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|query| !query.is_empty())
-            .ok_or_else(|| AgentError::InvalidArguments("query is required".into()))?;
-        let limit = match object.get("limit") {
-            None => pg_tool_search::default_limit(),
-            Some(value) => value
-                .as_u64()
-                .ok_or_else(|| AgentError::InvalidArguments("limit must be an integer".into()))?
-                .clamp(1, pg_tool_search::max_limit() as u64) as usize,
-        };
+        let args = ToolSearchArgs::parse(arguments)?;
+        let query = args.query.trim();
+        let limit = args.limit_usize();
         let deferred = self.deferred_specs();
         if deferred.is_empty() {
             return Err(AgentError::UnknownTool(TOOL_SEARCH_NAME.into()));
@@ -696,6 +679,18 @@ impl ToolDispatcher for CompanyDispatcher {
         let token = CancellationToken::default();
         let call = ToolCall::new("", "", &token);
         self.execute_call(name, arguments, &call)
+    }
+
+    fn preflight(&self, call: &ToolInvocation<'_>) -> ToolPreflight {
+        super::tool_hooks::preflight(&self.config_root, call)
+    }
+
+    fn postflight(
+        &self,
+        call: &ToolInvocation<'_>,
+        output: AgentResult<String>,
+    ) -> AgentResult<String> {
+        super::tool_hooks::postflight(&self.config_root, call, output)
     }
 
     fn unavailable_reason(&self, name: &str) -> Option<String> {

@@ -200,6 +200,60 @@ impl EmployeeView {
                 }
             }
         }
+        for pending in &self.chat.pending_interjections {
+            scroll = scroll.child(
+                h_flex().w_full().justify_end().mb_3().child(
+                    v_flex()
+                        .max_w(relative(0.86))
+                        .items_end()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.primary)
+                                        .child("你 · 插话"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(theme.muted_foreground)
+                                        .child("下一步送达"),
+                                ),
+                        )
+                        .when(!pending.attachments.is_empty(), |column| {
+                            let mut images = h_flex().flex_wrap().justify_end().gap_2();
+                            for image in &pending.attachments {
+                                images = images.child(
+                                    img(image.preview.clone())
+                                        .max_w(px(150.))
+                                        .max_h(px(150.))
+                                        .rounded(px(10.))
+                                        .object_fit(ObjectFit::Cover),
+                                );
+                            }
+                            column.child(images)
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .rounded(px(14.))
+                                .bg(theme.primary.alpha(0.08))
+                                .border_1()
+                                .border_color(theme.primary.alpha(0.22))
+                                .px_3()
+                                .py_2()
+                                .text_size(px(13.))
+                                .text_color(theme.foreground)
+                                .child(pending.text.clone()),
+                        ),
+                ),
+            );
+        }
         scroll
     }
 }

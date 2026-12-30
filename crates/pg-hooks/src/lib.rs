@@ -1,5 +1,10 @@
 //! Lifecycle hooks with matcher, trust and fail-open/fail-closed semantics.
 
+mod config;
+mod executor;
+pub use config::{HookRuntime, denial_reason, load_runtime};
+pub use executor::CommandHookExecutor;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -55,7 +60,7 @@ impl HookSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookInput {
     pub event: HookEvent,
     pub tool: Option<String>,
@@ -64,11 +69,15 @@ pub struct HookInput {
     pub cwd: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct HookOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deny: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_context: Option<String>,
 }
 
@@ -186,10 +195,10 @@ impl HookDispatcher {
             && matcher_allows(hook.matcher.as_deref(), tool)
     }
 
-    /// Dispatch a blocking lifecycle gate (`PreToolUse`). A healthy Deny
-    /// blocks immediately; Ask never overrides Deny; executor errors fail open
-    /// so a broken optional hook does not wedge the agent.
-    pub fn dispatch_pre_tool(
+    /// Dispatch any lifecycle event. Healthy Deny blocks immediately; Ask
+    /// never overrides Deny; executor errors fail open so a broken optional
+    /// hook does not wedge the agent.
+    pub fn dispatch(
         &self,
         input: &HookInput,
         project_trusted: bool,
@@ -267,6 +276,16 @@ impl HookDispatcher {
         result
     }
 
+    /// Dispatch a blocking pre-tool gate.
+    pub fn dispatch_pre_tool(
+        &self,
+        input: &HookInput,
+        project_trusted: bool,
+        executor: &dyn HookExecutor,
+    ) -> DispatchResult {
+        self.dispatch(input, project_trusted, executor)
+    }
+
     /// Post-tool hooks can deny/ask or add context but cannot rewrite already
     /// executed tool arguments.
     pub fn dispatch_post_tool(
@@ -275,7 +294,7 @@ impl HookDispatcher {
         project_trusted: bool,
         executor: &dyn HookExecutor,
     ) -> DispatchResult {
-        let mut result = self.dispatch_pre_tool(input, project_trusted, executor);
+        let mut result = self.dispatch(input, project_trusted, executor);
         result.updated_input = None;
         result
     }
@@ -452,5 +471,95 @@ mod tests {
         assert!(matcher_allows(Some("*"), Some("anything")));
         assert!(!matcher_allows(Some("company.*"), Some("developer.shell")));
         assert!(matcher_allows(None, Some("anything")));
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pg-hooks-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn config_loader_filters_untrusted_project_hooks() {
+        let root = temp_dir("config");
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(workspace.join(".graphite")).unwrap();
+        std::fs::write(
+            root.join("hooks.json"),
+            serde_json::to_string(&json!({
+                "hooks": [{
+                    "name": "user-hook",
+                    "event": "pre_tool_use",
+                    "matcher": "developer.shell",
+                    "command": "true"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join(".graphite/hooks.json"),
+            serde_json::to_string(&json!({
+                "trusted": false,
+                "hooks": [{
+                    "name": "project-hook",
+                    "event": "pre_tool_use",
+                    "matcher": "developer.shell",
+                    "command": "true"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let untrusted = load_runtime(&root, Some(&workspace));
+        assert_eq!(
+            untrusted.runnable_count(HookEvent::PreToolUse, Some("developer.shell")),
+            1
+        );
+        std::fs::write(
+            workspace.join(".graphite/hooks.json"),
+            serde_json::to_string(&json!({
+                "trusted": true,
+                "hooks": [{
+                    "name": "project-hook",
+                    "event": "pre_tool_use",
+                    "matcher": "developer.shell",
+                    "command": "true"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let trusted = load_runtime(&root, Some(&workspace));
+        assert_eq!(
+            trusted.runnable_count(HookEvent::PreToolUse, Some("developer.shell")),
+            2
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_executor_parses_json_decision() {
+        let hooks = vec![HookSpec::new(
+            "deny",
+            HookEvent::PreToolUse,
+            None,
+            "printf '%s' '{\"deny\":\"blocked by script\"}'",
+            HookSource::User,
+        )];
+        let dispatcher = HookDispatcher::new(hooks);
+        let result = dispatcher.dispatch_pre_tool(&input(), true, &CommandHookExecutor::default());
+        assert_eq!(
+            result.decision,
+            HookDecision::Deny("blocked by script".into())
+        );
     }
 }

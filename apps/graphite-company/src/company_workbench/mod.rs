@@ -57,6 +57,7 @@ pub mod task_pr_tool;
 pub mod task_project;
 pub mod task_tool;
 pub mod terminal_tool;
+mod tool_hooks;
 pub mod tool_meta;
 pub mod tool_search;
 pub mod workspace_canvas_engines;
@@ -64,6 +65,9 @@ pub mod workspace_store;
 
 #[cfg(test)]
 mod adapter_tests;
+#[cfg(test)]
+#[path = "conflict_cleanup_tests.rs"]
+mod conflict_cleanup_tests;
 #[cfg(test)]
 mod developer_tool_tests;
 #[cfg(test)]

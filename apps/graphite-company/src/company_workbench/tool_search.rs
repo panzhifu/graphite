@@ -1,11 +1,44 @@
 //! `tool_search` meta-tool contract and preview helper.
 
-use pg_agent_core::{ToolRisk, ToolSpec};
-use serde_json::json;
+use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_tool_runtime::schema_for_type;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::tool_meta::tool_search_meta;
 
 pub const TOOL_SEARCH_NAME: &str = "tool_search";
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSearchArgs {
+    #[schemars(description = "Keywords, task description or exact tool name.")]
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 20))]
+    #[schemars(description = "Maximum tools to load; defaults to 8.")]
+    pub limit: Option<u32>,
+}
+
+impl ToolSearchArgs {
+    pub fn parse(arguments: &Value) -> AgentResult<Self> {
+        let args: Self = serde_json::from_value(arguments.clone())
+            .map_err(|error| AgentError::InvalidArguments(format!("invalid arguments: {error}")))?;
+        if args.query.trim().is_empty() {
+            return Err(AgentError::InvalidArguments(
+                "query must be a non-empty string".into(),
+            ));
+        }
+        Ok(args)
+    }
+
+    pub fn limit_usize(&self) -> usize {
+        self.limit
+            .map(|value| (value as usize).clamp(1, pg_tool_search::max_limit()))
+            .unwrap_or_else(pg_tool_search::default_limit)
+    }
+}
 
 pub fn is_subagent_tool(name: &str) -> bool {
     matches!(
@@ -18,20 +51,7 @@ pub fn tool_search_spec() -> ToolSpec {
     ToolSpec {
         name: TOOL_SEARCH_NAME.into(),
         description: "Search deferred tools by name, description, category, keywords or parameter fields. Matching tools are loaded automatically and callable on the next step. Use a short natural-language query or exact tool name; limit defaults to 8 (max 20).".into(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Keywords, task description or exact tool name."},
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 20,
-                    "description": "Maximum tools to load; defaults to 8."
-                }
-            },
-            "required": ["query"],
-            "additionalProperties": false
-        }),
+        parameters: schema_for_type::<ToolSearchArgs>(),
         risk: ToolRisk::ReadOnly,
         meta: tool_search_meta(),
         ..Default::default()

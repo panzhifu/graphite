@@ -82,6 +82,23 @@ pub trait ApprovalResolver: Send + Sync {
         let _ = (agent, cancellation);
         self.approve(tool, arguments)
     }
+
+    /// Explicit hook/permission-rule approval that must not take host
+    /// auto-permit shortcuts such as sandbox-first shell commands.
+    fn approve_explicit(&self, tool: &str, arguments: &Value) -> AgentResult<bool> {
+        self.approve(tool, arguments)
+    }
+
+    fn approve_explicit_for(
+        &self,
+        agent: &str,
+        tool: &str,
+        arguments: &Value,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<bool> {
+        let _ = (agent, cancellation);
+        self.approve_explicit(tool, arguments)
+    }
 }
 
 pub struct AllowAllApproval;

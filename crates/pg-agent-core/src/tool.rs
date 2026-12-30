@@ -23,6 +23,19 @@ pub struct ToolInvocation<'a> {
     pub(crate) member: Option<&'a Member>,
 }
 
+/// Optional host preflight decision before risk approval and execution.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolPreflight {
+    Allow,
+    AllowWithContext(String),
+    Deny(String),
+    Ask(String),
+    Updated {
+        arguments: Value,
+        context: Option<String>,
+    },
+}
+
 pub trait ToolDispatcher: Send + Sync {
     fn specs(&self) -> Vec<ToolSpec>;
 
@@ -34,6 +47,18 @@ pub trait ToolDispatcher: Send + Sync {
     /// Hosts must still check live access at execution time.
     fn allows(&self, name: &str, _arguments: &Value) -> bool {
         self.risk(name).is_some()
+    }
+
+    fn preflight(&self, _call: &ToolInvocation<'_>) -> ToolPreflight {
+        ToolPreflight::Allow
+    }
+
+    fn postflight(
+        &self,
+        _call: &ToolInvocation<'_>,
+        output: AgentResult<String>,
+    ) -> AgentResult<String> {
+        output
     }
 
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {

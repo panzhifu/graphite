@@ -1,5 +1,7 @@
 use super::{AgentInfo, ChildAccess, Collaboration};
-use crate::{AgentError, AgentResult, ToolDispatcher, ToolInvocation, ToolRisk, ToolSpec};
+use crate::{
+    AgentError, AgentResult, ToolDispatcher, ToolInvocation, ToolPreflight, ToolRisk, ToolSpec,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -81,6 +83,18 @@ impl ToolDispatcher for Delegated {
                 .all(|(_, tools)| tools.allows(name, arguments))
             && self.child.allows(name, arguments)
     }
+    fn preflight(&self, call: &ToolInvocation<'_>) -> ToolPreflight {
+        self.child.preflight(call)
+    }
+
+    fn postflight(
+        &self,
+        call: &ToolInvocation<'_>,
+        output: AgentResult<String>,
+    ) -> AgentResult<String> {
+        self.child.postflight(call, output)
+    }
+
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
         if call.session_id != &self.info.session_id
             || call.agent != Some(self.info.path.as_str())

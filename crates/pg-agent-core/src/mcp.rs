@@ -19,7 +19,10 @@ use pg_tool_api::ToolRisk;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{AgentError, AgentResult, CancellationToken, ToolDispatcher, ToolInvocation, ToolSpec};
+use crate::{
+    AgentError, AgentResult, CancellationToken, ToolDispatcher, ToolInvocation, ToolPreflight,
+    ToolSpec,
+};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_PAGES: usize = 20;
@@ -651,6 +654,18 @@ impl<D: ToolDispatcher> ToolDispatcher for McpToolDispatcher<D> {
 
     fn allows(&self, name: &str, arguments: &Value) -> bool {
         self.bridge.contains(name) || self.inner.allows(name, arguments)
+    }
+
+    fn preflight(&self, call: &ToolInvocation<'_>) -> ToolPreflight {
+        self.inner.preflight(call)
+    }
+
+    fn postflight(
+        &self,
+        call: &ToolInvocation<'_>,
+        output: AgentResult<String>,
+    ) -> AgentResult<String> {
+        self.inner.postflight(call, output)
     }
 
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {

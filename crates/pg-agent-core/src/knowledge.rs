@@ -252,6 +252,12 @@ pub struct Knowledge {
     context_query_filter: bool,
 }
 
+/// Hybrid lexical + semantic score used by Knowledge retrieval.
+pub fn combine_lexical_semantic(lexical: i64, semantic: f32) -> i64 {
+    let semantic = semantic.clamp(0.0, 1.0);
+    lexical * 10 + (semantic * 40.0).round() as i64
+}
+
 pub(super) fn denied() -> AgentError {
     AgentError::InvalidArguments("knowledge unavailable".into())
 }
@@ -562,7 +568,7 @@ impl Knowledge {
             {
                 continue;
             }
-            let score = lexical * 10 + (semantic * 40.0).round() as i64;
+            let score = combine_lexical_semantic(lexical, semantic);
             hits.push(KnowledgeHit { item, score });
         }
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
@@ -627,5 +633,18 @@ impl Knowledge {
             }
         }
         Ok((count > 0).then_some(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_score_combines_lexical_and_clamped_semantic() {
+        assert_eq!(combine_lexical_semantic(0, 0.0), 0);
+        assert_eq!(combine_lexical_semantic(2, 0.5), 40);
+        assert_eq!(combine_lexical_semantic(1, 2.0), 50);
+        assert_eq!(combine_lexical_semantic(1, -1.0), 10);
     }
 }

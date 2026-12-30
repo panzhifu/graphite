@@ -5,12 +5,13 @@
 mod approval;
 mod context_meter;
 mod context_window;
+mod events;
 mod history;
 mod images;
+mod interjection;
 mod message_panel;
 mod messages;
 mod peer;
-mod pending;
 pub(super) mod prompt;
 mod render;
 mod session;
@@ -20,8 +21,8 @@ mod tools;
 use super::EmployeeView;
 use crate::company_workbench::company_tools::CompanyRuntime;
 use approval::{
-    ChatApproval, ChatEvent, ChatMessage, ChatTarget, ChatToolCall, PendingApproval, Role,
-    VOICE_CREDENTIAL_KEY, ai_credential_key, error_message,
+    ChatApproval, ChatEvent, ChatMessage, ChatTarget, PendingApproval, Role, VOICE_CREDENTIAL_KEY,
+    ai_credential_key, error_message,
 };
 pub(super) use context_window::ContextWindowCache;
 use gpui_kit::{
@@ -33,10 +34,16 @@ use history::InputHistory;
 use images::ChatImage;
 pub(crate) use peer::{BusyRegistry, WorkerDeliveryService};
 use pg_agent_core::{
-    AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ModelProviderConfig,
-    PendingInput, PermissionMode, Session, SessionEvent, SessionId,
+    AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, InterjectionBuffer,
+    InterjectionId, ModelProviderConfig, PermissionMode, Session, SessionEvent, SessionId,
 };
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript};
+
+struct PendingInterjection {
+    id: InterjectionId,
+    text: String,
+    attachments: Vec<ChatImage>,
+}
 
 pub(super) struct ChatState {
     visible: bool,
@@ -55,8 +62,8 @@ pub(super) struct ChatState {
     approval: Option<PendingApproval>,
     history: InputHistory,
     attachments: Vec<ChatImage>,
-    pending: PendingInput,
-    pending_images: std::collections::HashMap<pg_agent_core::InputId, Vec<ChatImage>>,
+    interjections: InterjectionBuffer,
+    pending_interjections: Vec<PendingInterjection>,
     context_open: bool,
     messages_open: bool,
     expanded_tools: std::collections::HashSet<(usize, usize)>,
@@ -82,8 +89,8 @@ impl Default for ChatState {
             approval: None,
             history: InputHistory::default(),
             attachments: Vec::new(),
-            pending: PendingInput::new(),
-            pending_images: std::collections::HashMap::new(),
+            interjections: InterjectionBuffer::new(),
+            pending_interjections: Vec::new(),
             context_open: false,
             messages_open: false,
             expanded_tools: std::collections::HashSet::new(),
@@ -275,10 +282,20 @@ impl EmployeeView {
         let Some(input) = self.chat.input.clone() else {
             return;
         };
-        let text = input.read(cx).value().trim().to_owned();
-        let attachments = std::mem::take(&mut self.chat.attachments);
+        let mut text = input.read(cx).value().trim().to_owned();
+        let mut attachments = std::mem::take(&mut self.chat.attachments);
+        if !self.chat.streaming
+            && !self.chat.interjections.is_empty()
+            && let Some((mut texts, mut restored)) = self.chat.drain_unsent_interjections()
+        {
+            if !text.is_empty() {
+                texts.push(text);
+            }
+            text = texts.join("\n\n");
+            restored.append(&mut attachments);
+            attachments = restored;
+        }
         if text.is_empty() && attachments.is_empty() {
-            self.dispatch_chat_pending(cx);
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -286,7 +303,7 @@ impl EmployeeView {
             self.chat.history.record(&text);
         }
         if self.chat.streaming {
-            self.queue_chat_message(text, attachments, cx);
+            self.send_interjection(text, attachments, cx);
             return;
         }
         self.begin_chat_turn(text, attachments, cx);
@@ -351,7 +368,7 @@ impl EmployeeView {
         );
         let context_windows = self.context_windows.clone();
         let busy = self.chat_busy.clone();
-        let pending = self.chat.pending.clone();
+        let interjections = self.chat.interjections.clone();
         let mcp = self.mcp.clone();
         cx.notify();
         let task = cx.spawn(async move |weak, cx| {
@@ -519,7 +536,10 @@ impl EmployeeView {
                                 agent: Some(target.name.clone()),
                                 sandbox_first,
                             };
+                            let hooks =
+                                crate::company_workbench::hooks::load_runtime(&root, None);
                             let agent = AgentLoop::new(adapter, dispatcher)
+                                .with_hooks(hooks)
                                 .with_system_prompt(prompt)
                                 .with_context_budget(budget)
                                 .with_context_window(context_spec.context_window)
@@ -528,7 +548,7 @@ impl EmployeeView {
                                 .with_permission(PermissionMode::Trust)
                                 .with_approval(Box::new(approval))
                                 .with_input_images(user_images)
-                                .with_pending_input(pending)
+                                .with_interjections(interjections)
                                 .with_knowledge(knowledge);
                             let mut local = session;
                             let result = agent.run_turn_stream_with_cancel(
@@ -561,11 +581,10 @@ impl EmployeeView {
                                                 progress: progress.render_text(),
                                             });
                                         }
-                                        AgentStreamEvent::InputInjected { id, input } => {
-                                            let _ = tx.send_blocking(ChatEvent::Injected {
-                                                id,
-                                                input,
-                                            });
+                                        AgentStreamEvent::InterjectionsDelivered { items } => {
+                                            let _ = tx.send_blocking(
+                                                ChatEvent::InterjectionsDelivered { items },
+                                            );
                                         }
                                         _ => {}
                                     }
@@ -630,171 +649,5 @@ impl EmployeeView {
             });
         });
         self.chat.task = Some(task);
-    }
-
-    fn handle_chat_event(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
-        match event {
-            ChatEvent::Delta(delta) => {
-                if self.chat.cancel.is_cancelled() {
-                    return;
-                }
-                if let Some(message) = self
-                    .chat
-                    .messages
-                    .iter_mut()
-                    .rev()
-                    .find(|message| message.role == Role::Assistant)
-                {
-                    message.text.push_str(&delta);
-                }
-                self.chat.scroll.scroll_to_bottom();
-                cx.notify();
-            }
-            ChatEvent::Reasoning(delta) => {
-                if self.chat.cancel.is_cancelled() {
-                    return;
-                }
-                if let Some(message) = self
-                    .chat
-                    .messages
-                    .iter_mut()
-                    .rev()
-                    .find(|message| message.role == Role::Assistant)
-                {
-                    message.reasoning.push_str(&delta);
-                }
-                self.chat.scroll.scroll_to_bottom();
-                cx.notify();
-            }
-            ChatEvent::ToolCall { name, arguments } => {
-                if self.chat.cancel.is_cancelled() {
-                    return;
-                }
-                let message = approval::assistant_message_mut(&mut self.chat.messages);
-                message.tools.push(ChatToolCall::new(name, &arguments));
-                self.chat.scroll.scroll_to_bottom();
-                cx.notify();
-            }
-            ChatEvent::ToolResult { name, ok, output } => {
-                if self.chat.cancel.is_cancelled() {
-                    return;
-                }
-                let message = approval::assistant_message_mut(&mut self.chat.messages);
-                approval::record_tool_result(message, &name, ok, output);
-                self.chat.scroll.scroll_to_bottom();
-                cx.notify();
-            }
-            ChatEvent::ToolProgress { name, progress } => {
-                self.apply_tool_progress(name, progress, cx);
-            }
-            ChatEvent::Injected { id, input } => {
-                self.apply_pending_injected(id, input, cx);
-            }
-            ChatEvent::Approval {
-                id,
-                agent,
-                tool,
-                arguments,
-                reply,
-            } => {
-                if self.chat.cancel.is_cancelled() {
-                    let _ = reply.send(false);
-                    return;
-                }
-                self.chat.approval = Some(PendingApproval {
-                    id,
-                    agent,
-                    tool,
-                    arguments,
-                    reply,
-                });
-                self.chat.messages_open = false;
-                cx.notify();
-            }
-            ChatEvent::Finished(session, result, save_error) => {
-                let previous_len = self.chat.session.len();
-                let members_changed = session.events().skip(previous_len).any(|event| {
-                    matches!(
-                        event,
-                        SessionEvent::ToolResult { name, ok: true, .. }
-                            if name == "company.member.recruit"
-                                || name == "company.member.update"
-                                || name == "company.member.dismiss"
-                                || name == "company.avatar.save"
-                    )
-                });
-                self.chat.session = *session;
-                self.chat.streaming = false;
-                self.chat.approval = None;
-                approval::mark_unfinished_tools(
-                    &mut self.chat.messages,
-                    "未完成（回复已结束或被取消）",
-                );
-                if members_changed && !self.chat.cancel.is_cancelled() {
-                    self.refresh_employees_in_place(cx);
-                }
-                if self.chat.cancel.is_cancelled() {
-                    if let Some(error) = save_error {
-                        self.chat.error = Some(format!("会话保存失败 · {error}"));
-                    }
-                    cx.notify();
-                    return;
-                }
-                if let Err(error) = &result {
-                    self.chat_failed(error_message(error), cx);
-                    return;
-                }
-                if let Some(last) = self.chat.messages.last_mut()
-                    && last.role == Role::Assistant
-                    && last.text.trim().is_empty()
-                {
-                    last.text = "（没有回复内容）".into();
-                }
-                if let Some(error) = save_error {
-                    self.chat.error = Some(format!("会话保存失败 · {error}"));
-                }
-                self.chat.scroll.scroll_to_bottom();
-                self.continue_chat_pending(&result, cx);
-                cx.notify();
-            }
-            ChatEvent::Failed(message) => {
-                self.chat.approval = None;
-                if !self.chat.cancel.is_cancelled() {
-                    self.chat_failed(message, cx);
-                }
-            }
-        }
-    }
-
-    fn chat_failed(&mut self, message: String, cx: &mut Context<Self>) {
-        self.finish_chat(Some(message), cx);
-    }
-
-    fn finish_chat(&mut self, error: Option<String>, cx: &mut Context<Self>) {
-        self.chat.streaming = false;
-        self.chat.error = error;
-        approval::mark_unfinished_tools(&mut self.chat.messages, "未完成（回复失败或被取消）");
-        if self.chat.messages.last().is_some_and(|last| {
-            last.role == Role::Assistant && last.text.trim().is_empty() && last.tools.is_empty()
-        }) {
-            self.chat.messages.pop();
-        }
-        cx.notify();
-    }
-
-    fn cancel_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pending) = self.chat.approval.take() {
-            let _ = pending.reply.send(false);
-        }
-        self.chat.cancel.cancel();
-        self.finish_chat(None, cx);
-        self.restore_chat_pending_to_input(window, cx);
-    }
-
-    fn resolve_chat_approval(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if let Some(pending) = self.chat.approval.take() {
-            let _ = pending.reply.send(allow);
-        }
-        cx.notify();
     }
 }

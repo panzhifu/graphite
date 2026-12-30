@@ -1,5 +1,5 @@
+use crate::interjection::{Interjection, InterjectionId};
 use crate::loop_engine::{ModelResponse, TurnEndReason};
-use crate::pending::{InputId, UserInput};
 use pg_tool_api::ToolProgress;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,10 +34,9 @@ pub enum AgentStreamEvent {
         name: String,
         progress: ToolProgress,
     },
-    /// A queued user message reached a step boundary and joined the turn.
-    InputInjected {
-        id: InputId,
-        input: UserInput,
+    /// In-flight interjections reached a step boundary and joined the turn.
+    InterjectionsDelivered {
+        items: Vec<(InterjectionId, Interjection)>,
     },
     TurnEnd(TurnEndReason),
     WorkflowEvent {

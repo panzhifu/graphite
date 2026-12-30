@@ -5818,6 +5818,7 @@ version = "0.1.1"
 dependencies = [
  "log",
  "pg-error",
+ "pg-hooks",
  "pg-tool-api",
  "serde",
  "serde_json",

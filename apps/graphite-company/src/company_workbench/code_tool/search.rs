@@ -39,9 +39,16 @@ pub(super) fn search(ctx: &CompanyPermissionContext, args: &CodeSearchArgs) -> A
         .map_err(|error| invalid(format!("invalid pattern: {error}")))?;
 
     let files = collect_search_files(&workspace, MAX_SCAN_FILES);
+    let permission_policy = super::super::permission_config::load_project_policy(&workspace);
     let mut matches: Vec<Value> = Vec::new();
     let mut scan_capped = false;
     'outer: for file in files {
+        if permission_policy
+            .as_ref()
+            .is_some_and(|policy| super::super::permission_config::read_path_skipped(policy, &file))
+        {
+            continue;
+        }
         let Ok(metadata) = fs::metadata(&file) else {
             continue;
         };

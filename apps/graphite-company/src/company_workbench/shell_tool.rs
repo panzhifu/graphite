@@ -115,12 +115,6 @@ impl Tool<CompanyPermissionContext> for ShellTool {
             if !dir.is_dir() {
                 return Err(invalid("workdir is not a directory"));
             }
-            if let Some(policy) = super::permission_config::load_project_policy(&workspace)
-                && let Some(reason) =
-                    super::permission_config::blocked_reason(policy.evaluate_bash(command))
-            {
-                return Err(failed(&reason));
-            }
             let target = audit_target(&workspace, &dir);
             let decision = ShellPolicy::default().evaluate(command);
             if decision == ShellDecision::Deny {

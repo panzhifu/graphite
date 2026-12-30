@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Message;
-use crate::session::SessionId;
 use crate::tool::ToolSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,18 +118,4 @@ pub enum TurnEndReason {
     Stalled,
     Error,
     ContextOverflow,
-}
-
-/// Payload passed to turn lifecycle hooks before and after every turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnHookPayload {
-    pub session_id: SessionId,
-    pub model: String,
-    pub message_count: usize,
-}
-
-/// Host hook for before_turn / after_turn lifecycle events.
-pub trait TurnHook: Send + Sync {
-    fn before_turn(&self, _payload: &TurnHookPayload) {}
-    fn after_turn(&self, _payload: &TurnHookPayload, _outcome: &TurnEndReason) {}
 }

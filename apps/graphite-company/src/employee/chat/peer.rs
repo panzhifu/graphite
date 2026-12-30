@@ -176,7 +176,9 @@ impl PeerDelivery for WorkerDeliveryService {
             target.id.clone(),
             root.to_path_buf(),
         );
+        let hooks = crate::company_workbench::hooks::load_runtime(root, None);
         let agent = AgentLoop::new(adapter, dispatcher)
+            .with_hooks(hooks)
             .with_system_prompt(prompt)
             .with_context_budget(self.budget)
             .with_context_window(self.context_spec.context_window)

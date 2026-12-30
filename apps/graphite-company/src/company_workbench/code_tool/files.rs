@@ -118,13 +118,6 @@ pub(super) fn edit(
     let new_text = &args.new_text;
     let replace_all = args.replace_all.unwrap_or(false);
     let (path, _) = jailed_path(&workspace, relative, false)?;
-    if let Some(policy) = super::super::permission_config::load_project_policy(&workspace)
-        && let Some(reason) = super::super::permission_config::blocked_reason(
-            policy.evaluate_path(pg_shell::RuleTool::Edit, &path),
-        )
-    {
-        return Err(invalid(&reason));
-    }
     let _lock = file_locks().lock_path_blocking(&path);
     let observed = observe::require_present(session_id, &path, "edit")?;
     let (current, version) = read_utf8_versioned(&path)?;
@@ -183,13 +176,6 @@ pub(super) fn write(
         return Err(invalid("path must not be empty"));
     }
     let (path, _) = jailed_path(&workspace, relative_arg, true)?;
-    if let Some(policy) = super::super::permission_config::load_project_policy(&workspace)
-        && let Some(reason) = super::super::permission_config::blocked_reason(
-            policy.evaluate_path(pg_shell::RuleTool::Edit, &path),
-        )
-    {
-        return Err(invalid(&reason));
-    }
     let _lock = file_locks().lock_path_blocking(&path);
     let intent = observe::write_intent(session_id, &path)?;
     let overwrite = args.overwrite.unwrap_or(false);

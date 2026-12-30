@@ -1,6 +1,6 @@
 use crate::{
     error::AgentResult,
-    pending::PendingInput,
+    interjection::InterjectionBuffer,
     session::{Session, SessionEvent},
     streaming::AgentStreamEvent,
 };
@@ -22,17 +22,21 @@ pub fn format_interjection(text: &str) -> String {
     )
 }
 
-/// Appends queued user messages after compaction so their text stays
-/// verbatim in the context the next request is built from.
+/// Appends all in-flight interjections before the next model request and emits
+/// one batch event so the host can convert them in order.
 pub(super) fn inject(
-    pending: Option<&PendingInput>,
+    interjections: Option<&InterjectionBuffer>,
     session: &mut Session,
     on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
 ) -> AgentResult<()> {
-    let Some(pending) = pending else {
+    let Some(interjections) = interjections else {
         return Ok(());
     };
-    for (id, input) in pending.drain() {
+    let items = interjections.drain();
+    if items.is_empty() {
+        return Ok(());
+    }
+    for (_, input) in &items {
         let formatted = format_interjection(&input.text);
         if input.images.is_empty() {
             session.append(SessionEvent::User { text: formatted });
@@ -42,7 +46,6 @@ pub(super) fn inject(
                 images: input.images.clone(),
             });
         }
-        on_event(AgentStreamEvent::InputInjected { id, input })?;
     }
-    Ok(())
+    on_event(AgentStreamEvent::InterjectionsDelivered { items })
 }

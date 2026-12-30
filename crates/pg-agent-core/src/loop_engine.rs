@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod compaction;
+mod interjection;
 mod mock;
-mod pending_input;
-pub use pending_input::format_interjection;
+pub use interjection::format_interjection;
 mod repeat_guard;
 mod turn;
 mod types;
@@ -16,23 +16,25 @@ use compaction::is_context_overflow_error;
 pub use mock::MockModelAdapter;
 use repeat_guard::LoopGuards;
 
+use pg_hooks::HookRuntime;
+
 use crate::{
     ApprovalRequest,
     cancel::CancellationToken,
     collaboration::{Collaboration, Member, Supervisor},
     context::ContextBudget,
     error::{AgentError, AgentResult},
-    pending::PendingInput,
+    interjection::InterjectionBuffer,
     permission::{ApprovalResolver, PermissionDecision, PermissionMode, PermissionPolicy},
     session::{Session, SessionEvent, ToolCallId},
     streaming::{AgentStreamEvent, ModelStreamEvent},
-    tool::{NoTools, ToolDispatcher, ToolInvocation, ToolSpec},
+    tool::{NoTools, ToolDispatcher, ToolInvocation, ToolPreflight, ToolSpec},
     vision::ModelImage,
 };
 
 pub use types::{
     ModelAction, ModelRequest, ModelResponse, PeerMessageInput, StopReason, TokenUsage,
-    TurnEndReason, TurnHook, TurnHookPayload,
+    TurnEndReason,
 };
 
 pub const DEFAULT_MAX_STEPS: usize = 60;
@@ -115,10 +117,10 @@ pub struct AgentLoop {
     knowledge: Option<crate::Knowledge>,
     turn_images: Vec<ModelImage>,
     input_images: Vec<ModelImage>,
-    pending_input: Option<PendingInput>,
+    interjections: Option<InterjectionBuffer>,
     context_window: usize,
     model_label: Option<String>,
-    turn_hook: Option<Arc<dyn TurnHook>>,
+    hooks: Option<HookRuntime>,
     two_pass_compaction: bool,
 }
 
@@ -142,10 +144,10 @@ impl Clone for AgentLoop {
             knowledge: self.knowledge.clone(),
             turn_images: self.turn_images.clone(),
             input_images: self.input_images.clone(),
-            pending_input: None,
+            interjections: None,
             context_window: self.context_window,
             model_label: self.model_label.clone(),
-            turn_hook: self.turn_hook.clone(),
+            hooks: self.hooks.clone(),
             two_pass_compaction: self.two_pass_compaction,
         }
     }
@@ -172,10 +174,10 @@ impl AgentLoop {
             knowledge: None,
             turn_images: Vec::new(),
             input_images: Vec::new(),
-            pending_input: None,
+            interjections: None,
             context_window: 0,
             model_label: None,
-            turn_hook: None,
+            hooks: None,
             two_pass_compaction: false,
         }
     }
@@ -184,10 +186,11 @@ impl AgentLoop {
         Self::new(model, NoTools)
     }
 
-    /// Drops the host's pending input while keeping the loop configuration, for
-    /// derived loops such as subagents that must not drain the parent's queue.
-    pub(crate) fn without_pending_input(mut self) -> Self {
-        self.pending_input = None;
+    /// Drops the host's interjection buffer while keeping the loop
+    /// configuration, for derived loops such as subagents that must not drain
+    /// the parent's interjections.
+    pub(crate) fn without_interjections(mut self) -> Self {
+        self.interjections = None;
         self
     }
 
@@ -243,12 +246,12 @@ impl AgentLoop {
         self
     }
 
-    /// Deliver queued user input into this turn at the next step boundary
-    /// instead of ending it. The host keeps the same handle to queue, cancel
-    /// and reclaim input while the loop runs. Derived loops (cloned for
-    /// collaboration members or subagents) never inherit the handle.
-    pub fn with_pending_input(mut self, pending: PendingInput) -> Self {
-        self.pending_input = Some(pending);
+    /// Deliver in-flight interjections into this turn at the next step
+    /// boundary instead of ending it. The host keeps the same handle to push
+    /// and reclaim unsent text. Derived loops (cloned for collaboration
+    /// members or subagents) never inherit the handle.
+    pub fn with_interjections(mut self, interjections: InterjectionBuffer) -> Self {
+        self.interjections = Some(interjections);
         self
     }
 
@@ -276,8 +279,8 @@ impl AgentLoop {
         self
     }
 
-    pub fn with_turn_hook(mut self, hook: impl TurnHook + 'static) -> Self {
-        self.turn_hook = Some(Arc::new(hook));
+    pub fn with_hooks(mut self, hooks: HookRuntime) -> Self {
+        self.hooks = Some(hooks);
         self
     }
 
@@ -341,13 +344,15 @@ impl AgentLoop {
                 "peer message requires a plain company session".into(),
             ));
         }
+        if let Err(error) = self.fire_lifecycle_hooks(session) {
+            return self.finish_turn(session, Err(error), on_event);
+        }
         session.append(SessionEvent::PeerMessage {
             message_id: message.message_id,
             sender_employee_id: message.sender_employee_id,
             sender_name: message.sender_name,
             body: message.body,
         });
-        self.fire_before_turn(session);
         let result = self.run_steps(session, None, on_event, cancellation);
         self.finish_turn(session, result, on_event)
     }
@@ -364,7 +369,9 @@ impl AgentLoop {
         }
 
         let input = Some(input.into());
-        self.fire_before_turn(session);
+        if let Err(error) = self.fire_lifecycle_hooks(session) {
+            return self.finish_turn(session, Err(error), on_event);
+        }
         let Some(config) = &self.collaboration else {
             if session.collaboration.is_some() {
                 return Err(AgentError::InvalidEvent(
@@ -411,9 +418,11 @@ impl AgentLoop {
         cancellation: &CancellationToken,
     ) -> AgentResult<TurnEndReason> {
         self.tools = Arc::new(tools);
-        self.pending_input = None;
+        self.interjections = None;
         let bound = self.bind(member);
-        bound.fire_before_turn(session);
+        if let Err(error) = bound.fire_lifecycle_hooks(session) {
+            return bound.finish_turn(session, Err(error), on_event);
+        }
         let result = bound.run_steps(session, None, on_event, cancellation);
         bound.finish_turn(session, result, on_event)
     }
@@ -452,7 +461,7 @@ impl AgentLoop {
             if let Some(spec) = self.context_spec {
                 self.compact_if_needed(session, &spec, cancellation, false)?;
             }
-            pending_input::inject(self.pending_input.as_ref(), session, on_event)?;
+            interjection::inject(self.interjections.as_ref(), session, on_event)?;
             let request = self.build_request(session)?;
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
@@ -532,9 +541,9 @@ impl AgentLoop {
             // Input queued while the final request was in flight keeps the turn
             // open instead of waiting for the host to start another one.
             if self
-                .pending_input
+                .interjections
                 .as_ref()
-                .is_some_and(PendingInput::has_items)
+                .is_some_and(InterjectionBuffer::has_items)
             {
                 step += 1;
                 continue;
@@ -545,227 +554,6 @@ impl AgentLoop {
 
     // The lead's end marker follows supervision, including any input that
     // arrived during cancellation or while the last step exhausted its budget.
-    fn apply_response_with_cancel(
-        &self,
-        session: &mut Session,
-        response: ModelResponse,
-        offered: &[ToolSpec],
-        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
-        cancellation: &CancellationToken,
-        guards: &mut LoopGuards,
-    ) -> AgentResult<bool> {
-        let truncated = response.stop_reason == StopReason::Length;
-        let mut used_tool = false;
-
-        if self.member.is_some() && response.actions.len() > 32 {
-            return Err(AgentError::InvalidEvent(
-                "too many actions in one collaboration step".into(),
-            ));
-        }
-        for action in response.actions {
-            if cancellation.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            match action {
-                ModelAction::Text(text) => {
-                    session.append(SessionEvent::Assistant { text });
-                }
-                ModelAction::ToolCall { name, arguments } => {
-                    used_tool = true;
-                    if self.member.is_some() && name.trim().is_empty() {
-                        return Err(AgentError::InvalidArguments("empty tool name".into()));
-                    }
-                    let repeat_name = name.clone();
-                    let repeat_reminder = if self.member.is_none() {
-                        guards.repeat.record(&repeat_name, &arguments)
-                    } else {
-                        None
-                    };
-                    on_event(AgentStreamEvent::ToolCall {
-                        name: name.clone(),
-                        arguments: arguments.clone(),
-                    })?;
-
-                    let call_id = ToolCallId::generate();
-                    if truncated {
-                        let output = "TOOL_CALL_TRUNCATED: model stopped at its token limit before this tool call was complete; it was not executed. Retry with a smaller payload or split the request into smaller steps.";
-                        if self.member.is_none() {
-                            let _ = guards.failures.record(&name, true);
-                        }
-                        session.append(SessionEvent::ToolCall {
-                            id: call_id.clone(),
-                            name: name.clone(),
-                            arguments,
-                        });
-                        on_event(AgentStreamEvent::ToolResult {
-                            name: name.clone(),
-                            ok: false,
-                            output: output.into(),
-                        })?;
-                        session.append(SessionEvent::ToolResult {
-                            call_id,
-                            name,
-                            output: output.into(),
-                            ok: false,
-                        });
-                        continue;
-                    }
-                    let progress_cell = std::cell::RefCell::new(&mut *on_event);
-                    let progress = |progress: pg_tool_api::ToolProgress| {
-                        let Ok(mut emit) = progress_cell.try_borrow_mut() else {
-                            return;
-                        };
-                        let _ = emit(AgentStreamEvent::ToolProgress {
-                            name: name.clone(),
-                            progress,
-                        });
-                    };
-                    let call = ToolInvocation {
-                        name: &name,
-                        arguments: &arguments,
-                        session_id: session.id(),
-                        call_id: &call_id,
-                        cancellation,
-                        progress: Some(&progress),
-                        member: self.member.as_ref(),
-                        agent: self.member.as_ref().map(Member::path),
-                    };
-                    let spec = offered.iter().find(|spec| spec.name == name);
-                    let (allowed, unavailable) = match spec {
-                        Some(spec) => (self.authorize(&call, spec)?, None),
-                        None => (false, self.tools.unavailable_reason(&name)),
-                    };
-                    if cancellation.is_cancelled() {
-                        return Err(AgentError::Cancelled);
-                    }
-                    let (output, ok) = if allowed {
-                        let result = match self.tools.execute_with(&call) {
-                            Ok(output) => (output, true),
-                            Err(AgentError::UnknownTool(_)) => ("permission denied".into(), false),
-                            Err(error) => (error.to_string(), false),
-                        };
-                        let loaded = self.tools.drain_loaded_tools();
-                        if !loaded.is_empty() {
-                            session.append(SessionEvent::ToolsLoaded { tools: loaded });
-                        }
-                        result
-                    } else {
-                        (
-                            unavailable.unwrap_or_else(|| "permission denied".into()),
-                            false,
-                        )
-                    };
-                    let failure_reminder = if self.member.is_none() {
-                        let failed = !ok || repeat_guard::output_reports_diagnosis(&output);
-                        guards.failures.record(&name, failed)
-                    } else {
-                        None
-                    };
-                    session.append(SessionEvent::ToolCall {
-                        id: call_id.clone(),
-                        name: name.clone(),
-                        arguments,
-                    });
-                    on_event(AgentStreamEvent::ToolResult {
-                        name: name.clone(),
-                        ok,
-                        output: output.clone(),
-                    })?;
-                    session.append(SessionEvent::ToolResult {
-                        call_id,
-                        name,
-                        output,
-                        ok,
-                    });
-                    if let Some(text) = failure_reminder {
-                        session.append(SessionEvent::System { text });
-                    }
-                    if let Some(text) = repeat_reminder {
-                        session.append(SessionEvent::System { text });
-                    }
-                    if cancellation.is_cancelled() {
-                        return Err(AgentError::Cancelled);
-                    }
-                }
-            }
-        }
-
-        Ok(used_tool)
-    }
-
-    fn authorize(&self, call: &ToolInvocation<'_>, spec: &ToolSpec) -> AgentResult<bool> {
-        let current = || {
-            self.tools.risk(call.name) == Some(spec.risk)
-                && self.tools.specs().contains(spec)
-                && self.tools.allows(call.name, call.arguments)
-        };
-        if call.cancellation.is_cancelled() {
-            return Err(AgentError::Cancelled);
-        }
-        if !current() {
-            return Ok(false);
-        }
-        match self.permission.decide(spec.risk) {
-            PermissionDecision::Allow => Ok(true),
-            PermissionDecision::Deny => Ok(false),
-            PermissionDecision::Ask => {
-                let Some(approval) = &self.approval else {
-                    return Ok(false);
-                };
-                let Some(expires_at) = Instant::now().checked_add(self.approval_timeout) else {
-                    return Ok(false);
-                };
-                let granted = match call.agent {
-                    Some(agent) => approval.approve_request(&ApprovalRequest {
-                        agent,
-                        session_id: call.session_id,
-                        call_id: call.call_id,
-                        tool: call.name,
-                        arguments: call.arguments,
-                        cancellation: call.cancellation,
-                        expires_at,
-                    })?,
-                    None => approval.approve(call.name, call.arguments)?,
-                };
-                Ok(granted
-                    && !call.cancellation.is_cancelled()
-                    && current()
-                    && Instant::now() < expires_at)
-            }
-        }
-    }
-
-    fn record_usage(
-        &self,
-        session: &mut Session,
-        request: &ModelRequest,
-        response: &ModelResponse,
-        decode_ms: u64,
-    ) {
-        if self.context_window == 0 {
-            return;
-        }
-        let Some(usage) = &response.usage else {
-            return;
-        };
-        let breakdown = crate::token_meter::request_breakdown(&request.messages, &request.tools);
-        let model = self
-            .model_label
-            .clone()
-            .unwrap_or_else(|| self.model.name().to_owned());
-        session.append(SessionEvent::Usage {
-            model,
-            context_window: self.context_window,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
-            cache_write_tokens: usage.cache_write_tokens,
-            decode_ms,
-            system_tokens: breakdown.system_tokens,
-            tools_tokens: breakdown.tools_tokens,
-            message_tokens: breakdown.message_tokens,
-        });
-    }
 }
 
 #[cfg(test)]

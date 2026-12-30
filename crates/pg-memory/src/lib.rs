@@ -348,12 +348,6 @@ fn sha256_hex(text: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Hybrid lexical + semantic score used by the Knowledge layer.
-pub fn combine_lexical_semantic(lexical: i64, semantic: f32) -> i64 {
-    let semantic = semantic.clamp(0.0, 1.0);
-    lexical * 10 + (semantic * 40.0).round() as i64
-}
-
 /// Cached semantic scorer backed by `VectorStore`.
 pub struct MemoryVectorIndex {
     store: VectorStore,

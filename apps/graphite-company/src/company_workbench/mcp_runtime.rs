@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use pg_agent_core::{
-    AgentResult, McpConfig, McpToolBridge, ToolDispatcher, ToolInvocation, ToolRisk, ToolSpec,
+    AgentResult, McpConfig, McpToolBridge, ToolDispatcher, ToolInvocation, ToolPreflight, ToolRisk,
+    ToolSpec,
 };
 
 use super::company_tools::CompanyRuntime;
@@ -152,6 +153,18 @@ impl<D: ToolDispatcher> ToolDispatcher for AuditMcpDispatcher<D> {
 
     fn allows(&self, name: &str, arguments: &serde_json::Value) -> bool {
         self.inner.allows(name, arguments)
+    }
+
+    fn preflight(&self, call: &ToolInvocation<'_>) -> ToolPreflight {
+        self.inner.preflight(call)
+    }
+
+    fn postflight(
+        &self,
+        call: &ToolInvocation<'_>,
+        output: AgentResult<String>,
+    ) -> AgentResult<String> {
+        self.inner.postflight(call, output)
     }
 
     fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
