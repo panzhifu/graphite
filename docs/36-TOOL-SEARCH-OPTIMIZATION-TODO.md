@@ -66,3 +66,5 @@
 - 2026-12-30：`tool_search` 预览折叠多余空白，查询参数说明补充工具名/MCP 线名/服务器名示例，并补充预览和 limit 校验单测。
 
 - 2026-12-30：`conflict_cleanup_tests` 的 hook 输出命令改为平台适配（Unix `printf`，Windows PowerShell `-EncodedCommand`），修复既有 Windows hook 测试失败，`graphite-company` 全量测试通过。
+
+- 2026-12-30：建立 38 条真实请求检索评测集（`retrieval_metrics_on_labeled_real_requests`）：优化前 top1 12/38 (31.6%)、top8 36/38 (94.7%)；发现类别共享 metadata 无法区分同类工具动作词，改为逐工具动作关键词/guidance 后 top1 38/38 (100%)、top8 38/38 (100%)，并固化断言。

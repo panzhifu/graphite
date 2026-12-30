@@ -8,78 +8,301 @@ use std::collections::BTreeSet;
 use pg_agent_core::ToolRisk;
 use pg_tool_api::{ToolCapabilities, ToolConcurrency, ToolExposure, ToolMeta, ToolScope};
 
+fn deferred_meta(category: &str, common: &[&str], specific: &[&str], guidance: &str) -> ToolMeta {
+    let mut keywords = Vec::new();
+    for keyword in common.iter().chain(specific) {
+        let keyword = (*keyword).to_owned();
+        if !keywords.contains(&keyword) {
+            keywords.push(keyword);
+        }
+    }
+    ToolMeta {
+        exposure: ToolExposure::Deferred,
+        category: category.into(),
+        keywords,
+        guidance: Some(guidance.into()),
+    }
+}
+
 pub fn company_tool_meta(name: &str) -> ToolMeta {
+    const AVATAR: &[&str] = &[
+        "形象", "头像", "角色", "建模", "avatar", "image", "portrait",
+    ];
+    const GITHUB: &[&str] = &["github", "仓库", "issue", "pull request", "pr", "代码托管"];
+    const MEMBER: &[&str] = &["成员", "员工", "人事", "member", "employee"];
+    const MESSAGE: &[&str] = &["消息", "通知", "同事", "message", "notify"];
+    const MEMORY: &[&str] = &["记忆", "经验", "知识", "memory"];
+    const PROJECT: &[&str] = &["项目", "仓库", "project", "repository"];
+    const SKILL: &[&str] = &["技能", "技能市场", "skill", "market"];
+    const TERMINAL: &[&str] = &["终端", "命令行", "会话", "terminal", "session"];
     match name {
-        "company.avatar.spec"
-        | "company.avatar.read"
-        | "company.avatar.eval"
-        | "company.avatar.preview"
-        | "company.avatar.save"
-        | "company.avatar.rollback" => ToolMeta::deferred("avatar")
-            .with_keywords(&["形象", "头像", "角色", "建模", "avatar", "image", "portrait"])
-            .with_guidance("形象设定与预览：先用 company.avatar.spec/read 读取设定，再 eval/preview 检查，save 落盘。"),
-        "company.asset.query" => ToolMeta::deferred("asset")
-            .with_keywords(&["资产", "软件资产", "技能", "资源", "asset", "inventory", "software"])
-            .with_guidance("资产总览：查询软件项目仓库、已安装技能与画布资源资产。"),
-        "company.github.query" | "company.github.write" => ToolMeta::deferred("github")
-            .with_keywords(&["github", "仓库", "issue", "pull request", "pr", "代码托管"])
-            .with_guidance("GitHub：只读用 company.github.query，写入用 company.github.write（需审批）。"),
-        "company.member.query"
-        | "company.member.recruit"
-        | "company.member.update"
-        | "company.member.dismiss" => ToolMeta::deferred("member")
-            .with_keywords(&["成员", "员工", "招聘", "入职", "解雇", "人事", "member", "employee"])
-            .with_guidance("成员管理：查询/招聘/更新/解雇员工。"),
-        "company.message.query"
-        | "company.message.send"
-        | "company.message.retry"
-        | "company.message.broadcast" => ToolMeta::deferred("message")
-            .with_keywords(&["消息", "通知", "发送", "广播", "重试", "message", "notify"])
-            .with_guidance("消息：查询、发送、重试或广播同事消息。"),
-        "company.memory.query"
-        | "company.memory.propose"
-        | "company.memory.review"
-        | "company.memory.supersede"
-        | "company.memory.disable"
-        | "company.memory.forget"
-        | "company.memory.archive" => ToolMeta::deferred("memory")
-            .with_keywords(&["记忆", "经验", "知识", "memory", "review", "forget"])
-            .with_guidance("记忆：查询与提交待核实经验；审阅、禁用、遗忘、归档通过对应操作完成。"),
-        "company.department.query" => ToolMeta::deferred("department")
-            .with_keywords(&["部门", "组织", "department", "organization"])
-            .with_guidance("部门：查询部门与组织结构。"),
+        "company.avatar.spec" => deferred_meta(
+            "avatar",
+            AVATAR,
+            &["设定", "规格", "配方", "语法", "材质", "spec", "recipe"],
+            "形象设定与配方语法：查询部件类型、材质、配方规则与诊断说明。",
+        ),
+        "company.avatar.read" => deferred_meta(
+            "avatar",
+            AVATAR,
+            &["读取", "查看", "当前", "配方版本", "历史", "read", "recipe"],
+            "读取员工当前形象元数据、当前配方与最近配方版本历史。",
+        ),
+        "company.avatar.eval" => deferred_meta(
+            "avatar",
+            AVATAR,
+            &["校验", "检查", "诊断", "几何", "eval", "diagnose"],
+            "编译形象配方并返回几何诊断，不落盘。",
+        ),
+        "company.avatar.preview" => deferred_meta(
+            "avatar",
+            AVATAR,
+            &["预览", "渲染", "图片", "png", "preview", "render"],
+            "渲染员工形象配方 PNG 预览并返回诊断与预览路径。",
+        ),
+        "company.avatar.save" => deferred_meta(
+            "avatar",
+            AVATAR,
+            &["保存", "落盘", "应用", "save", "persist"],
+            "编译标准 PBR GLB 并保存为员工形象，写入配方版本与审计。",
+        ),
+        "company.avatar.rollback" => deferred_meta(
+            "avatar",
+            AVATAR,
+            &["回滚", "恢复", "历史版本", "rollback", "restore"],
+            "恢复历史形象配方版本并生成新版本。",
+        ),
+        "company.asset.query" => deferred_meta(
+            "asset",
+            &["资产", "软件资产", "技能", "资源", "asset", "inventory", "software"],
+            &["总览", "清单", "仓库", "overview", "list"],
+            "资产总览：查询软件项目仓库、已安装技能与画布资源资产。",
+        ),
+        "company.github.query" => deferred_meta(
+            "github",
+            GITHUB,
+            &["查询", "搜索", "只读", "read", "search", "list", "view"],
+            "GitHub 只读查询：仓库、issue、PR、代码搜索。",
+        ),
+        "company.github.write" => deferred_meta(
+            "github",
+            GITHUB,
+            &["写入", "创建", "评论", "发表", "write", "create", "comment"],
+            "GitHub 写入：创建 issue、评论 issue 或 PR（需审批）。",
+        ),
+        "company.member.query" => deferred_meta(
+            "member",
+            MEMBER,
+            &["查询", "查看", "列表", "档案", "query", "list", "profile"],
+            "查询员工档案与成员列表。",
+        ),
+        "company.member.recruit" => deferred_meta(
+            "member",
+            MEMBER,
+            &["招聘", "新增", "入职", "创建", "recruit", "hire", "add"],
+            "招聘试用员工并分配工号与展示编号。",
+        ),
+        "company.member.update" => deferred_meta(
+            "member",
+            MEMBER,
+            &["修改", "更新", "编辑", "方向", "部门", "岗位", "上级", "update", "edit"],
+            "更新员工档案字段（展示编号、方向、部门、岗位、技能等）。",
+        ),
+        "company.member.dismiss" => deferred_meta(
+            "member",
+            MEMBER,
+            &["辞退", "解雇", "离职", "dismiss", "depart"],
+            "软辞退员工并保留工号、形象、标签、记忆和历史。",
+        ),
+        "company.message.query" => deferred_meta(
+            "message",
+            MESSAGE,
+            &["查询", "查看", "历史", "线程", "未读", "query", "list", "history"],
+            "查询员工消息线程与投递历史。",
+        ),
+        "company.message.send" => deferred_meta(
+            "message",
+            MESSAGE,
+            &["发送", "发给", "告知", "send"],
+            "给同事发送消息，写入持久化消息总线。",
+        ),
+        "company.message.retry" => deferred_meta(
+            "message",
+            MESSAGE,
+            &["重试", "重新发送", "失败", "retry"],
+            "重试失败的同事消息投递。",
+        ),
+        "company.message.broadcast" => deferred_meta(
+            "message",
+            MESSAGE,
+            &["广播", "群发", "部门", "broadcast"],
+            "向部门或下级部门在职员工广播通知。",
+        ),
+        "company.memory.query" => deferred_meta(
+            "memory",
+            MEMORY,
+            &["查询", "搜索", "查看", "回忆", "recall", "search", "query", "list"],
+            "查询与搜索员工长期记忆。",
+        ),
+        "company.memory.propose" => deferred_meta(
+            "memory",
+            MEMORY,
+            &["提交", "提议", "新增", "待核实", "propose", "add"],
+            "提交一条待核实长期记忆。",
+        ),
+        "company.memory.review" => deferred_meta(
+            "memory",
+            MEMORY,
+            &["核实", "审阅", "批准", "review", "verify"],
+            "核实下属待核实记忆。",
+        ),
+        "company.memory.supersede" => deferred_meta(
+            "memory",
+            MEMORY,
+            &["取代", "替代", "更新", "supersede", "replace"],
+            "用新的已核实记忆取代旧记忆。",
+        ),
+        "company.memory.disable" => deferred_meta(
+            "memory",
+            MEMORY,
+            &["停用", "禁用", "启用", "恢复", "disable", "enable"],
+            "停用或重新启用已核实记忆。",
+        ),
+        "company.memory.forget" => deferred_meta(
+            "memory",
+            MEMORY,
+            &["遗忘", "删除", "移除", "forget", "delete"],
+            "永久删除一条员工记忆。",
+        ),
+        "company.memory.archive" => deferred_meta(
+            "memory",
+            MEMORY,
+            &["归档", "恢复", "清理", "archive", "restore", "purge"],
+            "归档、恢复或清理项目记忆（仅总智能体/操作者）。",
+        ),
+        "company.department.query" => deferred_meta(
+            "department",
+            &["部门", "组织", "department", "organization"],
+            &["结构", "成员", "列表", "org", "list"],
+            "查看部门与组织结构。",
+        ),
         "company.department.create" | "company.department.update" => ToolMeta::direct("department")
             .with_keywords(&["部门", "组织", "department"])
             .with_guidance("部门：创建或更新部门。"),
-        "company.project.register"
-        | "company.project.update"
-        | "company.project.archive"
-        | "company.project.delete"
-        | "company.project.clone" => ToolMeta::deferred("project")
-            .with_keywords(&["项目", "仓库", "登记", "克隆", "归档", "优先级", "project", "repository"])
-            .with_guidance("项目维护：登记/更新/归档/删除/克隆项目仓库；可用 priority(low/normal/high/urgent) 设置优先级。"),
-        "company.skill.search"
-        | "company.skill.install"
-        | "company.skill.update"
-        | "company.skill.uninstall"
-        | "company.skill.set_enabled"
-        | "company.skill.read_file"
-        | "company.skill.source.query"
-        | "company.skill.source.manage" => ToolMeta::deferred("skill")
-            .with_keywords(&["技能", "插件技能", "安装", "更新", "卸载", "skill", "market"])
-            .with_guidance("技能市场：搜索/安装/更新/卸载/启停技能与资源文件。"),
-        "company.plugin.install" => ToolMeta::deferred("plugin")
-            .with_keywords(&["插件", "安装", "plugin", "install"])
-            .with_guidance("插件安装：安装或启用公司插件。"),
-        "company.task.match" => ToolMeta::deferred("task")
-            .with_keywords(&["任务", "匹配", "负责人", "task", "match", "assignee"])
-            .with_guidance("任务匹配：根据任务描述匹配候选负责人。"),
-        "developer.terminal.open"
-        | "developer.terminal.send"
-        | "developer.terminal.close"
-        | "developer.terminal.list" => ToolMeta::deferred("terminal")
-            .with_keywords(&["终端", "命令行", "会话", "terminal", "session"])
-            .with_guidance("终端：打开/操作/列出终端会话。"),
+        "company.project.register" => deferred_meta(
+            "project",
+            PROJECT,
+            &["登记", "注册", "新增", "创建", "register", "add"],
+            "登记本地项目目录为项目节点。",
+        ),
+        "company.project.update" => deferred_meta(
+            "project",
+            PROJECT,
+            &["修改", "更新", "优先级", "priority", "update", "edit"],
+            "更新项目名称、路径、说明、基线分支或优先级（low/normal/high/urgent）。",
+        ),
+        "company.project.archive" => deferred_meta(
+            "project",
+            PROJECT,
+            &["归档", "恢复", "archive", "restore"],
+            "归档或恢复项目节点。",
+        ),
+        "company.project.delete" => deferred_meta(
+            "project",
+            PROJECT,
+            &["删除", "移除", "delete", "remove"],
+            "永久移除项目节点（不删除真实目录）。",
+        ),
+        "company.project.clone" => deferred_meta(
+            "project",
+            PROJECT,
+            &["克隆", "clone", "github"],
+            "克隆 GitHub 仓库到本地并登记项目节点。",
+        ),
+        "company.skill.search" => deferred_meta(
+            "skill",
+            SKILL,
+            &["搜索", "查找", "可用", "find", "search", "list"],
+            "搜索本地、GitHub 或 Registry 技能市场。",
+        ),
+        "company.skill.install" => deferred_meta(
+            "skill",
+            SKILL,
+            &["安装", "添加", "install"],
+            "从技能市场来源安装技能包。",
+        ),
+        "company.skill.update" => deferred_meta(
+            "skill",
+            SKILL,
+            &["更新", "升级", "update", "upgrade"],
+            "更新已安装技能到来源最新版本。",
+        ),
+        "company.skill.uninstall" => deferred_meta(
+            "skill",
+            SKILL,
+            &["卸载", "删除", "移除", "uninstall", "remove"],
+            "卸载已安装技能（需先解除员工分配）。",
+        ),
+        "company.skill.set_enabled" => deferred_meta(
+            "skill",
+            SKILL,
+            &["启用", "停用", "禁用", "开关", "enable", "disable"],
+            "启用或停用已安装技能。",
+        ),
+        "company.skill.read_file" => deferred_meta(
+            "skill",
+            SKILL,
+            &["读取", "资源", "文件", "脚本", "参考", "read", "resource", "file"],
+            "读取技能包资源文件内容。",
+        ),
+        "company.skill.source.query" => deferred_meta(
+            "skill",
+            SKILL,
+            &["来源", "市场源", "配置", "source", "query", "list"],
+            "查看已配置的技能市场来源。",
+        ),
+        "company.skill.source.manage" => deferred_meta(
+            "skill",
+            SKILL,
+            &["来源", "市场源", "配置", "添加", "删除", "管理", "manage", "source"],
+            "添加、删除或更新技能市场来源。",
+        ),
+        "company.plugin.install" => deferred_meta(
+            "plugin",
+            &["插件", "plugin", "wasm"],
+            &["安装", "启用", "install"],
+            "安装或启用公司 WASM 插件。",
+        ),
+        "company.task.match" => deferred_meta(
+            "task",
+            &["任务", "匹配", "负责人", "task", "match", "assignee"],
+            &["候选人", "合适", "分配", "candidate", "assign"],
+            "根据任务描述匹配候选负责人并按当前负载排序。",
+        ),
+        "developer.terminal.open" => deferred_meta(
+            "terminal",
+            TERMINAL,
+            &["打开", "新建", "创建", "open", "new"],
+            "打开持久终端会话。",
+        ),
+        "developer.terminal.send" => deferred_meta(
+            "terminal",
+            TERMINAL,
+            &["输入", "发送", "执行", "命令", "send", "input", "exec"],
+            "向持久终端会话发送命令或输入。",
+        ),
+        "developer.terminal.close" => deferred_meta(
+            "terminal",
+            TERMINAL,
+            &["关闭", "结束", "close"],
+            "关闭持久终端会话。",
+        ),
+        "developer.terminal.list" => deferred_meta(
+            "terminal",
+            TERMINAL,
+            &["列出", "查看", "列表", "list", "sessions"],
+            "列出当前会话的持久终端。",
+        ),
         "developer.shell" => ToolMeta::direct("shell")
             .with_keywords(&["shell", "命令", "终端", "bash", "job"])
             .with_guidance("Shell：在项目根或 worktree 执行命令；长任务用 run_in_background + developer.job.*。"),
