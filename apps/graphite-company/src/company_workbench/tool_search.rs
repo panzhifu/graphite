@@ -13,7 +13,9 @@ pub const TOOL_SEARCH_NAME: &str = "tool_search";
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSearchArgs {
-    #[schemars(description = "Keywords, task description or exact tool name.")]
+    #[schemars(
+        description = "Keywords, task description, server name, exact tool name (company.member.update) or MCP wire name (mcp__github__create_issue)."
+    )]
     pub query: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 20))]
@@ -68,9 +70,37 @@ pub fn tool_search_spec() -> ToolSpec {
 
 pub fn description_preview(description: &str) -> String {
     const MAX_CHARS: usize = 160;
-    let mut preview: String = description.chars().take(MAX_CHARS).collect();
-    if description.chars().count() > MAX_CHARS {
+    let collapsed = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut preview: String = collapsed.chars().take(MAX_CHARS).collect();
+    if collapsed.chars().count() > MAX_CHARS {
         preview.push('…');
     }
     preview
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preview_collapses_whitespace_and_truncates() {
+        assert_eq!(
+            description_preview("  first line\n\nsecond   line  "),
+            "first line second line"
+        );
+        let long = "字".repeat(161);
+        let preview = description_preview(&long);
+        assert_eq!(preview.chars().count(), 161);
+        assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn parse_rejects_empty_query_and_out_of_range_limit() {
+        assert!(ToolSearchArgs::parse(&json!({"query": "  "})).is_err());
+        assert!(ToolSearchArgs::parse(&json!({"query": "github", "limit": 0})).is_err());
+        assert!(ToolSearchArgs::parse(&json!({"query": "github", "limit": 21})).is_err());
+        let args = ToolSearchArgs::parse(&json!({"query": "github", "limit": 20})).unwrap();
+        assert_eq!(args.limit_usize(), 20);
+    }
 }
