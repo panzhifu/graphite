@@ -74,3 +74,5 @@
 - 2026-12-30：继续实测 `qwenwork/qwen3.8-flash`；本地端点单次响应较慢，完整 10 例命令两次分别在 60s 警告后超时（240s/300s）。第一次中止前 6 例中 5 个 deferred 触发搜索且 top1/top8 5/5；第二次中止前 7 例中搜索触发 6/7、top1/top8 5/7，任务匹配用例模型搜索词偏向 member 且未命中 task.match，显示模型查询词质量存在明显波动。`qwenwork/glm-5.3-flash` 尚未完成评测。
 
 - 2026-12-30：复现“任务匹配负责人未触发 tool_search”用例：加 `GRAPHITE_EVAL_FILTER/TRACE` 追踪后，相同输入下 `deepseek-flash` 实际先调 `company.task.query` 再调 `tool_search`，成功加载 `company.task.match` 排第一；此前直接回答属于模型采样波动、测试输入缺少具体任务信息以及评测 mock 返回空数据的组合影响，不是本地 `tool_search` 加载链路故障。已将任务匹配评测用例改为带具体任务标题的请求，并保留过滤/事件追踪开关。
+
+- 2026-12-30：借鉴 ZCode，为 `tool_search` 增加 `select:<name>[,<name>...]` 精确批量加载语法：支持 MCP 线名归一化、按请求顺序去重、忽略不存在项、不受 limit 截断、过滤已加载工具并回报 `already_loaded`；`TOOL_NOT_LOADED` 错误改为提示 `select:{name}`。

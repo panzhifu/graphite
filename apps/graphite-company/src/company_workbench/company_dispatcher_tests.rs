@@ -199,3 +199,43 @@ fn retrieval_metrics_on_labeled_real_requests() {
     assert_eq!(top8, cases.len());
     assert_eq!(top1, cases.len(), "top1 misses: {misses:?}");
 }
+
+#[test]
+fn select_query_loads_exact_deferred_batch_and_reports_loaded() {
+    let registry = Arc::new(CompanyToolRegistry::new());
+    let dispatcher = dispatcher(&registry);
+    let output = dispatcher
+        .execute(
+            TOOL_SEARCH_NAME,
+            &json!({
+                "query": "select:company.task.match, company.project.update, company.task.match, missing.tool",
+                "limit": 1
+            }),
+        )
+        .unwrap();
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(
+        value["loaded"],
+        json!(["company.task.match", "company.project.update"])
+    );
+    assert_eq!(value["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        dispatcher.drain_loaded_tools(),
+        vec![
+            "company.task.match".to_owned(),
+            "company.project.update".to_owned()
+        ]
+    );
+    let second = dispatcher
+        .execute(
+            TOOL_SEARCH_NAME,
+            &json!({"query": "select:company.task.match,company.project.update"}),
+        )
+        .unwrap();
+    let second: Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(second["loaded"], json!([]));
+    assert_eq!(
+        second["already_loaded"],
+        json!(["company.task.match", "company.project.update"])
+    );
+}

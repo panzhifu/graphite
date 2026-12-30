@@ -305,7 +305,7 @@ impl ToolDispatcher for CompanyDispatcher {
         let loaded = self.loaded_names();
         (self.deferred_spec(name).is_some() && !loaded.iter().any(|item| item == name)).then(|| {
             format!(
-                "TOOL_NOT_LOADED: {name} is available through tool_search; call tool_search with a description or exact tool name to load it."
+                "TOOL_NOT_LOADED: {name} is a deferred tool whose schema is not loaded; call tool_search with query \"select:{name}\" (or keywords) before calling it."
             )
         })
     }
