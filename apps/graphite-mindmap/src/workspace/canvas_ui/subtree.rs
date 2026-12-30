@@ -62,6 +62,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
                 position: start,
                 click_count: 1,
                 modifiers,
+                ..Default::default()
             }),
         );
     };
@@ -83,6 +84,7 @@ fn exercise(handle: AnyWindowHandle, workspace: Entity<Workspace>, cx: &mut Asyn
                 button: MouseButton::Left,
                 position,
                 click_count: 1,
+                ..Default::default()
             }),
         );
     };

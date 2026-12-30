@@ -75,6 +75,7 @@ pub(crate) fn click(
                     button: MouseButton::Left,
                     position,
                     click_count: 1,
+                    ..Default::default()
                 }),
                 cx,
             );
@@ -83,6 +84,7 @@ pub(crate) fn click(
                     button: MouseButton::Left,
                     position,
                     click_count: 1,
+                    ..Default::default()
                 }),
                 cx,
             );
