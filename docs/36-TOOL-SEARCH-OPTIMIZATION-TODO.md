@@ -60,3 +60,5 @@
 - 2026-12-30：挂载 MCP 工具时改为向现有 `CompanyToolRegistry` 注册 `McpTool`，员工对话/后台 worker 不再因附加 MCP bridge 重复加载插件目录。
 
 - 2026-12-30：扩充自然语言查询回归用例（项目优先级调整、部门广播、工作记忆、技能市场、GitHub issue、终端、招聘、任务匹配），全部命中预期工具；插件工具补充 `plugin`/`插件` 关键词。
+
+- 2026-12-30：`pg-tool-search` 引入 `unicode-normalization` 做 NFC 归一化，工具名匹配与分词统一处理组合重音字符，补充分音字符等价回归测试。

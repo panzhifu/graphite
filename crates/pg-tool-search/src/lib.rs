@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use pg_tool_api::{ToolExposure, ToolSpec};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 const K1: f32 = 1.2;
 const B: f32 = 0.75;
@@ -304,7 +305,8 @@ fn local_name(name: &str) -> &str {
 fn normalize_tool_name(name: &str) -> String {
     let mut normalized = String::new();
     let mut separator = false;
-    for ch in name.trim().to_lowercase().chars() {
+    let lowered: String = name.trim().nfc().collect::<String>().to_lowercase();
+    for ch in lowered.chars() {
         if ch.is_ascii_alphanumeric() || ch == '$' {
             normalized.push(ch);
             separator = false;
@@ -378,7 +380,8 @@ fn resolve_ref<'a>(reference: &str, root: &'a Value) -> Option<&'a Value> {
 }
 
 pub fn tokenize(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
+    let normalized: String = text.nfc().collect();
+    let chars: Vec<char> = normalized.chars().collect();
     let mut tokens = Vec::new();
     let mut index = 0;
     while index < chars.len() {
@@ -530,6 +533,7 @@ mod tests {
             vec!["issue", "repository"]
         );
         assert_eq!(tokenize("searches queries"), vec!["search", "query"]);
+        assert_eq!(tokenize("CAFÉ cafe\u{0301}"), vec!["café", "café"]);
     }
 
     #[test]

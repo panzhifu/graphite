@@ -86,6 +86,7 @@ toml = "0.8"
 uuid = { version = "1", features = ["v7", "serde"] }
 schemars = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
+unicode-normalization = "0.1"
 sha2 = "0.10"
 base64 = "0.22"
 log = { version = "0.4", features = ["std"] }
