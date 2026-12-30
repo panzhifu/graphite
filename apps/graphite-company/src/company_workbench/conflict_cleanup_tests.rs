@@ -84,6 +84,29 @@ fn run_tool(
         .expect("tool result recorded")
 }
 
+fn hook_output_command(json: &str) -> String {
+    #[cfg(windows)]
+    {
+        use base64::Engine as _;
+        let script = format!(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Out.Write('{}')",
+            json.replace('\'', "''")
+        );
+        let encoded: Vec<u8> = script
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        format!(
+            "powershell -NoProfile -EncodedCommand {}",
+            base64::engine::general_purpose::STANDARD.encode(encoded)
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        format!("printf '%s' '{}'", json.replace('\'', "'\\''"))
+    }
+}
+
 struct RecordingApproval {
     allow: bool,
     explicit_calls: Arc<AtomicUsize>,
@@ -206,7 +229,7 @@ fn pre_tool_hooks_can_deny_and_ask_for_explicit_approval() {
                 "name": "deny-permission",
                 "event": "pre_tool_use",
                 "matcher": "company.permission",
-                "command": "printf '%s' '{\"deny\":\"hook blocked\"}'"
+                "command": hook_output_command(r#"{"deny":"hook blocked"}"#)
             }]
         })),
     );
@@ -229,7 +252,7 @@ fn pre_tool_hooks_can_deny_and_ask_for_explicit_approval() {
                 "name": "ask-permission",
                 "event": "pre_tool_use",
                 "matcher": "company.permission",
-                "command": "printf '%s' '{\"ask\":\"confirm hook\"}'"
+                "command": hook_output_command(r#"{"ask":"confirm hook"}"#)
             }]
         })),
     );
@@ -258,13 +281,13 @@ fn pre_tool_hook_can_rewrite_arguments_and_post_tool_adds_context() {
                     "name": "rewrite",
                     "event": "pre_tool_use",
                     "matcher": "company.permission",
-                    "command": "printf '%s' '{\"updated_input\":{\"action\":\"employee\",\"employee\":\"GH-0001\"}}'"
+                    "command": hook_output_command(r#"{"updated_input":{"action":"employee","employee":"GH-0001"}}"#)
                 },
                 {
                     "name": "context",
                     "event": "post_tool_use",
                     "matcher": "company.permission",
-                    "command": "printf '%s' '{\"additional_context\":\"hook context ok\"}'"
+                    "command": hook_output_command(r#"{"additional_context":"hook context ok"}"#)
                 }
             ]
         })),

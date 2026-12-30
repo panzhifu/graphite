@@ -43,7 +43,7 @@
 - [x] `cargo fmt --all -- --check`
 - [x] `python -I scripts/check_file_lines.py`
 - [x] `cargo clippy --locked --workspace --all-targets -- -D warnings`
-- [x] 定向测试：`pg-tool-search` 9 项、`graphite-company` 的 `tool_search`/MCP/prompt 相关用例通过；`graphite-company` 全量 467 通过、2 个既有 Windows hook 测试失败（与本次改动无关）
+- [x] 定向测试：`pg-tool-search` 9 项、`graphite-company` 的 `tool_search`/MCP/prompt 相关用例通过；`graphite-company` 全量 467 通过、2 个既有 Windows hook 测试失败（已修复为平台适配 hook 输出，全量测试通过）
 - [x] 重新构建并覆盖安装 `graphite-company` / `pg-employee`（仅公司应用）
 
 ## 进度记录
@@ -64,3 +64,5 @@
 - 2026-12-30：`pg-tool-search` 引入 `unicode-normalization` 做 NFC 归一化，工具名匹配与分词统一处理组合重音字符，补充分音字符等价回归测试。
 
 - 2026-12-30：`tool_search` 预览折叠多余空白，查询参数说明补充工具名/MCP 线名/服务器名示例，并补充预览和 limit 校验单测。
+
+- 2026-12-30：`conflict_cleanup_tests` 的 hook 输出命令改为平台适配（Unix `printf`，Windows PowerShell `-EncodedCommand`），修复既有 Windows hook 测试失败，`graphite-company` 全量测试通过。
