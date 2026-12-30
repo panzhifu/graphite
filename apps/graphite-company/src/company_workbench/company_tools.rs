@@ -144,13 +144,6 @@ impl CompanyToolRegistry {
         Self::new_with_plugins(super::plugin_runtime::load_registry(config_root))
     }
 
-    pub fn with_plugins_and_mcp(config_root: &Path, bridge: Arc<McpToolBridge>) -> Self {
-        Self::new_with_plugins_and_mcp(
-            super::plugin_runtime::load_registry(config_root),
-            Some(bridge),
-        )
-    }
-
     pub fn with_plugin_registry(plugins: Arc<PluginRegistry>) -> Self {
         Self::new_with_plugins(Some(plugins))
     }
@@ -159,17 +152,12 @@ impl CompanyToolRegistry {
         plugins: Arc<PluginRegistry>,
         bridge: Arc<McpToolBridge>,
     ) -> Self {
-        Self::new_with_plugins_and_mcp(Some(plugins), Some(bridge))
+        let mut registry = Self::new_with_plugins(Some(plugins));
+        registry.register_mcp_bridge(&bridge);
+        registry
     }
 
     fn new_with_plugins(plugins: Option<Arc<PluginRegistry>>) -> Self {
-        Self::new_with_plugins_and_mcp(plugins, None)
-    }
-
-    fn new_with_plugins_and_mcp(
-        plugins: Option<Arc<PluginRegistry>>,
-        bridge: Option<Arc<McpToolBridge>>,
-    ) -> Self {
         let mut runtime = ToolRegistry::<CompanyPermissionContext, PermissionAccess>::new()
             .with_authorizer(|_, _, _| true)
             .with_capability_gate(|access, capability| access.allows(capability));
@@ -226,15 +214,16 @@ impl CompanyToolRegistry {
                 let _ = runtime.register(tool);
             }
         }
-        if let Some(bridge) = bridge {
-            for spec in bridge.specs() {
-                let _ = runtime.register(super::mcp_runtime::McpTool::new(
-                    bridge.clone(),
-                    spec.clone(),
-                ));
-            }
-        }
         Self { runtime }
+    }
+
+    pub(super) fn register_mcp_bridge(&mut self, bridge: &Arc<McpToolBridge>) {
+        for spec in bridge.specs() {
+            let _ = self.runtime.register(super::mcp_runtime::McpTool::new(
+                bridge.clone(),
+                spec.clone(),
+            ));
+        }
     }
 
     pub fn runtime(&self) -> &ToolRegistry<CompanyPermissionContext, PermissionAccess> {
@@ -523,11 +512,14 @@ impl CompanyRuntime {
         if bridge.specs().is_empty() {
             return;
         }
+        if let Some(registry) = Arc::get_mut(&mut self.registry) {
+            registry.register_mcp_bridge(&bridge);
+            return;
+        }
         let config_root = self.context.workspace.config_root.clone();
-        self.registry = Arc::new(CompanyToolRegistry::with_plugins_and_mcp(
-            &config_root,
-            bridge,
-        ));
+        let mut registry = CompanyToolRegistry::with_plugins(&config_root);
+        registry.register_mcp_bridge(&bridge);
+        self.registry = Arc::new(registry);
     }
 
     pub fn has_capability(&self, capability: &str) -> bool {

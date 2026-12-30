@@ -56,3 +56,5 @@
 - 2026-12-30：新增公司工具目录搜索回归测试 `company_dispatcher_tests.rs`，覆盖全部 deferred 工具精确名发现与 12 组代表性中英文查询。
 
 - 2026-12-30：MCP 服务器 instructions 纳入对应 MCP 工具的搜索 guidance（`McpToolBridge::instructions_for`），提示词分类摘要补充 MCP 服务器名（最多 6 个），扩大服务器领域词的可发现性。
+
+- 2026-12-30：挂载 MCP 工具时改为向现有 `CompanyToolRegistry` 注册 `McpTool`，员工对话/后台 worker 不再因附加 MCP bridge 重复加载插件目录。
