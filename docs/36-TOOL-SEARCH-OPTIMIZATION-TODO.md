@@ -70,3 +70,5 @@
 - 2026-12-30：建立 38 条真实请求检索评测集（`retrieval_metrics_on_labeled_real_requests`）：优化前 top1 12/38 (31.6%)、top8 36/38 (94.7%)；发现类别共享 metadata 无法区分同类工具动作词，改为逐工具动作关键词/guidance 后 top1 38/38 (100%)、top8 38/38 (100%)，并固化断言。
 
 - 2026-12-30：新增可选真实模型评测 `employee/chat/tool_search_eval_tests.rs`（`#[ignore]`，需本地 OpenAI 兼容端点，`GRAPHITE_EVAL_MODELS=... cargo test ... -- --ignored --nocapture`）。`qwenwork/deepseek-flash` 首轮 10 例：deferred 搜索触发 7/8、top1 7/8、top8 7/8、无搜索场景 2/2、无效参数 0、平均 3.2 步、平均输入 21.6K/输出 501 token（约 52 秒）；未触发场景为“给这个任务找一个最合适的负责人”，模型未调用 tool_search。`qwenwork/qwen3.8-flash` 部分运行（前 6 例）deferred 搜索触发 5/5、top1/top8 5/5、无效参数 0。
+
+- 2026-12-30：继续实测 `qwenwork/qwen3.8-flash`；本地端点单次响应较慢，完整 10 例命令两次分别在 60s 警告后超时（240s/300s）。第一次中止前 6 例中 5 个 deferred 触发搜索且 top1/top8 5/5；第二次中止前 7 例中搜索触发 6/7、top1/top8 5/7，任务匹配用例模型搜索词偏向 member 且未命中 task.match，显示模型查询词质量存在明显波动。`qwenwork/glm-5.3-flash` 尚未完成评测。
