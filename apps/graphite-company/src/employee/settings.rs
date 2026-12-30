@@ -52,7 +52,7 @@ fn read_only_item(label: &'static str, value: String) -> SettingItem {
     )
 }
 
-fn dropdown_item(
+pub(super) fn dropdown_item(
     label: &'static str,
     weak: &WeakEntity<EmployeeView>,
     read: impl Fn(&EmployeeView) -> SharedString + 'static,
@@ -89,6 +89,7 @@ impl EmployeeView {
         self.ai_base_url.update(cx, |input, cx| {
             input.set_value(self.config.ai.base_url.clone(), window, cx)
         });
+        self.sync_voice_inputs(window, cx);
         self.settings_error = None;
         self.settings_info = None;
         self.reload_permission_summary();
@@ -105,18 +106,21 @@ impl EmployeeView {
         let appearance = self.config.appearance.clone();
         let ai = self.config.ai.clone();
         let context = self.config.context.clone();
+        let voice = self.config.voice.clone();
         let updated = pg_config::update(
             &pg_config::FileConfigStore::with_default_directory(),
             |config| {
                 config.appearance = appearance.clone();
                 config.ai = ai.clone();
                 config.context = context.clone();
+                config.voice = voice.clone();
             },
         )
         .map_err(UiError::from)?;
         self.config.appearance = updated.appearance;
         self.config.ai = updated.ai;
         self.config.context = updated.context;
+        self.config.voice = updated.voice;
         Ok(())
     }
 
@@ -229,6 +233,7 @@ impl EmployeeView {
         ];
         #[cfg(feature = "agent")]
         pages.push(self.ai_settings_page(&weak));
+        pages.push(self.voice_settings_page(&weak));
         pages.push(self.about_settings_page(&weak));
         // Keep the page list extensible for future company-specific settings.
         let settings = Settings::new("employee-settings")

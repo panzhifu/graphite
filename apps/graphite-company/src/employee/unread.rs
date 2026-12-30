@@ -44,6 +44,7 @@ impl EmployeeView {
                     .await;
                 let Ok(has_pending) = weak.update(cx, |view, cx| {
                     view.refresh_unread_counts(cx);
+                    view.flush_tts_errors();
                     #[cfg(feature = "agent")]
                     view.refresh_chat_timeline_if_active(cx);
                     view.notifications.has_pending()
@@ -53,6 +54,17 @@ impl EmployeeView {
                 if has_pending {
                     let _ = window.update(cx, |_, window, app| {
                         notifications.flush(window, app);
+                    });
+                }
+                let actions = notifications.drain_actions();
+                if !actions.is_empty() {
+                    let weak = weak.clone();
+                    let _ = window.update(cx, |_, window, app| {
+                        let _ = weak.update(app, |view, cx| {
+                            for action in &actions {
+                                view.handle_notification_action(action, window, cx);
+                            }
+                        });
                     });
                 }
             }

@@ -1,3 +1,4 @@
+use super::auto_turns::{AUTO_TURN_RESET_SECS, MAX_CONSECUTIVE_AUTO_TURNS};
 use super::*;
 use crate::company_workbench::permissions::LEVEL_EMPLOYEE;
 
@@ -43,7 +44,7 @@ fn org() -> OrganizationPolicy {
 fn stores_messages_deliveries_and_thread_replies() {
     let mut bus = MessageBus::in_memory().unwrap();
     let created = bus
-        .create_direct("GH-0003", "GH-0001", "最近有什么任务？", 0)
+        .create_direct("GH-0003", "GH-0001", "最近有什么任务？")
         .unwrap();
     assert_eq!(created.thread_id, created.message_id);
     bus.mark_processing(created.message_id, "GH-0001").unwrap();
@@ -72,7 +73,7 @@ fn stores_messages_deliveries_and_thread_replies() {
 #[test]
 fn failed_delivery_retry_resets_only_the_sender_delivery() {
     let mut bus = MessageBus::in_memory().unwrap();
-    let created = bus.create_direct("GH-0003", "GH-0001", "你好", 0).unwrap();
+    let created = bus.create_direct("GH-0003", "GH-0001", "你好").unwrap();
     bus.mark_processing(created.message_id, "GH-0001").unwrap();
     bus.mark_failed(created.message_id, "GH-0001", "接收方正在处理其他回合")
         .unwrap();
@@ -124,23 +125,45 @@ fn policy_a_enforces_org_relationships_and_cross_department_grant() {
 }
 
 #[test]
-fn queued_deliveries_are_listed_fifo_with_depth() {
+fn queued_deliveries_are_listed_fifo() {
     let mut bus = MessageBus::in_memory().unwrap();
-    let first = bus.create_direct("GH-0003", "GH-0001", "one", 0).unwrap();
-    let second = bus.create_direct("GH-0003", "GH-0001", "two", 1).unwrap();
+    let first = bus.create_direct("GH-0003", "GH-0001", "one").unwrap();
+    let second = bus.create_direct("GH-0003", "GH-0001", "two").unwrap();
     let jobs = bus.queued_deliveries(10).unwrap();
     assert_eq!(jobs.len(), 2);
     assert_eq!(jobs[0].message_id, first.message_id);
-    assert_eq!(jobs[0].depth, 0);
     assert_eq!(jobs[1].message_id, second.message_id);
-    assert_eq!(jobs[1].depth, 1);
+}
+
+#[test]
+fn auto_turn_counter_enforces_limit_and_resets() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    for expected in 1..=MAX_CONSECUTIVE_AUTO_TURNS {
+        assert_eq!(bus.try_begin_auto_turn("GH-0002").unwrap(), expected);
+    }
+    let error = bus.try_begin_auto_turn("GH-0002").unwrap_err();
+    assert!(error.to_string().contains("连续自动回合超过上限"));
+    bus.reset_auto_turns("GH-0002").unwrap();
+    assert_eq!(bus.auto_turn_count("GH-0002").unwrap(), 0);
+    assert_eq!(bus.try_begin_auto_turn("GH-0002").unwrap(), 1);
+
+    bus.connection
+        .execute(
+            "UPDATE company_employee_auto_turns SET updated_at = ?1 WHERE employee_id = ?2",
+            rusqlite::params![
+                crate::company_workbench::message_bus::now() - AUTO_TURN_RESET_SECS - 1,
+                "GH-0002"
+            ],
+        )
+        .unwrap();
+    assert_eq!(bus.try_begin_auto_turn("GH-0002").unwrap(), 1);
 }
 
 #[test]
 fn unread_counts_track_delivered_and_reply_messages_until_read() {
     let mut bus = MessageBus::in_memory().unwrap();
     let created = bus
-        .create_direct("GH-0003", "GH-0001", "最近有什么任务？", 0)
+        .create_direct("GH-0003", "GH-0001", "最近有什么任务？")
         .unwrap();
     assert!(bus.unread_counts().unwrap().is_empty());
     bus.mark_processing(created.message_id, "GH-0001").unwrap();
@@ -160,14 +183,12 @@ fn queued_deliveries_prioritize_direct_over_broadcast_then_fifo() {
     let broadcast = bus
         .create_many(
             "GH-0002",
-            &[("GH-0001".to_owned(), 0), ("GH-0003".to_owned(), 0)],
+            &["GH-0001".to_owned(), "GH-0003".to_owned()],
             "广播",
             2,
         )
         .unwrap();
-    let direct = bus
-        .create_direct("GH-0003", "GH-0001", "直接消息", 0)
-        .unwrap();
+    let direct = bus.create_direct("GH-0003", "GH-0001", "直接消息").unwrap();
     let jobs = bus.queued_deliveries(10).unwrap();
     assert_eq!(jobs.len(), 3);
     assert_eq!(jobs[0].message_id, direct.message_id);
@@ -180,7 +201,7 @@ fn queued_deliveries_prioritize_direct_over_broadcast_then_fifo() {
 #[test]
 fn cancelled_delivery_is_retryable_and_not_unread() {
     let mut bus = MessageBus::in_memory().unwrap();
-    let created = bus.create_direct("GH-0003", "GH-0001", "你好", 0).unwrap();
+    let created = bus.create_direct("GH-0003", "GH-0001", "你好").unwrap();
     bus.mark_processing(created.message_id, "GH-0001").unwrap();
     assert_eq!(bus.unread_counts().unwrap().get("GH-0001"), Some(&1));
     bus.mark_cancelled(created.message_id, "GH-0001").unwrap();
@@ -203,8 +224,8 @@ fn cancelled_delivery_is_retryable_and_not_unread() {
 fn latest_message_id_tracks_created_messages() {
     let mut bus = MessageBus::in_memory().unwrap();
     assert_eq!(bus.latest_message_id().unwrap(), 0);
-    let first = bus.create_direct("GH-0003", "GH-0001", "one", 0).unwrap();
+    let first = bus.create_direct("GH-0003", "GH-0001", "one").unwrap();
     assert_eq!(bus.latest_message_id().unwrap(), first.message_id);
-    let second = bus.create_direct("GH-0003", "GH-0001", "two", 0).unwrap();
+    let second = bus.create_direct("GH-0003", "GH-0001", "two").unwrap();
     assert_eq!(bus.latest_message_id().unwrap(), second.message_id);
 }

@@ -10,7 +10,8 @@ pub use model::{
     AI_PROVIDER_OPENROUTER, AI_PROVIDER_QWEN, AI_PROVIDER_ZAI, AiConfig, AiEmployeeOverride,
     AiSelection, AppConfig, AppearanceConfig, CONFIG_VERSION, CompanyUiConfig,
     ContextModelOverride, ContextPolicyConfig, EditorConfig, LogConfig, PluginConfig,
-    RecentProjectRef, ResolvedContextPolicy, ShortcutsConfig, SyncConfig, UpdateConfig,
-    VOICE_PROVIDER_CLOUD, VOICE_PROVIDER_LOCAL, VoiceConfig, ai_requires_api_key,
+    RecentProjectRef, ResolvedContextPolicy, ShortcutsConfig, SyncConfig, TTS_PROVIDER_CLOUD,
+    TTS_PROVIDER_OFF, TTS_PROVIDER_SYSTEM, UpdateConfig, VOICE_PROVIDER_CLOUD,
+    VOICE_PROVIDER_LOCAL, VoiceConfig, ai_requires_api_key,
 };
 pub use store::{ConfigStore, FileConfigStore, update};

@@ -457,8 +457,7 @@ fn parse_status(value: &str) -> AgentResult<TaskStatus> {
 }
 
 fn has_capability(ctx: &CompanyPermissionContext, capability: &str) -> AgentResult<bool> {
-    ctx.permissions
-        .effective_capabilities(&ctx.actor)
+    ctx.effective_capabilities(&ctx.actor)
         .map(|caps| caps.contains(capability))
         .map_err(tool_error)
 }
@@ -470,10 +469,7 @@ fn may_act_on_task(ctx: &CompanyPermissionContext, task: &Task) -> AgentResult<b
     {
         return Ok(true);
     }
-    let caps = ctx
-        .permissions
-        .effective_capabilities(&ctx.actor)
-        .map_err(tool_error)?;
+    let caps = ctx.effective_capabilities(&ctx.actor).map_err(tool_error)?;
     Ok(ctx.actor == "operator"
         || caps.contains(capabilities::TASK_ASSIGN)
         || caps.contains(capabilities::PERMISSION_GRANT))
@@ -484,10 +480,7 @@ fn review_authorization(
     task: &Task,
 ) -> AgentResult<ReviewAuthorization> {
     let reviewer = EmployeeId::new(&ctx.actor).map_err(|_| invalid("invalid actor employee id"))?;
-    let caps = ctx
-        .permissions
-        .effective_capabilities(&ctx.actor)
-        .map_err(tool_error)?;
+    let caps = ctx.effective_capabilities(&ctx.actor).map_err(tool_error)?;
     let level = ctx
         .permissions
         .employee_level(&ctx.actor)

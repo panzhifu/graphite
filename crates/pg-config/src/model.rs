@@ -8,6 +8,11 @@ pub const CONFIG_VERSION: u32 = 1;
 pub const VOICE_PROVIDER_LOCAL: &str = "local";
 pub const VOICE_PROVIDER_CLOUD: &str = "cloud";
 
+/// Supported text-to-speech backends.
+pub const TTS_PROVIDER_SYSTEM: &str = "system";
+pub const TTS_PROVIDER_CLOUD: &str = "cloud";
+pub const TTS_PROVIDER_OFF: &str = "off";
+
 /// Supported AI providers.
 pub const AI_PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const AI_PROVIDER_OPENAI: &str = "openai";
@@ -200,6 +205,14 @@ pub struct VoiceConfig {
     pub cloud_base_url: String,
     /// Cloud transcription model id.
     pub cloud_model: String,
+    /// Text-to-speech backend: `system`, `cloud` or `off`.
+    pub tts_provider: String,
+    /// System voice name or cloud voice id; empty uses the backend default.
+    pub tts_voice: String,
+    /// Cloud TTS model id.
+    pub tts_model: String,
+    /// Cloud TTS endpoint root; empty reuses `cloud_base_url`.
+    pub tts_base_url: String,
 }
 
 impl Default for VoiceConfig {
@@ -210,6 +223,10 @@ impl Default for VoiceConfig {
             local_model_dir: String::new(),
             cloud_base_url: "https://api.openai.com/v1".into(),
             cloud_model: "whisper-1".into(),
+            tts_provider: TTS_PROVIDER_SYSTEM.into(),
+            tts_voice: String::new(),
+            tts_model: "tts-1".into(),
+            tts_base_url: String::new(),
         }
     }
 }

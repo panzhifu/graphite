@@ -196,7 +196,6 @@ fn dispatcher_executes_permission_tool_as_boss_and_rejects_mismatched_actor() {
         permissions,
         org,
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
         session_events: None,
     };
     let token = CancellationToken::default();
@@ -378,7 +377,6 @@ fn execution_rechecks_live_capabilities_after_revocation() {
         permissions,
         org,
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
         session_events: None,
     };
     ctx.permissions
@@ -561,7 +559,6 @@ fn loaded_deferred_tools_are_session_scoped() {
         permissions,
         org: org.clone(),
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
         session_events: None,
     };
     let first_turn = registry.dispatcher(CompanyProfile::Boss, access.clone(), ctx);
@@ -580,7 +577,6 @@ fn loaded_deferred_tools_are_session_scoped() {
         permissions,
         org: org.clone(),
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
         session_events: None,
     };
     let fresh_turn = registry.dispatcher(CompanyProfile::Boss, access.clone(), ctx);
@@ -605,7 +601,6 @@ fn loaded_deferred_tools_are_session_scoped() {
             permissions,
             org,
             workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-            message_depth: 0,
             session_events: None,
         },
         pending,
@@ -632,7 +627,6 @@ fn tool_search_activates_deferred_tools_in_one_call() {
         permissions,
         org,
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
         session_events: None,
     };
     let dispatcher = registry.dispatcher(CompanyProfile::Boss, boss, ctx);
@@ -688,7 +682,6 @@ fn tool_search_finds_avatar_and_former_hidden_tools_by_name_or_alias() {
                 permissions: CompanyPermissions::in_memory().unwrap(),
                 org: OrganizationPolicy::new(),
                 workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-                message_depth: 0,
                 session_events: None,
             },
         )
@@ -724,7 +717,6 @@ fn tool_search_validates_limit_and_reports_already_loaded() {
         permissions: CompanyPermissions::in_memory().unwrap(),
         org: OrganizationPolicy::new(),
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
         session_events: None,
     };
     let dispatcher = registry.dispatcher(

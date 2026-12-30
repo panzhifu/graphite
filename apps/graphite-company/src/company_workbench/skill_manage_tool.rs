@@ -117,10 +117,7 @@ fn authorize(ctx: &CompanyPermissionContext) -> AgentResult<()> {
     if ctx.actor == "operator" {
         return Ok(());
     }
-    let caps = ctx
-        .permissions
-        .effective_capabilities(&ctx.actor)
-        .map_err(tool_error)?;
+    let caps = ctx.effective_capabilities(&ctx.actor).map_err(tool_error)?;
     if !caps.contains(capabilities::SKILL_MANAGE) {
         return Err(denied("缺少管理技能的能力 company.skill.manage"));
     }
@@ -419,7 +416,6 @@ mod tests {
             permissions,
             org,
             workspace,
-            message_depth: 0,
             session_events: None,
         };
         (dir, ctx, SkillManageOwnTool)

@@ -214,7 +214,7 @@ impl CompanyDispatcher {
             name: name.into(),
             message: "company tool context unavailable".into(),
         })?;
-        let live = refreshed_access(&self.access, &ctx.permissions);
+        let live = refreshed_access(&self.access, &ctx.permissions, &ctx.org);
         self.registry
             .execute_resolved(&live, &self.resolved, name, &mut ctx, call, arguments)
     }
@@ -291,7 +291,7 @@ impl ToolDispatcher for CompanyDispatcher {
         let Ok(ctx) = self.ctx.lock() else {
             return false;
         };
-        let live = refreshed_access(&self.access, &ctx.permissions);
+        let live = refreshed_access(&self.access, &ctx.permissions, &ctx.org);
         self.registry.allows(self.profile, &live, name, arguments)
     }
 

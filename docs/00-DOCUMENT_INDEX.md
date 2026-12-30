@@ -82,6 +82,8 @@
 | DOC-092 | [`docs/36-TOOL-SEARCH-OPTIMIZATION-TODO.md`](36-TOOL-SEARCH-OPTIMIZATION-TODO.md) | 工具搜索排序、MCP 纳入与元数据优化 TODO | 进行中 |
 | DOC-093 | [`docs/37-CONVERSATION-HISTORY-TODO.md`](37-CONVERSATION-HISTORY-TODO.md) | 公司对话流统一、回合取消、输入历史与 L3 Skill 管理 TODO | 已实现 |
 | DOC-094 | [`docs/38-SKILL-MARKET-COMPLETION-TODO.md`](38-SKILL-MARKET-COMPLETION-TODO.md) | Skill 市场资源目录、本地修改保护与可视化管理 TODO | 进行中 |
+| DOC-095 | [`docs/39-AGENT-VOICE-BUBBLE-NOTIFICATION-TODO.md`](39-AGENT-VOICE-BUBBLE-NOTIFICATION-TODO.md) | Agent 语音对话、头顶气泡、任务通知与项目筛修复 TODO | 已实现 |
+| DOC-096 | [`docs/40-MESSAGE-PERMISSION-AUTO-TURN-TODO.md`](40-MESSAGE-PERMISSION-AUTO-TURN-TODO.md) | 消息自动回合防失控、后台授权与部门级权限 TODO | 进行中 |
 
 旧引用 `DOC-AGENT-COMPANY` 对应 DOC-063。文件名前缀同为 `12-` 的 [SQLite 设计](12-SQLITE_STORAGE.md) 仍为 DOC-022。开发入口见 [DOC-074](22-WORKSPACE_APPS.md)。
 

@@ -155,7 +155,6 @@ mod tests {
             permissions: CompanyPermissions::in_memory().unwrap(),
             org: OrganizationPolicy::new(),
             workspace,
-            message_depth: 0,
             session_events: None,
         };
         let tool = SkillLoadTool;

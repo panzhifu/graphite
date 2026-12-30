@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use super::EmployeeView;
 use super::chat::{BusyRegistry, ContextWindowCache, WorkerDeliveryService};
+use super::speech::SpeechHub;
 use crate::company_workbench::message_bus::{
     MessageBus, PeerDelivery, PeerTurnRequest, QueuedDelivery,
 };
@@ -33,6 +34,7 @@ pub(super) struct WorkerConfig {
     context_policy: pg_config::ContextPolicyConfig,
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
     notifications: Arc<dyn NotificationSink>,
+    speech: SpeechHub,
 }
 
 pub(crate) struct MessageWorker {
@@ -171,6 +173,7 @@ fn process_job(
         busy.clone(),
         job.priority,
         config.mcp.clone(),
+        config.speech.clone(),
     );
     let request = PeerTurnRequest {
         message_id: job.message_id,
@@ -180,7 +183,6 @@ fn process_job(
         recipient_employee_id: job.recipient_employee_id.clone(),
         recipient_name: recipient_name.clone(),
         body: job.body.clone(),
-        depth: job.depth,
     };
     match service.deliver(request) {
         Ok(reply) => {
@@ -354,6 +356,7 @@ impl EmployeeView {
             context_policy,
             mcp: self.mcp.clone(),
             notifications: Arc::new(self.notifications.clone()),
+            speech: self.speech.clone(),
         });
     }
 }

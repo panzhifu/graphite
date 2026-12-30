@@ -13,6 +13,11 @@ use tempfile::NamedTempFile;
 
 mod streaming;
 pub use streaming::{StreamEvent, StreamingSession, streaming_available};
+pub mod tts;
+pub use tts::{
+    TtsPlayback, clean_markdown_for_speech, split_sentences, start_speech, synthesize_cloud,
+    tts_enabled, tts_provider,
+};
 
 pub const VOICE_PROVIDER_LOCAL: &str = "local";
 pub const VOICE_PROVIDER_CLOUD: &str = "cloud";

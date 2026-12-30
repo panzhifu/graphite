@@ -35,6 +35,10 @@ fn action_tools_advertise_enums_and_descriptions() {
             "grant",
             "revoke",
             "clear_override",
+            "department",
+            "grant_to_department",
+            "revoke_from_department",
+            "clear_department_override",
             "set_supervisor",
             "audit"
         ]
@@ -42,7 +46,9 @@ fn action_tools_advertise_enums_and_descriptions() {
     assert!(
         permission["properties"]["action"]["description"]
             .as_str()
-            .is_some_and(|text| text.contains("set_level") && text.contains("employee"))
+            .is_some_and(|text| text.contains("set_level")
+                && text.contains("employee")
+                && text.contains("grant_to_department"))
     );
 
     let member = schema("company.member.query");

@@ -4,6 +4,7 @@ use super::super::EmployeeView;
 use super::approval::{self, ChatEvent, ChatToolCall, PendingApproval, Role, error_message};
 use gpui_kit::{Context, Window};
 use pg_agent_core::SessionEvent;
+use pg_notify::NotificationSink as _;
 
 fn tool_changes_people(name: &str) -> bool {
     matches!(
@@ -41,6 +42,9 @@ impl EmployeeView {
                 {
                     message.text.push_str(&delta);
                 }
+                if let Some(target) = self.chat.target.as_ref() {
+                    self.speech.text_delta(&target.id, &delta);
+                }
                 self.follow_chat_bottom();
                 cx.notify();
             }
@@ -65,6 +69,10 @@ impl EmployeeView {
                     return;
                 }
                 let message = approval::assistant_message_mut(&mut self.chat.messages);
+                if let Some(target) = self.chat.target.as_ref() {
+                    self.speech
+                        .tool_status(&target.id, &format!("正在处理 {name}"));
+                }
                 message.tools.push(ChatToolCall::new(name, &arguments));
                 self.follow_chat_bottom();
                 cx.notify();
@@ -79,6 +87,11 @@ impl EmployeeView {
                 cx.notify();
             }
             ChatEvent::ToolProgress { name, progress } => {
+                if let Some(target) = self.chat.target.as_ref()
+                    && !progress.trim().is_empty()
+                {
+                    self.speech.tool_status(&target.id, &progress);
+                }
                 self.apply_tool_progress(name, progress, cx);
             }
             ChatEvent::InterjectionsDelivered { items } => {
@@ -113,6 +126,15 @@ impl EmployeeView {
                             if tool_changes_people(name)
                     )
                 });
+                let target_id = self.chat.target.as_ref().map(|target| target.id.clone());
+                let final_text = self
+                    .chat
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.role == Role::Assistant)
+                    .map(|message| message.text.clone())
+                    .unwrap_or_default();
                 self.chat.session = *session;
                 self.chat.streaming = false;
                 self.chat.approval = None;
@@ -124,6 +146,9 @@ impl EmployeeView {
                     self.refresh_employees_in_place(cx);
                 }
                 if self.chat.cancel.is_cancelled() {
+                    if let Some(id) = target_id.as_deref() {
+                        self.speech.finish_turn(id, &final_text);
+                    }
                     if let Some(error) = save_error {
                         self.chat.error = Some(format!("会话保存失败 · {error}"));
                     }
@@ -139,6 +164,28 @@ impl EmployeeView {
                     && last.text.trim().is_empty()
                 {
                     last.text = "（没有回复内容）".into();
+                }
+                if let Some(id) = target_id.as_deref() {
+                    let final_text = self
+                        .chat
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|message| message.role == Role::Assistant)
+                        .map(|message| message.text.clone())
+                        .unwrap_or(final_text);
+                    self.speech.finish_turn(id, &final_text);
+                    if !self.window_active
+                        && let Some(target) = self.chat.target.as_ref()
+                    {
+                        self.notifications.notify(
+                            crate::employee::notification_actions::chat_reply_notification(
+                                &target.id,
+                                &target.name,
+                                &final_text,
+                            ),
+                        );
+                    }
                 }
                 if let Some(error) = save_error {
                     self.chat.error = Some(format!("会话保存失败 · {error}"));
@@ -165,6 +212,9 @@ impl EmployeeView {
     }
 
     pub(super) fn finish_chat(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        if let Some(target) = self.chat.target.as_ref() {
+            self.speech.fail_turn(&target.id);
+        }
         self.chat.streaming = false;
         self.chat.error = error;
         approval::mark_unfinished_tools(&mut self.chat.messages, "未完成（回复失败或被取消）");
@@ -184,6 +234,7 @@ impl EmployeeView {
             let _ = pending.reply.send(false);
         }
         self.chat.cancel.cancel();
+        self.stop_speech_output();
         self.finish_chat(None, cx);
         self.refresh_chat_timeline_if_active(cx);
         self.restore_unsent_interjections(window, cx);

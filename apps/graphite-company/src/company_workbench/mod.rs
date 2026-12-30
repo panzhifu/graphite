@@ -79,6 +79,7 @@ pub mod skill_tool;
 pub(crate) mod sqlite;
 pub mod task;
 pub mod task_matching;
+pub(crate) mod task_notification;
 #[cfg(feature = "agent")]
 pub mod task_pr_tool;
 pub mod task_project;

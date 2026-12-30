@@ -708,7 +708,6 @@ mod tests {
             permissions: CompanyPermissions::in_memory().unwrap(),
             org: OrganizationPolicy::new(),
             workspace: CompanyWorkspace::new(&root),
-            message_depth: 0,
             session_events: None,
         };
         call(

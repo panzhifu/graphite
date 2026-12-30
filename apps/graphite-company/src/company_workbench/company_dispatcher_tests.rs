@@ -18,7 +18,6 @@ fn dispatcher(registry: &Arc<CompanyToolRegistry>) -> CompanyDispatcher {
             permissions: CompanyPermissions::in_memory().unwrap(),
             org: super::super::permission_policy::OrganizationPolicy::new(),
             workspace: CompanyWorkspace::default(),
-            message_depth: 0,
             session_events: None,
         },
     )

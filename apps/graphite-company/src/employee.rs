@@ -1,11 +1,14 @@
 mod asset_panel;
+mod bubble;
 #[cfg(feature = "agent")]
 mod chat;
 mod document_panel;
 mod frames;
+mod left_panel;
 #[cfg(feature = "agent")]
 mod message_worker;
 mod navigation;
+mod notification_actions;
 mod organization;
 mod panels;
 mod pilot;
@@ -15,9 +18,12 @@ mod project_canvas;
 mod project_diff;
 mod render;
 mod settings;
+mod settings_voice;
 mod skill_market_panel;
+mod speech;
 pub(crate) mod store;
 mod task_panel;
+mod tts;
 mod unread;
 
 gpui_kit::actions!(
@@ -26,7 +32,8 @@ gpui_kit::actions!(
         HistoryPrevious,
         HistoryNext,
         HistoryPreviousDirect,
-        HistoryNextDirect
+        HistoryNextDirect,
+        ToggleVoiceInput
     ]
 );
 
@@ -136,6 +143,14 @@ pub(crate) struct EmployeeView {
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
     unread_messages: HashMap<String, usize>,
     notifications: pg_canvas_ui::notification::GpuiNotificationSink,
+    speech: speech::SpeechHub,
+    bubbles: HashMap<String, speech::Bubble>,
+    tts: tts::TtsController,
+    voice_api_key: Option<String>,
+    window_active: bool,
+    left_tab: left_panel::LeftTab,
+    agent_task_panel: Option<Entity<TaskPanel>>,
+    voice_inputs: settings_voice::VoiceInputs,
 }
 
 impl EmployeeView {
@@ -155,6 +170,7 @@ impl EmployeeView {
             input
         });
         let ai_api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let voice_inputs = settings_voice::VoiceInputs::new(window, cx);
         #[cfg(feature = "agent")]
         let context_windows = chat::ContextWindowCache::default();
         #[cfg(feature = "agent")]
@@ -162,6 +178,9 @@ impl EmployeeView {
         #[cfg(feature = "agent")]
         let message_worker =
             message_worker::MessageWorker::new(chat_busy.clone(), context_windows.clone());
+        let (speech, speech_rx) = speech::SpeechHub::new();
+        let tts = tts::TtsController::new(config.voice.clone(), None);
+        let window_active = window.is_window_active();
         let mut view = Self {
             panel: None,
             task_panel: None,
@@ -210,8 +229,33 @@ impl EmployeeView {
             mcp: crate::company_workbench::mcp_runtime::McpRuntime::default(),
             unread_messages: HashMap::new(),
             notifications: pg_canvas_ui::notification::GpuiNotificationSink::new(),
+            speech,
+            bubbles: HashMap::new(),
+            tts,
+            voice_api_key: None,
+            window_active,
+            left_tab: left_panel::LeftTab::Chat,
+            agent_task_panel: None,
+            voice_inputs,
         };
+        crate::company_workbench::task_notification::install_sink(Arc::new(
+            view.notifications.clone(),
+        ));
+        view.start_speech_pump(speech_rx, cx);
+        let credential_task = cx.read_credentials("graphite://voice/cloud");
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Some((_, bytes))) = credential_task.await {
+                let key = String::from_utf8_lossy(&bytes).into_owned();
+                let _ = weak.update(cx, |view, cx| {
+                    view.voice_api_key = Some(key.clone());
+                    view.tts.update_config(view.config.voice.clone(), Some(key));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |view, window, cx| {
+            view.window_active = window.is_window_active();
             if !window.is_window_active() {
                 view.leave(cx);
             } else {
@@ -354,6 +398,8 @@ impl EmployeeView {
     }
 
     fn overview(&mut self, cx: &mut Context<Self>) {
+        self.left_tab = left_panel::LeftTab::Chat;
+        self.agent_task_panel = None;
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
@@ -413,6 +459,8 @@ impl EmployeeView {
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.left_tab = left_panel::LeftTab::Chat;
+        self.agent_task_panel = None;
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;

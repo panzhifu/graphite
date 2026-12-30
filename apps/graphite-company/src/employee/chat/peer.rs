@@ -4,15 +4,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use super::approval::{ChatTarget, auto_permitted};
+use super::super::speech::SpeechHub;
+use super::approval::{ChatTarget, auto_permitted, shell_auto_decision};
 use super::prompt;
 use super::session;
 use crate::company_workbench::company_tools::CompanyRuntime;
-use crate::company_workbench::message_bus::{MAX_AUTO_DEPTH, PeerDelivery, PeerTurnRequest};
+use crate::company_workbench::message_bus::{MessageBus, PeerDelivery, PeerTurnRequest};
 use pg_agent_core::{
-    AgentError, AgentLoop, AgentResult, ApprovalResolver, CancellationToken, ContextBudget,
-    ContextSpec, ModelProviderConfig, PeerMessageInput, PermissionMode, Session, SessionEvent,
-    SessionId,
+    AgentError, AgentLoop, AgentResult, AgentStreamEvent, ApprovalResolver, CancellationToken,
+    ContextBudget, ContextSpec, ModelProviderConfig, PeerMessageInput, PermissionMode, Session,
+    SessionEvent, SessionId,
 };
 use pg_employee::directory::compat::DirectoryCompany;
 
@@ -154,11 +155,14 @@ impl Drop for BusyGuard {
     }
 }
 
-struct AutoDenyApproval;
+struct BackgroundApproval {
+    sandbox_first: bool,
+}
 
-impl ApprovalResolver for AutoDenyApproval {
+impl ApprovalResolver for BackgroundApproval {
     fn approve(&self, tool: &str, arguments: &serde_json::Value) -> AgentResult<bool> {
-        Ok(auto_permitted(tool, arguments))
+        Ok(shell_auto_decision(tool, arguments, self.sandbox_first)
+            .unwrap_or_else(|| auto_permitted(tool, arguments)))
     }
 }
 
@@ -172,6 +176,7 @@ pub(crate) struct WorkerDeliveryService {
     busy: BusyRegistry,
     priority: u8,
     mcp: crate::company_workbench::mcp_runtime::McpRuntime,
+    speech: SpeechHub,
 }
 
 impl WorkerDeliveryService {
@@ -186,6 +191,7 @@ impl WorkerDeliveryService {
         busy: BusyRegistry,
         priority: u8,
         mcp: crate::company_workbench::mcp_runtime::McpRuntime,
+        speech: SpeechHub,
     ) -> Self {
         Self {
             root,
@@ -197,15 +203,13 @@ impl WorkerDeliveryService {
             busy,
             priority,
             mcp,
+            speech,
         }
     }
 }
 
 impl PeerDelivery for WorkerDeliveryService {
     fn deliver(&self, request: PeerTurnRequest) -> Result<String, String> {
-        if request.depth >= MAX_AUTO_DEPTH {
-            return Err("消息自动嵌套深度超过上限（最多 2 层）".into());
-        }
         let _busy = self.busy.try_enter_peer(
             &request.recipient_employee_id,
             self.priority,
@@ -213,6 +217,11 @@ impl PeerDelivery for WorkerDeliveryService {
             Some(request.message_id),
         )?;
         let root = &self.root;
+        let mut turn_bus = MessageBus::open(&root.join("agent-company/agent_company.db"))
+            .map_err(|error| format!("初始化消息自动回合计数失败：{error}"))?;
+        turn_bus
+            .try_begin_auto_turn(&request.recipient_employee_id)
+            .map_err(|error| error.to_string())?;
         let company = DirectoryCompany::open_at(root).map_err(|error| error.to_string())?;
         let profile = company
             .profile(&request.recipient_employee_id, false)
@@ -236,12 +245,27 @@ impl PeerDelivery for WorkerDeliveryService {
             .clone()
             .into_adapter()
             .map_err(|error| error.to_string())?;
-        let mut runtime = CompanyRuntime::open_at_with_message_depth(
-            root,
-            &request.recipient_employee_id,
-            request.depth.saturating_add(1),
-        )
-        .map_err(|error| format!("初始化接收方工具失败：{error}"))?;
+        let mut runtime = CompanyRuntime::open_at(root, &request.recipient_employee_id)
+            .map_err(|error| format!("初始化接收方工具失败：{error}"))?;
+        let replayed_mode = session
+            .events()
+            .filter_map(|event| match event {
+                SessionEvent::SandboxMode { mode } => Some(mode.clone()),
+                _ => None,
+            })
+            .last();
+        if let Some(mode) = replayed_mode {
+            let _ = runtime
+                .context
+                .permissions
+                .set_sandbox_mode(session.id().as_str(), &mode);
+        }
+        let sandbox_mode = crate::company_workbench::code_tool::current_mode(
+            &runtime.context,
+            session.id().as_str(),
+        );
+        let sandbox_first = sandbox_mode == pg_shell::SandboxMode::WorkspaceWrite
+            && pg_shell::sandbox::backend() != pg_shell::SandboxBackend::PolicyOnly;
         let bridge = self.mcp.bridge_for_runtime(&runtime);
         runtime.attach_mcp_bridge(bridge.clone());
         let plugin_allowed =
@@ -301,10 +325,13 @@ impl PeerDelivery for WorkerDeliveryService {
             .with_context_spec(self.context_spec)
             .with_model_label(self.model_label.clone())
             .with_permission(PermissionMode::Trust)
-            .with_approval(Box::new(AutoDenyApproval))
+            .with_approval(Box::new(BackgroundApproval { sandbox_first }))
             .with_knowledge(knowledge)
             .with_two_pass_compaction(true);
         let before = session.len();
+        self.speech.begin_turn(&target.id);
+        let speech = self.speech.clone();
+        let speech_id = target.id.clone();
         let result = agent.run_peer_message_stream_with_cancel(
             &mut session,
             PeerMessageInput {
@@ -313,13 +340,28 @@ impl PeerDelivery for WorkerDeliveryService {
                 sender_name: request.sender_name.clone(),
                 body: request.body.clone(),
             },
-            &mut |_| Ok(()),
+            &mut |event| {
+                match event {
+                    AgentStreamEvent::TextDelta(delta) => {
+                        speech.text_delta(&speech_id, &delta);
+                    }
+                    AgentStreamEvent::ToolCall { name, .. } => {
+                        speech.tool_status(&speech_id, &format!("正在处理 {name}"));
+                    }
+                    AgentStreamEvent::ToolProgress { progress, .. } => {
+                        speech.tool_status(&speech_id, &progress.render_text());
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
             &self.cancel,
         );
         let save_error = session::save_at(root, &target.id, &session).err();
         match result {
             Ok(_) => {
                 if let Some(error) = save_error {
+                    self.speech.fail_turn(&target.id);
                     return Err(format!("保存接收方会话失败：{error}"));
                 }
                 let reply = session
@@ -334,13 +376,21 @@ impl PeerDelivery for WorkerDeliveryService {
                     .last()
                     .unwrap_or_default();
                 if reply.is_empty() {
+                    self.speech.fail_turn(&target.id);
                     Err("接收方没有生成回复".into())
                 } else {
+                    self.speech.finish_turn(&target.id, &reply);
                     Ok(reply)
                 }
             }
-            Err(AgentError::Cancelled) => Err("接收方回合已取消".into()),
-            Err(error) => Err(format!("接收方回合失败：{error}")),
+            Err(AgentError::Cancelled) => {
+                self.speech.fail_turn(&target.id);
+                Err("接收方回合已取消".into())
+            }
+            Err(error) => {
+                self.speech.fail_turn(&target.id);
+                Err(format!("接收方回合失败：{error}"))
+            }
         }
     }
 }
@@ -390,15 +440,40 @@ mod tests {
     }
 
     #[test]
-    fn background_approval_only_auto_permits_safe_worktree_reads() {
-        let approval = AutoDenyApproval;
+    fn background_approval_matches_interactive_shell_policy() {
+        let sandboxed = BackgroundApproval {
+            sandbox_first: true,
+        };
         assert!(
-            approval
+            sandboxed
                 .approve("developer.worktree", &json!({"action": "list"}))
                 .unwrap()
         );
         assert!(
-            !approval
+            sandboxed
+                .approve("developer.shell", &json!({"command": "cargo test"}))
+                .unwrap()
+        );
+        assert!(
+            sandboxed
+                .approve("developer.shell", &json!({"command": "git status"}))
+                .unwrap()
+        );
+        assert!(
+            !sandboxed
+                .approve("developer.shell", &json!({"command": "sudo rm file"}))
+                .unwrap()
+        );
+        let unsandboxed = BackgroundApproval {
+            sandbox_first: false,
+        };
+        assert!(
+            unsandboxed
+                .approve("developer.shell", &json!({"command": "git status"}))
+                .unwrap()
+        );
+        assert!(
+            !unsandboxed
                 .approve("developer.shell", &json!({"command": "cargo test"}))
                 .unwrap()
         );

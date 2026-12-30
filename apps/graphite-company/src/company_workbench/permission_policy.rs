@@ -16,6 +16,23 @@ use super::permissions::{
     LEVEL_EMPLOYEE, OverrideEffect, capabilities,
 };
 
+mod department;
+pub use department::{clear_department_override, set_department_override};
+
+/// Effective capabilities including department subtree overrides.
+pub fn effective_capabilities(
+    store: &CompanyPermissions,
+    org: &OrganizationPolicy,
+    employee_id: &str,
+) -> AppResult<std::collections::BTreeSet<String>> {
+    let chain = org
+        .member(employee_id)
+        .and_then(|member| member.department_id)
+        .map(|department_id| org.department_chain(department_id))
+        .unwrap_or_default();
+    store.effective_capabilities_with_departments(employee_id, &chain)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrgMember {
     pub id: String,
@@ -50,6 +67,22 @@ impl PermissionAccess {
     pub fn for_employee(store: &CompanyPermissions, employee_id: &str) -> AppResult<Self> {
         let capabilities = store
             .effective_capabilities(employee_id)?
+            .into_iter()
+            .filter_map(|value| ToolCapability::parse(&value).ok())
+            .collect();
+        Ok(Self {
+            principal: employee_id.to_owned(),
+            is_operator: false,
+            capabilities,
+        })
+    }
+
+    pub fn for_employee_in_org(
+        store: &CompanyPermissions,
+        org: &OrganizationPolicy,
+        employee_id: &str,
+    ) -> AppResult<Self> {
+        let capabilities = effective_capabilities(store, org, employee_id)?
             .into_iter()
             .filter_map(|value| ToolCapability::parse(&value).ok())
             .collect();
@@ -208,6 +241,18 @@ impl OrganizationPolicy {
         }
         Ok(false)
     }
+
+    pub fn department_member_ids(&self, department_id: i64) -> Vec<&str> {
+        self.members
+            .values()
+            .filter(|member| {
+                member
+                    .department_id
+                    .is_some_and(|id| self.department_chain(id).contains(&department_id))
+            })
+            .map(|member| member.id.as_str())
+            .collect()
+    }
 }
 
 fn invalid(message: impl Into<String>) -> AppError {
@@ -253,7 +298,7 @@ fn authorize_manage(
     {
         return Err(denied("不能授予不低于自己的权限等级"));
     }
-    let effective = store.effective_capabilities(actor)?;
+    let effective = effective_capabilities(store, org, actor)?;
     let global = effective.contains(capabilities::PERMISSION_GRANT);
     let department_grant = effective.contains(capabilities::PERMISSION_GRANT_DEPARTMENT)
         && org.is_department_supervisor_of(store, actor, target)?;
@@ -265,16 +310,22 @@ fn authorize_manage(
 
 fn cascade_delegated_grants(
     store: &mut CompanyPermissions,
+    org: &OrganizationPolicy,
     actor: &str,
     changed: &str,
 ) -> AppResult<()> {
-    let effective = store.effective_capabilities(changed)?;
+    let effective = effective_capabilities(store, org, changed)?;
     let can_delegate = effective.contains(capabilities::PERMISSION_GRANT)
         || effective.contains(capabilities::PERMISSION_GRANT_DEPARTMENT);
     let issued = store.grants_issued_by(changed)?;
     for (grantee, capability) in issued {
         if !can_delegate || !effective.contains(&capability) {
             store.clear_override(actor, &grantee, &capability)?;
+        }
+    }
+    for (department_id, capability) in store.department_grants_issued_by(changed)? {
+        if !can_delegate || !effective.contains(&capability) {
+            store.clear_department_override(actor, department_id, &capability)?;
         }
     }
     Ok(())
@@ -296,13 +347,13 @@ pub fn set_employee_level(
         .level(level)?
         .ok_or_else(|| invalid(format!("权限等级 {level} 不存在")))?;
     if !operator {
-        let actor_caps = store.effective_capabilities(actor)?;
+        let actor_caps = effective_capabilities(store, org, actor)?;
         if !level_spec.capabilities.is_subset(&actor_caps) {
             return Err(denied("目标等级包含操作者不具备的能力"));
         }
     }
     store.set_employee_level(actor, target, level)?;
-    cascade_delegated_grants(store, actor, target)
+    cascade_delegated_grants(store, org, actor, target)
 }
 
 /// Grant or revoke one capability override for a target employee.
@@ -316,13 +367,13 @@ pub fn set_override(
 ) -> AppResult<()> {
     let operator = authorize_manage(store, org, actor, target, None)?;
     if !operator {
-        let actor_caps = store.effective_capabilities(actor)?;
+        let actor_caps = effective_capabilities(store, org, actor)?;
         if !actor_caps.contains(capability) {
             return Err(denied("不能授予或回收自己不具备的能力"));
         }
     }
     store.set_override(actor, target, capability, effect)?;
-    cascade_delegated_grants(store, actor, target)
+    cascade_delegated_grants(store, org, actor, target)
 }
 
 /// Clear a capability override, restoring the level default.
@@ -335,13 +386,13 @@ pub fn clear_override(
 ) -> AppResult<()> {
     let operator = authorize_manage(store, org, actor, target, None)?;
     if !operator {
-        let actor_caps = store.effective_capabilities(actor)?;
+        let actor_caps = effective_capabilities(store, org, actor)?;
         if !actor_caps.contains(capability) {
             return Err(denied("不能操作自己不具备的能力"));
         }
     }
     store.clear_override(actor, target, capability)?;
-    cascade_delegated_grants(store, actor, target)
+    cascade_delegated_grants(store, org, actor, target)
 }
 
 /// Set or clear a department supervisor. Only the operator or a global
@@ -365,7 +416,7 @@ pub fn validate_department_supervisor(
         if org.member(actor).is_none() {
             return Err(denied("操作者不是公司员工"));
         }
-        let caps = store.effective_capabilities(actor)?;
+        let caps = effective_capabilities(store, org, actor)?;
         if !caps.contains(capabilities::PERMISSION_GRANT) {
             return Err(denied("只有总智能体或操作者可以设置部门总管"));
         }

@@ -238,9 +238,11 @@ impl Render for EmployeeView {
             })
             .collect();
         self.prepare(&spots, window.scale_factor(), cx);
+        let bubbles = self.bubble_elements(&spots, cx);
         let mut stage = self
             .stage(cx)
-            .children(spots.iter().map(|&spot| self.draw_employee(spot, cx)));
+            .children(spots.iter().map(|&spot| self.draw_employee(spot, cx)))
+            .children(bubbles);
         if self.pilot.is_none()
             && let Some(index) = self.scene.hover()
             && let Some(spot) = spots.iter().find(|s| s.index == index)
@@ -333,7 +335,7 @@ impl Render for EmployeeView {
             );
         }
         #[cfg(feature = "agent")]
-        let chat_panel = chat_active.then(|| self.chat_panel(cx)).flatten();
+        let chat_panel = chat_active.then(|| self.left_column(window, cx));
         #[cfg(not(feature = "agent"))]
         let chat_panel: Option<gpui_kit::AnyElement> = None;
         let settings_overlay = self.settings_open.then(|| self.settings_view(cx));
@@ -385,9 +387,20 @@ impl Render for EmployeeView {
                 }),
             )
             .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &ToggleVoiceInput, window, cx| {
+                #[cfg(feature = "agent")]
+                view.toggle_voice_input(window, cx);
+                #[cfg(not(feature = "agent"))]
+                let _ = (view, window, cx);
+            }))
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
+                        #[cfg(feature = "agent")]
+                        if view.cancel_voice_recording(cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
                         #[cfg(feature = "agent")]
                         if view.close_context_panel(cx) {
                             cx.stop_propagation();

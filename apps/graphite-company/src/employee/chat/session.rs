@@ -1,12 +1,15 @@
 //! Persistent per-employee chat sessions stored as JSONL under
 //! `agent-company/employee-sessions/<employee_id>/`.
 
+use super::super::EmployeeView;
 use super::approval::{
     ChatMessage, ChatToolCall, Role, assistant_message_mut, mark_unfinished_tools,
     record_tool_result,
 };
+use super::history::InputHistory;
 use super::images;
-use pg_agent_core::{Session, SessionEvent, SessionStore};
+use super::message_panel;
+use pg_agent_core::{Session, SessionEvent, SessionId, SessionStore};
 use std::path::{Path, PathBuf};
 
 pub(super) fn load_latest(employee_id: &str) -> Result<Option<Session>, String> {
@@ -143,6 +146,35 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
     }
     mark_unfinished_tools(&mut messages, "未完成（回复已中断）");
     messages
+}
+
+impl EmployeeView {
+    pub(super) fn restore_chat_session(&mut self, employee_id: &str) {
+        match load_latest(employee_id) {
+            Ok(Some(loaded)) => {
+                self.chat.messages = messages(&loaded);
+                self.chat.history = InputHistory::from_session(&loaded);
+                self.chat.message_floor_id = message_panel::session_timeline_floor(&loaded);
+                self.chat.message_entries.clear();
+                self.chat.session = loaded;
+            }
+            Ok(None) => {
+                let fresh = Session::new(SessionId::generate());
+                if let Err(error) = save(employee_id, &fresh) {
+                    self.chat.error = Some(format!("创建会话失败 · {error}"));
+                }
+                self.chat.message_floor_id = 0;
+                self.chat.message_entries.clear();
+                self.chat.session = fresh;
+            }
+            Err(error) => {
+                self.chat.error = Some(format!("读取历史会话失败 · {error}"));
+                self.chat.session = Session::new(SessionId::generate());
+                self.chat.message_floor_id = 0;
+                self.chat.message_entries.clear();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

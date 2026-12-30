@@ -129,6 +129,8 @@ impl ProjectCanvas {
                 theme.secondary.alpha(0.25)
             })
             .text_size(px(12.))
+            .whitespace_nowrap()
+            .flex_shrink_0()
             .text_color(if active {
                 theme.primary
             } else {
@@ -185,6 +187,8 @@ impl ProjectCanvas {
             .px(px(9.))
             .rounded(px(7.))
             .text_size(px(11.))
+            .whitespace_nowrap()
+            .flex_shrink_0()
             .cursor_pointer()
             .border_1()
             .border_color(if active {
@@ -240,6 +244,8 @@ impl ProjectCanvas {
                 theme.secondary.alpha(0.3)
             })
             .text_size(px(11.5))
+            .whitespace_nowrap()
+            .flex_shrink_0()
             .text_color(if active { tone } else { theme.muted_foreground })
             .cursor_pointer()
             .hover(move |style| style.bg(theme.muted))

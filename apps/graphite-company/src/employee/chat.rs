@@ -22,6 +22,7 @@ mod tool_render;
 mod tool_search_eval_tests;
 mod tool_view;
 mod tools;
+mod voice_shortcut;
 
 use super::EmployeeView;
 use crate::company_workbench::company_tools::CompanyRuntime;
@@ -43,6 +44,7 @@ use pg_agent_core::{
     InterjectionId, ModelProviderConfig, PermissionMode, Session, SessionEvent, SessionId,
 };
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript};
+use pg_notify::NotificationSink as _;
 
 struct PendingInterjection {
     id: InterjectionId,
@@ -75,6 +77,8 @@ pub(super) struct ChatState {
     message_floor_id: i64,
     /// Whether incoming agent updates should keep the timeline pinned to the bottom.
     follow_bottom: bool,
+    /// Shortcut-triggered recording auto-sends the final transcript.
+    voice_auto_send: bool,
 }
 impl Default for ChatState {
     fn default() -> Self {
@@ -102,6 +106,7 @@ impl Default for ChatState {
             message_entries: Vec::new(),
             message_floor_id: 0,
             follow_bottom: true,
+            voice_auto_send: false,
         }
     }
 }
@@ -151,33 +156,6 @@ impl EmployeeView {
         let offset = self.chat.scroll.offset().y.as_f32() + delta_y;
         self.chat.follow_bottom = chat_gap_from_bottom(max, offset) <= CHAT_BOTTOM_THRESHOLD_PX;
     }
-
-    fn restore_chat_session(&mut self, employee_id: &str) {
-        match session::load_latest(employee_id) {
-            Ok(Some(loaded)) => {
-                self.chat.messages = session::messages(&loaded);
-                self.chat.history = InputHistory::from_session(&loaded);
-                self.chat.message_floor_id = message_panel::session_timeline_floor(&loaded);
-                self.chat.message_entries.clear();
-                self.chat.session = loaded;
-            }
-            Ok(None) => {
-                let fresh = Session::new(SessionId::generate());
-                if let Err(error) = session::save(employee_id, &fresh) {
-                    self.chat.error = Some(format!("创建会话失败 · {error}"));
-                }
-                self.chat.message_floor_id = 0;
-                self.chat.message_entries.clear();
-                self.chat.session = fresh;
-            }
-            Err(error) => {
-                self.chat.error = Some(format!("读取历史会话失败 · {error}"));
-                self.chat.session = Session::new(SessionId::generate());
-                self.chat.message_floor_id = 0;
-                self.chat.message_entries.clear();
-            }
-        }
-    }
 }
 
 impl EmployeeView {
@@ -210,6 +188,15 @@ impl EmployeeView {
         // Switching to another employee is an explicit chat switch: cancel the
         // previous turn so a slow/hidden in-flight reply never blocks opening
         // the selected employee's conversation.
+        if let Some(voice) = &self.chat.voice
+            && voice.read(cx).is_active(cx)
+        {
+            voice.update(cx, |voice, cx| voice.cancel(cx));
+        }
+        if let Some(old) = self.chat.target.as_ref() {
+            self.speech.fail_turn(&old.id);
+        }
+        self.stop_speech_output();
         self.chat.cancel.cancel();
         self.chat = ChatState::default();
         self.chat.visible = true;
@@ -263,14 +250,31 @@ impl EmployeeView {
                         }
                     }
                     VoiceInputEvent::Partial(text) => {
-                        if let Some(input) = &view.chat.input {
+                        if !view.chat.voice_auto_send
+                            && let Some(input) = &view.chat.input
+                        {
                             let base = view.chat.voice_base.clone().unwrap_or_default();
                             let next = compose_transcript(&base, text);
                             input.update(cx, |input, cx| input.set_value(next, window, cx));
                         }
                     }
                     VoiceInputEvent::Transcript(text) => {
-                        if let Some(input) = &view.chat.input {
+                        if view.chat.voice_auto_send {
+                            view.chat.voice_auto_send = false;
+                            view.chat.voice_base = None;
+                            if let Some(input) = &view.chat.input {
+                                input.update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                            let text = text.trim().to_owned();
+                            if !text.is_empty() {
+                                view.stop_speech_output();
+                                if view.chat.streaming {
+                                    view.send_interjection(text, Vec::new(), cx);
+                                } else {
+                                    view.begin_chat_turn(text, Vec::new(), cx);
+                                }
+                            }
+                        } else if let Some(input) = &view.chat.input {
                             let base = view
                                 .chat
                                 .voice_base
@@ -282,6 +286,7 @@ impl EmployeeView {
                         }
                     }
                     VoiceInputEvent::Cancelled => {
+                        view.chat.voice_auto_send = false;
                         if let (Some(input), Some(base)) =
                             (&view.chat.input, view.chat.voice_base.take())
                         {
@@ -289,12 +294,21 @@ impl EmployeeView {
                         }
                     }
                     VoiceInputEvent::Error(error) => {
+                        let auto = view.chat.voice_auto_send;
+                        view.chat.voice_auto_send = false;
                         if let (Some(input), Some(base)) =
                             (&view.chat.input, view.chat.voice_base.take())
                         {
                             input.update(cx, |input, cx| input.set_value(base, window, cx));
                         }
-                        view.chat.error = Some(format!("语音输入失败 · {error}"));
+                        if auto {
+                            view.notifications.notify(
+                                pg_notify::Notification::new("语音输入失败", error)
+                                    .with_level(pg_notify::NotificationLevel::Warning),
+                            );
+                        } else {
+                            view.chat.error = Some(format!("语音输入失败 · {error}"));
+                        }
                     }
                 }
                 cx.notify();
@@ -308,6 +322,7 @@ impl EmployeeView {
         self.force_chat_bottom();
         self.refresh_chat_timeline(cx);
         self.mark_employee_messages_read(&target_id, cx);
+        self.sync_agent_tasks_for_selected(cx);
         input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -316,6 +331,15 @@ impl EmployeeView {
     /// in-flight reply running; only the explicit cancel button aborts it.
     pub(super) fn detach_chat(&mut self, cx: &mut Context<Self>) {
         if self.chat.visible {
+            if let Some(voice) = &self.chat.voice
+                && voice.read(cx).is_active(cx)
+            {
+                voice.update(cx, |voice, cx| voice.cancel(cx));
+            }
+            if let Some(target) = self.chat.target.as_ref() {
+                self.speech.fail_turn(&target.id);
+            }
+            self.stop_speech_output();
             self.chat.visible = false;
             cx.notify();
         }
@@ -351,6 +375,7 @@ impl EmployeeView {
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.stop_speech_output();
         if !text.is_empty() {
             self.chat.history.record(&text);
         }
@@ -370,6 +395,8 @@ impl EmployeeView {
         let Some(target) = self.chat.target.clone() else {
             return;
         };
+        self.stop_speech_output();
+        self.speech.begin_turn(&target.id);
         let request_text = if text.is_empty() {
             "请查看这些图片。".to_owned()
         } else {
@@ -472,6 +499,10 @@ impl EmployeeView {
                             return;
                         }
                     };
+                    crate::company_workbench::message_bus::reset_employee_auto_turns(
+                        &pg_config::FileConfigStore::default_directory(),
+                        &target.id,
+                    );
                     let mut optimistic = session.clone();
                     if user_images.is_empty() {
                         optimistic.append(SessionEvent::User {

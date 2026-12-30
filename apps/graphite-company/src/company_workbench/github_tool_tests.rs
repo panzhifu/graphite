@@ -241,7 +241,6 @@ fn context() -> CompanyPermissionContext {
         permissions,
         org,
         workspace: CompanyWorkspace::new(std::env::temp_dir().join("graphite-github-tool-test")),
-        message_depth: 0,
         session_events: None,
     }
 }

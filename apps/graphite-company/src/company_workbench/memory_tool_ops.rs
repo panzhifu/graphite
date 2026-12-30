@@ -435,7 +435,6 @@ fn authorize_read(ctx: &CompanyPermissionContext, target: &str) -> AgentResult<(
         return Ok(());
     }
     let capabilities = ctx
-        .permissions
         .effective_capabilities(&ctx.actor)
         .map_err(|error| tool_error(error.to_string()))?;
     if capabilities.contains(capabilities::PERMISSION_GRANT) {
@@ -482,7 +481,6 @@ fn authorize_manage(
         )));
     }
     let capabilities = ctx
-        .permissions
         .effective_capabilities(&ctx.actor)
         .map_err(|error| tool_error(error.to_string()))?;
     if !capabilities.contains(capability) {
@@ -516,7 +514,6 @@ fn authorize_archive(ctx: &CompanyPermissionContext) -> AgentResult<()> {
         return Ok(());
     }
     let capabilities = ctx
-        .permissions
         .effective_capabilities(&ctx.actor)
         .map_err(|error| tool_error(error.to_string()))?;
     if capabilities.contains(capabilities::MEMORY_ARCHIVE) {

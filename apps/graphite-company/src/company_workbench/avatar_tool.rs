@@ -487,10 +487,7 @@ fn authorize_target(ctx: &CompanyPermissionContext, target: &str) -> AgentResult
     if ctx.actor == "operator" || target == ctx.actor {
         return Ok(());
     }
-    let caps = ctx
-        .permissions
-        .effective_capabilities(&ctx.actor)
-        .map_err(tool_error)?;
+    let caps = ctx.effective_capabilities(&ctx.actor).map_err(tool_error)?;
     if !caps.contains(capabilities::AVATAR_EDIT_OTHER) {
         return Err(tool_error(AppError::new(
             pg_error::ErrorCode::PermissionDenied,

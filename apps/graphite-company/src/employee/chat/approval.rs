@@ -263,6 +263,26 @@ pub(super) fn auto_permitted(tool: &str, arguments: &serde_json::Value) -> bool 
     false
 }
 
+/// Automatic shell decision shared by interactive and background turns.
+/// `Some(true)` allows without asking, `Some(false)` denies, `None` falls back
+/// to the non-shell automatic/human approval path.
+pub(super) fn shell_auto_decision(
+    tool: &str,
+    arguments: &serde_json::Value,
+    sandbox_first: bool,
+) -> Option<bool> {
+    match shell_policy_decision(tool, arguments)? {
+        pg_shell::ShellDecision::Allow => Some(true),
+        pg_shell::ShellDecision::Deny => Some(false),
+        pg_shell::ShellDecision::Ask
+            if sandbox_first && matches!(tool, "developer.shell" | "developer.terminal.send") =>
+        {
+            Some(true)
+        }
+        pg_shell::ShellDecision::Ask => None,
+    }
+}
+
 pub(super) fn request_human_approval(
     events: &async_channel::Sender<ChatEvent>,
     cancel: &CancellationToken,
@@ -306,16 +326,8 @@ pub(super) struct ChatApproval {
 
 impl ApprovalResolver for ChatApproval {
     fn approve(&self, tool: &str, arguments: &serde_json::Value) -> AgentResult<bool> {
-        match shell_policy_decision(tool, arguments) {
-            Some(pg_shell::ShellDecision::Allow) => return Ok(true),
-            Some(pg_shell::ShellDecision::Deny) => return Ok(false),
-            Some(pg_shell::ShellDecision::Ask)
-                if self.sandbox_first
-                    && matches!(tool, "developer.shell" | "developer.terminal.send") =>
-            {
-                return Ok(true);
-            }
-            _ => {}
+        if let Some(allowed) = shell_auto_decision(tool, arguments, self.sandbox_first) {
+            return Ok(allowed);
         }
         if auto_permitted(tool, arguments) {
             return Ok(true);

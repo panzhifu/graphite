@@ -7,15 +7,18 @@
 //! task status, pins, and review decisions.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use graphite_company_model::CanvasResolver;
 use pg_error::{AppError, AppResult, ErrorCode};
 
+use super::model::TaskStatus;
 use super::model::{
     AiSuggestion, DepartmentId, EmployeeId, Priority, ReviewAuthorization, ReviewOutcome, TaskId,
     TaskPullRequest,
 };
 use super::task::Task;
+use super::task_notification::{TaskNotificationObserver, TaskTransitionObserver};
 
 pub trait TaskRepository {
     fn insert(&mut self, task: Task) -> AppResult<Task>;
@@ -93,11 +96,21 @@ impl TaskRepository for MemoryTaskRepository {
 /// Applies task transitions and persists each result through the repo.
 pub struct TaskLedger<R> {
     repository: R,
+    observer: Arc<dyn TaskTransitionObserver>,
 }
 
 impl<R: TaskRepository> TaskLedger<R> {
     pub fn new(repository: R) -> Self {
-        Self { repository }
+        Self {
+            repository,
+            observer: Arc::new(TaskNotificationObserver),
+        }
+    }
+
+    fn notify_transition(&self, before: TaskStatus, after: &Task) {
+        if before != after.status() {
+            self.observer.task_transition(before, after);
+        }
     }
 
     pub fn repository(&self) -> &R {
@@ -196,10 +209,11 @@ impl<R: TaskRepository> TaskLedger<R> {
         resolver: &C,
     ) -> AppResult<Task> {
         let before = self.repository.get(id)?;
+        let before_status = before.status();
         let expected = before.revision();
         let mut task = before;
         let result = task.propose_completion(resolver);
-        self.persist(id, task, expected, result)
+        self.persist(id, task, expected, before_status, result)
     }
 
     pub fn apply_review<C: CanvasResolver>(
@@ -211,10 +225,11 @@ impl<R: TaskRepository> TaskLedger<R> {
         resolver: &C,
     ) -> AppResult<Task> {
         let before = self.repository.get(id)?;
+        let before_status = before.status();
         let expected = before.revision();
         let mut task = before;
         let result = task.apply_review(authorization, outcome, comment, resolver);
-        self.persist(id, task, expected, result)
+        self.persist(id, task, expected, before_status, result)
     }
 
     pub fn link_pull_request(
@@ -260,10 +275,11 @@ impl<R: TaskRepository> TaskLedger<R> {
         F: FnOnce(&mut Task) -> AppResult<()>,
     {
         let before = self.repository.get(id)?;
+        let before_status = before.status();
         let expected = before.revision();
         let mut task = before;
         let result = mutate(&mut task);
-        self.persist(id, task, expected, result)
+        self.persist(id, task, expected, before_status, result)
     }
 
     /// CAS-persists the mutated task. A task whose revision changed is
@@ -276,14 +292,22 @@ impl<R: TaskRepository> TaskLedger<R> {
         _id: TaskId,
         task: Task,
         expected_revision: u64,
+        before_status: TaskStatus,
         result: AppResult<()>,
     ) -> AppResult<Task> {
         let mutated = task.revision() != expected_revision;
         match result {
-            Ok(()) => self.repository.update(task, expected_revision),
+            Ok(()) => {
+                let saved = self.repository.update(task, expected_revision)?;
+                self.notify_transition(before_status, &saved);
+                Ok(saved)
+            }
             Err(business) if !mutated => Err(business),
             Err(business) => match self.repository.update(task, expected_revision) {
-                Ok(_) => Err(business),
+                Ok(saved) => {
+                    self.notify_transition(before_status, &saved);
+                    Err(business)
+                }
                 Err(storage) => Err(storage
                     .with_field("business_outcome_code", business.code.as_str())
                     .with_field("business_outcome_message", business.message.clone())),

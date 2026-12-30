@@ -160,6 +160,20 @@ impl VoiceInput {
     pub fn panel_visible(&self, cx: &App) -> bool {
         self.state.read(cx).status().is_active() || !self.live.is_empty() || self.error.is_some()
     }
+
+    pub fn is_active(&self, cx: &App) -> bool {
+        self.state.read(cx).status().is_active()
+    }
+
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.toggle(cx));
+        cx.notify();
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.cancel(cx));
+        cx.notify();
+    }
 }
 
 fn describe_error(error: &SpeechError) -> String {

@@ -443,7 +443,6 @@ fn authorize_update(ctx: &CompanyPermissionContext, target: &str) -> AgentResult
         return Ok(());
     }
     let capabilities = ctx
-        .permissions
         .effective_capabilities(&ctx.actor)
         .map_err(|error| tool_error(error.to_string()))?;
     if !capabilities.contains(capabilities::MEMBER_UPDATE) {

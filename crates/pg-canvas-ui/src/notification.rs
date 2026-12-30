@@ -20,6 +20,7 @@ struct GpuiNotificationTag;
 #[derive(Clone, Default)]
 pub struct GpuiNotificationSink {
     pending: Arc<Mutex<VecDeque<Notification>>>,
+    actions: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl GpuiNotificationSink {
@@ -33,6 +34,22 @@ impl GpuiNotificationSink {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .is_empty()
+    }
+
+    /// Take pending click actions recorded by delivered notifications.
+    pub fn drain_actions(&self) -> Vec<String> {
+        let mut actions = self
+            .actions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        actions.drain(..).collect()
+    }
+
+    fn queue_action(&self, action: String) {
+        self.actions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(action);
     }
 
     /// Deliver all queued notifications using the given window.
@@ -62,6 +79,10 @@ impl GpuiNotificationSink {
             }
             if let Some(tag) = notification.tag {
                 note = note.id1::<GpuiNotificationTag>(tag);
+            }
+            if let Some(action) = notification.action {
+                let sink = self.clone();
+                note = note.on_click(move |_, _, _| sink.queue_action(action.clone()));
             }
             window.push_notification(note, cx);
             delivered += 1;
@@ -114,6 +135,9 @@ mod tests {
         assert_eq!(pending[0].title, "one");
         assert_eq!(pending[1].tag.as_deref(), Some("same"));
         assert!(!sink.has_pending());
+        assert!(sink.drain_actions().is_empty());
+        sink.queue_action("task:one".into());
+        assert_eq!(sink.drain_actions(), vec!["task:one".to_owned()]);
     }
 
     #[test]

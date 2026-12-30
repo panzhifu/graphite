@@ -2,6 +2,7 @@
 
 mod actions;
 mod detail;
+mod focus;
 mod pr;
 mod relation;
 
@@ -284,6 +285,8 @@ impl TaskPanel {
             .px(px(9.))
             .rounded(px(7.))
             .text_size(px(11.))
+            .whitespace_nowrap()
+            .flex_shrink_0()
             .cursor_pointer()
             .when(active, |chip| {
                 chip.bg(theme.primary.alpha(0.14)).text_color(theme.primary)
@@ -319,6 +322,8 @@ impl TaskPanel {
             .px(px(8.))
             .rounded(px(7.))
             .text_size(px(11.))
+            .whitespace_nowrap()
+            .flex_shrink_0()
             .cursor_pointer()
             .when(active, |chip| {
                 chip.bg(theme.primary.alpha(0.14)).text_color(theme.primary)

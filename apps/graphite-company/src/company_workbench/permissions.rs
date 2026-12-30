@@ -14,6 +14,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::company_workbench::sqlite::error::sqlite;
 
+mod department;
+
 /// Sole top-level agent employee id. Display name is operator-chosen.
 pub const DEFAULT_BOSS_ID: &str = "GH-0000";
 pub const LEVEL_EMPLOYEE: u32 = 1;
@@ -254,6 +256,14 @@ CREATE TABLE IF NOT EXISTS company_permission_grants (
     granted_by TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(employee_id, capability)
+);
+CREATE TABLE IF NOT EXISTS company_department_grants (
+    department_id INTEGER NOT NULL,
+    capability TEXT NOT NULL,
+    effect TEXT NOT NULL CHECK(effect IN ('grant', 'revoke')),
+    granted_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(department_id, capability)
 );
 CREATE TABLE IF NOT EXISTS company_permission_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -528,23 +538,7 @@ impl CompanyPermissions {
 
     /// Effective capabilities: level preset, then explicit grant/revoke overrides.
     pub fn effective_capabilities(&self, employee_id: &str) -> AppResult<BTreeSet<String>> {
-        let id = parse_employee_id(employee_id)?;
-        let level = self.employee_level(&id)?.unwrap_or(DEFAULT_LEVEL);
-        let mut capabilities = self
-            .level(level)?
-            .ok_or_else(|| invalid(format!("权限等级 {level} 不存在")))?
-            .capabilities;
-        for entry in self.overrides(&id)? {
-            match entry.effect {
-                OverrideEffect::Grant => {
-                    capabilities.insert(entry.capability);
-                }
-                OverrideEffect::Revoke => {
-                    capabilities.remove(&entry.capability);
-                }
-            }
-        }
-        Ok(capabilities)
+        self.effective_capabilities_with_departments(employee_id, &[])
     }
 
     /// Explicit grant overrides issued by `actor` (delegation edges).

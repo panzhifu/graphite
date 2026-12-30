@@ -202,6 +202,7 @@ fn launch(
                     employee::HistoryNextDirect,
                     Some("EmployeeChat > Input"),
                 ),
+                KeyBinding::new("ctrl-shift-space", employee::ToggleVoiceInput, None),
             ]);
 
             // Register bundled palettes, then apply the configured one + mode.

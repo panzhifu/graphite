@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::message_bus::{MAX_AUTO_DEPTH, MessageBus, authorize_direct_message, validate_body};
+use super::message_bus::{MessageBus, authorize_direct_message, validate_body};
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::{DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
 
@@ -307,9 +307,6 @@ fn query(ctx: &CompanyPermissionContext, args: &MessageQueryArgs) -> AgentResult
 }
 
 fn send(ctx: &mut CompanyPermissionContext, args: &MessageSendArgs) -> AgentResult<Value> {
-    if ctx.message_depth >= MAX_AUTO_DEPTH {
-        return Err(invalid("消息自动嵌套深度超过上限（最多 2 层）"));
-    }
     let to = args.to.trim();
     if to.is_empty() {
         return Err(invalid("to must be a non-empty string"));
@@ -327,7 +324,7 @@ fn send(ctx: &mut CompanyPermissionContext, args: &MessageSendArgs) -> AgentResu
         .map_err(tool_error)?;
     let mut bus = open_bus(ctx)?;
     let created = bus
-        .create_direct(&ctx.actor, &recipient_id, &body, ctx.message_depth)
+        .create_direct(&ctx.actor, &recipient_id, &body)
         .map_err(tool_error)?;
     audit(
         ctx,
@@ -352,9 +349,6 @@ fn retry(ctx: &mut CompanyPermissionContext, args: &MessageRetryArgs) -> AgentRe
     let retry = bus
         .retry_candidate(message_id, &ctx.actor)
         .map_err(tool_error)?;
-    if retry.depth >= MAX_AUTO_DEPTH {
-        return Err(invalid("消息自动嵌套深度超过上限，不能重试"));
-    }
     company
         .profile(&retry.recipient_employee_id, false)
         .map_err(|error| {
@@ -391,9 +385,6 @@ fn broadcast(
     ctx: &mut CompanyPermissionContext,
     args: &MessageBroadcastArgs,
 ) -> AgentResult<Value> {
-    if ctx.message_depth >= MAX_AUTO_DEPTH {
-        return Err(invalid("消息自动嵌套深度超过上限（最多 2 层）"));
-    }
     let body = validate_body(args.body.trim()).map_err(tool_error)?;
     let company = open_company(ctx)?;
     let snapshot = company.directory().snapshot().map_err(|error| {
@@ -462,14 +453,9 @@ fn broadcast(
     if recipients.is_empty() {
         return Err(invalid("该部门及下级部门没有其他在职员工"));
     }
-    let recipients_with_depth: Vec<(String, u8)> = recipients
-        .iter()
-        .cloned()
-        .map(|id| (id, ctx.message_depth))
-        .collect();
     let mut bus = open_bus(ctx)?;
     let (message_id, thread_id, ids) = bus
-        .create_many(&ctx.actor, &recipients_with_depth, &body, 2)
+        .create_many(&ctx.actor, &recipients, &body, 2)
         .map_err(tool_error)?;
     let target_label = format!("department:{}", target.0);
     if let Err(error) = ctx.permissions.record_audit(

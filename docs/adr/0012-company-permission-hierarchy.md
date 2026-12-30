@@ -33,6 +33,10 @@
 
 8. **成员招聘与任务文档工具接入**：`company.member.query/recruit/update` 复用员工目录 `DirectoryCompany`，招聘自动分配工号、设置可选的上级/部门/岗位/技能，并写入审计；`company.task.*` 与 `company.document.*` 通过同一 `CompanyToolRegistry` 注册，分别复用 `TaskLedger`/`SqliteTaskRepository` 与 `company_documents.graphite` 文档画布/`DocumentWorkbenchService`；任务文档引用仍使用 `CanvasRef` 与内容 pin。总智能体与部门总管审阅分别 mint `ReviewerKind::Boss` 与 `ReviewerKind::DepartmentSupervisor`，L1 仅可查询、更新自己任务与编辑文档。完整权限编辑 UI、消息总线与 Skill 运行时仍未在本轮范围。
 
+
+9. **部门级权限覆盖（DOC-096）**：`agent_company.db` 新增 `company_department_grants(department_id, capability, effect, granted_by, updated_at)`；部门以公司画布部门节点与 `OrganizationPolicy` 为准，部门覆盖默认作用于该部门及全部下级部门（子部门覆盖父部门），生效优先级为等级默认 → 部门覆盖 → 员工个人覆盖；只有操作者或 L3 总智能体可管理，非操作者只能授予自己拥有的能力；授权人失去能力或授权资格时其签发的部门级覆盖与员工级委托一起级联清除；`company.permission` 增加 `department` / `grant_to_department` / `revoke_from_department` / `clear_department_override` 动作并写 `department.grant` / `department.revoke` / `department.clear_override` 审计。
+10. **消息自动回合与后台审批（DOC-096）**：移除消息自动嵌套深度上限与 `depth` 传递，改为按员工累计连续自动回合（上限 12，300 秒无自动回合或用户主动对话清零）防失控；后台同事消息回合与交互式对话共用 Shell/沙箱自动审批规则并回放会话沙箱模式，修复已授权能力在后台回合不可用。
+
 ## 影响
 
 - 员工节点只承载身份/形象/技能等画布数据，权限状态全部在公司数据库中；

@@ -3532,6 +3532,7 @@ dependencies = [
  "pg-tool-runtime",
  "pg-tool-search",
  "pg-updater",
+ "pg-voice",
  "pg-wasm",
  "pg-workflow",
  "pg-worktree",

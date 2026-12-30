@@ -180,7 +180,6 @@ mod tests {
             permissions,
             org: OrganizationPolicy::new(),
             workspace: CompanyWorkspace::new(dir.path()),
-            message_depth: 0,
             session_events: None,
         };
         let tool = PluginInstallTool;
@@ -244,7 +243,6 @@ mod tests {
             permissions,
             org: OrganizationPolicy::new(),
             workspace: CompanyWorkspace::new(dir.path()),
-            message_depth: 0,
             session_events: None,
         };
         let tool = PluginInstallTool;

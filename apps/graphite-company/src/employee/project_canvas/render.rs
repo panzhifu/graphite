@@ -285,7 +285,7 @@ impl Render for ProjectCanvas {
                     })
                     .collect();
                 sort_projects(&mut visible);
-                let mut priority_row = h_flex().flex_wrap().gap_1();
+                let mut priority_row = h_flex().w_full().flex_wrap().gap_1();
                 for priority in
                     std::iter::once(None).chain(Priority::ALL.into_iter().rev().map(Some))
                 {
@@ -294,14 +294,17 @@ impl Render for ProjectCanvas {
                 let toolbar = h_flex()
                     .w_full()
                     .flex_wrap()
-                    .items_center()
+                    .items_start()
                     .justify_between()
                     .gap_2()
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap_1()
                             .child(
                                 h_flex()
+                                    .w_full()
                                     .flex_wrap()
                                     .gap_1()
                                     .child(self.filter_chip(ProjectFilter::All, total_count, cx))
@@ -320,9 +323,11 @@ impl Render for ProjectCanvas {
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .items_center()
                             .gap(px(5.))
                             .text_size(px(11.))
+                            .whitespace_nowrap()
                             .text_color(theme.muted_foreground)
                             .child(Icon::new(IconName::GitBranch).size(px(12.)))
                             .child("点击卡片打开 Git Diff"),

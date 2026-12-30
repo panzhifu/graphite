@@ -113,14 +113,17 @@ impl CompanyProfile {
 pub(super) fn refreshed_access(
     access: &PermissionAccess,
     store: &CompanyPermissions,
+    org: &OrganizationPolicy,
 ) -> PermissionAccess {
     if access.is_operator {
         return PermissionAccess::operator();
     }
-    PermissionAccess::for_employee(store, &access.principal).unwrap_or_else(|_| PermissionAccess {
-        principal: access.principal.clone(),
-        is_operator: false,
-        capabilities: Default::default(),
+    PermissionAccess::for_employee_in_org(store, org, &access.principal).unwrap_or_else(|_| {
+        PermissionAccess {
+            principal: access.principal.clone(),
+            is_operator: false,
+            capabilities: Default::default(),
+        }
     })
 }
 
@@ -327,7 +330,7 @@ impl CompanyToolRegistry {
             });
         }
         let restriction = self.restriction(profile);
-        let live = refreshed_access(access, &ctx.permissions);
+        let live = refreshed_access(access, &ctx.permissions, &ctx.org);
         self.runtime
             .execute_restricted(&live, &restriction, name, ctx, call, arguments)
     }
@@ -384,14 +387,6 @@ impl CompanyRuntime {
     /// explicit level exists yet. A company without `GH-0000` keeps the legacy
     /// single-agent bootstrap for `GH-0001`; every other employee defaults to L1.
     pub fn open_at(config_root: &Path, employee_id: &str) -> Result<Self, String> {
-        Self::open_at_with_message_depth(config_root, employee_id, 0)
-    }
-
-    pub fn open_at_with_message_depth(
-        config_root: &Path,
-        employee_id: &str,
-        message_depth: u8,
-    ) -> Result<Self, String> {
         let data_dir = config_root.join("agent-company");
         std::fs::create_dir_all(&data_dir)
             .map_err(|error| format!("无法创建公司数据目录：{error}"))?;
@@ -438,14 +433,13 @@ impl CompanyRuntime {
             level if level >= LEVEL_DEPARTMENT_HEAD => CompanyProfile::DepartmentHead,
             _ => CompanyProfile::Employee,
         };
-        let access = PermissionAccess::for_employee(&permissions, employee_id)
+        let access = PermissionAccess::for_employee_in_org(&permissions, &org, employee_id)
             .map_err(|error| error.to_string())?;
         let context = CompanyPermissionContext {
             actor: employee_id.to_owned(),
             permissions,
             org,
             workspace: super::workspace_store::CompanyWorkspace::new(config_root),
-            message_depth,
             session_events: None,
         };
         let registry = Arc::new(CompanyToolRegistry::with_plugins(config_root));

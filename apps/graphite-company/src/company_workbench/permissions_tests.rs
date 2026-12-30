@@ -103,3 +103,84 @@ fn validates_ids_levels_and_capabilities() {
             .is_err()
     );
 }
+
+#[test]
+fn department_overrides_apply_between_level_and_employee_overrides() {
+    let mut store = CompanyPermissions::in_memory().unwrap();
+    store
+        .set_employee_level("operator", "GH-0002", LEVEL_EMPLOYEE)
+        .unwrap();
+    store
+        .set_employee_level("operator", "GH-0003", LEVEL_EMPLOYEE)
+        .unwrap();
+    store
+        .set_department_override(
+            "operator",
+            1,
+            capabilities::DEVELOPER_SHELL,
+            OverrideEffect::Grant,
+        )
+        .unwrap();
+    // Chain is nearest-first: root(1) -> child(2), so child overrides root.
+    store
+        .set_department_override(
+            "operator",
+            2,
+            capabilities::DEVELOPER_SHELL,
+            OverrideEffect::Revoke,
+        )
+        .unwrap();
+    let root = store
+        .effective_capabilities_with_departments("GH-0002", &[1])
+        .unwrap();
+    assert!(root.contains(capabilities::DEVELOPER_SHELL));
+    let child = store
+        .effective_capabilities_with_departments("GH-0003", &[2, 1])
+        .unwrap();
+    assert!(!child.contains(capabilities::DEVELOPER_SHELL));
+    // Employee override wins over department revocation.
+    store
+        .set_override(
+            "operator",
+            "GH-0003",
+            capabilities::DEVELOPER_SHELL,
+            OverrideEffect::Grant,
+        )
+        .unwrap();
+    assert!(
+        store
+            .effective_capabilities_with_departments("GH-0003", &[2, 1])
+            .unwrap()
+            .contains(capabilities::DEVELOPER_SHELL)
+    );
+    store
+        .clear_override("operator", "GH-0003", capabilities::DEVELOPER_SHELL)
+        .unwrap();
+    assert!(
+        !store
+            .effective_capabilities_with_departments("GH-0003", &[2, 1])
+            .unwrap()
+            .contains(capabilities::DEVELOPER_SHELL)
+    );
+    store
+        .clear_department_override("operator", 2, capabilities::DEVELOPER_SHELL)
+        .unwrap();
+    assert!(
+        store
+            .effective_capabilities_with_departments("GH-0003", &[2, 1])
+            .unwrap()
+            .contains(capabilities::DEVELOPER_SHELL)
+    );
+    let audit = store.audit(20).unwrap();
+    assert!(audit.iter().any(|entry| entry.action == "department.grant"));
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "department.revoke")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "department.clear_override")
+    );
+}

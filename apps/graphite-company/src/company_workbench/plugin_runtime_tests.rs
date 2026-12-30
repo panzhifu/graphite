@@ -67,7 +67,6 @@ fn context(permissions: CompanyPermissions) -> CompanyPermissionContext {
         permissions,
         org: OrganizationPolicy::new(),
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
-        message_depth: 0,
         session_events: None,
     }
 }

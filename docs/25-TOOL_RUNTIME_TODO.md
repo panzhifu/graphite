@@ -346,4 +346,5 @@
 - 仅保留显式 `with_step_limit(Some(n))` 供协作成员等有界嵌入场景/测试使用；主应用对话、员工后台消息、画布助手均不设步数上限。
 - 删除 `pg-config` 的 `ai.max_steps` 与三个应用设置页的「最大步数」；旧配置读取时丢弃该字段。
 
+- 2026-12-30：完成 DOC-096：移除消息自动嵌套深度上限与 depth 传递，新增 `company_employee_auto_turns` 按员工累计连续自动回合（上限 12，300 秒无自动回合或用户对话清零）防失控；后台同事消息回合复用交互式 Shell 沙箱审批并回放会话沙箱模式，修复已授权 `developer.shell` 在后台回合被 `AutoDenyApproval` 拒绝的问题；新增部门级权限覆盖表 `company_department_grants`、按部门子树计算有效能力（等级默认 → 部门覆盖 → 员工个人覆盖）、`company.permission` 的部门查询/授予/撤销/清除动作（仅操作者或 L3），并补齐审计、级联清除与测试。
 - 2026-12-30：工具系统按 DOC-089 重构，统一 ToolMeta/schema、BM25 单步 `tool_search`、会话级 ToolsLoaded、插件工具并入统一注册表和循环加固；本文件中的旧 `company.tool.search`/标准工具模式记录仅作为历史。

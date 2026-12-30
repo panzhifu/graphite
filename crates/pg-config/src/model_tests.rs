@@ -20,6 +20,10 @@ fn default_is_complete() {
     assert_eq!(config.ai.reasoning_effort_value(), None);
     assert_eq!(config.voice.provider, "local");
     assert_eq!(config.voice.language, "zh");
+    assert_eq!(config.voice.tts_provider, TTS_PROVIDER_SYSTEM);
+    assert!(config.voice.tts_voice.is_empty());
+    assert_eq!(config.voice.tts_model, "tts-1");
+    assert!(config.voice.tts_base_url.is_empty());
     assert!(config.editor.grid_visible);
     assert!(!config.sync.enabled);
     assert!(

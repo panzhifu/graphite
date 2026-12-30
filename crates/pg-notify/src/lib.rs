@@ -21,6 +21,8 @@ pub struct Notification {
     pub level: NotificationLevel,
     /// Stable key for replacing or coalescing related notifications.
     pub tag: Option<String>,
+    /// Optional host-defined action string delivered when the notification is clicked.
+    pub action: Option<String>,
 }
 
 impl Notification {
@@ -30,6 +32,7 @@ impl Notification {
             body: body.into(),
             level: NotificationLevel::Info,
             tag: None,
+            action: None,
         }
     }
 
@@ -40,6 +43,11 @@ impl Notification {
 
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         self.tag = Some(tag.into());
+        self
+    }
+
+    pub fn with_action(mut self, action: impl Into<String>) -> Self {
+        self.action = Some(action.into());
         self
     }
 
@@ -72,11 +80,13 @@ mod tests {
     fn builder_sets_fields_and_empty_detection() {
         let notification = Notification::new("任务更新", "已完成")
             .with_level(NotificationLevel::Success)
-            .with_tag("task:1");
+            .with_tag("task:1")
+            .with_action("task:1");
         assert_eq!(notification.title, "任务更新");
         assert_eq!(notification.body, "已完成");
         assert_eq!(notification.level, NotificationLevel::Success);
         assert_eq!(notification.tag.as_deref(), Some("task:1"));
+        assert_eq!(notification.action.as_deref(), Some("task:1"));
         assert!(!notification.is_empty());
         assert!(Notification::new("  ", "\n").is_empty());
     }
