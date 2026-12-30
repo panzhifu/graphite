@@ -165,7 +165,7 @@ Claude Code 常见 Skill 位置（供参考，不是 Graphite 运行时路径）
 - 这些是开发期 Agent 的操作规范，不是 Graphite 应用的运行时 Skill 系统。
 - 工具层已完成 [DOC-080](adr/0011-unified-tool-runtime.md) 统一运行时与 [DOC-081](adr/0012-company-permission-hierarchy.md) 公司分层权限；Skill 运行时复用该运行时与 `CompanyToolRegistry`，不另建权限/执行通道。
 - 公司技能作为文档特例的节点存储在独立技能画布 `agent-company/company_skills.graphite`（`CompanyContent::Skill`，节点类型仍为 `TEXT_CARD`），公司文档画布 `company_documents.graphite` 不再存放技能；`company_skill_documents` 只保留 `skill_id -> document_id` 索引。
-- 员工 `profile.skills` 保存已分配技能编号；对话上下文只注入技能名称、描述摘要，`company.skill.load` 在调用者已分配且技能启用时按需加载正文；旧版映射到文档画布的技能文档通过一次性迁移转入技能画布，运行时保留文档画布回退读取。
+- 员工 `profile.skills` 保存已分配技能编号；对话上下文只注入技能名称、描述摘要，`company.skill.load` 在调用者已分配且技能启用时按需加载正文；旧版映射到文档画布的技能文档已通过一次性迁移转入技能画布，运行时仅读写技能画布，不读取文档画布。
 - 技能包格式由 `parse_skill_md` 校验 YAML frontmatter（`name` / `description` / 可选 `version`）与 Markdown 正文；`references/`、`scripts/`、`assets/` 资源以内容寻址 `AssetRef` 保存在技能画布，资源路径使用 `valid_resource_path` 校验且拒绝符号链接、路径穿越和超限文件。
 - 技能市场来源配置保存在 `agent-company/skill_sources.json`，支持 `local` 本地目录、`github` 仓库（浅克隆缓存）与 `registry` JSON 索引（HTTP 缓存）；缓存位于 `agent-company/skill-market/`。
 - 新增技能能力 `company.skill.read`（阅读/搜索）与 `company.skill.manage`（安装/更新/卸载/启停/来源管理，默认仅 L3）；工具 `company.skill.search/install/update/uninstall/set_enabled/read_file/source.query/source.manage` 均延迟加载并写入权限审计；资源文件通过 `company.skill.read_file` 按需读取（文本 UTF-8 或二进制 base64，上限 512 KiB）。

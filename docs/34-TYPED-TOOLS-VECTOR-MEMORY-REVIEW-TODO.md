@@ -111,3 +111,4 @@
   - 验证：`cargo fmt --all -- --check`、`python -I scripts/check_file_lines.py`、workspace clippy `-D warnings`、workspace 测试全部通过（graphite-company 458）。
 - 验证：`cargo fmt --all -- --check`、`python -I scripts/check_file_lines.py`、workspace clippy `-D warnings`、workspace 测试全部通过（graphite-company 454）。已构建并覆盖安装 `graphite-company` / `pg-employee`；编辑器与导图未更新。
 - 2026-12-30（第三轮）：完成工具领域 helper 的类型化清理：`shell/terminal/github/worktree/workflow/avatar/member/project/skill_market/sandbox/memory/code/task` 全部直接消费 `Args` 结构体，移除生产路径的 `serialize_args`、`Map<String, Value>`、`check_keys`/`required_str` 手工解析；DOC-090 全部完成。
+- 2026-12-30（第四轮）：完成技能画布硬切换：本机 5 个旧技能文档从 `company_documents.graphite` 迁移到 `company_skills.graphite`（备份于 `~/.local/share/graphite-migrations/company-update-20261230-095253/`），删除 `skill_store` 文档画布回退、旧文档格式分支与旧画布卸载路径，新增无回退回归测试；保留运行期旧兼容代码的测试夹具仅用于验证序列化字段。

@@ -103,12 +103,9 @@ fn ensure_skill(config_root: &Path, company: &DirectoryCompany) -> Result<(), St
     let document = skill_store::ensure_skill(config_root, PLUGIN_SKILL_ID, Some("插件开发指南"))
         .map_err(|error| format!("无法创建插件开发技能文档：{error}"))?;
     let workspace = CompanyWorkspace::new(config_root);
-    let mut documents = if document.is_skill() {
-        workspace.open_skills()
-    } else {
-        workspace.open_documents()
-    }
-    .map_err(|error| format!("无法打开公司文档：{error}"))?;
+    let mut documents = workspace
+        .open_skills()
+        .map_err(|error| format!("无法打开公司技能画布：{error}"))?;
     let current = documents
         .read(document.document_id)
         .map_err(|error| format!("无法读取插件开发技能文档：{error}"))?;

@@ -720,7 +720,7 @@ pub fn update_skill(config_root: &Path, skill_id: &str) -> Result<InstallOutcome
     let skill = document
         .skill
         .as_ref()
-        .ok_or_else(|| format!("技能 {skill_id} 还是旧文档格式，请先迁移到技能画布"))?;
+        .ok_or_else(|| format!("技能 {skill_id} 缺少技能元数据"))?;
     if skill.source_uri.is_empty() {
         return Err(format!("技能 {skill_id} 没有记录市场来源，无法更新"));
     }

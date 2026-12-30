@@ -322,13 +322,13 @@ pub fn install_package(
         updated_at: timestamp,
     };
     let (document, updated) = match existing {
-        Some(current) if current.is_skill() => {
+        Some(current) => {
             let document = skills
                 .replace_skill(current.document_id, draft)
                 .map_err(|error| error.to_string())?;
             (document, true)
         }
-        _ => {
+        None => {
             let document = skills
                 .create_skill(draft)
                 .map_err(|error| error.to_string())?;
@@ -348,11 +348,6 @@ pub fn set_skill_enabled(
     let document = skill_store::read_skill(config_root, skill_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("技能不存在：{skill_id}"))?;
-    if !document.is_skill() {
-        return Err(format!(
-            "技能 {skill_id} 还是旧文档格式，请先迁移到技能画布"
-        ));
-    }
     let workspace = CompanyWorkspace::new(config_root);
     let mut skills = workspace.open_skills().map_err(|error| error.to_string())?;
     skills
@@ -378,19 +373,10 @@ pub fn uninstall_skill(config_root: &Path, skill_id: &str) -> Result<CompanyDocu
         ));
     }
     let workspace = CompanyWorkspace::new(config_root);
-    if document.is_skill() {
-        let mut skills = workspace.open_skills().map_err(|error| error.to_string())?;
-        skills
-            .delete(document.document_id)
-            .map_err(|error| error.to_string())?;
-    } else {
-        let mut documents = workspace
-            .open_documents()
-            .map_err(|error| error.to_string())?;
-        documents
-            .delete(document.document_id)
-            .map_err(|error| error.to_string())?;
-    }
+    let mut skills = workspace.open_skills().map_err(|error| error.to_string())?;
+    skills
+        .delete(document.document_id)
+        .map_err(|error| error.to_string())?;
     skill_store::remove_mapping(config_root, skill_id).map_err(|error| error.to_string())?;
     Ok(document)
 }

@@ -125,21 +125,21 @@ fn store_mapping(connection: &Connection, skill_id: &str, document_id: NodeId) -
     Ok(())
 }
 
-/// Read an installed skill from the skills canvas, falling back to a legacy
-/// plain document on the documents canvas until a one-off migration runs.
+/// Read an installed skill from the standalone skills canvas.
 pub fn read_skill(config_root: &Path, skill_id: &str) -> AppResult<Option<CompanyDocument>> {
     validate_skill_id(skill_id)?;
     let Some(id) = document_id(config_root, skill_id)? else {
         return Ok(None);
     };
     let workspace = CompanyWorkspace::new(config_root);
-    match workspace.open_skills().and_then(|docs| docs.read(id)) {
-        Ok(document) => Ok(Some(document)),
-        Err(skills_error) => match workspace.open_documents().and_then(|docs| docs.read(id)) {
-            Ok(document) => Ok(Some(document)),
-            Err(_) => Err(skills_error),
-        },
+    let document = workspace.open_skills()?.read(id)?;
+    if !document.is_skill() {
+        return Err(
+            AppError::new(ErrorCode::ProjectCorrupted, "技能画布中的节点不是技能文档")
+                .with_field("skill_id", skill_id),
+        );
     }
+    Ok(Some(document))
 }
 
 /// List skill nodes on the standalone skills canvas.
@@ -170,13 +170,11 @@ pub fn ensure_skill(
 ) -> AppResult<CompanyDocument> {
     validate_skill_id(skill_id)?;
     let workspace = CompanyWorkspace::new(config_root);
-    if let Some(id) = document_id(config_root, skill_id)? {
-        if let Ok(doc) = workspace.open_skills().and_then(|docs| docs.read(id)) {
-            return Ok(doc);
-        }
-        if let Ok(doc) = workspace.open_documents().and_then(|docs| docs.read(id)) {
-            return Ok(doc);
-        }
+    if let Some(id) = document_id(config_root, skill_id)?
+        && let Ok(doc) = workspace.open_skills().and_then(|docs| docs.read(id))
+        && doc.is_skill()
+    {
+        return Ok(doc);
     }
     let title = label
         .map(str::trim)
@@ -233,5 +231,31 @@ mod tests {
             Some(recreated.document_id)
         );
         assert!(ensure_skill(dir.path(), "Bad Id", None).is_err());
+    }
+
+    #[test]
+    fn read_skill_ignores_legacy_documents_canvas() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = CompanyWorkspace::new(dir.path());
+        let mut documents = workspace.open_documents().unwrap();
+        let legacy = documents
+            .create(Some("旧技能"), "# 旧技能\n\n旧正文")
+            .unwrap();
+        let connection = open_connection(&workspace).unwrap();
+        store_mapping(&connection, "legacy-skill", legacy.document_id).unwrap();
+        drop(connection);
+
+        let error = read_skill(dir.path(), "legacy-skill").unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnknownNode);
+        let created = ensure_skill(dir.path(), "legacy-skill", Some("旧技能")).unwrap();
+        assert!(created.is_skill());
+        assert_ne!(created.document_id, legacy.document_id);
+        let loaded = read_skill(dir.path(), "legacy-skill").unwrap().unwrap();
+        assert_eq!(loaded.document_id, created.document_id);
+        assert!(loaded.is_skill());
+        assert_eq!(
+            document_id(dir.path(), "legacy-skill").unwrap(),
+            Some(created.document_id)
+        );
     }
 }
