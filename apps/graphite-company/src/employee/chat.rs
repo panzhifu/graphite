@@ -63,7 +63,6 @@ pub(super) struct ChatState {
     message_entries: Vec<crate::company_workbench::message_bus::MessageRecord>,
     messages_scroll: ScrollHandle,
 }
-
 impl Default for ChatState {
     fn default() -> Self {
         Self {
@@ -93,13 +92,11 @@ impl Default for ChatState {
         }
     }
 }
-
 impl ChatState {
     pub(super) fn active(&self) -> bool {
         self.target.is_some() && self.visible
     }
 }
-
 impl EmployeeView {
     fn restore_chat_session(&mut self, employee_id: &str) {
         match session::load_latest(employee_id) {
@@ -474,11 +471,22 @@ impl EmployeeView {
                             );
                             let mut visible_tools: std::collections::BTreeSet<String> = runtime
                                 .registry
-                                .discover(runtime.profile, &runtime.access)
-                                .into_iter()
-                                .map(|spec| spec.name)
+                                .resolve(runtime.profile, &runtime.access)
+                                .specs()
+                                .iter()
+                                .map(|spec| spec.name.clone())
                                 .collect();
-                            visible_tools.extend(runtime.loaded_deferred_tools());
+                            if runtime
+                                .registry
+                                .discover(runtime.profile, &runtime.access)
+                                .iter()
+                                .any(|spec| spec.name == crate::company_workbench::tool_search::TOOL_SEARCH_NAME)
+                            {
+                                visible_tools.insert(
+                                    crate::company_workbench::tool_search::TOOL_SEARCH_NAME.into(),
+                                );
+                            }
+                            let loaded_tools = session.loaded_tools();
                             let mcp_tools = !bridge.specs().is_empty();
                             let mut prompt = prompt::system_prompt(
                                 &target,
@@ -501,17 +509,10 @@ impl EmployeeView {
                                 && pg_shell::sandbox::backend()
                                     != pg_shell::SandboxBackend::PolicyOnly;
                             let dispatcher = crate::company_workbench::mcp_runtime::AuditMcpDispatcher::new(
-                                pg_agent_core::McpToolDispatcher::new(runtime.into_dispatcher(), bridge),
+                                pg_agent_core::McpToolDispatcher::new(runtime.into_dispatcher_with_loaded(loaded_tools.clone()), bridge),
                                 target.id.clone(),
                                 root.clone(),
                             );
-                            let dispatcher =
-                                crate::company_workbench::plugin_runtime::PluginToolDispatcher::load(
-                                    dispatcher,
-                                    &root,
-                                    target.id.clone(),
-                                    plugin_allowed,
-                                );
                             let approval = ChatApproval {
                                 events: tx.clone(),
                                 cancel: cancel.clone(),
@@ -552,6 +553,12 @@ impl EmployeeView {
                                                 name,
                                                 ok,
                                                 output,
+                                            });
+                                        }
+                                        AgentStreamEvent::ToolProgress { name, progress } => {
+                                            let _ = tx.send_blocking(ChatEvent::ToolProgress {
+                                                name,
+                                                progress: progress.render_text(),
                                             });
                                         }
                                         AgentStreamEvent::InputInjected { id, input } => {
@@ -676,6 +683,9 @@ impl EmployeeView {
                 approval::record_tool_result(message, &name, ok, output);
                 self.chat.scroll.scroll_to_bottom();
                 cx.notify();
+            }
+            ChatEvent::ToolProgress { name, progress } => {
+                self.apply_tool_progress(name, progress, cx);
             }
             ChatEvent::Injected { id, input } => {
                 self.apply_pending_injected(id, input, cx);

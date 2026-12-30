@@ -7,7 +7,7 @@ use pg_agent_core::{
 };
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_error::{AppError, ErrorCode};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -15,36 +15,25 @@ use std::sync::{
 
 use super::super::permission_tool::CompanyPermissionContext;
 use super::super::permissions::{DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
+use super::{
+    MemoryArchiveArgs, MemoryDisableArgs, MemoryForgetArgs, MemoryProposeArgs, MemoryQueryArgs,
+    MemoryReviewArgs, MemorySupersedeArgs,
+};
 
-pub(super) fn query(
-    ctx: &CompanyPermissionContext,
-    object: &Map<String, Value>,
-) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "action",
-            "employee_id",
-            "query",
-            "project",
-            "module",
-            "status",
-            "memory_id",
-        ],
-    )?;
+pub(super) fn query(ctx: &CompanyPermissionContext, args: &MemoryQueryArgs) -> AgentResult<Value> {
     let company = open_company(ctx)?;
-    let action = required_str(object, "action")?;
+    let action = required_str(&args.action, "action")?;
     match action {
         "search" => {
-            let employee_id = target_employee(ctx, object)?;
+            let employee_id = target_employee(ctx, args.employee_id.as_deref())?;
             authorize_read(ctx, &employee_id)?;
-            let status = optional_str(object, "status")?.unwrap_or("verified");
+            let status = optional_str(args.status.as_deref()).unwrap_or("verified");
             if !matches!(status, "verified" | "pending" | "disabled" | "all") {
                 return Err(invalid("status must be verified, pending, disabled or all"));
             }
-            let query_text = optional_plain_string(object, "query")?.unwrap_or_default();
-            let project = optional_plain_string(object, "project")?;
-            let module = optional_plain_string(object, "module")?;
+            let query_text = optional_plain_string(args.query.as_deref()).unwrap_or_default();
+            let project = optional_plain_string(args.project.as_deref());
+            let module = optional_plain_string(args.module.as_deref());
             let snapshot = company
                 .directory()
                 .snapshot()
@@ -186,10 +175,11 @@ pub(super) fn query(
             }))
         }
         "get" => {
-            let employee_id = target_employee(ctx, object)?;
+            let employee_id = target_employee(ctx, args.employee_id.as_deref())?;
             authorize_read(ctx, &employee_id)?;
-            require_keys(object, &["memory_id"])?;
-            let memory_id = required_i64(object, "memory_id")?;
+            let memory_id = args
+                .memory_id
+                .ok_or_else(|| invalid("memory_id must be an integer"))?;
             let snapshot = company
                 .directory()
                 .snapshot()
@@ -227,19 +217,14 @@ pub(super) fn query(
 
 pub(super) fn propose(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &MemoryProposeArgs,
 ) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &["employee_id", "project", "module", "summary", "evidence"],
-    )?;
-    require_keys(object, &["project", "module", "summary", "evidence"])?;
-    let employee_id = target_employee(ctx, object)?;
+    let employee_id = target_employee(ctx, args.employee_id.as_deref())?;
     authorize_write_for(ctx, &employee_id)?;
-    let project = required_str(object, "project")?.to_owned();
-    let module = required_str(object, "module")?.to_owned();
-    let summary = required_str(object, "summary")?.to_owned();
-    let evidence = required_str(object, "evidence")?.to_owned();
+    let project = required_str(&args.project, "project")?.to_owned();
+    let module = required_str(&args.module, "module")?.to_owned();
+    let summary = required_str(&args.summary, "summary")?.to_owned();
+    let evidence = required_str(&args.evidence, "evidence")?.to_owned();
     let company = open_company(ctx)?;
     let id = company
         .remember(&employee_id, &project, &module, &summary, &evidence)
@@ -261,12 +246,10 @@ pub(super) fn propose(
 
 pub(super) fn review(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &MemoryReviewArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["employee_id", "memory_id"])?;
-    require_keys(object, &["employee_id", "memory_id"])?;
-    let employee_id = required_str(object, "employee_id")?.to_owned();
-    let memory_id = required_i64(object, "memory_id")?;
+    let employee_id = required_str(&args.employee_id, "employee_id")?.to_owned();
+    let memory_id = args.memory_id;
     authorize_review(ctx, &employee_id)?;
     let company = open_company(ctx)?;
     company
@@ -288,14 +271,12 @@ pub(super) fn review(
 
 pub(super) fn supersede(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &MemorySupersedeArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["employee_id", "old_memory_id", "new_memory_id"])?;
-    require_keys(object, &["employee_id", "old_memory_id", "new_memory_id"])?;
-    let employee_id = required_str(object, "employee_id")?.to_owned();
+    let employee_id = required_str(&args.employee_id, "employee_id")?.to_owned();
     parse_employee(&employee_id)?;
-    let old_id = required_i64(object, "old_memory_id")?;
-    let new_id = required_i64(object, "new_memory_id")?;
+    let old_id = args.old_memory_id;
+    let new_id = args.new_memory_id;
     if old_id == new_id {
         return Err(invalid("old_memory_id and new_memory_id must differ"));
     }
@@ -321,19 +302,17 @@ pub(super) fn supersede(
 
 pub(super) fn disable(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &MemoryDisableArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["action", "employee_id", "memory_id"])?;
-    require_keys(object, &["action", "employee_id", "memory_id"])?;
-    let action = required_str(object, "action")?;
+    let action = required_str(&args.action, "action")?;
     let disabled = match action {
         "disable" => true,
         "enable" => false,
         _ => return Err(invalid("action must be disable or enable")),
     };
-    let employee_id = required_str(object, "employee_id")?.to_owned();
+    let employee_id = required_str(&args.employee_id, "employee_id")?.to_owned();
     parse_employee(&employee_id)?;
-    let memory_id = required_i64(object, "memory_id")?;
+    let memory_id = args.memory_id;
     authorize_manage(ctx, &employee_id, capabilities::MEMORY_DISABLE)?;
     let company = open_company(ctx)?;
     company
@@ -360,13 +339,11 @@ pub(super) fn disable(
 
 pub(super) fn forget(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &MemoryForgetArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["employee_id", "memory_id"])?;
-    require_keys(object, &["employee_id", "memory_id"])?;
-    let employee_id = required_str(object, "employee_id")?.to_owned();
+    let employee_id = required_str(&args.employee_id, "employee_id")?.to_owned();
     parse_employee(&employee_id)?;
-    let memory_id = required_i64(object, "memory_id")?;
+    let memory_id = args.memory_id;
     authorize_manage(ctx, &employee_id, capabilities::MEMORY_FORGET)?;
     let company = open_company(ctx)?;
     let detail = company.directory().snapshot().ok().and_then(|snapshot| {
@@ -398,15 +375,13 @@ pub(super) fn forget(
 
 pub(super) fn archive(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &MemoryArchiveArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["action", "project"])?;
-    require_keys(object, &["action", "project"])?;
-    let action = required_str(object, "action")?;
+    let action = required_str(&args.action, "action")?;
     if !matches!(action, "archive" | "restore" | "purge") {
         return Err(invalid("action must be archive, restore or purge"));
     }
-    let project = required_str(object, "project")?.to_owned();
+    let project = required_str(&args.project, "project")?.to_owned();
     authorize_archive(ctx)?;
     let company = open_company(ctx)?;
     let affected = match action {
@@ -438,9 +413,9 @@ pub(super) fn archive(
 
 fn target_employee(
     ctx: &CompanyPermissionContext,
-    object: &Map<String, Value>,
+    employee_id: Option<&str>,
 ) -> AgentResult<String> {
-    match optional_plain_string(object, "employee_id")? {
+    match optional_plain_string(employee_id) {
         Some(id) => {
             parse_employee(&id)?;
             Ok(id)
@@ -611,53 +586,21 @@ fn audit(
         .map_err(|error| tool_error(error.to_string()))
 }
 
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(&format!("unknown argument {key}")));
-    }
-    Ok(())
-}
-
-fn require_keys(object: &Map<String, Value>, required: &[&str]) -> AgentResult<()> {
-    if let Some(key) = required.iter().find(|key| !object.contains_key(**key)) {
-        return Err(invalid(&format!("missing argument {key}")));
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn required_i64(object: &Map<String, Value>, key: &str) -> AgentResult<i64> {
-    object
-        .get(key)
-        .and_then(Value::as_i64)
-        .ok_or_else(|| invalid(&format!("{key} must be an integer")))
-}
-
-fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => {
-            let value = value.trim();
-            if value.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(value))
-            }
-        }
-        Some(_) => Err(invalid(&format!("{key} must be a string"))),
+fn required_str<'a>(value: &'a str, key: &str) -> AgentResult<&'a str> {
+    let value = value.trim();
+    if value.is_empty() {
+        Err(invalid(&format!("{key} must be a non-empty string")))
+    } else {
+        Ok(value)
     }
 }
 
-fn optional_plain_string(object: &Map<String, Value>, key: &str) -> AgentResult<Option<String>> {
-    Ok(optional_str(object, key)?.map(ToOwned::to_owned))
+fn optional_str(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn optional_plain_string(value: Option<&str>) -> Option<String> {
+    optional_str(value).map(ToOwned::to_owned)
 }
 
 fn invalid(message: &str) -> AgentError {

@@ -142,6 +142,7 @@ fn local_stream<A: ModelAdapter + 'static>(
                     description: String::new(),
                     parameters: json!({"type":"object"}),
                     risk: ToolRisk::ReadOnly,
+                    ..Default::default()
                 })
                 .into(),
         };

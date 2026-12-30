@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    StopReason,
     chat_wire::{local_name, wire_name},
     error::{AgentError, AgentResult},
     loop_engine::{Message, ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
@@ -148,6 +149,7 @@ impl AnthropicMessagesAdapter {
 
     pub fn parse_response_body(body: &str) -> AgentResult<ModelResponse> {
         let response: AnthropicResponse = serde_json::from_str(body).map_err(AgentError::Json)?;
+        let stop_reason = StopReason::from_anthropic(response.stop_reason.as_deref());
         let mut actions = Vec::new();
         for block in response.content {
             match block.kind.as_str() {
@@ -183,7 +185,11 @@ impl AnthropicMessagesAdapter {
                 cache_write_tokens,
             }
         });
-        Ok(ModelResponse { actions, usage })
+        Ok(ModelResponse {
+            actions,
+            usage,
+            stop_reason,
+        })
     }
 }
 
@@ -222,6 +228,8 @@ struct AnthropicResponse {
     #[serde(default)]
     content: Vec<AnthropicBlock>,
     usage: Option<AnthropicUsage>,
+    #[serde(default)]
+    stop_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,6 +286,7 @@ mod tests {
                 description: "create".into(),
                 parameters: json!({"type":"object"}),
                 risk: ToolRisk::Write,
+                ..Default::default()
             }],
         };
         let body = AnthropicMessagesAdapter::build_request_body(&request, "claude").unwrap();

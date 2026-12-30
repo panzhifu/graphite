@@ -55,16 +55,28 @@ impl AgentLoop {
         if cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let conversation = crate::context::serialize_for_summary(&older);
+        let summary = if self.two_pass_compaction && older.len() > 2 {
+            self.two_pass_summary(&older)
+        } else {
+            self.single_pass_summary(&older)
+        };
+        if cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        session.append(SessionEvent::Compaction {
+            summary,
+            first_kept_seq,
+            tokens_before: projected,
+        });
+        Ok(())
+    }
+
+    fn summarize_request(&self, prompt: String) -> String {
         let request = ModelRequest {
-            messages: vec![Message::User {
-                text: format!(
-                    "# Conversation\n{conversation}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
-                ),
-            }],
+            messages: vec![Message::User { text: prompt }],
             tools: Vec::new(),
         };
-        let summary = match self.model.complete(&request) {
+        match self.model.complete(&request) {
             Ok(response) => response
                 .actions
                 .into_iter()
@@ -80,21 +92,54 @@ impl AgentLoop {
                 log::warn!(target: "agent.compaction", "summary request failed: {error}");
                 String::new()
             }
-        };
-        let summary = if summary.is_empty() {
-            crate::context::summarize_events(&older)
+        }
+    }
+
+    fn single_pass_summary(&self, events: &[&SessionEvent]) -> String {
+        let conversation = crate::context::serialize_for_summary(events);
+        let summary = self.summarize_request(format!(
+            "# Conversation\n{conversation}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
+        ));
+        if summary.is_empty() {
+            crate::context::summarize_events(events)
         } else {
             summary
-        };
-        if cancellation.is_cancelled() {
-            return Err(AgentError::Cancelled);
         }
-        session.append(SessionEvent::Compaction {
-            summary,
-            first_kept_seq,
-            tokens_before: projected,
-        });
-        Ok(())
+    }
+
+    fn two_pass_summary(&self, events: &[&SessionEvent]) -> String {
+        let weights: Vec<u64> = events
+            .iter()
+            .map(|event| crate::token_meter::event_delta_tokens(event) as u64)
+            .collect();
+        let total: u64 = weights.iter().sum::<u64>().max(1);
+        let target = total * 95 / 100;
+        let mut accumulated = 0u64;
+        let mut split = 0usize;
+        for (index, weight) in weights.iter().enumerate() {
+            accumulated = accumulated.saturating_add(*weight);
+            if accumulated >= target {
+                split = index + 1;
+                break;
+            }
+        }
+        split = crate::context::snap_split_to_tool_boundaries(events, split);
+        if split == 0 || split >= events.len() {
+            return self.single_pass_summary(events);
+        }
+        let prefix = &events[..split];
+        let tail = &events[split..];
+        let note1 = self.single_pass_summary(prefix);
+        let trimmed_note: String = note1.chars().take(60_000).collect();
+        let tail_text = crate::context::serialize_for_summary(tail);
+        let summary = self.summarize_request(format!(
+            "# Earlier checkpoint note\n{trimmed_note}\n\n# Recent tail\n{tail_text}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
+        ));
+        if summary.is_empty() {
+            crate::context::summarize_events(events)
+        } else {
+            summary
+        }
     }
 }
 

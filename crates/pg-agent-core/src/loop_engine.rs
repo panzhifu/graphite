@@ -7,7 +7,10 @@ use serde_json::Value;
 mod compaction;
 mod mock;
 mod pending_input;
+pub use pending_input::format_interjection;
 mod repeat_guard;
+mod turn;
+mod types;
 
 use compaction::is_context_overflow_error;
 pub use mock::MockModelAdapter;
@@ -26,6 +29,13 @@ use crate::{
     tool::{NoTools, ToolDispatcher, ToolInvocation, ToolSpec},
     vision::ModelImage,
 };
+
+pub use types::{
+    ModelAction, ModelRequest, ModelResponse, PeerMessageInput, StopReason, TokenUsage,
+    TurnEndReason, TurnHook, TurnHookPayload,
+};
+
+pub const DEFAULT_MAX_STEPS: usize = 60;
 
 const COMPACTION_INSTRUCTION: &str = "You are a compaction engine for an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint so another model can continue the work without missing essential context. Output ONLY Markdown with these sections in order:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nUse terse bullets and preserve exact file paths, commands, errors, identifiers and user preferences. Do not mention this summarization request and do not call tools.";
 
@@ -58,64 +68,6 @@ pub enum Message {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerMessageInput {
-    pub message_id: u64,
-    pub sender_employee_id: String,
-    pub sender_name: String,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct TokenUsage {
-    /// Total prompt-side input tokens, including cached tokens.
-    pub input_tokens: usize,
-    pub output_tokens: usize,
-    /// Prompt tokens served from provider cache (subset of `input_tokens`).
-    #[serde(default)]
-    pub cache_read_tokens: usize,
-    /// Prompt tokens written to provider cache.
-    #[serde(default)]
-    pub cache_write_tokens: usize,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelRequest {
-    pub messages: Vec<Message>,
-    pub tools: Vec<ToolSpec>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ModelAction {
-    Text(String),
-    ToolCall { name: String, arguments: Value },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelResponse {
-    pub actions: Vec<ModelAction>,
-    pub usage: Option<TokenUsage>,
-}
-
-impl ModelResponse {
-    pub fn text(text: impl Into<String>) -> Self {
-        Self {
-            actions: vec![ModelAction::Text(text.into())],
-            usage: None,
-        }
-    }
-
-    pub fn tool_call(name: impl Into<String>, arguments: Value) -> Self {
-        Self {
-            actions: vec![ModelAction::ToolCall {
-                name: name.into(),
-                arguments,
-            }],
-            usage: None,
-        }
-    }
-}
-
 pub trait ModelAdapter: Send + Sync {
     fn name(&self) -> &str;
 
@@ -145,14 +97,6 @@ pub trait ModelAdapter: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnEndReason {
-    Completed,
-    MaxSteps,
-    Cancelled,
-}
-
 pub struct AgentLoop {
     model: Arc<dyn ModelAdapter>,
     tools: Arc<dyn ToolDispatcher>,
@@ -174,6 +118,8 @@ pub struct AgentLoop {
     pending_input: Option<PendingInput>,
     context_window: usize,
     model_label: Option<String>,
+    turn_hook: Option<Arc<dyn TurnHook>>,
+    two_pass_compaction: bool,
 }
 
 /// Cloning copies the loop configuration but never the host's pending input:
@@ -199,6 +145,8 @@ impl Clone for AgentLoop {
             pending_input: None,
             context_window: self.context_window,
             model_label: self.model_label.clone(),
+            turn_hook: self.turn_hook.clone(),
+            two_pass_compaction: self.two_pass_compaction,
         }
     }
 }
@@ -215,7 +163,7 @@ impl AgentLoop {
             member: None,
             collaboration: None,
             approval_timeout: Duration::from_secs(300),
-            step_limit: None,
+            step_limit: Some(DEFAULT_MAX_STEPS),
             system_prompt: "You are a helpful assistant.".into(),
             permission: PermissionPolicy::new(PermissionMode::Yolo),
             approval: None,
@@ -227,6 +175,8 @@ impl AgentLoop {
             pending_input: None,
             context_window: 0,
             model_label: None,
+            turn_hook: None,
+            two_pass_compaction: false,
         }
     }
 
@@ -326,6 +276,16 @@ impl AgentLoop {
         self
     }
 
+    pub fn with_turn_hook(mut self, hook: impl TurnHook + 'static) -> Self {
+        self.turn_hook = Some(Arc::new(hook));
+        self
+    }
+
+    pub fn with_two_pass_compaction(mut self, enabled: bool) -> Self {
+        self.two_pass_compaction = enabled;
+        self
+    }
+
     pub fn step_limit(&self) -> Option<usize> {
         self.step_limit
     }
@@ -374,7 +334,7 @@ impl AgentLoop {
         cancellation: &CancellationToken,
     ) -> AgentResult<TurnEndReason> {
         if cancellation.is_cancelled() {
-            return Self::finish_turn(session, Err(AgentError::Cancelled), on_event);
+            return self.finish_turn(session, Err(AgentError::Cancelled), on_event);
         }
         if self.collaboration.is_some() || session.collaboration.is_some() {
             return Err(AgentError::InvalidEvent(
@@ -387,8 +347,9 @@ impl AgentLoop {
             sender_name: message.sender_name,
             body: message.body,
         });
+        self.fire_before_turn(session);
         let result = self.run_steps(session, None, on_event, cancellation);
-        Self::finish_turn(session, result, on_event)
+        self.finish_turn(session, result, on_event)
     }
 
     pub fn run_turn_stream_with_cancel(
@@ -399,10 +360,11 @@ impl AgentLoop {
         cancellation: &CancellationToken,
     ) -> AgentResult<TurnEndReason> {
         if cancellation.is_cancelled() {
-            return Self::finish_turn(session, Err(AgentError::Cancelled), on_event);
+            return self.finish_turn(session, Err(AgentError::Cancelled), on_event);
         }
 
         let input = Some(input.into());
+        self.fire_before_turn(session);
         let Some(config) = &self.collaboration else {
             if session.collaboration.is_some() {
                 return Err(AgentError::InvalidEvent(
@@ -410,7 +372,7 @@ impl AgentLoop {
                 ));
             }
             let result = self.run_steps(session, input, on_event, cancellation);
-            return Self::finish_turn(session, result, on_event);
+            return self.finish_turn(session, result, on_event);
         };
         if self
             .knowledge
@@ -430,7 +392,7 @@ impl AgentLoop {
                 .bind(supervisor.lead())
                 .run_steps(session, input, on_event, cancellation);
         supervisor.finish(session, &result);
-        Self::finish_turn(session, result, on_event)
+        self.finish_turn(session, result, on_event)
     }
 
     fn bind(mut self, member: Member) -> Self {
@@ -450,10 +412,10 @@ impl AgentLoop {
     ) -> AgentResult<TurnEndReason> {
         self.tools = Arc::new(tools);
         self.pending_input = None;
-        let result = self
-            .bind(member)
-            .run_steps(session, None, on_event, cancellation);
-        Self::finish_turn(session, result, on_event)
+        let bound = self.bind(member);
+        bound.fire_before_turn(session);
+        let result = bound.run_steps(session, None, on_event, cancellation);
+        bound.finish_turn(session, result, on_event)
     }
 
     fn run_steps(
@@ -523,17 +485,15 @@ impl AgentLoop {
                 cancellation,
             ) {
                 Ok(response) => response,
-                Err(error)
+                Err(error) if self.member.is_none() && is_context_overflow_error(&error) => {
                     if overflow_retries == 0
-                        && self.member.is_none()
-                        && is_context_overflow_error(&error) =>
-                {
-                    if let Some(spec) = self.context_spec {
+                        && let Some(spec) = self.context_spec
+                    {
                         self.compact_if_needed(session, &spec, cancellation, true)?;
                         overflow_retries += 1;
                         continue;
                     }
-                    return Err(error);
+                    return Ok(TurnEndReason::ContextOverflow);
                 }
                 Err(error) => return Err(error),
             };
@@ -556,6 +516,9 @@ impl AgentLoop {
                 &mut guards,
             )?;
             if used_tool {
+                if guards.stalled() {
+                    return Ok(TurnEndReason::Stalled);
+                }
                 step += 1;
                 continue;
             }
@@ -582,21 +545,6 @@ impl AgentLoop {
 
     // The lead's end marker follows supervision, including any input that
     // arrived during cancellation or while the last step exhausted its budget.
-    fn finish_turn(
-        session: &mut Session,
-        result: AgentResult<TurnEndReason>,
-        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
-    ) -> AgentResult<TurnEndReason> {
-        let reason = match &result {
-            Ok(reason) => reason.clone(),
-            Err(AgentError::Cancelled) => TurnEndReason::Cancelled,
-            Err(_) => return result,
-        };
-        append_turn_end(session, &reason);
-        on_event(AgentStreamEvent::TurnEnd(reason))?;
-        result
-    }
-
     fn apply_response_with_cancel(
         &self,
         session: &mut Session,
@@ -606,6 +554,7 @@ impl AgentLoop {
         cancellation: &CancellationToken,
         guards: &mut LoopGuards,
     ) -> AgentResult<bool> {
+        let truncated = response.stop_reason == StopReason::Length;
         let mut used_tool = false;
 
         if self.member.is_some() && response.actions.len() > 32 {
@@ -638,12 +587,46 @@ impl AgentLoop {
                     })?;
 
                     let call_id = ToolCallId::generate();
+                    if truncated {
+                        let output = "TOOL_CALL_TRUNCATED: model stopped at its token limit before this tool call was complete; it was not executed. Retry with a smaller payload or split the request into smaller steps.";
+                        if self.member.is_none() {
+                            let _ = guards.failures.record(&name, true);
+                        }
+                        session.append(SessionEvent::ToolCall {
+                            id: call_id.clone(),
+                            name: name.clone(),
+                            arguments,
+                        });
+                        on_event(AgentStreamEvent::ToolResult {
+                            name: name.clone(),
+                            ok: false,
+                            output: output.into(),
+                        })?;
+                        session.append(SessionEvent::ToolResult {
+                            call_id,
+                            name,
+                            output: output.into(),
+                            ok: false,
+                        });
+                        continue;
+                    }
+                    let progress_cell = std::cell::RefCell::new(&mut *on_event);
+                    let progress = |progress: pg_tool_api::ToolProgress| {
+                        let Ok(mut emit) = progress_cell.try_borrow_mut() else {
+                            return;
+                        };
+                        let _ = emit(AgentStreamEvent::ToolProgress {
+                            name: name.clone(),
+                            progress,
+                        });
+                    };
                     let call = ToolInvocation {
                         name: &name,
                         arguments: &arguments,
                         session_id: session.id(),
                         call_id: &call_id,
                         cancellation,
+                        progress: Some(&progress),
                         member: self.member.as_ref(),
                         agent: self.member.as_ref().map(Member::path),
                     };
@@ -656,11 +639,16 @@ impl AgentLoop {
                         return Err(AgentError::Cancelled);
                     }
                     let (output, ok) = if allowed {
-                        match self.tools.execute_with(&call) {
+                        let result = match self.tools.execute_with(&call) {
                             Ok(output) => (output, true),
                             Err(AgentError::UnknownTool(_)) => ("permission denied".into(), false),
                             Err(error) => (error.to_string(), false),
+                        };
+                        let loaded = self.tools.drain_loaded_tools();
+                        if !loaded.is_empty() {
+                            session.append(SessionEvent::ToolsLoaded { tools: loaded });
                         }
+                        result
                     } else {
                         (
                             unavailable.unwrap_or_else(|| "permission denied".into()),
@@ -780,16 +768,7 @@ impl AgentLoop {
     }
 }
 
-fn append_turn_end(session: &mut Session, reason: &TurnEndReason) {
-    let text = match reason {
-        TurnEndReason::Completed => "completed",
-        TurnEndReason::MaxSteps => "max_steps",
-        TurnEndReason::Cancelled => "cancelled",
-    };
-    session.append(SessionEvent::TurnEnd {
-        reason: text.to_string(),
-    });
-}
-
+#[cfg(test)]
+mod guard_tests;
 #[cfg(test)]
 mod tests;

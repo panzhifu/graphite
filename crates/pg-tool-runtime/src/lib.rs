@@ -6,6 +6,7 @@
 
 mod around;
 mod dispatcher;
+mod file_lock;
 mod operation;
 mod policy;
 mod registry;
@@ -14,7 +15,12 @@ mod tool;
 
 pub use around::{ToolAround, ToolTiming};
 pub use dispatcher::StepDispatcher;
+pub use file_lock::{FileLockGuard, FileLockManager, file_locks};
 pub use operation::{OperationJournal, Pending, Reservation};
 pub use policy::{ResolvedToolSet, ToolRestriction};
 pub use registry::{AllowAllApproval, CallPolicy, ToolApproval, ToolRegistry};
-pub use tool::{RegisterError, Registration, Tool, ToolCall};
+pub use tool::{
+    ListToolsContext, NoArgs, NullableField, RegisterError, Registration, Tool, ToolAdapter,
+    ToolCall, ToolDispatch, ToolStreamItem, schema_for_type, serialize_args, terminal_only,
+    with_progress,
+};

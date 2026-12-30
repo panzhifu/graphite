@@ -49,6 +49,7 @@ pub(super) struct ChatToolCall {
     pub(super) summary: String,
     pub(super) arguments: String,
     pub(super) output: String,
+    pub(super) progress: String,
     pub(super) status: ToolCallStatus,
 }
 
@@ -61,6 +62,7 @@ impl ChatToolCall {
             summary,
             arguments,
             output: String::new(),
+            progress: String::new(),
             status: ToolCallStatus::Running,
         }
     }
@@ -92,6 +94,22 @@ pub(super) fn assistant_message_mut(messages: &mut Vec<ChatMessage>) -> &mut Cha
     messages
         .last_mut()
         .expect("assistant message was just ensured")
+}
+
+pub(super) fn record_tool_progress(message: &mut ChatMessage, name: &str, progress: String) {
+    let index = message
+        .tools
+        .iter()
+        .rposition(|tool| tool.status == ToolCallStatus::Running && tool.name == name)
+        .or_else(|| {
+            message
+                .tools
+                .iter()
+                .rposition(|tool| tool.status == ToolCallStatus::Running)
+        });
+    if let Some(index) = index {
+        message.tools[index].progress = progress;
+    }
 }
 
 pub(super) fn record_tool_result(message: &mut ChatMessage, name: &str, ok: bool, output: String) {
@@ -182,6 +200,10 @@ pub(super) enum ChatEvent {
         name: String,
         ok: bool,
         output: String,
+    },
+    ToolProgress {
+        name: String,
+        progress: String,
     },
     Injected {
         id: InputId,

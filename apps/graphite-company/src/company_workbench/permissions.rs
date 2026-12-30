@@ -38,6 +38,9 @@ pub mod capabilities {
     pub const MCP_USE: &str = "company.mcp.use";
     pub const PLUGIN_USE: &str = "company.plugin.use";
     pub const PLUGIN_MANAGE: &str = "company.plugin.manage";
+    pub const SKILL_READ: &str = "company.skill.read";
+    pub const SKILL_MANAGE: &str = "company.skill.manage";
+    pub const ASSET_READ: &str = "company.asset.read";
     pub const DOCUMENT_READ: &str = "company.document.read";
     pub const DOCUMENT_CREATE: &str = "company.document.create";
     pub const DOCUMENT_UPDATE: &str = "company.document.update";
@@ -170,6 +173,8 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
         TASK_PROPOSE_OWN,
         GITHUB_READ,
         PLUGIN_USE,
+        SKILL_READ,
+        ASSET_READ,
         DOCUMENT_READ,
         DOCUMENT_CREATE,
         DOCUMENT_UPDATE,
@@ -220,6 +225,7 @@ fn default_level_specs() -> Vec<(u32, &'static str, BTreeSet<String>)> {
             MESSAGE_CROSS_DEPARTMENT,
             MCP_USE,
             PLUGIN_MANAGE,
+            SKILL_MANAGE,
         ]
         .into_iter()
         .map(str::to_owned),
@@ -263,12 +269,6 @@ CREATE TABLE IF NOT EXISTS company_sandbox_modes (
     mode TEXT NOT NULL CHECK(mode IN ('read-only', 'workspace-write', 'danger-full-access')),
     updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS company_loaded_tools (
-    employee_id TEXT NOT NULL,
-    tool_name TEXT NOT NULL,
-    loaded_at INTEGER NOT NULL,
-    PRIMARY KEY(employee_id, tool_name)
-);
 "#;
 
 /// SQLite-backed permission store for one company.
@@ -307,35 +307,6 @@ impl CompanyPermissions {
     /// Deferred tools the employee has already loaded with
     /// `company.tool.search action=load`. Persisted so a loaded tool remains
     /// callable in later user turns and after restart.
-    pub fn loaded_tools(&self, employee_id: &str) -> AppResult<Vec<String>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT tool_name FROM company_loaded_tools WHERE employee_id = ?1 ORDER BY loaded_at, tool_name",
-            )
-            .map_err(|error| sqlite("listing loaded tools", error))?;
-        let rows = statement
-            .query_map(params![employee_id], |row| row.get::<_, String>(0))
-            .map_err(|error| sqlite("listing loaded tools", error))?;
-        let mut tools = Vec::new();
-        for row in rows {
-            tools.push(row.map_err(|error| sqlite("reading loaded tool", error))?);
-        }
-        Ok(tools)
-    }
-
-    pub fn record_loaded_tool(&self, employee_id: &str, tool_name: &str) -> AppResult<()> {
-        self.connection
-            .execute(
-                "INSERT INTO company_loaded_tools(employee_id, tool_name, loaded_at)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(employee_id, tool_name) DO UPDATE SET loaded_at = excluded.loaded_at",
-                params![employee_id, tool_name, now()],
-            )
-            .map_err(|error| sqlite("recording loaded tool", error))?;
-        Ok(())
-    }
-
     fn seed_defaults(&mut self) -> AppResult<()> {
         let tx = self
             .connection

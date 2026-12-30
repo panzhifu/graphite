@@ -236,6 +236,8 @@ pub struct KnowledgeHit {
 }
 
 type Policy = dyn Fn(&SessionId, &KnowledgeKey, KnowledgeAction) -> bool + Send + Sync;
+type SemanticScorer = dyn Fn(&KnowledgeItem, &str) -> f32 + Send + Sync;
+type ResultReranker = dyn Fn(&mut Vec<KnowledgeHit>, &str) + Send + Sync;
 type Observer = dyn Fn(&KnowledgeAudit) + Send + Sync;
 
 #[derive(Clone)]
@@ -245,6 +247,8 @@ pub struct Knowledge {
     policy: Arc<Policy>,
     budget: KnowledgeBudget,
     observer: Option<Arc<Observer>>,
+    semantic_scorer: Option<Arc<SemanticScorer>>,
+    result_reranker: Option<Arc<ResultReranker>>,
     context_query_filter: bool,
 }
 
@@ -265,8 +269,29 @@ impl Knowledge {
             policy: Arc::new(policy),
             budget,
             observer: None,
+            semantic_scorer: None,
+            result_reranker: None,
             context_query_filter: false,
         }
+    }
+
+    /// Attach a vector/semantic scorer returning a 0..=1 similarity for an item.
+    pub fn with_semantic_scorer(
+        mut self,
+        scorer: impl Fn(&KnowledgeItem, &str) -> f32 + Send + Sync + 'static,
+    ) -> Self {
+        self.semantic_scorer = Some(Arc::new(scorer));
+        self
+    }
+
+    /// Optional result reranker (for example MMR diversity) applied after
+    /// scoring and before the query limit.
+    pub fn with_result_reranker(
+        mut self,
+        reranker: impl Fn(&mut Vec<KnowledgeHit>, &str) + Send + Sync + 'static,
+    ) -> Self {
+        self.result_reranker = Some(Arc::new(reranker));
+        self
     }
 
     /// Require automatic context recall to match the current user query.
@@ -523,13 +548,27 @@ impl Knowledge {
             {
                 continue;
             }
-            let score = score(&item, &query.text);
-            if !query.include_unmatched && !query.text.trim().is_empty() && score <= 0 {
+            let lexical = score(&item, &query.text);
+            let semantic = self
+                .semantic_scorer
+                .as_ref()
+                .map(|scorer| scorer(&item, &query.text))
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            if !query.include_unmatched
+                && !query.text.trim().is_empty()
+                && lexical <= 0
+                && semantic < 0.35
+            {
                 continue;
             }
+            let score = lexical * 10 + (semantic * 40.0).round() as i64;
             hits.push(KnowledgeHit { item, score });
         }
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
+        if let Some(reranker) = &self.result_reranker {
+            reranker(&mut hits, &query.text);
+        }
         if query.limit > 0 {
             hits.truncate(query.limit);
         }

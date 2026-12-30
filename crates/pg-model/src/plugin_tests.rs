@@ -285,6 +285,7 @@ impl Plugin for ToolPlugin {
             description: "Echo input".into(),
             parameters: serde_json::json!({"type": "object"}),
             risk: "read".into(),
+            ..Default::default()
         }]
     }
     fn call_plugin_tool(&self, tool: &str, arguments: &Value) -> Result<Value, ValidationError> {
@@ -342,6 +343,7 @@ fn registry_rejects_invalid_and_duplicate_plugin_tools() {
                 description: "Bad".into(),
                 parameters: serde_json::json!({"type": "object"}),
                 risk: "read".into(),
+                ..Default::default()
             }]
         }
     }

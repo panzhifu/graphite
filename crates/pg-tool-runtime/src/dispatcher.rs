@@ -99,26 +99,35 @@ mod tests {
     use pg_tool_api::{ToolOutputSpec, ToolRisk};
     use serde_json::json;
 
-    struct Counter {
-        spec: ToolSpec,
-    }
+    struct Counter;
 
     impl Counter {
         fn new() -> Self {
-            Self {
-                spec: ToolSpec {
-                    name: "test.echo".into(),
-                    description: "echo".into(),
-                    parameters: json!({"type": "object"}),
-                    risk: ToolRisk::ReadOnly,
-                },
-            }
+            Self
         }
     }
 
+    #[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct CounterArgs {
+        #[serde(default)]
+        text: Option<String>,
+    }
+
     impl crate::Tool<u32> for Counter {
-        fn spec(&self) -> ToolSpec {
-            self.spec.clone()
+        type Args = CounterArgs;
+        type Output = String;
+
+        fn name(&self) -> &str {
+            "test.echo"
+        }
+
+        fn description(&self, _ctx: &crate::ListToolsContext) -> String {
+            "echo".into()
+        }
+
+        fn risk(&self) -> ToolRisk {
+            ToolRisk::ReadOnly
         }
 
         fn output(&self) -> ToolOutputSpec {
@@ -129,10 +138,10 @@ mod tests {
             &self,
             ctx: &mut u32,
             _call: &ToolCall<'_>,
-            arguments: &Value,
+            args: CounterArgs,
         ) -> AgentResult<String> {
             *ctx += 1;
-            Ok(arguments["text"].as_str().unwrap_or("").to_owned())
+            Ok(args.text.unwrap_or_default())
         }
     }
 

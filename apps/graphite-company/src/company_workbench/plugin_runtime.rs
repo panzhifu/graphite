@@ -1,105 +1,58 @@
-//! Company-side plugin tool runtime.
+//! Company-side plugin tools registered into the unified tool registry.
 //!
-//! Loads enabled plugins from `<config-root>/plugins`, exposes manifest-declared
-//! standalone tools to company agents, enforces `company.plugin.use`, and
-//! records every plugin tool call in the company permission audit log.
+//! Manifest-declared standalone tools carry the same exposure/category/keyword
+//! metadata as native company tools, so they share `tool_search`, capability
+//! gating (`company.plugin.use`) and audit (`plugin.tool.call`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use pg_agent_core::{AgentError, AgentResult, ToolDispatcher, ToolInvocation, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_model::{PluginRegistry, PluginToolDescriptor};
 use pg_plugin_host::PluginCatalog;
-use serde_json::Value;
+use pg_tool_api::{
+    ToolCapabilities, ToolCapability, ToolConcurrency, ToolExposure, ToolMeta, ToolOutput,
+    ToolOutputSpec, ToolScope,
+};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
-use super::permissions::{CompanyPermissions, capabilities};
+use super::permission_tool::CompanyPermissionContext;
+use super::permissions::capabilities;
 
-pub struct PluginToolDispatcher<D> {
-    inner: D,
-    registry: Option<Arc<PluginRegistry>>,
-    allowed: bool,
-    actor: String,
-    root: PathBuf,
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct PluginArgs(Map<String, Value>);
+
+#[derive(Clone)]
+pub struct PluginTool {
+    registry: Arc<PluginRegistry>,
+    descriptor: PluginToolDescriptor,
 }
 
-impl<D: ToolDispatcher> PluginToolDispatcher<D> {
-    pub fn load(inner: D, root: &Path, actor: impl Into<String>, allowed: bool) -> Self {
-        let registry = load_registry(root);
-        Self {
-            inner,
-            registry,
-            allowed,
-            actor: actor.into(),
-            root: root.to_path_buf(),
-        }
+impl PluginTool {
+    pub fn all(registry: Arc<PluginRegistry>) -> Vec<Self> {
+        let mut descriptors = registry.plugin_tools().to_vec();
+        descriptors.sort_by(|left, right| left.id.cmp(&right.id));
+        descriptors
+            .into_iter()
+            .map(|descriptor| Self {
+                registry: registry.clone(),
+                descriptor,
+            })
+            .collect()
     }
 
-    pub fn from_registry(
-        inner: D,
-        registry: Arc<PluginRegistry>,
-        actor: impl Into<String>,
-        root: impl Into<PathBuf>,
-        allowed: bool,
-    ) -> Self {
-        Self {
-            inner,
-            registry: Some(registry),
-            allowed,
-            actor: actor.into(),
-            root: root.into(),
-        }
+    pub fn descriptor(&self) -> &PluginToolDescriptor {
+        &self.descriptor
     }
 
-    fn registered(&self, name: &str) -> Option<&PluginToolDescriptor> {
-        self.registry
-            .as_ref()
-            .and_then(|registry| registry.plugin_tool(name))
-    }
-
-    fn descriptor(&self, name: &str) -> Option<&PluginToolDescriptor> {
-        self.allowed.then(|| self.registered(name)).flatten()
-    }
-
-    fn call_plugin(&self, name: &str, arguments: &Value) -> AgentResult<String> {
-        let Some(registry) = &self.registry else {
-            return Err(AgentError::UnknownTool(name.into()));
-        };
-        let result = registry
-            .call_plugin_tool(name, arguments)
-            .ok_or_else(|| AgentError::UnknownTool(name.into()))?;
-        match result {
-            Ok(value) => match serde_json::to_string(&value) {
-                Ok(output) => {
-                    self.record(name, true);
-                    Ok(output)
-                }
-                Err(error) => {
-                    self.record(name, false);
-                    Err(AgentError::ToolFailed {
-                        name: name.into(),
-                        message: format!("serialize plugin result: {error}"),
-                    })
-                }
-            },
-            Err(error) => {
-                self.record(name, false);
-                Err(AgentError::ToolFailed {
-                    name: name.into(),
-                    message: error.reason,
-                })
-            }
-        }
-    }
-
-    fn record(&self, name: &str, ok: bool) {
-        let path = self.root.join("agent-company").join("agent_company.db");
-        let Ok(mut permissions) = CompanyPermissions::open(&path) else {
-            return;
-        };
-        let detail = if ok { "ok" } else { "error" };
-        let _ = permissions.record_audit(
-            &self.actor,
-            name,
+    fn record(&self, ctx: &mut CompanyPermissionContext, detail: &str) {
+        let _ = ctx.permissions.record_audit(
+            &ctx.actor,
+            &self.descriptor.id,
             "plugin.tool.call",
             Some(capabilities::PLUGIN_USE),
             Some(detail),
@@ -107,91 +60,96 @@ impl<D: ToolDispatcher> PluginToolDispatcher<D> {
     }
 }
 
-impl<D: ToolDispatcher> ToolDispatcher for PluginToolDispatcher<D> {
-    fn specs(&self) -> Vec<ToolSpec> {
-        let mut specs = self.inner.specs();
-        if self.allowed
-            && let Some(registry) = &self.registry
-        {
-            let mut plugin_specs: Vec<ToolSpec> = registry
-                .plugin_tools()
-                .iter()
-                .map(|tool| ToolSpec {
-                    name: tool.id.clone(),
-                    description: tool.description.clone(),
-                    parameters: tool.parameters.clone(),
-                    risk: risk_from_str(&tool.risk),
-                })
-                .collect();
-            plugin_specs.sort_by(|left, right| left.name.cmp(&right.name));
-            for spec in plugin_specs {
-                if !specs.iter().any(|existing| existing.name == spec.name) {
-                    specs.push(spec);
-                }
-            }
-        }
-        specs
+impl Tool<CompanyPermissionContext> for PluginTool {
+    type Args = PluginArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        &self.descriptor.id
     }
 
-    fn risk(&self, name: &str) -> Option<ToolRisk> {
-        if let Some(descriptor) = self.registered(name) {
-            return self.allowed.then(|| risk_from_str(&descriptor.risk));
-        }
-        self.inner.risk(name)
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.descriptor.description.clone()
     }
 
-    fn execute(&self, name: &str, arguments: &Value) -> AgentResult<String> {
-        if self.registered(name).is_some() {
-            if !self.allowed {
-                return Err(AgentError::ToolFailed {
-                    name: name.into(),
-                    message: format!(
-                        "plugin tool requires capability {}",
-                        capabilities::PLUGIN_USE
-                    ),
-                });
-            }
-            return self.call_plugin(name, arguments);
-        }
-        self.inner.execute(name, arguments)
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        self.descriptor.parameters.clone()
     }
 
-    fn allows(&self, name: &str, arguments: &Value) -> bool {
-        if self.registered(name).is_some() {
-            return self.allowed;
-        }
-        self.inner.allows(name, arguments)
+    fn risk(&self) -> ToolRisk {
+        risk_from_str(&self.descriptor.risk)
     }
 
-    fn unavailable_reason(&self, name: &str) -> Option<String> {
-        if self.registered(name).is_some() {
-            None
+    fn capability(&self) -> Option<ToolCapability> {
+        ToolCapability::parse(capabilities::PLUGIN_USE).ok()
+    }
+
+    fn meta(&self) -> ToolMeta {
+        meta_from_descriptor(&self.descriptor)
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        let risk = self.risk();
+        let concurrency = match self.descriptor.concurrency.as_str() {
+            "parallel_safe" => ToolConcurrency::ParallelSafe,
+            _ => ToolConcurrency::Sequential,
+        };
+        let timeout_ms = self.descriptor.timeout_ms.or_else(|| {
+            (self.descriptor.risk == "network" || self.descriptor.risk == "shell").then_some(60_000)
+        });
+        let scope = if risk == ToolRisk::ReadOnly {
+            ToolScope::Read
         } else {
-            self.inner.unavailable_reason(name)
+            ToolScope::Write
+        };
+        ToolCapabilities {
+            read_only: risk == ToolRisk::ReadOnly,
+            destructive: risk == ToolRisk::Destructive,
+            scope,
+            concurrency,
+            timeout_ms,
+            supports_cancel: true,
+            streaming: false,
         }
     }
 
-    fn execute_with(&self, call: &ToolInvocation<'_>) -> AgentResult<String> {
-        if self.registered(call.name).is_some() {
-            if !self.allowed {
-                return Err(AgentError::ToolFailed {
-                    name: call.name.into(),
-                    message: format!(
-                        "plugin tool requires capability {}",
-                        capabilities::PLUGIN_USE
-                    ),
-                });
-            }
-            if call.cancellation.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            return self.call_plugin(call.name, call.arguments);
+    fn output(&self) -> ToolOutputSpec {
+        ToolOutputSpec {
+            schema: serde_json::json!({"type": "object"}),
         }
-        self.inner.execute_with(call)
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut CompanyPermissionContext,
+        call: &ToolCall<'_>,
+        PluginArgs(arguments): PluginArgs,
+    ) -> AgentResult<ToolOutput> {
+        if call.cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let arguments = Value::Object(arguments);
+        let result = self
+            .registry
+            .call_plugin_tool(&self.descriptor.id, &arguments)
+            .ok_or_else(|| AgentError::UnknownTool(self.descriptor.id.clone()))?;
+        match result {
+            Ok(value) => {
+                self.record(ctx, "ok");
+                Ok(ToolOutput::json(value))
+            }
+            Err(error) => {
+                self.record(ctx, "error");
+                Err(AgentError::ToolFailed {
+                    name: self.descriptor.id.clone(),
+                    message: error.reason,
+                })
+            }
+        }
     }
 }
 
-fn load_registry(root: &Path) -> Option<Arc<PluginRegistry>> {
+pub(crate) fn load_registry(root: &Path) -> Option<Arc<PluginRegistry>> {
     let directory = root.join("plugins");
     if !directory.exists() {
         return None;
@@ -205,6 +163,42 @@ fn load_registry(root: &Path) -> Option<Arc<PluginRegistry>> {
             None
         }
     }
+}
+
+pub(crate) fn meta_from_descriptor(descriptor: &PluginToolDescriptor) -> ToolMeta {
+    let exposure = match descriptor.exposure.as_str() {
+        "direct" => ToolExposure::Direct,
+        _ => ToolExposure::Deferred,
+    };
+    let category = if descriptor.category.trim().is_empty() {
+        "plugin".to_owned()
+    } else {
+        descriptor.category.trim().to_owned()
+    };
+    let mut keywords = descriptor.keywords.clone();
+    if !descriptor.label.trim().is_empty() && !keywords.contains(&descriptor.label) {
+        keywords.push(descriptor.label.clone());
+    }
+    if !keywords
+        .iter()
+        .any(|keyword| keyword == &descriptor.plugin_id)
+    {
+        keywords.push(descriptor.plugin_id.clone());
+    }
+    let mut meta = ToolMeta {
+        exposure,
+        category,
+        keywords,
+        guidance: descriptor.guidance.clone(),
+    };
+    if meta.guidance.is_none() {
+        meta.guidance = Some(format!(
+            "插件工具：{}（{}）",
+            descriptor.label.trim(),
+            descriptor.plugin_id
+        ));
+    }
+    meta
 }
 
 fn risk_from_str(value: &str) -> ToolRisk {

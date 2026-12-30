@@ -8,6 +8,7 @@ fn metadata_is_independent_of_the_legacy_descriptor_and_runtime() {
         description: "count".into(),
         parameters: json!({}),
         risk: ToolRisk::ReadOnly,
+        ..Default::default()
     };
     let meta = ToolMetadata {
         version: 2,

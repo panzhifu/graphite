@@ -100,12 +100,15 @@ fn seed_project(root: &Path) -> Result<(), String> {
 }
 
 fn ensure_skill(config_root: &Path, company: &DirectoryCompany) -> Result<(), String> {
-    let document = skill_store::ensure_document(config_root, PLUGIN_SKILL_ID, Some("插件开发指南"))
+    let document = skill_store::ensure_skill(config_root, PLUGIN_SKILL_ID, Some("插件开发指南"))
         .map_err(|error| format!("无法创建插件开发技能文档：{error}"))?;
     let workspace = CompanyWorkspace::new(config_root);
-    let mut documents = workspace
-        .open_documents()
-        .map_err(|error| format!("无法打开公司文档：{error}"))?;
+    let mut documents = if document.is_skill() {
+        workspace.open_skills()
+    } else {
+        workspace.open_documents()
+    }
+    .map_err(|error| format!("无法打开公司文档：{error}"))?;
     let current = documents
         .read(document.document_id)
         .map_err(|error| format!("无法读取插件开发技能文档：{error}"))?;
@@ -178,11 +181,7 @@ mod tests {
             .unwrap()
             .expect("skill document");
         let workspace = CompanyWorkspace::new(dir.path());
-        let document = workspace
-            .open_documents()
-            .unwrap()
-            .read(document_id)
-            .unwrap();
+        let document = workspace.open_skills().unwrap().read(document_id).unwrap();
         assert!(document.markdown.contains("company.plugin.install"));
         // Idempotent on second startup.
         ensure_plugin_development(dir.path()).unwrap();

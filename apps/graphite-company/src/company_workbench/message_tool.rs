@@ -4,12 +4,14 @@
 
 use std::collections::HashMap;
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_error::AppError;
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::message_bus::{MAX_AUTO_DEPTH, MessageBus, authorize_direct_message, validate_body};
 use super::permission_tool::CompanyPermissionContext;
@@ -123,14 +125,72 @@ impl MessageTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MessageArgs {
+    Query(MessageQueryArgs),
+    Send(MessageSendArgs),
+    Retry(MessageRetryArgs),
+    Broadcast(MessageBroadcastArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageQueryArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageSendArgs {
+    pub to: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageRetryArgs {
+    pub message_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageBroadcastArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub department: Option<String>,
+    pub body: String,
+}
+
 impl Tool<CompanyPermissionContext> for MessageTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = MessageArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            MessageOp::Query => schema_for_type::<MessageQueryArgs>(),
+            MessageOp::Send => schema_for_type::<MessageSendArgs>(),
+            MessageOp::Retry => schema_for_type::<MessageRetryArgs>(),
+            MessageOp::Broadcast => schema_for_type::<MessageBroadcastArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -143,26 +203,47 @@ impl Tool<CompanyPermissionContext> for MessageTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<MessageArgs> {
+        match self.op {
+            MessageOp::Query => serde_json::from_value::<MessageQueryArgs>(arguments)
+                .map(MessageArgs::Query)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MessageOp::Send => serde_json::from_value::<MessageSendArgs>(arguments)
+                .map(MessageArgs::Send)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MessageOp::Retry => serde_json::from_value::<MessageRetryArgs>(arguments)
+                .map(MessageArgs::Retry)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MessageOp::Broadcast => serde_json::from_value::<MessageBroadcastArgs>(arguments)
+                .map(MessageArgs::Broadcast)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: MessageArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        let value = match self.op {
-            MessageOp::Query => query(ctx, object)?,
-            MessageOp::Send => send(ctx, object)?,
-            MessageOp::Retry => retry(ctx, object)?,
-            MessageOp::Broadcast => broadcast(ctx, object)?,
+        let value = match args {
+            MessageArgs::Query(args) => query(ctx, &args)?,
+            MessageArgs::Send(args) => send(ctx, &args)?,
+            MessageArgs::Retry(args) => retry(ctx, &args)?,
+            MessageArgs::Broadcast(args) => broadcast(ctx, &args)?,
         };
-        serde_json::to_string(&value)
-            .map_err(|error| invalid(&format!("serialize result: {error}")))
+        Ok(ToolOutput::json(value))
     }
 }
 
@@ -189,14 +270,19 @@ fn open_bus(ctx: &CompanyPermissionContext) -> AgentResult<MessageBus> {
     MessageBus::open(&path).map_err(tool_error)
 }
 
-fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["scope", "thread_id", "status", "limit"])?;
-    let scope = optional_str(object, "scope")?.unwrap_or("inbox");
-    let thread_id = object
-        .get("thread_id")
-        .and_then(Value::as_i64)
-        .filter(|value| *value > 0);
-    let status = optional_str(object, "status")?;
+fn query(ctx: &CompanyPermissionContext, args: &MessageQueryArgs) -> AgentResult<Value> {
+    let scope = args
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .unwrap_or("inbox");
+    let thread_id = args.thread_id.filter(|value| *value > 0);
+    let status = args
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|status| !status.is_empty());
     if let Some(status) = status
         && !matches!(
             status,
@@ -208,9 +294,8 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
     if scope == "thread" && thread_id.is_none() {
         return Err(invalid("scope=thread requires thread_id"));
     }
-    let limit = object
-        .get("limit")
-        .and_then(Value::as_u64)
+    let limit = args
+        .limit
         .map(|value| value.clamp(1, 100) as usize)
         .unwrap_or(20);
     let bus = open_bus(ctx)?;
@@ -226,14 +311,15 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
     Ok(json!({"count": rows.len(), "messages": rows}))
 }
 
-fn send(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["to", "body"])?;
-    require_keys(object, &["to", "body"])?;
+fn send(ctx: &mut CompanyPermissionContext, args: &MessageSendArgs) -> AgentResult<Value> {
     if ctx.message_depth >= MAX_AUTO_DEPTH {
         return Err(invalid("消息自动嵌套深度超过上限（最多 2 层）"));
     }
-    let to = required_str(object, "to")?;
-    let body = validate_body(required_str(object, "body")?).map_err(tool_error)?;
+    let to = args.to.trim();
+    if to.is_empty() {
+        return Err(invalid("to must be a non-empty string"));
+    }
+    let body = validate_body(args.body.trim()).map_err(tool_error)?;
     let company = open_company(ctx)?;
     let recipient = company
         .profile(to, true)
@@ -261,14 +347,11 @@ fn send(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Agen
     Ok(queued_json(&created, &roster))
 }
 
-fn retry(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["message_id"])?;
-    require_keys(object, &["message_id"])?;
-    let message_id = object
-        .get("message_id")
-        .and_then(Value::as_i64)
-        .filter(|value| *value > 0)
-        .ok_or_else(|| invalid("message_id must be a positive integer"))?;
+fn retry(ctx: &mut CompanyPermissionContext, args: &MessageRetryArgs) -> AgentResult<Value> {
+    let message_id = args.message_id;
+    if message_id <= 0 {
+        return Err(invalid("message_id must be a positive integer"));
+    }
     let company = open_company(ctx)?;
     let mut bus = open_bus(ctx)?;
     let retry = bus
@@ -311,14 +394,12 @@ fn retry(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Age
 
 fn broadcast(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &MessageBroadcastArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["department", "body"])?;
-    require_keys(object, &["body"])?;
     if ctx.message_depth >= MAX_AUTO_DEPTH {
         return Err(invalid("消息自动嵌套深度超过上限（最多 2 层）"));
     }
-    let body = validate_body(required_str(object, "body")?).map_err(tool_error)?;
+    let body = validate_body(args.body.trim()).map_err(tool_error)?;
     let company = open_company(ctx)?;
     let snapshot = company.directory().snapshot().map_err(|error| {
         tool_error(AppError::new(
@@ -336,7 +417,12 @@ fn broadcast(
         .department
         .as_ref()
         .map(|dept| (dept.id, dept.name.clone()));
-    let target = match optional_str(object, "department")? {
+    let target = match args
+        .department
+        .as_deref()
+        .map(str::trim)
+        .filter(|department| !department.is_empty())
+    {
         Some(name) => snapshot
             .departments
             .iter()
@@ -539,42 +625,6 @@ fn audit(ctx: &mut CompanyPermissionContext, target: &str, action: &str, detail:
         Some(detail),
     ) {
         log::warn!(target: "company.message", "message audit failed: {error}");
-    }
-}
-
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(&format!("unknown argument {key}")));
-    }
-    Ok(())
-}
-
-fn require_keys(object: &Map<String, Value>, required: &[&str]) -> AgentResult<()> {
-    for key in required {
-        let present = object.get(*key).is_some_and(|value| {
-            !value.is_null() && value.as_str().is_none_or(|s| !s.trim().is_empty())
-        });
-        if !present {
-            return Err(invalid(&format!("missing required argument {key}")));
-        }
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim())),
-        Some(_) => Err(invalid(&format!("{key} must be a non-empty string"))),
     }
 }
 

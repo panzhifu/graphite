@@ -1,17 +1,20 @@
 //! Native company member tools: query the employee directory, recruit trial
 //! employees and update staff fields.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::{DirectoryCompany, StaffEdit};
 use pg_error::{AppError, ErrorCode};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall, schema_for_type};
+use serde_json::{Value, json};
 
 use super::permission_policy::OrganizationPolicy;
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::{DEFAULT_BOSS_ID, DEFAULT_LEVEL, LEVEL_BOSS, capabilities};
 
+#[path = "member_tool_args.rs"]
+mod member_tool_args;
+use member_tool_args::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberOp {
     Query,
@@ -133,13 +136,28 @@ impl MemberTool {
 }
 
 impl Tool<CompanyPermissionContext> for MemberTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = MemberArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            MemberOp::Query => schema_for_type::<MemberQueryArgs>(),
+            MemberOp::Recruit => schema_for_type::<MemberRecruitArgs>(),
+            MemberOp::Update => schema_for_type::<MemberUpdateArgs>(),
+            MemberOp::Dismiss => schema_for_type::<MemberDismissArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -152,40 +170,53 @@ impl Tool<CompanyPermissionContext> for MemberTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<MemberArgs> {
+        match self.op {
+            MemberOp::Query => serde_json::from_value::<MemberQueryArgs>(arguments)
+                .map(MemberArgs::Query)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemberOp::Recruit => serde_json::from_value::<MemberRecruitArgs>(arguments)
+                .map(MemberArgs::Recruit)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemberOp::Update => serde_json::from_value::<MemberUpdateArgs>(arguments)
+                .map(MemberArgs::Update)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemberOp::Dismiss => serde_json::from_value::<MemberDismissArgs>(arguments)
+                .map(MemberArgs::Dismiss)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: MemberArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        execute(ctx, self.op, arguments)
+        let value = match args {
+            MemberArgs::Query(args) => query(ctx, &args)?,
+            MemberArgs::Recruit(args) => recruit(ctx, &args)?,
+            MemberArgs::Update(args) => update(ctx, &args)?,
+            MemberArgs::Dismiss(args) => dismiss(ctx, &args)?,
+        };
+        Ok(ToolOutput::json(value))
     }
 }
 
-fn execute(
-    ctx: &mut CompanyPermissionContext,
-    op: MemberOp,
-    arguments: &Value,
-) -> AgentResult<String> {
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| invalid("arguments must be an object"))?;
-    let value = match op {
-        MemberOp::Query => query(ctx, object)?,
-        MemberOp::Recruit => recruit(ctx, object)?,
-        MemberOp::Update => update(ctx, object)?,
-        MemberOp::Dismiss => dismiss(ctx, object)?,
-    };
-    serde_json::to_string(&value).map_err(|error| invalid(&format!("serialize result: {error}")))
-}
-
-fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["action", "employee_id"])?;
+fn query(ctx: &CompanyPermissionContext, args: &MemberQueryArgs) -> AgentResult<Value> {
     let company = open_company(ctx)?;
-    match required_str(object, "action")? {
+    match args.action.trim() {
         "organization" => {
             let org = company.organization().map_err(tool_error)?;
             Ok(json!({"organization": org}))
@@ -195,8 +226,7 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             Ok(json!({"profiles": profiles}))
         }
         "profile" => {
-            require_keys(object, &["employee_id"])?;
-            let id = required_str(object, "employee_id")?;
+            let id = required_text(args.employee_id.as_deref(), "employee_id")?;
             let profile = company.profile(id, false).map_err(tool_error)?;
             let org = company.organization().map_err(tool_error)?;
             let target_id = profile.employee_id.clone();
@@ -235,27 +265,15 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
     }
 }
 
-fn recruit(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "name",
-            "direction",
-            "acting",
-            "manager_id",
-            "department",
-            "role_ids",
-            "skills",
-        ],
-    )?;
-    require_keys(object, &["name"])?;
-    let name = required_str(object, "name")?;
-    let direction = optional_plain_string(object, "direction")?.unwrap_or_else(|| "员工".into());
-    let acting = nullable_string(object, "acting")?;
-    let manager_id = nullable_string(object, "manager_id")?;
-    let department = nullable_string(object, "department")?;
-    let role_ids = optional_string_list(object, "role_ids")?.unwrap_or_default();
-    let skills = optional_string_list(object, "skills")?.unwrap_or_default();
+fn recruit(ctx: &mut CompanyPermissionContext, args: &MemberRecruitArgs) -> AgentResult<Value> {
+    let name = required_text(Some(args.name.as_str()), "name")?;
+    let direction =
+        optional_text(args.direction.as_deref(), "direction")?.unwrap_or_else(|| "员工".into());
+    let acting = nullable_text(&args.acting, "acting")?;
+    let manager_id = nullable_text(&args.manager_id, "manager_id")?;
+    let department = nullable_text(&args.department, "department")?;
+    let role_ids = optional_string_list(args.role_ids.as_ref(), "role_ids")?.unwrap_or_default();
+    let skills = optional_string_list(args.skills.as_ref(), "skills")?.unwrap_or_default();
     let company = open_company(ctx)?;
     let org = company.organization().map_err(tool_error)?;
     validate_department(&org, department.as_deref())?;
@@ -290,23 +308,8 @@ fn recruit(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> A
     Ok(json!({"employee_id": employee_id, "profile": profile}))
 }
 
-fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "employee_id",
-            "display_number",
-            "name",
-            "direction",
-            "acting",
-            "manager_id",
-            "department",
-            "role_ids",
-            "skills",
-        ],
-    )?;
-    require_keys(object, &["employee_id"])?;
-    let employee_id = required_str(object, "employee_id")?.to_owned();
+fn update(ctx: &mut CompanyPermissionContext, args: &MemberUpdateArgs) -> AgentResult<Value> {
+    let employee_id = required_text(Some(args.employee_id.as_str()), "employee_id")?.to_owned();
     let company = open_company(ctx)?;
     let org = company.organization().map_err(tool_error)?;
     let current = org
@@ -316,41 +319,41 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
         .cloned()
         .ok_or_else(|| invalid(&format!("unknown active employee {employee_id}")))?;
     authorize_update(ctx, &employee_id)?;
-    let display_number = optional_plain_string(object, "display_number")?;
+    let display_number = optional_text(args.display_number.as_deref(), "display_number")?;
     let expected = current.edit.clone();
     let mut edit = current.edit;
     let mut changed = Vec::new();
     if display_number.is_some() {
         changed.push("display_number");
     }
-    if let Some(name) = optional_plain_string(object, "name")? {
+    if let Some(name) = optional_text(args.name.as_deref(), "name")? {
         edit.name = name;
         changed.push("name");
     }
-    if let Some(direction) = optional_plain_string(object, "direction")? {
+    if let Some(direction) = optional_text(args.direction.as_deref(), "direction")? {
         edit.direction = direction;
         changed.push("direction");
     }
-    if let Some(acting) = nullable_field(object, "acting")? {
+    if let Some(acting) = nullable_field(&args.acting, "acting")? {
         validate_optional_text(acting.as_deref(), "acting")?;
         edit.acting = acting;
         changed.push("acting");
     }
-    if let Some(manager_id) = nullable_field(object, "manager_id")? {
+    if let Some(manager_id) = nullable_field(&args.manager_id, "manager_id")? {
         validate_manager(&org, manager_id.as_deref(), Some(&employee_id))?;
         edit.manager_id = manager_id;
         changed.push("manager_id");
     }
-    if let Some(role_ids) = optional_string_list(object, "role_ids")? {
+    if let Some(role_ids) = nullable_list(&args.role_ids, "role_ids")? {
         validate_roles(&org, &role_ids)?;
         edit.role_ids = role_ids;
         changed.push("role_ids");
     }
-    if let Some(skills) = optional_string_list(object, "skills")? {
+    if let Some(skills) = nullable_list(&args.skills, "skills")? {
         edit.skills = skills;
         changed.push("skills");
     }
-    let department_change = nullable_field(object, "department")?;
+    let department_change = nullable_field(&args.department, "department")?;
     if department_change.is_some() {
         changed.push("department");
     }
@@ -394,11 +397,9 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
     Ok(json!({"employee_id": employee_id, "profile": profile, "staff": staff}))
 }
 
-fn dismiss(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["employee_id", "reason"])?;
-    require_keys(object, &["employee_id"])?;
-    let employee_id = required_str(object, "employee_id")?.to_owned();
-    let reason = optional_plain_string(object, "reason")?;
+fn dismiss(ctx: &mut CompanyPermissionContext, args: &MemberDismissArgs) -> AgentResult<Value> {
+    let employee_id = required_text(Some(args.employee_id.as_str()), "employee_id")?.to_owned();
+    let reason = optional_text(args.reason.as_deref(), "reason")?;
     if employee_id == ctx.actor {
         return Err(tool_error(AppError::new(
             ErrorCode::PermissionDenied,
@@ -522,7 +523,7 @@ fn ensure_skill_documents(
     for skill in skills {
         let label = labels.get(skill).and_then(|value| value.as_deref());
         if let Err(error) =
-            super::skill_store::ensure_document(&ctx.workspace.config_root, skill, label)
+            super::skill_store::ensure_skill(&ctx.workspace.config_root, skill, label)
         {
             log::warn!(target: "company.member", "ensure skill document failed for {skill}: {error}");
         }
@@ -621,83 +622,66 @@ fn validate_optional_text(value: Option<&str>, key: &str) -> AgentResult<()> {
     Ok(())
 }
 
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("unexpected argument field"));
-    }
-    Ok(())
-}
-
-fn require_keys(object: &Map<String, Value>, keys: &[&str]) -> AgentResult<()> {
-    for key in keys {
-        if !object.contains_key(*key) {
-            return Err(invalid(&format!("missing required field `{key}`")));
-        }
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
+fn required_text<'a>(value: Option<&'a str>, key: &str) -> AgentResult<&'a str> {
+    value
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
 }
 
-fn optional_plain_string(object: &Map<String, Value>, key: &str) -> AgentResult<Option<String>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
-        Some(_) => Err(invalid(&format!("{key} must be a non-empty string"))),
+fn optional_text(value: Option<&str>, key: &str) -> AgentResult<Option<String>> {
+    match value {
+        None => Ok(None),
+        Some(value) => Ok(Some(required_text(Some(value), key)?.to_owned())),
     }
 }
 
-fn nullable_string(object: &Map<String, Value>, key: &str) -> AgentResult<Option<String>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
-        Some(_) => Err(invalid(&format!(
-            "{key} must be a non-empty string or null"
-        ))),
+fn nullable_text(field: &NullableField<String>, key: &str) -> AgentResult<Option<String>> {
+    match &field.0 {
+        None | Some(None) => Ok(None),
+        Some(Some(value)) => Ok(Some(required_text(Some(value.as_str()), key)?.to_owned())),
     }
 }
 
 /// `None` means the field was absent; `Some(None)` means explicitly cleared.
-fn nullable_field(object: &Map<String, Value>, key: &str) -> AgentResult<Option<Option<String>>> {
-    match object.get(key) {
+fn nullable_field(field: &NullableField<String>, key: &str) -> AgentResult<Option<Option<String>>> {
+    match &field.0 {
         None => Ok(None),
-        Some(Value::Null) => Ok(Some(None)),
-        Some(Value::String(value)) if !value.trim().is_empty() => {
-            Ok(Some(Some(value.trim().to_owned())))
-        }
-        Some(_) => Err(invalid(&format!(
-            "{key} must be a non-empty string or null"
+        Some(None) => Ok(Some(None)),
+        Some(Some(value)) => Ok(Some(Some(
+            required_text(Some(value.as_str()), key)?.to_owned(),
         ))),
     }
 }
 
 fn optional_string_list(
-    object: &Map<String, Value>,
+    values: Option<&Vec<String>>,
     key: &str,
 ) -> AgentResult<Option<Vec<String>>> {
-    match object.get(key) {
+    let Some(values) = values else {
+        return Ok(None);
+    };
+    let mut result = Vec::with_capacity(values.len());
+    for value in values {
+        result.push(required_text(Some(value.as_str()), key)?.to_owned());
+    }
+    Ok(Some(result))
+}
+
+fn nullable_list(
+    field: &NullableField<Vec<String>>,
+    key: &str,
+) -> AgentResult<Option<Vec<String>>> {
+    match &field.0 {
         None => Ok(None),
-        Some(Value::Null) => Ok(Some(Vec::new())),
-        Some(Value::Array(items)) => {
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                let value = item
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| invalid(&format!("{key} entries must be non-empty strings")))?;
-                values.push(value.to_owned());
+        Some(None) => Ok(Some(Vec::new())),
+        Some(Some(values)) => {
+            let mut result = Vec::with_capacity(values.len());
+            for value in values {
+                result.push(required_text(Some(value.as_str()), key)?.to_owned());
             }
-            Ok(Some(values))
+            Ok(Some(result))
         }
-        Some(_) => Err(invalid(&format!("{key} must be an array of strings"))),
     }
 }
 

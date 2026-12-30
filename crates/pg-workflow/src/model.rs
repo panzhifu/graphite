@@ -221,6 +221,32 @@ pub struct WorkflowSession {
     pub plan: ExecutionPlan,
 }
 
+impl WorkflowSession {
+    pub fn to_journal_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+
+    pub fn from_journal_json(text: &str) -> Result<Self, crate::error::WorkflowError> {
+        let session: Self = serde_json::from_str(text).map_err(|error| {
+            crate::error::WorkflowError::InvalidRequest {
+                reason: format!("invalid workflow journal: {error}"),
+            }
+        })?;
+        if session.run.schema_version != WORKFLOW_SCHEMA_VERSION
+            || session.plan.schema_version != WORKFLOW_SCHEMA_VERSION
+            || session.run.document != session.plan.document
+            || !session.plan.contains(session.run.entry)
+            || session.run.events.len() > session.run.budget.max_events()
+            || session.run.steps > session.run.budget.max_steps().saturating_add(1)
+        {
+            return Err(crate::error::WorkflowError::InvalidRequest {
+                reason: "workflow journal failed consistency validation".into(),
+            });
+        }
+        Ok(session)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NodeOutcome {
     Continue {

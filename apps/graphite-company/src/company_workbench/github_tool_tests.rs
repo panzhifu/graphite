@@ -398,7 +398,11 @@ fn write_routes_actions_and_records_audit() {
 
 #[test]
 fn tool_specs_declare_risk_and_capability() {
-    let query = <GithubQueryTool as Tool<CompanyPermissionContext>>::spec(&GithubQueryTool);
+    use pg_tool_runtime::{ListToolsContext, ToolAdapter, ToolDispatch};
+    let query = <ToolAdapter<GithubQueryTool> as ToolDispatch<CompanyPermissionContext>>::spec(
+        &ToolAdapter::new(GithubQueryTool),
+        &ListToolsContext::default(),
+    );
     assert_eq!(query.name, QUERY_NAME);
     assert_eq!(query.risk, ToolRisk::ReadOnly);
     assert_eq!(
@@ -407,7 +411,10 @@ fn tool_specs_declare_risk_and_capability() {
             .as_str(),
         capabilities::GITHUB_READ
     );
-    let write = <GithubWriteTool as Tool<CompanyPermissionContext>>::spec(&GithubWriteTool);
+    let write = <ToolAdapter<GithubWriteTool> as ToolDispatch<CompanyPermissionContext>>::spec(
+        &ToolAdapter::new(GithubWriteTool),
+        &ListToolsContext::default(),
+    );
     assert_eq!(write.name, WRITE_NAME);
     assert_eq!(write.risk, ToolRisk::Network);
     assert_eq!(

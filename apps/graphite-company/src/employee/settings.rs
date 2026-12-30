@@ -553,19 +553,6 @@ impl EmployeeView {
                 ("yolo".into(), ui.ai_permission_yolo.into()),
             ],
         );
-        let tool_mode = dropdown_item(
-            "工具模式",
-            weak,
-            |view| view.config.ai.tool_mode.clone().into(),
-            |view, value, cx| {
-                view.config.ai.tool_mode = value.to_string();
-                view.apply_settings(cx);
-            },
-            vec![
-                ("standard".into(), "标准（精简 + 按需加载）".into()),
-                ("full".into(), "完整工具".into()),
-            ],
-        );
         let model_field = self.ai_model.clone();
         let base_url_field = self.ai_base_url.clone();
         let save_weak = weak.clone();
@@ -666,7 +653,7 @@ impl EmployeeView {
                 .title(ui.ai_provider)
                 .items([provider, api]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
-            SettingGroup::new().items([permission, tool_mode]),
+            SettingGroup::new().items([permission]),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),
         ])
     }

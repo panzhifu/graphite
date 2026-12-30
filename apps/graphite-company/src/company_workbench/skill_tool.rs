@@ -4,34 +4,42 @@
 //! tool when it needs the full Markdown instructions.
 
 use graphite_company_model::EmployeeId;
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::DirectoryCompany;
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
 
 pub const NAME: &str = "company.skill.load";
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillLoadArgs {
+    #[schemars(description = "Skill id from the employee profile, such as rust-best-practices.")]
+    pub skill_id: String,
+}
+
 pub struct SkillLoadTool;
 
 impl Tool<CompanyPermissionContext> for SkillLoadTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: NAME.into(),
-            description: "Load the full Markdown instructions for one of the calling employee's skills by skill_id. Use when the compact skill catalog or user request needs the complete method.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "skill_id": {"type": "string", "description": "Skill id from the employee profile, such as rust-best-practices."}
-                },
-                "required": ["skill_id"],
-                "additionalProperties": false
-            }),
-            risk: ToolRisk::ReadOnly,
-        }
+    type Args = SkillLoadArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Load the full Markdown instructions for one of the calling employee's skills by skill_id. Use when the compact skill catalog or user request needs the complete method.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -48,22 +56,20 @@ impl Tool<CompanyPermissionContext> for SkillLoadTool {
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: SkillLoadArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        let skill_id = execute(ctx, object)?;
-        Ok(skill_id)
+        let skill_id = args.skill_id.trim();
+        if skill_id.is_empty() {
+            return Err(invalid("skill_id must be a non-empty string"));
+        }
+        execute(ctx, skill_id).map(ToolOutput::Json)
     }
 }
 
-fn execute(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<String> {
-    check_keys(object, &["skill_id"])?;
-    let skill_id = required_str(object, "skill_id")?;
+fn execute(ctx: &CompanyPermissionContext, skill_id: &str) -> AgentResult<Value> {
     let company = DirectoryCompany::open_at(&ctx.workspace.config_root).map_err(tool_error)?;
     let snapshot = company
         .directory()
@@ -79,37 +85,22 @@ fn execute(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> Agent
             ctx.actor
         )));
     }
-    let document_id = super::skill_store::document_id(&ctx.workspace.config_root, skill_id)
+    let document = super::skill_store::read_skill(&ctx.workspace.config_root, skill_id)
         .map_err(tool_error)?
         .ok_or_else(|| invalid(format!("skill document not found: {skill_id}")))?;
-    let document = ctx
-        .workspace
-        .open_documents()
-        .and_then(|docs| docs.read(document_id))
-        .map_err(tool_error)?;
+    if document.skill.as_ref().is_some_and(|skill| !skill.enabled) {
+        return Err(invalid(format!("skill {skill_id} is disabled")));
+    }
     let value = json!({
         "skill_id": skill_id,
         "title": document.title,
         "document_id": document.document_id.to_string(),
+        "description": document.skill.as_ref().map(|skill| skill.description.clone()).unwrap_or_default(),
+        "source_kind": document.skill.as_ref().map(|skill| skill.source_kind.clone()).unwrap_or_default(),
+        "checksum": document.skill.as_ref().map(|skill| skill.checksum.clone()).unwrap_or_default(),
         "markdown": document.markdown,
     });
-    serde_json::to_string(&value).map_err(|error| invalid(format!("serialize result: {error}")))
-}
-
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(format!("unknown argument {key}")));
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(format!("{key} must be a non-empty string")))
+    Ok(value)
 }
 
 fn invalid(message: impl Into<String>) -> AgentError {
@@ -144,14 +135,14 @@ mod tests {
                 skills: vec!["rust-best-practices".into()],
             })
             .unwrap();
-        let document = crate::company_workbench::skill_store::ensure_document(
+        let document = crate::company_workbench::skill_store::ensure_skill(
             dir.path(),
             "rust-best-practices",
             Some("Rust 工程实践"),
         )
         .unwrap();
         let workspace = CompanyWorkspace::new(dir.path());
-        let mut documents = workspace.open_documents().unwrap();
+        let mut documents = workspace.open_skills().unwrap();
         documents
             .update(
                 document.document_id,
@@ -171,13 +162,27 @@ mod tests {
         let token = pg_agent_core::CancellationToken::default();
         let call = ToolCall::new("s", "c", &token);
         let output = tool
-            .execute(&mut ctx, &call, &json!({"skill_id": "rust-best-practices"}))
+            .execute(
+                &mut ctx,
+                &call,
+                SkillLoadArgs {
+                    skill_id: "rust-best-practices".into(),
+                },
+            )
+            .unwrap()
+            .render_text()
             .unwrap();
         assert!(output.contains("完整正文内容"));
         assert!(output.contains("Rust 工程实践"));
         assert!(
-            tool.execute(&mut ctx, &call, &json!({"skill_id": "other"}))
-                .is_err()
+            tool.execute(
+                &mut ctx,
+                &call,
+                SkillLoadArgs {
+                    skill_id: "other".into()
+                }
+            )
+            .is_err()
         );
     }
 }

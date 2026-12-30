@@ -207,7 +207,15 @@ impl Snapshot {
                     }
                     SessionEvent::Assistant { .. } => {}
                     SessionEvent::TurnEnd { reason }
-                        if matches!(reason.as_str(), "completed" | "max_steps" | "cancelled") => {}
+                        if matches!(
+                            reason.as_str(),
+                            "completed"
+                                | "max_steps"
+                                | "cancelled"
+                                | "stalled"
+                                | "error"
+                                | "context_overflow"
+                        ) => {}
                     _ => return Err(invalid()),
                 }
             }

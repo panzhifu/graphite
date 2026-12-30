@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    StopReason,
     chat_wire::{local_name, wire_name},
     error::{AgentError, AgentResult},
     loop_engine::{Message, ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
@@ -127,6 +128,19 @@ impl OpenAiResponsesAdapter {
 
     pub fn parse_response_body(body: &str) -> AgentResult<ModelResponse> {
         let response: ResponsesResponse = serde_json::from_str(body).map_err(AgentError::Json)?;
+        let stop_reason = if response.status.as_deref() == Some("incomplete") {
+            match response
+                .incomplete_details
+                .as_ref()
+                .and_then(|details| details.reason.as_deref())
+            {
+                Some("max_output_tokens") => StopReason::Length,
+                Some("content_filter") => StopReason::ContentFilter,
+                _ => StopReason::Other,
+            }
+        } else {
+            StopReason::Stop
+        };
         let mut actions = Vec::new();
         for item in response.output {
             match item.kind.as_deref() {
@@ -174,7 +188,11 @@ impl OpenAiResponsesAdapter {
                 cache_write_tokens: 0,
             }
         });
-        Ok(ModelResponse { actions, usage })
+        Ok(ModelResponse {
+            actions,
+            usage,
+            stop_reason,
+        })
     }
 }
 
@@ -212,6 +230,16 @@ struct ResponsesResponse {
     #[serde(default)]
     output: Vec<ResponsesItem>,
     usage: Option<ResponsesUsage>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    incomplete_details: Option<ResponsesIncomplete>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResponsesIncomplete {
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -275,6 +303,7 @@ mod tests {
                 description: "create".into(),
                 parameters: json!({"type":"object"}),
                 risk: ToolRisk::Write,
+                ..Default::default()
             }],
         };
         let body = OpenAiResponsesAdapter::build_request_body(&request, "gpt").unwrap();

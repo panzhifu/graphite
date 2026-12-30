@@ -10,7 +10,7 @@ use std::{
 
 use pg_agent_core::{AgentError, AgentResult};
 use pg_error::AppError;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 use crate::company_workbench::permissions::capabilities;
@@ -46,32 +46,11 @@ pub(crate) fn tool_error(error: AppError) -> AgentError {
     }
 }
 
-pub(super) fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(format!("unknown argument `{key}`")));
-    }
-    Ok(())
-}
-
-pub(super) fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid(format!("`{key}` must be a string")))
-}
-
-pub(super) fn positive_usize(
-    object: &Map<String, Value>,
-    key: &str,
-    default: usize,
-) -> AgentResult<usize> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(value) => value
-            .as_u64()
-            .map(|v| v as usize)
-            .filter(|v| *v >= 1)
-            .ok_or_else(|| invalid(format!("`{key}` must be a positive integer"))),
+pub(super) fn positive_usize(value: Option<u32>, key: &str, default: usize) -> AgentResult<usize> {
+    match value {
+        None => Ok(default),
+        Some(0) => Err(invalid(format!("`{key}` must be a positive integer"))),
+        Some(value) => Ok(value as usize),
     }
 }
 

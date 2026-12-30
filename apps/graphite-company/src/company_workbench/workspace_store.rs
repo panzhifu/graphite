@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use graphite_company_model::CanvasRef;
+use graphite_company_model::{
+    CanvasRef, CompanyContent, DocumentNode, SKILL_DOCUMENT_VERSION, SkillDocument, SkillResource,
+};
 use pg_error::{AppError, AppResult, ErrorCode};
 use pg_model::{
     Action, ActorId, AttrValue, Attributes, Command, CommandEngine, Decision, Document, DocumentId,
@@ -50,12 +52,23 @@ impl CompanyWorkspace {
         Ok(self.data_dir()?.join("company_documents.graphite"))
     }
 
+    pub fn skills_path(&self) -> AppResult<PathBuf> {
+        Ok(self.data_dir()?.join("company_skills.graphite"))
+    }
+
     pub fn tasks_path(&self) -> AppResult<PathBuf> {
         Ok(self.data_dir()?.join("company_tasks.graphite"))
     }
 
     pub fn open_documents(&self) -> AppResult<CompanyDocuments> {
-        let path = self.documents_path()?;
+        self.open_canvas(self.documents_path()?, "company-documents")
+    }
+
+    pub fn open_skills(&self) -> AppResult<CompanyDocuments> {
+        self.open_canvas(self.skills_path()?, "company-skills")
+    }
+
+    fn open_canvas(&self, path: PathBuf, role: &str) -> AppResult<CompanyDocuments> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 AppError::new(ErrorCode::StorageIoError, "无法创建公司文档目录").with_source(error)
@@ -64,7 +77,7 @@ impl CompanyWorkspace {
         let (document, file) = if path.exists() {
             CanvasFile::open(&path)?
         } else {
-            let document = new_company_document();
+            let document = new_company_document(role);
             let file = CanvasFile::save_as(&path, &document)?;
             (document, file)
         };
@@ -76,17 +89,17 @@ impl CompanyWorkspace {
     }
 }
 
-fn new_company_document() -> Document {
+fn new_company_document(role: &str) -> Document {
     let actor = document_actor();
     let mut document = Document::new(DocumentId::new());
     document.set_local_actor(actor);
     let mut principal = Principal::new(actor, PrincipalKind::User);
     principal
         .attributes
-        .insert("role", AttrValue::Str("company-documents".into()));
+        .insert("role", AttrValue::Str(role.into()));
     document.register_principal(principal);
     document.policies_mut().add(Policy {
-        id: "company-documents".into(),
+        id: role.into(),
         effect: Decision::Allow,
         resource: Attributes::new(),
         actor: Attributes::new(),
@@ -101,6 +114,64 @@ fn new_company_document() -> Document {
     document
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanySkillSummary {
+    pub skill_id: String,
+    pub description: String,
+    pub version: String,
+    pub enabled: bool,
+    pub source_kind: String,
+    pub source_uri: String,
+    pub source_ref: String,
+    pub checksum: String,
+    pub installed_at: i64,
+    pub updated_at: i64,
+    pub resources: Vec<SkillResource>,
+    pub resource_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillDraft {
+    pub skill_id: String,
+    pub title: String,
+    pub description: String,
+    pub version: String,
+    pub markdown: String,
+    pub enabled: bool,
+    pub source_kind: String,
+    pub source_uri: String,
+    pub source_ref: String,
+    pub checksum: String,
+    pub resources: Vec<SkillResource>,
+    pub installed_at: i64,
+    pub updated_at: i64,
+}
+
+impl SkillDraft {
+    pub fn local(
+        skill_id: impl Into<String>,
+        title: impl Into<String>,
+        description: impl Into<String>,
+        markdown: impl Into<String>,
+    ) -> Self {
+        Self {
+            skill_id: skill_id.into(),
+            title: title.into(),
+            description: description.into(),
+            version: String::new(),
+            markdown: markdown.into(),
+            enabled: true,
+            source_kind: "local".into(),
+            source_uri: String::new(),
+            source_ref: String::new(),
+            checksum: String::new(),
+            resources: Vec::new(),
+            installed_at: 0,
+            updated_at: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompanyDocument {
     pub document_id: NodeId,
@@ -108,6 +179,13 @@ pub struct CompanyDocument {
     pub title: String,
     pub markdown: String,
     pub version: u64,
+    pub skill: Option<CompanySkillSummary>,
+}
+
+impl CompanyDocument {
+    pub fn is_skill(&self) -> bool {
+        self.skill.is_some()
+    }
 }
 
 impl CompanyDocument {
@@ -145,18 +223,184 @@ impl CompanyDocuments {
 
     pub fn read(&self, document_id: NodeId) -> AppResult<CompanyDocument> {
         let reference = self.reference(document_id)?;
+        let node = self
+            .engine
+            .document()
+            .nodes()
+            .get(document_id)
+            .ok_or_else(|| AppError::new(ErrorCode::UnknownNode, "company document not found"))?;
+        let content = CompanyContent::read(node).ok();
+        let fallback_title = content
+            .as_ref()
+            .map(|value| value.title().to_owned())
+            .unwrap_or_else(|| "未命名文档".to_owned());
+        let skill = match &content {
+            Some(CompanyContent::Skill(skill)) => Some(CompanySkillSummary {
+                skill_id: skill.skill_id.clone(),
+                description: skill.description.clone(),
+                version: skill.version.clone(),
+                enabled: skill.enabled,
+                source_kind: skill.source_kind.clone(),
+                source_uri: skill.source_uri.clone(),
+                source_ref: skill.source_ref.clone(),
+                checksum: skill.checksum.clone(),
+                installed_at: skill.installed_at,
+                updated_at: skill.updated_at,
+                resources: skill.resources.clone(),
+                resource_count: skill.resources.len(),
+            }),
+            _ => None,
+        };
         let markdown = DocumentWorkbenchService::export_markdown(&self.engine, reference)?;
         let parsed = graphite_company_model::parse_markdown(&markdown)?;
         let title = graphite_company_model::document_title(&parsed)
-            .unwrap_or("未命名文档")
-            .to_owned();
+            .map(str::to_owned)
+            .unwrap_or(fallback_title);
         Ok(CompanyDocument {
             document_id,
             canvas_id: self.engine.document().id,
             title,
             markdown,
             version: self.engine.version_of(document_id),
+            skill,
         })
+    }
+
+    pub fn put_asset(&mut self, mime: &str, bytes: &[u8]) -> pg_model::AssetRef {
+        self.engine.put_asset(mime, bytes)
+    }
+
+    pub fn create_skill(&mut self, draft: SkillDraft) -> AppResult<CompanyDocument> {
+        let skill = build_skill_document(draft)?;
+        let content = CompanyContent::Skill(Box::new(skill))
+            .content()
+            .map_err(|_| {
+                AppError::new(ErrorCode::InvalidArgument, "invalid company skill content")
+            })?;
+        let count = self.engine.document().nodes().iter().count();
+        let x = (count % 4) as f64 * 360.0;
+        let y = (count / 4) as f64 * 220.0;
+        let transform: Transform2D = default_document_transform();
+        let transform = Transform2D::at(
+            x,
+            y,
+            transform.size.width.to_f64(),
+            transform.size.height.to_f64(),
+        );
+        let node_id = NodeId::new();
+        submit_payloads(
+            &mut self.engine,
+            self.actor,
+            vec![],
+            vec![
+                ResolvedCommand::AddNode {
+                    id: node_id,
+                    kind: graphite_company_model::TEXT_CARD,
+                    parent: None,
+                    position: 0,
+                    transform,
+                },
+                ResolvedCommand::SetNodeContent {
+                    id: node_id,
+                    content,
+                    expected_version: 0,
+                },
+            ],
+        )?;
+        self.save()?;
+        self.read(node_id)
+    }
+
+    pub fn replace_skill(
+        &mut self,
+        document_id: NodeId,
+        draft: SkillDraft,
+    ) -> AppResult<CompanyDocument> {
+        let node = self
+            .engine
+            .document()
+            .nodes()
+            .get(document_id)
+            .ok_or_else(|| AppError::new(ErrorCode::UnknownNode, "company skill not found"))?;
+        let existing = match CompanyContent::read(node) {
+            Ok(CompanyContent::Skill(skill)) => *skill,
+            _ => {
+                return Err(AppError::new(
+                    ErrorCode::InvalidArgument,
+                    "node is not a company skill",
+                ));
+            }
+        };
+        let mut skill = build_skill_document(draft)?;
+        if skill.installed_at == 0 {
+            skill.installed_at = existing.installed_at;
+        }
+        let content = CompanyContent::Skill(Box::new(skill))
+            .content()
+            .map_err(|_| {
+                AppError::new(ErrorCode::InvalidArgument, "invalid company skill content")
+            })?;
+        let expected = self.engine.version_of(document_id);
+        submit_payloads(
+            &mut self.engine,
+            self.actor,
+            vec![ReadSet::Node {
+                id: document_id,
+                version: expected,
+            }],
+            vec![ResolvedCommand::SetNodeContent {
+                id: document_id,
+                content,
+                expected_version: expected,
+            }],
+        )?;
+        self.save()?;
+        self.read(document_id)
+    }
+
+    pub fn set_skill_enabled(
+        &mut self,
+        document_id: NodeId,
+        enabled: bool,
+    ) -> AppResult<CompanyDocument> {
+        let node = self
+            .engine
+            .document()
+            .nodes()
+            .get(document_id)
+            .ok_or_else(|| AppError::new(ErrorCode::UnknownNode, "company skill not found"))?;
+        let CompanyContent::Skill(skill) = CompanyContent::read(node).map_err(|_| {
+            AppError::new(ErrorCode::InvalidArgument, "node is not a company skill")
+        })?
+        else {
+            return Err(AppError::new(
+                ErrorCode::InvalidArgument,
+                "node is not a company skill",
+            ));
+        };
+        let mut skill = *skill;
+        skill.enabled = enabled;
+        let content = CompanyContent::Skill(Box::new(skill))
+            .content()
+            .map_err(|_| {
+                AppError::new(ErrorCode::InvalidArgument, "invalid company skill content")
+            })?;
+        let expected = self.engine.version_of(document_id);
+        submit_payloads(
+            &mut self.engine,
+            self.actor,
+            vec![ReadSet::Node {
+                id: document_id,
+                version: expected,
+            }],
+            vec![ResolvedCommand::SetNodeContent {
+                id: document_id,
+                content,
+                expected_version: expected,
+            }],
+        )?;
+        self.save()?;
+        self.read(document_id)
     }
 
     pub fn create(&mut self, title: Option<&str>, markdown: &str) -> AppResult<CompanyDocument> {
@@ -286,6 +530,61 @@ impl CompanyDocuments {
     fn save(&mut self) -> AppResult<()> {
         self.file.save(self.engine.document())
     }
+}
+
+fn build_skill_document(draft: SkillDraft) -> AppResult<SkillDocument> {
+    let mut markdown = draft.markdown;
+    let parsed = graphite_company_model::parse_markdown(&markdown)?;
+    if parsed.title().is_none() && !draft.title.trim().is_empty() {
+        markdown = format!("# {}\n\n{markdown}", draft.title.trim());
+    }
+    let doc = graphite_company_model::parse_markdown(&markdown)?;
+    let title = graphite_company_model::document_title(&doc)
+        .unwrap_or(draft.title.trim())
+        .to_owned();
+    let mut document = DocumentNode::new(title);
+    document.body = doc;
+    Ok(SkillDocument {
+        schema_version: SKILL_DOCUMENT_VERSION,
+        skill_id: draft.skill_id,
+        description: draft.description,
+        version: draft.version,
+        document,
+        enabled: draft.enabled,
+        source_kind: draft.source_kind,
+        source_uri: draft.source_uri,
+        source_ref: draft.source_ref,
+        checksum: draft.checksum,
+        resources: draft.resources,
+        installed_at: draft.installed_at,
+        updated_at: draft.updated_at,
+    })
+}
+
+fn submit_payloads(
+    engine: &mut CommandEngine,
+    actor: ActorId,
+    reads: Vec<ReadSet>,
+    payloads: Vec<ResolvedCommand>,
+) -> AppResult<()> {
+    let transaction = TransactionId::new();
+    let commands = payloads
+        .into_iter()
+        .map(|payload| {
+            Command::new(
+                EventId::new(),
+                transaction,
+                actor,
+                engine.revision_for(actor),
+                reads.clone(),
+                payload,
+            )
+        })
+        .collect();
+    engine
+        .submit(Transaction::new(transaction, actor, commands))
+        .map_err(AppError::from)?;
+    Ok(())
 }
 
 /// Parse a document id from tool arguments or a task reference.

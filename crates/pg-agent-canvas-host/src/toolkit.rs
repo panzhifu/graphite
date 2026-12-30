@@ -194,8 +194,7 @@ impl CanvasToolkit {
     }
 
     pub fn register_unique<T: Tool<CanvasContext> + 'static>(&mut self, tool: T) -> bool {
-        let spec = tool.spec();
-        if spec.name == MOVE_NODE {
+        if tool.name() == MOVE_NODE {
             return false;
         }
         self.runtime.register(tool)
@@ -389,6 +388,7 @@ pub(crate) fn plugin_spec(descriptor: &AgentToolDescriptor) -> ToolSpec {
         description: descriptor.description.clone(),
         parameters: descriptor.parameters.clone(),
         risk: crate::plugin_tools::risk_from_str(&descriptor.risk),
+        ..Default::default()
     }
 }
 
@@ -399,11 +399,36 @@ pub(crate) fn map_host_error(result: AgentResult<String>) -> AgentResult<String>
     })
 }
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct CollaborationArgs(serde_json::Map<String, Value>);
+
 pub(crate) struct CollaborationAdapter(CollaborationTool);
 
 impl Tool<CanvasContext> for CollaborationAdapter {
-    fn spec(&self) -> ToolSpec {
-        self.0.spec()
+    type Args = CollaborationArgs;
+    type Output = pg_tool_api::ToolOutput;
+
+    fn name(&self) -> &str {
+        match self.0 {
+            CollaborationTool::Spawn => "spawn_agent",
+            CollaborationTool::List => "list_agents",
+            CollaborationTool::Send => "send_message",
+            CollaborationTool::Wait => "wait_agent",
+            CollaborationTool::Interrupt => "interrupt_agent",
+        }
+    }
+
+    fn description(&self, _ctx: &pg_tool_runtime::ListToolsContext) -> String {
+        self.0.spec().description
+    }
+
+    fn schema(&self, _ctx: &pg_tool_runtime::ListToolsContext) -> Value {
+        self.0.spec().parameters
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.0.spec().risk
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -414,9 +439,12 @@ impl Tool<CanvasContext> for CollaborationAdapter {
         &self,
         _ctx: &mut CanvasContext,
         call: &ToolCall<'_>,
-        _arguments: &Value,
-    ) -> AgentResult<String> {
+        args: CollaborationArgs,
+    ) -> AgentResult<pg_tool_api::ToolOutput> {
+        let _ = args.0;
         let invocation = call.invocation.ok_or_else(unavailable)?;
-        self.0.execute(invocation)
+        self.0
+            .execute(invocation)
+            .map(pg_tool_api::ToolOutput::Text)
     }
 }

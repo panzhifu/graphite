@@ -16,6 +16,10 @@ impl LoopGuards {
             failures: ConsecutiveFailureGuard::new(),
         }
     }
+
+    pub(super) fn stalled(&self) -> bool {
+        self.repeat.is_stalled() || self.failures.is_stalled()
+    }
 }
 
 pub(super) struct ConsecutiveFailureGuard {
@@ -25,6 +29,10 @@ pub(super) struct ConsecutiveFailureGuard {
 impl ConsecutiveFailureGuard {
     pub(super) fn new() -> Self {
         Self { count: 0 }
+    }
+
+    pub(super) fn is_stalled(&self) -> bool {
+        self.count >= 8
     }
 
     /// Record one tool result (`ok` plus whether its output carries a
@@ -65,6 +73,10 @@ pub(super) struct RepeatGuard {
 impl RepeatGuard {
     pub(super) fn new() -> Self {
         Self { chain: None }
+    }
+
+    pub(super) fn is_stalled(&self) -> bool {
+        self.chain.as_ref().is_some_and(|(_, count)| *count >= 8)
     }
 
     /// Record one tool call and return a reminder at the 3rd/5th/8th

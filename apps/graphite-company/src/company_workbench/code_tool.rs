@@ -14,9 +14,11 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::permission_tool::CompanyPermissionContext;
@@ -189,14 +191,118 @@ impl CodeTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CodeArgs {
+    List(CodeListArgs),
+    Read(CodeReadArgs),
+    Search(CodeSearchArgs),
+    Edit(CodeEditArgs),
+    Write(CodeWriteArgs),
+    Diff(CodeDiffArgs),
+    ApplyPatch(CodeApplyPatchArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodeListArgs {
+    #[schemars(description = "Registered project root path or linked worktree path.")]
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 6))]
+    pub depth: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodeReadArgs {
+    pub workspace: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodeSearchArgs {
+    pub workspace: String,
+    pub pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub literal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_case: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 5))]
+    pub context: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 200))]
+    pub max_results: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodeEditArgs {
+    pub workspace: String,
+    pub path: String,
+    pub old_text: String,
+    pub new_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodeWriteArgs {
+    pub workspace: String,
+    pub path: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodeDiffArgs {
+    pub workspace: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodeApplyPatchArgs {
+    pub workspace: String,
+    pub patch: String,
+}
+
 impl Tool<CompanyPermissionContext> for CodeTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = CodeArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            CodeOp::List => schema_for_type::<CodeListArgs>(),
+            CodeOp::Read => schema_for_type::<CodeReadArgs>(),
+            CodeOp::Search => schema_for_type::<CodeSearchArgs>(),
+            CodeOp::Edit => schema_for_type::<CodeEditArgs>(),
+            CodeOp::Write => schema_for_type::<CodeWriteArgs>(),
+            CodeOp::Diff => schema_for_type::<CodeDiffArgs>(),
+            CodeOp::ApplyPatch => schema_for_type::<CodeApplyPatchArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -209,29 +315,68 @@ impl Tool<CompanyPermissionContext> for CodeTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<CodeArgs> {
+        match self.op {
+            CodeOp::List => serde_json::from_value::<CodeListArgs>(arguments)
+                .map(CodeArgs::List)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            CodeOp::Read => serde_json::from_value::<CodeReadArgs>(arguments)
+                .map(CodeArgs::Read)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            CodeOp::Search => serde_json::from_value::<CodeSearchArgs>(arguments)
+                .map(CodeArgs::Search)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            CodeOp::Edit => serde_json::from_value::<CodeEditArgs>(arguments)
+                .map(CodeArgs::Edit)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            CodeOp::Write => serde_json::from_value::<CodeWriteArgs>(arguments)
+                .map(CodeArgs::Write)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            CodeOp::Diff => serde_json::from_value::<CodeDiffArgs>(arguments)
+                .map(CodeArgs::Diff)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            CodeOp::ApplyPatch => serde_json::from_value::<CodeApplyPatchArgs>(arguments)
+                .map(CodeArgs::ApplyPatch)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: CodeArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| workspace::invalid("arguments must be an object"))?;
         let session_id = call.session_id;
-        let value = match self.op {
-            CodeOp::List => files::list(ctx, object)?,
-            CodeOp::Read => files::read(ctx, session_id, object)?,
-            CodeOp::Search => search::search(ctx, object)?,
-            CodeOp::Edit => files::edit(ctx, session_id, object)?,
-            CodeOp::Write => files::write(ctx, session_id, object)?,
-            CodeOp::Diff => files::diff(ctx, object)?,
-            CodeOp::ApplyPatch => patch::apply_patch(ctx, session_id, object)?,
+        let value = match (self.op, args) {
+            (CodeOp::List, CodeArgs::List(args)) => files::list(ctx, &args)?,
+            (CodeOp::Read, CodeArgs::Read(args)) => files::read(ctx, session_id, &args)?,
+            (CodeOp::Search, CodeArgs::Search(args)) => search::search(ctx, &args)?,
+            (CodeOp::Edit, CodeArgs::Edit(args)) => files::edit(ctx, session_id, &args)?,
+            (CodeOp::Write, CodeArgs::Write(args)) => files::write(ctx, session_id, &args)?,
+            (CodeOp::Diff, CodeArgs::Diff(args)) => files::diff(ctx, &args)?,
+            (CodeOp::ApplyPatch, CodeArgs::ApplyPatch(args)) => {
+                patch::apply_patch(ctx, session_id, &args)?
+            }
+            _ => return Err(workspace::invalid("arguments do not match code operation")),
         };
-        serde_json::to_string(&value)
-            .map_err(|error| workspace::invalid(format!("serialize: {error}")))
+        Ok(ToolOutput::json(value))
     }
 }

@@ -4,8 +4,8 @@
 //! host owns the concrete tool trait, registry, canvas port and parameter
 //! conversion.
 
-use pg_tool_api::ToolRisk;
 pub use pg_tool_api::ToolSpec;
+use pg_tool_api::{ToolProgress, ToolRisk};
 use serde_json::Value;
 
 use crate::{
@@ -19,6 +19,7 @@ pub struct ToolInvocation<'a> {
     pub session_id: &'a SessionId,
     pub call_id: &'a ToolCallId,
     pub cancellation: &'a CancellationToken,
+    pub progress: Option<&'a dyn Fn(ToolProgress)>,
     pub(crate) member: Option<&'a Member>,
 }
 
@@ -44,6 +45,12 @@ pub trait ToolDispatcher: Send + Sync {
     /// not loaded yet). Used instead of the generic permission denial text.
     fn unavailable_reason(&self, _name: &str) -> Option<String> {
         None
+    }
+
+    /// Deferred tools activated during the last dispatcher call (for example by
+    /// `tool_search`), so the loop can record session-scoped load events.
+    fn drain_loaded_tools(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 

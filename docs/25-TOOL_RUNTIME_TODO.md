@@ -345,3 +345,5 @@
 - 移除 `AgentLoop` 内置 `max_steps` 字段/构造参数；普通回合无限步循环，直到无工具调用、取消或错误（与 dsh `while (true)` turn/step 一致）。
 - 仅保留显式 `with_step_limit(Some(n))` 供协作成员等有界嵌入场景/测试使用；主应用对话、员工后台消息、画布助手均不设步数上限。
 - 删除 `pg-config` 的 `ai.max_steps` 与三个应用设置页的「最大步数」；旧配置读取时丢弃该字段。
+
+- 2026-12-30：工具系统按 DOC-089 重构，统一 ToolMeta/schema、BM25 单步 `tool_search`、会话级 ToolsLoaded、插件工具并入统一注册表和循环加固；本文件中的旧 `company.tool.search`/标准工具模式记录仅作为历史。

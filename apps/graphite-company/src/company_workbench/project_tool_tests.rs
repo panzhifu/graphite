@@ -207,9 +207,10 @@ fn project_tools_follow_profile_capabilities_and_risks() {
     assert_eq!(clone.risk, pg_agent_core::ToolRisk::Network);
     let employee_names: Vec<_> = employee
         .registry
-        .discover(CompanyProfile::Employee, &employee.access)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(CompanyProfile::Employee, &employee.access)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(
         employee_names
@@ -225,13 +226,15 @@ fn project_tools_follow_profile_capabilities_and_risks() {
     let head = PermissionAccess::for_employee(&_ctx.permissions, "GH-0001").unwrap();
     assert!(
         registry
-            .discover(CompanyProfile::Boss, &boss)
+            .resolve(CompanyProfile::Boss, &boss)
+            .specs()
             .iter()
             .any(|spec| spec.name == "company.project.register")
     );
     assert!(
         registry
-            .discover(CompanyProfile::DepartmentHead, &head)
+            .resolve(CompanyProfile::DepartmentHead, &head)
+            .specs()
             .iter()
             .any(|spec| spec.name == "company.project.update")
     );

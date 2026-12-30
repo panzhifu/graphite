@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     COMPANY_META_VERSION, CompanyMeta, DEPARTMENT_NODE_VERSION, DOCUMENT_NODE_VERSION,
     DepartmentNode, DocumentNode, EMPLOYEE_NODE_VERSION, EmployeeId, EmployeeNode,
-    PROJECT_NODE_VERSION, ProjectNode,
+    PROJECT_NODE_VERSION, ProjectNode, SKILL_DOCUMENT_VERSION, SkillDocument, valid_resource_path,
+    valid_skill_id,
 };
 
 pub const DISPLAY_CARD: KindId = KindId::from_u128(u128::from_be_bytes(*b"company/readonly"));
@@ -23,6 +24,7 @@ pub enum CompanyContent {
     Reference(EmployeeId),
     Organization(Box<CompanyMeta>),
     Document(DocumentNode),
+    Skill(Box<SkillDocument>),
     Project(Box<ProjectNode>),
     Department(Box<DepartmentNode>),
 }
@@ -47,7 +49,9 @@ impl CompanyContent {
     pub fn field(&self, key: &str) -> Option<&str> {
         match (self, key) {
             (Self::Project(project), "project.description") => Some(&project.description),
-            (Self::Document(_), "document.title")
+            (Self::Skill(skill), "skill.description") => Some(&skill.description),
+            (Self::Document(_) | Self::Skill(_), "document.title")
+            | (Self::Skill(_), "skill.title")
             | (Self::Project(_), "project.name")
             | (Self::Department(_), "department.name")
             | (Self::Employee(_) | Self::Reference(_) | Self::Organization(_), "employee.name") => {
@@ -74,6 +78,7 @@ impl CompanyContent {
         match (&mut data, key) {
             (Self::Project(project), "project.description") => project.description = value,
             (Self::Department(department), "department.name") => department.name = value,
+            (Self::Skill(skill), "skill.description") => skill.description = value,
             _ => {
                 data.set_title(value).ok()?;
             }
@@ -91,7 +96,7 @@ impl CompanyContent {
                 DISPLAY_CARD
             }
             Self::Department(_) => pg_model::GROUP_KIND,
-            Self::Document(_) => TEXT_CARD,
+            Self::Document(_) | Self::Skill(_) => TEXT_CARD,
         }
     }
 
@@ -109,11 +114,24 @@ impl CompanyContent {
             Self::Reference(_) => return Ok(()),
             Self::Organization(o) => (o.schema_version, COMPANY_META_VERSION),
             Self::Document(d) => (d.schema_version, DOCUMENT_NODE_VERSION),
+            Self::Skill(s) => (s.schema_version, SKILL_DOCUMENT_VERSION),
             Self::Project(p) => (p.schema_version, PROJECT_NODE_VERSION),
             Self::Department(d) => (d.schema_version, DEPARTMENT_NODE_VERSION),
         };
         if actual != expected {
             return Err(ContentError::UnsupportedVersion(actual));
+        }
+        if let Self::Skill(skill) = self {
+            if !valid_skill_id(&skill.skill_id) {
+                return Err(ContentError::UnsupportedData);
+            }
+            if skill
+                .resources
+                .iter()
+                .any(|resource| !valid_resource_path(&resource.path))
+            {
+                return Err(ContentError::UnsupportedData);
+            }
         }
         Ok(())
     }
@@ -151,6 +169,7 @@ impl CompanyContent {
             Self::Reference(id) => id.as_str(),
             Self::Organization(o) => &o.root,
             Self::Document(d) => &d.title,
+            Self::Skill(s) => &s.document.title,
             Self::Project(p) => &p.name,
             Self::Department(d) => &d.name,
         }
@@ -160,6 +179,7 @@ impl CompanyContent {
         self.validate()?;
         let current = match self {
             Self::Document(d) => &mut d.title,
+            Self::Skill(s) => &mut s.document.title,
             Self::Project(p) => &mut p.name,
             Self::Department(d) => &mut d.name,
             _ => return Err(ContentError::ReadOnly),

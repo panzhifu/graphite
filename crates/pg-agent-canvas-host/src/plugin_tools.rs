@@ -1,12 +1,14 @@
 //! Agent tools derived from `pg_model::AgentToolDescriptor` declarations.
 
-use crate::toolkit::{CanvasToolkit, plugin_spec};
+use crate::toolkit::CanvasToolkit;
 use crate::{CallSource, Caller, CanvasContext};
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_model::{AgentToolDescriptor, KindId, NodeId, ResolvedCommand};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 pub(crate) fn risk_from_str(value: &str) -> ToolRisk {
     match value {
@@ -17,6 +19,10 @@ pub(crate) fn risk_from_str(value: &str) -> ToolRisk {
         _ => ToolRisk::Unknown,
     }
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct PluginArgs(Map<String, Value>);
 
 pub struct PluginTool {
     descriptor: AgentToolDescriptor,
@@ -33,12 +39,27 @@ impl PluginTool {
 }
 
 impl Tool<CanvasContext> for PluginTool {
-    fn spec(&self) -> ToolSpec {
-        plugin_spec(&self.descriptor)
+    type Args = PluginArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        &self.descriptor.id
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.descriptor.description.clone()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        self.descriptor.parameters.clone()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        risk_from_str(&self.descriptor.risk)
     }
 
     fn capability(&self) -> Option<ToolCapability> {
-        let capability = if risk_from_str(&self.descriptor.risk) == ToolRisk::ReadOnly {
+        let capability = if self.risk() == ToolRisk::ReadOnly {
             "canvas.read"
         } else {
             "canvas.write"
@@ -56,8 +77,9 @@ impl Tool<CanvasContext> for PluginTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        PluginArgs(arguments): PluginArgs,
+    ) -> AgentResult<ToolOutput> {
+        let arguments = Value::Object(arguments);
         let target =
             match arguments.get("id") {
                 None => None,
@@ -114,12 +136,11 @@ impl Tool<CanvasContext> for PluginTool {
             reads,
         )?;
 
-        serde_json::to_string(&json!({
+        Ok(ToolOutput::json(json!({
             "ok": true,
             "plugin": self.descriptor.plugin_id,
             "operation": self.descriptor.operation,
-        }))
-        .map_err(|error| AgentError::InvalidArguments(format!("serialize result: {error}")))
+        })))
     }
 }
 
@@ -209,6 +230,16 @@ mod tests {
         )
     }
 
+    fn execute_plugin(
+        tool: &PluginTool,
+        ctx: &mut CanvasContext,
+        call: &ToolCall<'_>,
+        args: Value,
+    ) -> AgentResult<ToolOutput> {
+        let parsed = tool.parse_args(args)?;
+        tool.execute(ctx, call, parsed)
+    }
+
     #[test]
     fn spec_maps_fields_and_risk() {
         for (text, expected) in [
@@ -219,7 +250,13 @@ mod tests {
             ("other", ToolRisk::Unknown),
         ] {
             let tool = PluginTool::new(descriptor(None, text));
-            let spec = tool.spec();
+            let spec =
+                <pg_tool_runtime::ToolAdapter<PluginTool> as pg_tool_runtime::ToolDispatch<
+                    CanvasContext,
+                >>::spec(
+                    &pg_tool_runtime::ToolAdapter::new(tool),
+                    &pg_tool_runtime::ListToolsContext::default(),
+                );
             assert_eq!(spec.name, "plugin.outline.rename");
             assert_eq!(spec.description, "Rename a node");
             assert_eq!(spec.parameters, json!({"type": "object"}));
@@ -234,13 +271,15 @@ mod tests {
         let (id, kind) = create_node(&mut ctx);
         let tool = PluginTool::new(descriptor(Some(kind), "write"));
         let (_, call) = call();
-        let output = tool
-            .execute(
-                &mut ctx,
-                &call,
-                &json!({"id": id, "payload": {"name": "new"}}),
-            )
-            .unwrap();
+        let output = execute_plugin(
+            &tool,
+            &mut ctx,
+            &call,
+            json!({"id": id, "payload": {"name": "new"}}),
+        )
+        .unwrap()
+        .render_text()
+        .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&output).unwrap(),
             json!({"ok": true, "plugin": "outline", "operation": "rename"})
@@ -270,10 +309,11 @@ mod tests {
         let kind = KindId::from_u128(7);
         let tool = PluginTool::new(descriptor(None, "network"));
         let (_, call) = call();
-        tool.execute(
+        execute_plugin(
+            &tool,
             &mut ctx,
             &call,
-            &json!({"kind": kind.to_string(), "payload": {"q": 1}}),
+            json!({"kind": kind.to_string(), "payload": {"q": 1}}),
         )
         .unwrap();
         let events = custom_events(&ctx);
@@ -300,8 +340,7 @@ mod tests {
         let kind = KindId::from_u128(7);
         let tool = PluginTool::new(descriptor(None, "read"));
         let (_, call) = call();
-        tool.execute(&mut ctx, &call, &json!({"kind": kind.to_string()}))
-            .unwrap();
+        execute_plugin(&tool, &mut ctx, &call, json!({"kind": kind.to_string()})).unwrap();
         let events = custom_events(&ctx);
         match &events[0].payload {
             ResolvedCommand::Custom { payload, .. } => assert_eq!(*payload, Value::Null),
@@ -316,15 +355,15 @@ mod tests {
         let tool = PluginTool::new(descriptor(None, "write"));
         let (_, call) = call();
         assert!(matches!(
-            tool.execute(&mut ctx, &call, &json!({"id": "not-a-uuid"})),
+            execute_plugin(&tool, &mut ctx, &call, json!({"id": "not-a-uuid"})),
             Err(AgentError::InvalidArguments(_))
         ));
         assert!(matches!(
-            tool.execute(&mut ctx, &call, &json!({})),
+            execute_plugin(&tool, &mut ctx, &call, json!({})),
             Err(AgentError::InvalidArguments(_))
         ));
         assert!(matches!(
-            tool.execute(&mut ctx, &call, &json!({"kind": 5})),
+            execute_plugin(&tool, &mut ctx, &call, json!({"kind": 5})),
             Err(AgentError::InvalidArguments(_))
         ));
     }

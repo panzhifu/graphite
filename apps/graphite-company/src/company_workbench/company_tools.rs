@@ -10,16 +10,20 @@ use std::sync::{Arc, Mutex};
 use pg_agent_core::{
     AgentError, AgentResult, CancellationToken, ToolDispatcher, ToolInvocation, ToolRisk, ToolSpec,
 };
-use pg_tool_api::ToolCapability;
-use pg_tool_runtime::{ResolvedToolSet, ToolCall, ToolRegistry, ToolRestriction};
+use pg_model::PluginRegistry;
+use pg_tool_api::{ToolCapability, ToolExposure};
+use pg_tool_runtime::{ListToolsContext, ResolvedToolSet, ToolCall, ToolRegistry, ToolRestriction};
 use serde_json::{Value, json};
 
+use super::skill_market_tool::SkillMarketTool;
+use super::tool_meta::register_tool;
 use super::tool_search::{
-    TOOL_SEARCH_NAME, description_preview, is_deferred_tool, tool_search_spec,
+    TOOL_SEARCH_NAME, description_preview, is_subagent_tool, tool_search_spec,
 };
 
 use crate::workspace::agent::worktree_tool::WorktreeTool;
 
+use super::asset_tool::AssetQueryTool;
 use super::avatar_tool::AvatarTool;
 use super::code_tool::CodeTool;
 use super::department_tool::DepartmentTool;
@@ -121,62 +125,9 @@ fn refreshed_access(access: &PermissionAccess, store: &CompanyPermissions) -> Pe
     })
 }
 
-fn is_subagent_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "spawn_agent" | "list_agents" | "send_message" | "wait_agent" | "interrupt_agent"
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum CompanyToolMode {
-    /// Hide low-frequency admin tools and defer bulkier low-frequency tools
-    /// behind `company.tool.search` while keeping core read/write tools.
-    #[default]
-    Standard,
-    /// Expose every tool permitted by the employee profile and capabilities.
-    Full,
-}
-
-impl CompanyToolMode {
-    pub fn parse(value: &str) -> Self {
-        if value.trim().eq_ignore_ascii_case("full") {
-            Self::Full
-        } else {
-            Self::Standard
-        }
-    }
-
-    fn allows(self, name: &str) -> bool {
-        if self == Self::Full {
-            return true;
-        }
-        !matches!(
-            name,
-            "company.memory.review"
-                | "company.memory.supersede"
-                | "company.memory.disable"
-                | "company.memory.forget"
-                | "company.memory.archive"
-        ) && !name.starts_with("company.avatar.")
-            && !name.starts_with("company.member.")
-            && !name.starts_with("company.message.")
-            && !name.starts_with("developer.terminal.")
-    }
-
-    fn deferred(self, name: &str) -> bool {
-        self == Self::Standard && is_deferred_tool(name)
-    }
-
-    fn visible(self, name: &str, loaded: &[String]) -> bool {
-        self.allows(name) && (!self.deferred(name) || loaded.iter().any(|item| item == name))
-    }
-}
-
 /// Company tool registry backed by the single generic runtime registry.
 pub struct CompanyToolRegistry {
     runtime: ToolRegistry<CompanyPermissionContext, PermissionAccess>,
-    mode: CompanyToolMode,
 }
 
 impl Default for CompanyToolRegistry {
@@ -187,58 +138,75 @@ impl Default for CompanyToolRegistry {
 
 impl CompanyToolRegistry {
     pub fn new() -> Self {
-        Self::with_mode(CompanyToolMode::Full)
+        Self::new_with_plugins(None)
     }
 
-    pub fn with_mode(mode: CompanyToolMode) -> Self {
+    pub fn with_plugins(config_root: &Path) -> Self {
+        Self::new_with_plugins(super::plugin_runtime::load_registry(config_root))
+    }
+
+    pub fn with_plugin_registry(plugins: Arc<PluginRegistry>) -> Self {
+        Self::new_with_plugins(Some(plugins))
+    }
+
+    fn new_with_plugins(plugins: Option<Arc<PluginRegistry>>) -> Self {
         let mut runtime = ToolRegistry::<CompanyPermissionContext, PermissionAccess>::new()
             .with_authorizer(|_, _, _| true)
             .with_capability_gate(|access, capability| access.allows(capability));
-        let _ = runtime.register(CompanyPermissionTool);
+        register_tool(&mut runtime, CompanyPermissionTool);
         for tool in AvatarTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in CodeTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in DocumentTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in MemberTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in MemoryTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in super::message_tool::MessageTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in DepartmentTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in ProjectTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
-        let _ = runtime.register(GithubQueryTool);
-        let _ = runtime.register(GithubWriteTool);
+        register_tool(&mut runtime, GithubQueryTool);
+        register_tool(&mut runtime, GithubWriteTool);
         for tool in TaskTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
-        let _ = runtime.register(TaskPullRequestTool);
-        let _ = runtime.register(super::skill_tool::SkillLoadTool);
-        let _ = runtime.register(PluginInstallTool);
-        let _ = runtime.register(ShellTool);
+        register_tool(&mut runtime, TaskPullRequestTool);
+        register_tool(&mut runtime, AssetQueryTool);
+        register_tool(&mut runtime, super::skill_tool::SkillLoadTool);
+        for tool in SkillMarketTool::all() {
+            register_tool(&mut runtime, tool);
+        }
+        register_tool(&mut runtime, PluginInstallTool);
+        register_tool(&mut runtime, ShellTool);
         for tool in ShellJobTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in TerminalTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
         for tool in SandboxModeTool::all() {
-            let _ = runtime.register(tool);
+            register_tool(&mut runtime, tool);
         }
-        let _ = runtime.register(WorktreeTool::new());
-        Self { runtime, mode }
+        register_tool(&mut runtime, WorktreeTool::new());
+        if let Some(plugins) = plugins {
+            for tool in super::plugin_runtime::PluginTool::all(plugins) {
+                let _ = runtime.register(tool);
+            }
+        }
+        Self { runtime }
     }
 
     pub fn runtime(&self) -> &ToolRegistry<CompanyPermissionContext, PermissionAccess> {
@@ -252,7 +220,7 @@ impl CompanyToolRegistry {
             .into_iter()
             .filter(|spec| {
                 let capability = self.runtime.capability(&spec.name);
-                self.mode.allows(&spec.name) && profile.allows_tool(&spec.name, capability.as_ref())
+                profile.allows_tool(&spec.name, capability.as_ref())
             })
             .map(|spec| spec.name)
             .collect::<Vec<_>>();
@@ -263,13 +231,33 @@ impl CompanyToolRegistry {
         self.runtime.specs()
     }
 
+    pub fn list_context(profile: CompanyProfile, access: &PermissionAccess) -> ListToolsContext {
+        ListToolsContext::new()
+            .with_actor(access.principal.clone())
+            .with_profile(profile.name())
+    }
+
     pub fn discover(&self, profile: CompanyProfile, access: &PermissionAccess) -> Vec<ToolSpec> {
+        let context = Self::list_context(profile, access);
+        self.discover_with_context(profile, access, &context)
+    }
+
+    pub fn discover_with_context(
+        &self,
+        profile: CompanyProfile,
+        access: &PermissionAccess,
+        context: &ListToolsContext,
+    ) -> Vec<ToolSpec> {
         let restriction = self.restriction(profile);
-        let all = self.runtime.discover_restricted(access, &restriction);
-        let has_deferred = all.iter().any(|spec| self.mode.deferred(&spec.name));
+        let all = self
+            .runtime
+            .discover_with_context(access, &restriction, context);
+        let has_deferred = all
+            .iter()
+            .any(|spec| spec.exposure() == ToolExposure::Deferred);
         let mut specs: Vec<ToolSpec> = all
             .into_iter()
-            .filter(|spec| self.mode.visible(&spec.name, &[]))
+            .filter(|spec| spec.exposure() == ToolExposure::Direct)
             .collect();
         if has_deferred {
             specs.push(tool_search_spec());
@@ -278,8 +266,19 @@ impl CompanyToolRegistry {
     }
 
     pub fn resolve(&self, profile: CompanyProfile, access: &PermissionAccess) -> ResolvedToolSet {
+        let context = Self::list_context(profile, access);
+        self.resolve_with_context(profile, access, &context)
+    }
+
+    pub fn resolve_with_context(
+        &self,
+        profile: CompanyProfile,
+        access: &PermissionAccess,
+        context: &ListToolsContext,
+    ) -> ResolvedToolSet {
         let restriction = self.restriction(profile);
-        self.runtime.resolve(access, &restriction)
+        self.runtime
+            .resolve_with_context(access, &restriction, context)
     }
 
     pub fn allows(
@@ -321,35 +320,28 @@ impl CompanyToolRegistry {
         access: PermissionAccess,
         ctx: CompanyPermissionContext,
     ) -> CompanyDispatcher {
-        let resolved = self.resolve(profile, &access);
-        let loaded = ctx
-            .permissions
-            .loaded_tools(&ctx.actor)
-            .unwrap_or_else(|error| {
-                log::warn!(target: "company.tool", "cannot load deferred tools: {error}");
-                Vec::new()
-            });
+        self.dispatcher_with_loaded(profile, access, ctx, Vec::new())
+    }
+
+    pub fn dispatcher_with_loaded(
+        self: &Arc<Self>,
+        profile: CompanyProfile,
+        access: PermissionAccess,
+        ctx: CompanyPermissionContext,
+        loaded: Vec<String>,
+    ) -> CompanyDispatcher {
+        let context = Self::list_context(profile, &access);
+        let resolved = self.resolve_with_context(profile, &access, &context);
         CompanyDispatcher {
             registry: self.clone(),
             profile,
             access,
             resolved,
             loaded: Mutex::new(loaded),
+            pending_loaded: Mutex::new(Vec::new()),
             ctx: Mutex::new(ctx),
         }
     }
-}
-
-fn load_tool_mode(config_root: &Path) -> CompanyToolMode {
-    use pg_config::ConfigStore as _;
-    let store = pg_config::FileConfigStore::new(config_root);
-    if !store.path().exists() {
-        return CompanyToolMode::Full;
-    }
-    store
-        .load()
-        .map(|config| CompanyToolMode::parse(&config.ai.tool_mode))
-        .unwrap_or_default()
 }
 
 /// Runtime bundle for one employee agent conversation.
@@ -482,7 +474,7 @@ impl CompanyRuntime {
             message_depth,
             session_events: None,
         };
-        let registry = Arc::new(CompanyToolRegistry::with_mode(load_tool_mode(config_root)));
+        let registry = Arc::new(CompanyToolRegistry::with_plugins(config_root));
         Ok(Self {
             profile,
             access,
@@ -498,19 +490,13 @@ impl CompanyRuntime {
                 .is_ok_and(|capability| self.access.capabilities.contains(&capability))
     }
 
-    pub fn loaded_deferred_tools(&self) -> Vec<String> {
-        self.context
-            .permissions
-            .loaded_tools(&self.context.actor)
-            .unwrap_or_else(|error| {
-                log::warn!(target: "company.tool", "cannot read loaded tools: {error}");
-                Vec::new()
-            })
+    pub fn into_dispatcher(self) -> CompanyDispatcher {
+        self.into_dispatcher_with_loaded(Vec::new())
     }
 
-    pub fn into_dispatcher(self) -> CompanyDispatcher {
+    pub fn into_dispatcher_with_loaded(self, loaded: Vec<String>) -> CompanyDispatcher {
         self.registry
-            .dispatcher(self.profile, self.access, self.context)
+            .dispatcher_with_loaded(self.profile, self.access, self.context, loaded)
     }
 }
 
@@ -521,6 +507,7 @@ pub struct CompanyDispatcher {
     access: PermissionAccess,
     resolved: ResolvedToolSet,
     loaded: Mutex<Vec<String>>,
+    pending_loaded: Mutex<Vec<String>>,
     ctx: Mutex<CompanyPermissionContext>,
 }
 
@@ -537,9 +524,7 @@ impl CompanyDispatcher {
         self.resolved
             .specs()
             .iter()
-            .filter(|spec| {
-                self.registry.mode.allows(&spec.name) && self.registry.mode.deferred(&spec.name)
-            })
+            .filter(|spec| spec.exposure() == ToolExposure::Deferred)
             .cloned()
             .collect()
     }
@@ -557,9 +542,7 @@ impl CompanyDispatcher {
             .resolved
             .specs()
             .iter()
-            .filter(|spec| {
-                self.registry.mode.allows(&spec.name) && !self.registry.mode.deferred(&spec.name)
-            })
+            .filter(|spec| spec.exposure() == ToolExposure::Direct)
             .cloned()
             .collect();
         let deferred = self.deferred_specs();
@@ -581,125 +564,67 @@ impl CompanyDispatcher {
             .ok_or_else(|| AgentError::InvalidArguments("arguments must be an object".into()))?;
         if let Some(key) = object
             .keys()
-            .find(|key| !matches!(key.as_str(), "action" | "query" | "tools"))
+            .find(|key| !matches!(key.as_str(), "query" | "limit"))
         {
             return Err(AgentError::InvalidArguments(format!(
                 "unknown argument {key}"
             )));
         }
-        let action = object
-            .get("action")
+        let query = object
+            .get("query")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|action| !action.is_empty())
-            .ok_or_else(|| AgentError::InvalidArguments("action is required".into()))?;
+            .filter(|query| !query.is_empty())
+            .ok_or_else(|| AgentError::InvalidArguments("query is required".into()))?;
+        let limit = match object.get("limit") {
+            None => pg_tool_search::default_limit(),
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| AgentError::InvalidArguments("limit must be an integer".into()))?
+                .clamp(1, pg_tool_search::max_limit() as u64) as usize,
+        };
         let deferred = self.deferred_specs();
         if deferred.is_empty() {
             return Err(AgentError::UnknownTool(TOOL_SEARCH_NAME.into()));
         }
-        let value = match action {
-            "search" => {
-                let query = object
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                let needle = query.to_lowercase();
-                let mut matches: Vec<_> = deferred
-                    .iter()
-                    .filter(|spec| {
-                        needle.is_empty()
-                            || spec.name.to_lowercase().contains(&needle)
-                            || spec.description.to_lowercase().contains(&needle)
-                    })
-                    .collect();
-                matches.sort_by(|left, right| left.name.cmp(&right.name));
-                let tools: Vec<_> = matches
-                    .into_iter()
-                    .map(|spec| {
-                        json!({
-                            "name": spec.name,
-                            "description": description_preview(&spec.description),
-                        })
-                    })
-                    .collect();
+        let hits = pg_tool_search::search(&deferred, query, limit);
+        let names: Vec<String> = hits.iter().map(|hit| hit.name.clone()).collect();
+        {
+            let mut loaded = self
+                .loaded
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut pending = self
+                .pending_loaded
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            for name in &names {
+                if !loaded.contains(name) {
+                    loaded.push(name.clone());
+                    pending.push(name.clone());
+                }
+            }
+        }
+        let tools: Vec<_> = names
+            .iter()
+            .filter_map(|name| deferred.iter().find(|spec| &spec.name == name))
+            .map(|spec| {
                 json!({
-                    "tools": tools,
-                    "hint": "Use action=load with exact tool names."
+                    "name": spec.name,
+                    "description": description_preview(&spec.description),
                 })
-            }
-            "load" => {
-                let requested = object
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        AgentError::InvalidArguments("tools must be a non-empty array".into())
-                    })?;
-                if requested.is_empty() {
-                    return Err(AgentError::InvalidArguments(
-                        "tools must be a non-empty array".into(),
-                    ));
-                }
-                let mut names = Vec::new();
-                for value in requested {
-                    let name = value
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty())
-                        .ok_or_else(|| {
-                            AgentError::InvalidArguments(
-                                "tools entries must be non-empty strings".into(),
-                            )
-                        })?;
-                    if !deferred.iter().any(|spec| spec.name == name) {
-                        return Err(AgentError::InvalidArguments(format!(
-                            "unknown or non-deferred tool {name}"
-                        )));
-                    }
-                    if !names.iter().any(|existing| existing == name) {
-                        names.push(name.to_owned());
-                    }
-                }
-                {
-                    let mut loaded = self
-                        .loaded
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    for name in &names {
-                        if !loaded.contains(name) {
-                            loaded.push(name.clone());
-                        }
-                    }
-                }
-                if let Ok(ctx) = self.ctx.lock() {
-                    for name in &names {
-                        if let Err(error) = ctx.permissions.record_loaded_tool(&ctx.actor, name) {
-                            log::warn!(target: "company.tool", "cannot persist loaded tool {name}: {error}");
-                        }
-                    }
-                }
-                let tools: Vec<_> = names
-                    .iter()
-                    .filter_map(|name| deferred.iter().find(|spec| &spec.name == name))
-                    .map(|spec| {
-                        json!({
-                            "name": spec.name,
-                            "description": description_preview(&spec.description),
-                        })
-                    })
-                    .collect();
-                json!({
-                    "loaded": names,
-                    "tools": tools,
-                    "hint": "Loaded tools are callable on the next step."
-                })
-            }
-            other => {
-                return Err(AgentError::InvalidArguments(format!(
-                    "unsupported action {other}"
-                )));
-            }
+            })
+            .collect();
+        let hint = if tools.is_empty() {
+            "No matching tools. Try another wording, a category name, or an exact tool name."
+        } else {
+            "Loaded tools are callable on the next step."
         };
+        let value = json!({
+            "loaded": names,
+            "tools": tools,
+            "hint": hint,
+        });
         serde_json::to_string(&value)
             .map_err(|error| AgentError::InvalidArguments(format!("serialize result: {error}")))
     }
@@ -717,6 +642,9 @@ impl CompanyDispatcher {
             return self.execute_tool_search(arguments);
         }
         if !self.visible_specs().iter().any(|spec| spec.name == name) {
+            if let Some(reason) = self.unavailable_reason(name) {
+                return Err(AgentError::InvalidArguments(reason));
+            }
             return Err(AgentError::UnknownTool(name.into()));
         }
         let mut ctx = self.ctx.lock().map_err(|_| AgentError::ToolFailed {
@@ -773,10 +701,10 @@ impl ToolDispatcher for CompanyDispatcher {
     fn unavailable_reason(&self, name: &str) -> Option<String> {
         self.deferred_specs()
             .iter()
-            .any(|spec| spec.name == name)
+            .any(|spec| spec.name == name && !self.loaded_names().iter().any(|item| item == name))
             .then(|| {
                 format!(
-                    "TOOL_NOT_LOADED: {name} 是延迟加载工具，当前尚未加载；请先调用 company.tool.search action=\"load\" tools=[\"{name}\"]，或把 AI 工具模式切到完整工具"
+                    "TOOL_NOT_LOADED: {name} is available through tool_search; call tool_search with a description or exact tool name to load it."
                 )
             })
     }
@@ -789,6 +717,14 @@ impl ToolDispatcher for CompanyDispatcher {
         )
         .with_invocation(call);
         self.execute_call(call.name, call.arguments, &tool_call)
+    }
+
+    fn drain_loaded_tools(&self) -> Vec<String> {
+        let mut pending = self
+            .pending_loaded
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut *pending)
     }
 }
 

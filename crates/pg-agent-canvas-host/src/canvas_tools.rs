@@ -4,7 +4,7 @@
 //! call through the host's [`CanvasPort`]. That means agent edits share the
 //! plugin validation, ABAC, event log and history path with user edits.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 
 use crate::toolkit::CanvasToolkit;
 use crate::{CallSource, Caller, CanvasContext};
@@ -12,8 +12,10 @@ use pg_model::{
     AttrValue, AttributeTarget, DEFAULT_EDGE_KIND, EdgeId, KindId, NodeId, ReadSet,
     ResolvedCommand, Transform2D,
 };
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const DEFAULT_WIDTH: f64 = 180.0;
@@ -23,27 +25,6 @@ fn require_str<'a>(args: &'a Value, key: &str) -> AgentResult<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| AgentError::InvalidArguments(format!("`{key}` must be a string")))
-}
-
-fn require_f64(args: &Value, key: &str) -> AgentResult<f64> {
-    args.get(key)
-        .and_then(Value::as_f64)
-        .ok_or_else(|| AgentError::InvalidArguments(format!("`{key}` must be a number")))
-}
-
-fn opt_f64(args: &Value, key: &str) -> Option<f64> {
-    args.get(key).and_then(Value::as_f64)
-}
-
-fn parse_kind(args: &Value, default_kind: KindId) -> AgentResult<KindId> {
-    match args.get("kind") {
-        Some(Value::String(text)) => KindId::parse(text)
-            .map_err(|error| AgentError::InvalidArguments(format!("invalid `kind`: {error}"))),
-        Some(_) => Err(AgentError::InvalidArguments(
-            "`kind` must be a uuid string".into(),
-        )),
-        None => Ok(default_kind),
-    }
 }
 
 fn parse_edge_kind(args: &Value) -> AgentResult<KindId> {
@@ -70,19 +51,123 @@ fn require_node(ctx: &CanvasContext, id: NodeId) -> AgentResult<&pg_model::Node>
         .ok_or_else(|| AgentError::InvalidArguments(format!("node {id} does not exist")))
 }
 
-fn to_json(value: &Value) -> AgentResult<String> {
-    serde_json::to_string(value)
-        .map_err(|error| AgentError::InvalidArguments(format!("serialize result: {error}")))
-}
-
 /// Parse an attribute value from its JSON representation.
 ///
 /// `AttrValue` only carries bool / int / string, so a JSON floating-point
 /// number is rejected rather than silently truncated.
-fn parse_attr_value(args: &Value, key: &str) -> AgentResult<AttrValue> {
-    let value = args
-        .get(key)
-        .ok_or_else(|| AgentError::InvalidArguments(format!("`{key}` is required")))?;
+/// Resolve the `SetAttribute` target from an id plus an optional `target_type`.
+/// ReadSet for an attribute target, used for optimistic-lock validation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateNodeArgs {
+    #[schemars(description = "world x")]
+    x: f64,
+    #[schemars(description = "world y")]
+    y: f64,
+    #[schemars(description = "default 180")]
+    #[serde(default)]
+    width: Option<f64>,
+    #[schemars(description = "default 110")]
+    #[serde(default)]
+    height: Option<f64>,
+    #[schemars(description = "node kind uuid, default chosen by host")]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    kind: Option<String>,
+    #[schemars(description = "initial text")]
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteNodeArgs {
+    #[schemars(description = "node uuid")]
+    id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditTextArgs {
+    #[schemars(description = "node uuid")]
+    id: String,
+    #[schemars(description = "new full text")]
+    text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectNodesArgs {
+    #[schemars(description = "source node uuid")]
+    source: String,
+    #[schemars(description = "target node uuid")]
+    target: String,
+    #[schemars(description = "output port ID; defaults to `out` when target_port is specified")]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    source_port: Option<String>,
+    #[schemars(description = "input port ID; defaults to `in` when source_port is specified")]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    target_port: Option<String>,
+    #[schemars(description = "edge kind uuid, default built-in edge kind")]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    kind: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyArgs {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeNodeOperationArgs {
+    #[schemars(description = "node uuid")]
+    id: String,
+    #[schemars(description = "operation id")]
+    operation: String,
+    #[schemars(description = "operation payload")]
+    #[serde(default)]
+    payload: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAttributeArgs {
+    #[schemars(description = "node or edge uuid")]
+    id: String,
+    #[schemars(description = "default node", rename = "target_type")]
+    #[serde(default, rename = "target_type")]
+    #[schemars(with = "String")]
+    target_type: Option<String>,
+    #[schemars(description = "attribute name")]
+    key: String,
+    #[schemars(description = "bool, integer or string value")]
+    value: Value,
+}
+
+fn attribute_read(ctx: &CanvasContext, target: &AttributeTarget) -> ReadSet {
+    match target {
+        AttributeTarget::Node(id) => ctx.node_read(*id),
+        AttributeTarget::Edge(id) => ReadSet::Edge(*id),
+    }
+}
+
+fn typed_node_id(text: &str, key: &str) -> AgentResult<NodeId> {
+    NodeId::parse(text)
+        .map_err(|error| AgentError::InvalidArguments(format!("invalid `{key}`: {error}")))
+}
+
+fn typed_kind(kind: Option<&str>, default: KindId) -> AgentResult<KindId> {
+    match kind {
+        Some(text) => KindId::parse(text)
+            .map_err(|error| AgentError::InvalidArguments(format!("invalid `kind`: {error}"))),
+        None => Ok(default),
+    }
+}
+
+fn typed_attr_value(value: &Value) -> AgentResult<AttrValue> {
     match value {
         Value::Bool(value) => Ok(AttrValue::Bool(*value)),
         Value::String(value) => Ok(AttrValue::Str(value.clone())),
@@ -96,63 +181,34 @@ fn parse_attr_value(args: &Value, key: &str) -> AgentResult<AttrValue> {
     }
 }
 
-/// Resolve the `SetAttribute` target from an id plus an optional `target_type`.
-fn parse_attribute_target(args: &Value) -> AgentResult<AttributeTarget> {
-    let id = require_str(args, "id")?;
-    match args.get("target_type").and_then(Value::as_str) {
-        None | Some("node") => Ok(AttributeTarget::Node(NodeId::parse(id).map_err(
-            |error| AgentError::InvalidArguments(format!("invalid `id`: {error}")),
-        )?)),
-        Some("edge") => Ok(AttributeTarget::Edge(EdgeId::parse(id).map_err(
-            |error| AgentError::InvalidArguments(format!("invalid `id`: {error}")),
-        )?)),
-        Some(other) => Err(AgentError::InvalidArguments(format!(
-            "`target_type` must be `node` or `edge`, got `{other}`"
-        ))),
-    }
-}
-
-/// ReadSet for an attribute target, used for optimistic-lock validation.
-fn attribute_read(ctx: &CanvasContext, target: &AttributeTarget) -> ReadSet {
-    match target {
-        AttributeTarget::Node(id) => ctx.node_read(*id),
-        AttributeTarget::Edge(id) => ReadSet::Edge(*id),
-    }
-}
-
 /// `canvas.create_node` — add a node, optionally with initial text.
 struct CreateNodeTool {
     default_kind: KindId,
 }
 
 impl Tool<CanvasContext> for CreateNodeTool {
+    type Args = CreateNodeArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.create_node"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Create a node on the canvas. Returns the new node id.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.create_node".into(),
-            description: "Create a node on the canvas. Returns the new node id.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "x": {"type": "number", "description": "world x"},
-                    "y": {"type": "number", "description": "world y"},
-                    "width": {"type": "number", "description": "default 180"},
-                    "height": {"type": "number", "description": "default 110"},
-                    "kind": {"type": "string", "description": "node kind uuid, default chosen by host"},
-                    "text": {"type": "string", "description": "initial text"}
-                },
-                "required": ["x", "y"]
-            }),
-            risk: ToolRisk::Write,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -160,18 +216,11 @@ impl Tool<CanvasContext> for CreateNodeTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        let x = require_f64(arguments, "x")?;
-        let y = require_f64(arguments, "y")?;
-        let width = opt_f64(arguments, "width").unwrap_or(DEFAULT_WIDTH);
-        let height = opt_f64(arguments, "height").unwrap_or(DEFAULT_HEIGHT);
-        let kind = parse_kind(arguments, self.default_kind)?;
-        let text = arguments
-            .get("text")
-            .map(|_| require_str(arguments, "text"))
-            .transpose()?;
-
+        args: CreateNodeArgs,
+    ) -> AgentResult<ToolOutput> {
+        let width = args.width.unwrap_or(DEFAULT_WIDTH);
+        let height = args.height.unwrap_or(DEFAULT_HEIGHT);
+        let kind = typed_kind(args.kind.as_deref(), self.default_kind)?;
         let node = NodeId::new();
         let mut drafts = vec![(
             ResolvedCommand::AddNode {
@@ -179,19 +228,17 @@ impl Tool<CanvasContext> for CreateNodeTool {
                 kind,
                 parent: None,
                 position: 0,
-                transform: Transform2D::at(x, y, width, height),
+                transform: Transform2D::at(args.x, args.y, width, height),
             },
             vec![],
         )];
-
-        if let Some(text) = text.filter(|text| !text.is_empty())
-            && let Some(command) = ctx.plan_text(node, kind, text)?
+        if let Some(text) = args.text.filter(|text| !text.is_empty())
+            && let Some(command) = ctx.plan_text(node, kind, &text)?
         {
             drafts.push((command, vec![]));
         }
-
         ctx.submit_all(drafts)?;
-        to_json(&json!({"id": node.to_string()}))
+        Ok(ToolOutput::json(json!({"id": node.to_string()})))
     }
 }
 
@@ -199,28 +246,28 @@ impl Tool<CanvasContext> for CreateNodeTool {
 pub struct DeleteNodeTool;
 
 impl Tool<CanvasContext> for DeleteNodeTool {
+    type Args = DeleteNodeArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.delete_node"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Delete a node and its connected edges.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.delete_node".into(),
-            description: "Delete a node and its connected edges.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "node uuid"}
-                },
-                "required": ["id"]
-            }),
-            risk: ToolRisk::Write,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -228,13 +275,13 @@ impl Tool<CanvasContext> for DeleteNodeTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        let id = parse_node_id(arguments, "id")?;
+        args: DeleteNodeArgs,
+    ) -> AgentResult<ToolOutput> {
+        let id = typed_node_id(&args.id, "id")?;
         require_node(ctx, id)?;
         let reads = vec![ctx.node_read(id)];
         ctx.submit_payload(ResolvedCommand::RemoveNode { id }, reads)?;
-        to_json(&json!({"deleted": id.to_string()}))
+        Ok(ToolOutput::json(json!({"deleted": id.to_string()})))
     }
 }
 
@@ -242,29 +289,28 @@ impl Tool<CanvasContext> for DeleteNodeTool {
 pub struct EditTextTool;
 
 impl Tool<CanvasContext> for EditTextTool {
+    type Args = EditTextArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.edit_text"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Replace the entire text of a node.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.edit_text".into(),
-            description: "Replace the entire text of a node.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "node uuid"},
-                    "text": {"type": "string", "description": "new full text"}
-                },
-                "required": ["id", "text"]
-            }),
-            risk: ToolRisk::Write,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -272,17 +318,16 @@ impl Tool<CanvasContext> for EditTextTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        let id = parse_node_id(arguments, "id")?;
+        args: EditTextArgs,
+    ) -> AgentResult<ToolOutput> {
+        let id = typed_node_id(&args.id, "id")?;
         let node = require_node(ctx, id)?;
-        let text = require_str(arguments, "text")?;
         let kind = node.kind;
-        let Some(command) = ctx.plan_text(id, kind, text)? else {
-            return to_json(&json!({"unchanged":id.to_string()}));
+        let Some(command) = ctx.plan_text(id, kind, &args.text)? else {
+            return Ok(ToolOutput::json(json!({"unchanged": id.to_string()})));
         };
         ctx.submit_payload(command, vec![ctx.node_read(id)])?;
-        to_json(&json!({"edited": id.to_string()}))
+        Ok(ToolOutput::json(json!({"edited": id.to_string()})))
     }
 }
 
@@ -337,32 +382,28 @@ pub fn preview_connect_nodes_arguments(arguments: &Value) -> AgentResult<Value> 
 pub struct ConnectNodesTool;
 
 impl Tool<CanvasContext> for ConnectNodesTool {
+    type Args = ConnectNodesArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.connect_nodes"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Create an edge from source node to target node. By default creates a portless edge; pass `kind` to override the edge kind, or source_port/target_port for a port connection.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.connect_nodes".into(),
-            description: "Create an edge from source node to target node. By default creates a portless edge; pass `kind` to override the edge kind, or source_port/target_port for a port connection.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "source": {"type": "string", "description": "source node uuid"},
-                    "target": {"type": "string", "description": "target node uuid"},
-                    "source_port": {"type": "string", "description": "output port ID; defaults to `out` when target_port is specified"},
-                    "target_port": {"type": "string", "description": "input port ID; defaults to `in` when source_port is specified"},
-                    "kind": {"type": "string", "description": "edge kind uuid, default built-in edge kind"}
-                },
-                "required": ["source", "target"]
-            }),
-            risk: ToolRisk::Write,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -370,22 +411,18 @@ impl Tool<CanvasContext> for ConnectNodesTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        let normalized = preview_connect_nodes_arguments(arguments)?;
-        let source = parse_node_id(&normalized, "source")?;
-        let target = parse_node_id(&normalized, "target")?;
-        let kind = parse_edge_kind(&normalized)?;
+        args: ConnectNodesArgs,
+    ) -> AgentResult<ToolOutput> {
+        let source = typed_node_id(&args.source, "source")?;
+        let target = typed_node_id(&args.target, "target")?;
+        let kind = typed_kind(args.kind.as_deref(), DEFAULT_EDGE_KIND)?;
         require_node(ctx, source)?;
         require_node(ctx, target)?;
-
         let edge = EdgeId::new();
         let reads = vec![ctx.node_read(source), ctx.node_read(target)];
-
-        let source_port = normalized.get("source_port").and_then(Value::as_str);
-        let target_port = normalized.get("target_port").and_then(Value::as_str);
+        let source_port = args.source_port.as_deref();
+        let target_port = args.target_port.as_deref();
         if source_port.is_none() && target_port.is_none() {
-            // No port arguments: create an ordinary portless edge.
             ctx.submit_payload(
                 ResolvedCommand::AddEdge {
                     id: edge,
@@ -396,8 +433,6 @@ impl Tool<CanvasContext> for ConnectNodesTool {
                 reads,
             )?;
         } else {
-            // At least one port argument: use the port connection model,
-            // filling in the conventional defaults for the missing side.
             ctx.submit_payload(
                 ResolvedCommand::ConnectPorts {
                     id: edge,
@@ -410,7 +445,7 @@ impl Tool<CanvasContext> for ConnectNodesTool {
                 reads,
             )?;
         }
-        to_json(&json!({"edge": edge.to_string()}))
+        Ok(ToolOutput::json(json!({"edge": edge.to_string()})))
     }
 }
 
@@ -418,24 +453,28 @@ impl Tool<CanvasContext> for ConnectNodesTool {
 pub struct QueryGraphTool;
 
 impl Tool<CanvasContext> for QueryGraphTool {
+    type Args = EmptyArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.query_graph"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Read document_id, node IDs, versions, positions, sizes, permitted text and edges.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.read").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.query_graph".into(),
-            description:
-                "Read document_id, node IDs, versions, positions, sizes, permitted text and edges."
-                    .into(),
-            parameters: json!({"type": "object", "properties": {}}),
-            risk: ToolRisk::ReadOnly,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -443,8 +482,8 @@ impl Tool<CanvasContext> for QueryGraphTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        _arguments: &Value,
-    ) -> AgentResult<String> {
+        _args: EmptyArgs,
+    ) -> AgentResult<ToolOutput> {
         let document = ctx.document();
         let readable = document
             .principals()
@@ -456,7 +495,7 @@ impl Tool<CanvasContext> for QueryGraphTool {
             });
         if !readable {
             return Err(AgentError::ToolFailed {
-                name: self.spec().name,
+                name: self.name().into(),
                 message: "当前文档未授权 Agent 读取全部节点".into(),
             });
         }
@@ -486,11 +525,13 @@ impl Tool<CanvasContext> for QueryGraphTool {
                     "kind": edge.kind.to_string(),
                     "source": edge.source.to_string(),
                     "target": edge.target.to_string(),
-                    "ports":edge.port_pair(),
+                    "ports": edge.port_pair(),
                 })
             })
             .collect();
-        to_json(&json!({"document_id": document.id,"nodes": nodes, "edges": edges}))
+        Ok(ToolOutput::json(
+            json!({"document_id": document.id, "nodes": nodes, "edges": edges}),
+        ))
     }
 }
 
@@ -500,30 +541,28 @@ impl Tool<CanvasContext> for QueryGraphTool {
 pub struct InvokeNodeOperationTool;
 
 impl Tool<CanvasContext> for InvokeNodeOperationTool {
+    type Args = InvokeNodeOperationArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.invoke_node_operation"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Invoke a plugin-defined operation on a node.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.invoke_node_operation".into(),
-            description: "Invoke a plugin-defined operation on a node.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "node uuid"},
-                    "operation": {"type": "string", "description": "operation id"},
-                    "payload": {"type": "object", "description": "operation payload"}
-                },
-                "required": ["id", "operation"]
-            }),
-            risk: ToolRisk::Write,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -531,18 +570,10 @@ impl Tool<CanvasContext> for InvokeNodeOperationTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        let id = parse_node_id(arguments, "id")?;
-        let operation = arguments
-            .get("operation")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| AgentError::InvalidArguments("missing operation".into()))?
-            .to_string();
-        let payload = arguments
-            .get("payload")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        args: InvokeNodeOperationArgs,
+    ) -> AgentResult<ToolOutput> {
+        let id = typed_node_id(&args.id, "id")?;
+        let payload = args.payload.unwrap_or_else(|| json!({}));
         let kind = ctx
             .document()
             .nodes()
@@ -554,12 +585,14 @@ impl Tool<CanvasContext> for InvokeNodeOperationTool {
             ResolvedCommand::Custom {
                 target: Some(id),
                 kind,
-                operation: operation.clone(),
+                operation: args.operation.clone(),
                 payload,
             },
             reads,
         )?;
-        to_json(&json!({"invoked": operation, "node": id.to_string()}))
+        Ok(ToolOutput::json(
+            json!({"invoked": args.operation, "node": id.to_string()}),
+        ))
     }
 }
 
@@ -567,31 +600,28 @@ impl Tool<CanvasContext> for InvokeNodeOperationTool {
 pub struct SetAttributeTool;
 
 impl Tool<CanvasContext> for SetAttributeTool {
+    type Args = SetAttributeArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.set_attribute"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Set an attribute on a node (default) or edge.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.set_attribute".into(),
-            description: "Set an attribute on a node (default) or edge.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "node or edge uuid"},
-                    "target_type": {"type": "string", "enum": ["node", "edge"], "description": "default node"},
-                    "key": {"type": "string", "description": "attribute name"},
-                    "value": {"description": "bool, integer or string value"}
-                },
-                "required": ["id", "key", "value"]
-            }),
-            risk: ToolRisk::Write,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -599,12 +629,21 @@ impl Tool<CanvasContext> for SetAttributeTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        let target = parse_attribute_target(arguments)?;
-        let key = require_str(arguments, "key")?.to_string();
-        let value = parse_attr_value(arguments, "value")?;
-
+        args: SetAttributeArgs,
+    ) -> AgentResult<ToolOutput> {
+        let target =
+            match args.target_type.as_deref().unwrap_or("node") {
+                "node" => AttributeTarget::Node(typed_node_id(&args.id, "id")?),
+                "edge" => AttributeTarget::Edge(EdgeId::parse(&args.id).map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid `id`: {error}"))
+                })?),
+                other => {
+                    return Err(AgentError::InvalidArguments(format!(
+                        "`target_type` must be `node` or `edge`, got `{other}`"
+                    )));
+                }
+            };
+        let value = typed_attr_value(&args.value)?;
         let exists = match &target {
             AttributeTarget::Node(id) => ctx.document().nodes().contains(*id),
             AttributeTarget::Edge(id) => ctx.document().edges().contains(*id),
@@ -614,10 +653,16 @@ impl Tool<CanvasContext> for SetAttributeTool {
                 "target {target:?} does not exist"
             )));
         }
-
         let reads = vec![attribute_read(ctx, &target)];
-        ctx.submit_payload(ResolvedCommand::SetAttribute { target, key, value }, reads)?;
-        to_json(&json!({"set": true}))
+        ctx.submit_payload(
+            ResolvedCommand::SetAttribute {
+                target,
+                key: args.key,
+                value,
+            },
+            reads,
+        )?;
+        Ok(ToolOutput::json(json!({"set": true})))
     }
 }
 
@@ -626,22 +671,28 @@ impl Tool<CanvasContext> for SetAttributeTool {
 pub struct UndoTool;
 
 impl Tool<CanvasContext> for UndoTool {
+    type Args = EmptyArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        "canvas.undo"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Undo the most recent canvas transaction.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
+    }
+
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
     }
 
     fn output(&self) -> ToolOutputSpec {
         ToolOutputSpec {
-            schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "canvas.undo".into(),
-            description: "Undo the most recent canvas transaction.".into(),
-            parameters: json!({"type": "object", "properties": {}}),
-            risk: ToolRisk::Write,
+            schema: json!({"type": "object"}),
         }
     }
 
@@ -649,10 +700,10 @@ impl Tool<CanvasContext> for UndoTool {
         &self,
         ctx: &mut CanvasContext,
         _call: &ToolCall<'_>,
-        _arguments: &Value,
-    ) -> AgentResult<String> {
+        _args: EmptyArgs,
+    ) -> AgentResult<ToolOutput> {
         ctx.undo_last()?;
-        to_json(&json!({"undone": true}))
+        Ok(ToolOutput::json(json!({"undone": true})))
     }
 }
 

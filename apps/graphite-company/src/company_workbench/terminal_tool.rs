@@ -2,11 +2,13 @@
 
 use std::time::Duration;
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_shell::{LocalShell, SandboxMode, ShellDecision, ShellError, ShellPolicy, terminal};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec, ToolProgress};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::code_tool::{
     clear_session, current_mode, jailed_path, resolve_workspace, sandbox_denied,
@@ -113,14 +115,71 @@ impl TerminalTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TerminalArgs {
+    Open(TerminalOpenArgs),
+    Send(TerminalSendArgs),
+    Close(TerminalCloseArgs),
+    List(TerminalListArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalOpenArgs {
+    #[schemars(description = "Registered active project root path or linked worktree path.")]
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalSendArgs {
+    pub terminal_id: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 3600))]
+    pub timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalCloseArgs {
+    pub terminal_id: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalListArgs {}
+
 impl Tool<CompanyPermissionContext> for TerminalTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = TerminalArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            TerminalOp::Open => schema_for_type::<TerminalOpenArgs>(),
+            TerminalOp::Send => schema_for_type::<TerminalSendArgs>(),
+            TerminalOp::Close => schema_for_type::<TerminalCloseArgs>(),
+            TerminalOp::List => schema_for_type::<TerminalListArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -133,24 +192,51 @@ impl Tool<CompanyPermissionContext> for TerminalTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<TerminalArgs> {
+        match self.op {
+            TerminalOp::Open => serde_json::from_value::<TerminalOpenArgs>(arguments)
+                .map(TerminalArgs::Open)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TerminalOp::Send => serde_json::from_value::<TerminalSendArgs>(arguments)
+                .map(TerminalArgs::Send)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TerminalOp::Close => serde_json::from_value::<TerminalCloseArgs>(arguments)
+                .map(TerminalArgs::Close)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TerminalOp::List => serde_json::from_value::<TerminalListArgs>(arguments)
+                .map(TerminalArgs::List)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: TerminalArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        let value = match self.op {
-            TerminalOp::Open => open(ctx, call, object)?,
-            TerminalOp::Send => send(ctx, call, object)?,
-            TerminalOp::Close => close(ctx, call, object)?,
-            TerminalOp::List => {
-                check_keys(object, &[])?;
+        let value = match args {
+            TerminalArgs::Open(args) => open(ctx, call, &args)?,
+            TerminalArgs::Send(args) => {
+                call.emit_progress(ToolProgress::text(format!(
+                    "终端执行：{}",
+                    args.command.chars().take(120).collect::<String>()
+                )));
+                send(ctx, call, &args)?
+            }
+            TerminalArgs::Close(args) => close(ctx, call, &args)?,
+            TerminalArgs::List(_) => {
                 let terminals: Vec<Value> = terminal::list(call.session_id)
                     .into_iter()
                     .map(|info| {
@@ -166,20 +252,22 @@ impl Tool<CompanyPermissionContext> for TerminalTool {
                 json!({"terminals": terminals})
             }
         };
-        Ok(value.to_string())
+        Ok(ToolOutput::json(value))
     }
 }
 
 fn open(
     ctx: &mut CompanyPermissionContext,
     call: &ToolCall<'_>,
-    object: &Map<String, Value>,
+    args: &TerminalOpenArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["workspace", "workdir", "description"])?;
-    let workspace_arg = required_str(object, "workspace")?;
-    let description = optional_str(object, "description")?.unwrap_or_default();
+    let workspace_arg = args.workspace.trim();
+    if workspace_arg.is_empty() {
+        return Err(invalid("workspace must be a non-empty string"));
+    }
+    let description = args.description.as_deref().unwrap_or_default();
     let workspace = resolve_workspace(ctx, workspace_arg)?;
-    let workdir = object.get("workdir").and_then(Value::as_str).unwrap_or("");
+    let workdir = args.workdir.as_deref().unwrap_or("");
     let (dir, _) = jailed_path(&workspace, workdir, false)
         .map_err(|error| invalid(&format!("invalid workdir: {error}")))?;
     if !dir.is_dir() {
@@ -217,19 +305,26 @@ fn open(
 fn send(
     ctx: &mut CompanyPermissionContext,
     call: &ToolCall<'_>,
-    object: &Map<String, Value>,
+    args: &TerminalSendArgs,
 ) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &["terminal_id", "command", "timeout_secs", "description"],
-    )?;
-    let terminal_id = required_str(object, "terminal_id")?;
-    let command = required_str(object, "command")?;
-    if command.trim().is_empty() {
+    let terminal_id = args.terminal_id.trim();
+    if terminal_id.is_empty() {
+        return Err(invalid("terminal_id must be a non-empty string"));
+    }
+    let command = args.command.trim();
+    if command.is_empty() {
         return Err(invalid("command must be a non-empty string"));
     }
-    let description = optional_str(object, "description")?.unwrap_or_default();
-    let timeout_secs = timeout_secs(object)?;
+    let description = args.description.as_deref().unwrap_or_default();
+    let timeout_secs = match args.timeout_secs {
+        None => DEFAULT_TIMEOUT_SECS,
+        Some(seconds) if (1..=MAX_TIMEOUT_SECS).contains(&seconds) => seconds,
+        Some(_) => {
+            return Err(invalid(&format!(
+                "timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"
+            )));
+        }
+    };
     let target = format!("terminal:{terminal_id}");
     let decision = ShellPolicy::default().evaluate(command);
     if decision == ShellDecision::Deny {
@@ -342,10 +437,12 @@ fn send(
 fn close(
     ctx: &mut CompanyPermissionContext,
     call: &ToolCall<'_>,
-    object: &Map<String, Value>,
+    args: &TerminalCloseArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["terminal_id"])?;
-    let terminal_id = required_str(object, "terminal_id")?;
+    let terminal_id = args.terminal_id.trim();
+    if terminal_id.is_empty() {
+        return Err(invalid("terminal_id must be a non-empty string"));
+    }
     terminal::close(terminal_id, call.session_id).map_err(|error| failed(error.to_string()))?;
     audit_action(
         ctx,
@@ -354,20 +451,6 @@ fn close(
         "closed",
     );
     Ok(json!({"terminal_id": terminal_id, "closed": true}))
-}
-
-fn timeout_secs(object: &Map<String, Value>) -> AgentResult<u64> {
-    match object.get("timeout_secs") {
-        None => Ok(DEFAULT_TIMEOUT_SECS),
-        Some(value) => value
-            .as_u64()
-            .filter(|seconds| (1..=MAX_TIMEOUT_SECS).contains(seconds))
-            .ok_or_else(|| {
-                invalid(&format!(
-                    "timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"
-                ))
-            }),
-    }
 }
 
 fn policy_name(decision: ShellDecision) -> &'static str {
@@ -416,28 +499,5 @@ fn failed(message: impl Into<String>) -> AgentError {
     AgentError::ToolFailed {
         name: "developer.terminal".into(),
         message: message.into(),
-    }
-}
-
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(&format!("unexpected argument field `{key}`")));
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.as_str())),
-        Some(_) => Err(invalid(&format!("{key} must be a string"))),
     }
 }

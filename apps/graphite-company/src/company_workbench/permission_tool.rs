@@ -2,10 +2,12 @@
 //! and hierarchy policy. This is the first company tool wired through the
 //! unified tool runtime.
 
-use pg_agent_core::{AgentError, AgentResult, SessionEvent, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, SessionEvent, ToolRisk};
 use pg_error::AppError;
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::permission_policy::{
@@ -32,33 +34,43 @@ pub struct CompanyPermissionContext {
     pub session_events: Option<std::sync::Arc<std::sync::Mutex<Vec<SessionEvent>>>>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionArgs {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Employee id (GH-xxxx).")]
+    pub employee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Capability atom such as company.task.assign.")]
+    pub capability: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub department_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Department supervisor employee id, or null to clear.")]
+    pub supervisor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+}
+
 pub struct CompanyPermissionTool;
 
 impl Tool<CompanyPermissionContext> for CompanyPermissionTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: NAME.into(),
-            description: "Manage company permission levels, capability grants/revocations, department supervisors and audit records. Requires company.permission.grant_department or higher."
-                .into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["list_levels", "employee", "set_level", "grant", "revoke", "clear_override", "set_supervisor", "audit"]
-                    },
-                    "employee": {"type": "string", "description": "Employee id (GH-xxxx)."},
-                    "level": {"type": "integer", "minimum": 1},
-                    "capability": {"type": "string", "description": "Capability atom such as company.task.assign."},
-                    "department_id": {"type": "integer", "minimum": 1},
-                    "supervisor": {"type": ["string", "null"], "description": "Department supervisor employee id, or null to clear."},
-                    "limit": {"type": "integer", "minimum": 1}
-                },
-                "required": ["action"],
-                "additionalProperties": false
-            }),
-            risk: ToolRisk::Write,
-        }
+    type Args = PermissionArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Manage company permission levels, capability grants/revocations, department supervisors and audit records. Requires company.permission.grant_department or higher.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -75,20 +87,17 @@ impl Tool<CompanyPermissionContext> for CompanyPermissionTool {
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: PermissionArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        execute(ctx, arguments)
+        execute(ctx, args).map(ToolOutput::json)
     }
 }
 
-fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult<String> {
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| invalid("arguments must be an object"))?;
-    let action = required_str(object, "action")?;
+fn execute(ctx: &mut CompanyPermissionContext, args: PermissionArgs) -> AgentResult<Value> {
+    let action = args.action.trim();
     let result = match action {
         "list_levels" => {
             let levels = ctx.permissions.levels().map_err(tool_error)?;
@@ -101,7 +110,7 @@ fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult
             })
         }
         "employee" => {
-            let employee = required_str(object, "employee")?;
+            let employee = required_field(&args.employee, "employee")?;
             let level = ctx
                 .permissions
                 .employee_level(employee)
@@ -125,15 +134,17 @@ fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult
             })
         }
         "set_level" => {
-            let employee = required_str(object, "employee")?;
-            let level = required_u32(object, "level")?;
+            let employee = required_field(&args.employee, "employee")?;
+            let level = args
+                .level
+                .ok_or_else(|| invalid("level must be a positive integer"))?;
             set_employee_level(&mut ctx.permissions, &ctx.org, &ctx.actor, employee, level)
                 .map_err(tool_error)?;
             json!({"employee": employee, "level": level, "status": "updated"})
         }
         "grant" | "revoke" => {
-            let employee = required_str(object, "employee")?;
-            let capability = required_str(object, "capability")?;
+            let employee = required_field(&args.employee, "employee")?;
+            let capability = required_field(&args.capability, "capability")?;
             let effect = if action == "grant" {
                 OverrideEffect::Grant
             } else {
@@ -151,8 +162,8 @@ fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult
             json!({"employee": employee, "capability": capability, "effect": action, "status": "updated"})
         }
         "clear_override" => {
-            let employee = required_str(object, "employee")?;
-            let capability = required_str(object, "capability")?;
+            let employee = required_field(&args.employee, "employee")?;
+            let capability = required_field(&args.capability, "capability")?;
             clear_override(
                 &mut ctx.permissions,
                 &ctx.org,
@@ -164,13 +175,14 @@ fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult
             json!({"employee": employee, "capability": capability, "status": "cleared"})
         }
         "set_supervisor" => {
-            let department_id = required_i64(object, "department_id")?;
-            let supervisor = match object.get("supervisor") {
-                None => None,
-                Some(Value::Null) => None,
-                Some(Value::String(value)) if !value.trim().is_empty() => Some(value.as_str()),
-                Some(_) => return Err(invalid("supervisor must be an employee id or null")),
-            };
+            let department_id = args
+                .department_id
+                .ok_or_else(|| invalid("department_id must be an integer"))?;
+            let supervisor = args
+                .supervisor
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
             validate_department_supervisor(
                 &ctx.permissions,
                 &ctx.org,
@@ -206,13 +218,10 @@ fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult
             json!({"department_id": department_id, "supervisor": supervisor, "status": "updated"})
         }
         "audit" => {
-            let limit = match object.get("limit") {
+            let limit = match args.limit {
                 None => 50,
-                Some(value) => value
-                    .as_u64()
-                    .filter(|value| (1..=500).contains(value))
-                    .ok_or_else(|| invalid("limit must be between 1 and 500"))?
-                    as usize,
+                Some(value) if (1..=500).contains(&value) => value as usize,
+                Some(_) => return Err(invalid("limit must be between 1 and 500")),
             };
             let entries = ctx.permissions.audit(limit).map_err(tool_error)?;
             json!({
@@ -229,31 +238,15 @@ fn execute(ctx: &mut CompanyPermissionContext, arguments: &Value) -> AgentResult
         }
         _ => return Err(invalid("unsupported action")),
     };
-    serde_json::to_string(&result).map_err(|error| invalid(&format!("serialize result: {error}")))
+    Ok(result)
 }
 
-fn required_str<'a>(object: &'a serde_json::Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
+fn required_field<'a>(value: &'a Option<String>, name: &str) -> AgentResult<&'a str> {
+    value
+        .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn required_u32(object: &serde_json::Map<String, Value>, key: &str) -> AgentResult<u32> {
-    object
-        .get(key)
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| invalid(&format!("{key} must be a positive integer")))
-}
-
-fn required_i64(object: &serde_json::Map<String, Value>, key: &str) -> AgentResult<i64> {
-    object
-        .get(key)
-        .and_then(Value::as_i64)
-        .ok_or_else(|| invalid(&format!("{key} must be an integer")))
+        .ok_or_else(|| invalid(&format!("{name} must be a non-empty string")))
 }
 
 fn invalid(message: &str) -> AgentError {

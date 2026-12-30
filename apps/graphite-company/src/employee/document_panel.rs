@@ -1,4 +1,6 @@
-//! Company document list and Markdown preview panel for the workbench side bar.
+//! Company document / skill list and Markdown preview panel for the workbench
+//! side bar. Documents and skills use separate canvases but share the same
+//! left-list, right-detail presentation.
 
 use crate::company_workbench::workspace_store::{CompanyDocument, CompanyWorkspace};
 use gpui_kit::{
@@ -17,7 +19,32 @@ pub(super) enum DocumentPanelEvent {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DocumentCanvas {
+    Documents,
+    Skills,
+}
+
+impl DocumentCanvas {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Documents => "公司文档",
+            Self::Skills => "技能",
+        }
+    }
+
+    fn empty_message(self) -> &'static str {
+        match self {
+            Self::Documents => {
+                "暂无公司文档。可以在总智能体对话中通过 company.document 工具创建文档，然后点击刷新。"
+            }
+            Self::Skills => "暂无技能节点。员工档案中的技能或市场安装的技能会出现在这里。",
+        }
+    }
+}
+
 pub(super) struct DocumentPanel {
+    canvas: DocumentCanvas,
     documents: Option<Result<Vec<CompanyDocument>, String>>,
     selected: Option<NodeId>,
     loading: bool,
@@ -31,12 +58,14 @@ impl EventEmitter<DocumentPanelEvent> for DocumentPanel {}
 impl DocumentPanel {
     pub(super) fn new_with_selection(
         window: &mut Window,
+        canvas: DocumentCanvas,
         selected: Option<NodeId>,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut panel = Self {
+            canvas,
             documents: None,
             selected,
             loading: false,
@@ -48,16 +77,21 @@ impl DocumentPanel {
         panel
     }
 
+    pub(super) fn canvas(&self) -> DocumentCanvas {
+        self.canvas
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
         self.loading = true;
         cx.notify();
+        let canvas = self.canvas;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { load_documents() })
+                .spawn(async move { load_documents(canvas) })
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 panel.loading = false;
@@ -114,12 +148,19 @@ impl DocumentPanel {
     }
 }
 
-fn load_documents() -> Result<Vec<CompanyDocument>, String> {
+fn load_documents(canvas: DocumentCanvas) -> Result<Vec<CompanyDocument>, String> {
     let workspace = CompanyWorkspace::new(pg_config::FileConfigStore::default_directory());
-    let documents = workspace
-        .open_documents()
-        .map_err(|error| error.to_string())?;
-    documents.list().map_err(|error| error.to_string())
+    let documents = match canvas {
+        DocumentCanvas::Documents => workspace.open_documents(),
+        DocumentCanvas::Skills => workspace.open_skills(),
+    }
+    .map_err(|error| error.to_string())?;
+    let mut documents = documents.list().map_err(|error| error.to_string())?;
+    documents.retain(|doc| match canvas {
+        DocumentCanvas::Documents => !doc.is_skill(),
+        DocumentCanvas::Skills => doc.is_skill(),
+    });
+    Ok(documents)
 }
 
 impl Render for DocumentPanel {
@@ -139,7 +180,7 @@ impl Render for DocumentPanel {
                 div()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("公司文档"),
+                    .child(self.canvas.title()),
             )
             .child(div().flex_1())
             .child(self.button("document-refresh", "刷新", cx, |panel, cx| {
@@ -151,19 +192,19 @@ impl Render for DocumentPanel {
                 .p(px(22.))
                 .text_size(px(12.))
                 .text_color(theme.muted_foreground)
-                .child("正在读取公司文档…")
+                .child(format!("正在读取{}…", self.canvas.title()))
                 .into_any_element(),
             Some(Err(error)) => div()
                 .p(px(22.))
                 .text_size(px(12.))
                 .text_color(theme.danger)
-                .child(format!("读取公司文档失败 · {error}"))
+                .child(format!("读取{}失败 · {error}", self.canvas.title()))
                 .into_any_element(),
             Some(Ok(documents)) if documents.is_empty() => div()
                 .p(px(22.))
                 .text_size(px(12.))
                 .text_color(theme.muted_foreground)
-                .child("暂无公司文档。可以在总智能体对话中通过 company.document 工具创建文档，然后点击刷新。")
+                .child(self.canvas.empty_message())
                 .into_any_element(),
             Some(Ok(documents)) => {
                 let selected = self
@@ -174,56 +215,74 @@ impl Render for DocumentPanel {
                 for (index, doc) in documents.iter().enumerate() {
                     let id = doc.document_id;
                     let active = Some(id) == selected.map(|doc| doc.document_id);
-                    list = list.child(
+                    let mut title_row = h_flex().w_full().gap_2().items_center().child(
                         div()
-                            .id(ElementId::named_usize("company-document-item", index))
-                            .w_full()
-                            .rounded(px(7.))
-                            .px_2()
-                            .py_1()
-                            .cursor_pointer()
-                            .when(active, |item| {
-                                item.bg(theme.primary.alpha(0.14))
-                                    .text_color(theme.primary)
-                            })
-                            .when(!active, |item| item.hover(|s| s.bg(theme.muted)))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(doc.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!("v{}", doc.version)),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                panel.select(id, cx);
-                            })),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(doc.title.clone()),
                     );
+                    if doc.is_skill() {
+                        title_row = title_row.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(4.))
+                                .px(px(4.))
+                                .py(px(0.))
+                                .text_size(px(10.))
+                                .bg(theme.primary.alpha(0.12))
+                                .text_color(theme.primary)
+                                .child("技能"),
+                        );
+                    }
+                    let item = v_flex()
+                        .id(ElementId::named_usize("company-document-item", index))
+                        .w_full()
+                        .gap_1()
+                        .rounded(px(7.))
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .when(active, |item| {
+                            item.bg(theme.primary.alpha(0.14)).text_color(theme.primary)
+                        })
+                        .when(!active, |item| item.hover(|s| s.bg(theme.muted)))
+                        .child(title_row)
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "{} · v{}",
+                                    if doc.is_skill() {
+                                        "技能节点"
+                                    } else {
+                                        "文档"
+                                    },
+                                    doc.version
+                                )),
+                        )
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.select(id, cx);
+                        }));
+                    list = list.child(item);
                 }
-                let list_view = div()
+                let list_view = v_flex()
+                    .id("company-document-sidebar")
                     .relative()
-                    .w_full()
-                    .max_h(px(150.))
+                    .w(px(200.))
+                    .h_full()
                     .flex_shrink_0()
-                    .border_b_1()
+                    .border_r_1()
                     .border_color(theme.border)
+                    .bg(theme.muted.alpha(0.12))
                     .child(
                         div()
                             .id("company-document-list")
+                            .flex_1()
+                            .min_h_0()
                             .w_full()
-                            .max_h(px(150.))
                             .overflow_y_scroll()
                             .track_scroll(&self.list_scroll)
                             .child(list),
@@ -239,36 +298,85 @@ impl Render for DocumentPanel {
                     .w_full()
                     .text_size(px(13.))
                     .text_color(theme.foreground);
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
+                    let mut meta = h_flex()
                         .w_full()
                         .gap_2()
-                        .p_3()
+                        .items_center()
                         .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(15.))
-                                        .child(doc.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!(
-                                            "{} · v{}",
-                                            doc.document_id, doc.version
-                                        )),
-                                ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(15.))
+                                .child(doc.title.clone()),
                         )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{} · v{}", doc.document_id, doc.version)),
+                        );
+                    if let Some(skill) = &doc.skill {
+                        meta = meta.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(4.))
+                                .px(px(5.))
+                                .py(px(1.))
+                                .text_size(px(11.))
+                                .bg(if skill.enabled {
+                                    theme.primary.alpha(0.12)
+                                } else {
+                                    theme.muted
+                                })
+                                .text_color(if skill.enabled {
+                                    theme.primary
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(format!(
+                                    "{} · {}",
+                                    skill.skill_id,
+                                    if skill.enabled {
+                                        "已启用"
+                                    } else {
+                                        "已停用"
+                                    }
+                                )),
+                        );
+                    }
+                    let mut detail = v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .gap_2()
+                        .p_3()
+                        .child(meta);
+                    if let Some(skill) = &doc.skill {
+                        let source = if skill.source_kind.is_empty() {
+                            "本地".to_owned()
+                        } else {
+                            format!("{} {}", skill.source_kind, skill.source_uri)
+                        };
+                        detail = detail.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "来源：{} · {}",
+                                    source.trim(),
+                                    if skill.description.is_empty() {
+                                        "暂无描述"
+                                    } else {
+                                        skill.description.as_str()
+                                    }
+                                )),
+                        );
+                    }
+                    detail
                         .child(
                             div()
                                 .relative()
@@ -287,9 +395,17 @@ impl Render for DocumentPanel {
                         )
                         .into_any_element()
                 } else {
-                    div().into_any_element()
+                    h_flex()
+                        .flex_1()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child("从左侧列表选择一个文档查看内容")
+                        .into_any_element()
                 };
-                v_flex()
+                h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()

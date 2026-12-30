@@ -1,11 +1,13 @@
 //! Company project node tools backed by independent project canvases.
 
 use graphite_company_model::Priority;
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::DirectoryCompany;
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
@@ -167,14 +169,111 @@ impl ProjectTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ProjectArgs {
+    Query(ProjectQueryArgs),
+    Register(ProjectRegisterArgs),
+    Update(ProjectUpdateArgs),
+    Archive(ProjectArchiveArgs),
+    Delete(ProjectDeleteArgs),
+    Clone(ProjectCloneArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectQueryArgs {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRegisterArgs {
+    pub name: String,
+    pub root_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_dir: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectUpdateArgs {
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectArchiveArgs {
+    pub action: String,
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDeleteArgs {
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectCloneArgs {
+    pub repository: String,
+    pub root_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+}
+
 impl Tool<CompanyPermissionContext> for ProjectTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = ProjectArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            ProjectOp::Query => schema_for_type::<ProjectQueryArgs>(),
+            ProjectOp::Register => schema_for_type::<ProjectRegisterArgs>(),
+            ProjectOp::Update => schema_for_type::<ProjectUpdateArgs>(),
+            ProjectOp::Archive => schema_for_type::<ProjectArchiveArgs>(),
+            ProjectOp::Delete => schema_for_type::<ProjectDeleteArgs>(),
+            ProjectOp::Clone => schema_for_type::<ProjectCloneArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -187,55 +286,73 @@ impl Tool<CompanyPermissionContext> for ProjectTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<ProjectArgs> {
+        match self.op {
+            ProjectOp::Query => serde_json::from_value::<ProjectQueryArgs>(arguments)
+                .map(ProjectArgs::Query)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            ProjectOp::Register => serde_json::from_value::<ProjectRegisterArgs>(arguments)
+                .map(ProjectArgs::Register)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            ProjectOp::Update => serde_json::from_value::<ProjectUpdateArgs>(arguments)
+                .map(ProjectArgs::Update)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            ProjectOp::Archive => serde_json::from_value::<ProjectArchiveArgs>(arguments)
+                .map(ProjectArgs::Archive)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            ProjectOp::Delete => serde_json::from_value::<ProjectDeleteArgs>(arguments)
+                .map(ProjectArgs::Delete)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            ProjectOp::Clone => serde_json::from_value::<ProjectCloneArgs>(arguments)
+                .map(ProjectArgs::Clone)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: ProjectArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        let value = match self.op {
-            ProjectOp::Query => query(ctx, object)?,
-            ProjectOp::Register => register(ctx, object)?,
-            ProjectOp::Update => update(ctx, object)?,
-            ProjectOp::Archive => archive(ctx, object)?,
-            ProjectOp::Delete => delete(ctx, object)?,
-            ProjectOp::Clone => clone_project(ctx, object)?,
+        let value = match args {
+            ProjectArgs::Query(args) => query(ctx, &args)?,
+            ProjectArgs::Register(args) => register(ctx, &args)?,
+            ProjectArgs::Update(args) => update(ctx, &args)?,
+            ProjectArgs::Archive(args) => archive(ctx, &args)?,
+            ProjectArgs::Delete(args) => delete(ctx, &args)?,
+            ProjectArgs::Clone(args) => clone_project(ctx, &args)?,
         };
-        serde_json::to_string(&value)
-            .map_err(|error| invalid(&format!("serialize result: {error}")))
+        Ok(ToolOutput::json(value))
     }
 }
 
 fn clone_project(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &ProjectCloneArgs,
 ) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "repository",
-            "root_path",
-            "fork",
-            "name",
-            "description",
-            "default_branch",
-            "priority",
-        ],
-    )?;
-    require_keys(object, &["repository", "root_path"])?;
-    let repository = required_str(object, "repository")?;
-    let root_path = required_str(object, "root_path")?;
-    let fork = optional_bool(object, "fork")?.unwrap_or(false);
-    let name = optional_str(object, "name")?;
-    let description = optional_str(object, "description")?;
-    let default_branch = optional_str(object, "default_branch")?;
-    let priority = optional_priority(object)?.unwrap_or_default();
+    let repository = required_str(&args.repository, "repository")?;
+    let root_path = required_str(&args.root_path, "root_path")?;
+    let fork = args.fork.unwrap_or(false);
+    let name = args.name.as_deref().map(str::trim);
+    let description = args.description.as_deref().map(str::trim);
+    let default_branch = args.default_branch.as_deref().map(str::trim);
+    let priority = optional_priority(args.priority.as_deref())?.unwrap_or_default();
     let input = CloneProjectInput {
         repository,
         root_path,
@@ -266,17 +383,15 @@ fn clone_project(
     }))
 }
 
-fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["action", "project_id"])?;
+fn query(ctx: &CompanyPermissionContext, args: &ProjectQueryArgs) -> AgentResult<Value> {
     let company = open_company(ctx)?;
-    match required_str(object, "action")? {
+    match args.action.trim() {
         "list" => {
             let projects = company.projects().map_err(tool_error)?;
             Ok(json!({"count": projects.len(), "projects": projects}))
         }
         "get" => {
-            require_keys(object, &["project_id"])?;
-            let key = required_str(object, "project_id")?;
+            let key = required_str(args.project_id.as_deref().unwrap_or(""), "project_id")?;
             let project = company.project(key).map_err(tool_error)?;
             Ok(json!({"project": project}))
         }
@@ -284,22 +399,10 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
     }
 }
 
-fn register(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "name",
-            "root_path",
-            "create_dir",
-            "default_branch",
-            "description",
-            "priority",
-        ],
-    )?;
-    require_keys(object, &["name", "root_path"])?;
-    let name = required_str(object, "name")?;
-    let root = required_str(object, "root_path")?;
-    let create_dir = optional_bool(object, "create_dir")?.unwrap_or(false);
+fn register(ctx: &mut CompanyPermissionContext, args: &ProjectRegisterArgs) -> AgentResult<Value> {
+    let name = required_str(&args.name, "name")?;
+    let root = required_str(&args.root_path, "root_path")?;
+    let create_dir = args.create_dir.unwrap_or(false);
     if create_dir {
         let path = std::path::Path::new(root.trim());
         if !path.is_absolute() {
@@ -310,9 +413,9 @@ fn register(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> 
                 .map_err(|error| invalid(&format!("create project directory failed: {error}")))?;
         }
     }
-    let branch = optional_str(object, "default_branch")?.unwrap_or("");
-    let description = optional_str(object, "description")?.unwrap_or("");
-    let priority = optional_priority(object)?.unwrap_or_default();
+    let branch = args.default_branch.as_deref().map(str::trim).unwrap_or("");
+    let description = args.description.as_deref().map(str::trim).unwrap_or("");
+    let priority = optional_priority(args.priority.as_deref())?.unwrap_or_default();
     let company = open_company(ctx)?;
     let id = company
         .add_project(name, root, branch, description, priority)
@@ -330,28 +433,27 @@ fn register(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> 
     Ok(json!({"project_id": id, "project": project}))
 }
 
-fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "project_id",
-            "name",
-            "root_path",
-            "default_branch",
-            "description",
-            "priority",
-        ],
-    )?;
-    require_keys(object, &["project_id"])?;
-    let id = required_str(object, "project_id")?.to_owned();
+fn update(ctx: &mut CompanyPermissionContext, args: &ProjectUpdateArgs) -> AgentResult<Value> {
+    let id = required_str(&args.project_id, "project_id")?.to_owned();
     let company = open_company(ctx)?;
     let current = company.project(&id).map_err(tool_error)?;
-    let name = optional_str(object, "name")?.unwrap_or(&current.name);
-
-    let root = optional_str(object, "root_path")?.unwrap_or(&current.root_path);
-    let branch = optional_str(object, "default_branch")?.unwrap_or(&current.default_branch);
-    let description = optional_str(object, "description")?.unwrap_or(&current.description);
-    let priority = optional_priority(object)?.unwrap_or(current.priority);
+    let name = args.name.as_deref().map(str::trim).unwrap_or(&current.name);
+    let root = args
+        .root_path
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&current.root_path);
+    let branch = args
+        .default_branch
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&current.default_branch);
+    let description = args
+        .description
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&current.description);
+    let priority = optional_priority(args.priority.as_deref())?.unwrap_or(current.priority);
     company
         .update_project(
             &current.project_id,
@@ -375,15 +477,13 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
     Ok(json!({"project": project}))
 }
 
-fn archive(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["action", "project_id"])?;
-    require_keys(object, &["action", "project_id"])?;
-    let archives = match required_str(object, "action")? {
+fn archive(ctx: &mut CompanyPermissionContext, args: &ProjectArchiveArgs) -> AgentResult<Value> {
+    let archives = match required_str(&args.action, "action")? {
         "archive" => true,
         "restore" => false,
         other => return Err(invalid(&format!("unknown action {other}"))),
     };
-    let key = required_str(object, "project_id")?;
+    let key = required_str(&args.project_id, "project_id")?;
     let company = open_company(ctx)?;
     let current = company.project(key).map_err(tool_error)?;
     company
@@ -403,10 +503,8 @@ fn archive(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> A
     Ok(json!({"project": project}))
 }
 
-fn delete(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["project_id"])?;
-    require_keys(object, &["project_id"])?;
-    let key = required_str(object, "project_id")?;
+fn delete(ctx: &mut CompanyPermissionContext, args: &ProjectDeleteArgs) -> AgentResult<Value> {
+    let key = required_str(&args.project_id, "project_id")?;
     let company = open_company(ctx)?;
     let current = company.project(key).map_err(tool_error)?;
     company
@@ -446,51 +544,19 @@ fn audit(
         .map_err(|error| tool_error(error.to_string()))
 }
 
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(&format!("unknown argument {key}")));
+fn required_str<'a>(value: &'a str, key: &str) -> AgentResult<&'a str> {
+    let value = value.trim();
+    if value.is_empty() {
+        Err(invalid(&format!("{key} must be a non-empty string")))
+    } else {
+        Ok(value)
     }
-    Ok(())
 }
 
-fn require_keys(object: &Map<String, Value>, required: &[&str]) -> AgentResult<()> {
-    if let Some(key) = required.iter().find(|key| !object.contains_key(**key)) {
-        return Err(invalid(&format!("missing argument {key}")));
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn optional_bool(object: &Map<String, Value>, key: &str) -> AgentResult<Option<bool>> {
-    match object.get(key) {
+fn optional_priority(value: Option<&str>) -> AgentResult<Option<Priority>> {
+    match value {
         None => Ok(None),
-        Some(value) => value
-            .as_bool()
-            .map(Some)
-            .ok_or_else(|| invalid(&format!("{key} must be a boolean"))),
-    }
-}
-
-fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.trim())),
-        Some(_) => Err(invalid(&format!("{key} must be a string"))),
-    }
-}
-
-fn optional_priority(object: &Map<String, Value>) -> AgentResult<Option<Priority>> {
-    match optional_str(object, "priority")? {
-        None => Ok(None),
-        Some(value) => Priority::parse(value)
+        Some(value) => Priority::parse(value.trim())
             .map(Some)
             .ok_or_else(|| invalid("priority must be low, normal, high or urgent")),
     }

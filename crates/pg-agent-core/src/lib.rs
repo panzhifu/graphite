@@ -45,7 +45,8 @@ pub use knowledge::{
 };
 pub use loop_engine::{
     AgentLoop, Message, MockModelAdapter, ModelAction, ModelAdapter, ModelRequest, ModelResponse,
-    PeerMessageInput, TokenUsage, TurnEndReason,
+    PeerMessageInput, StopReason, TokenUsage, TurnEndReason, TurnHook, TurnHookPayload,
+    format_interjection,
 };
 pub use mcp::{
     McpClient, McpConfig, McpRemoteTool, McpServerConfig, McpToolBridge, McpToolDispatcher,

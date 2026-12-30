@@ -5,6 +5,8 @@ pub mod employee_node;
 pub mod markdown;
 pub mod priority;
 pub mod project_node;
+pub mod skill_node;
+pub mod skill_package;
 
 pub use content::{CONTENT_VERSION, CompanyContent, ContentError, DISPLAY_CARD, TEXT_CARD};
 pub use document_node::{DOCUMENT_NODE_VERSION, DocumentNode};
@@ -26,3 +28,7 @@ pub use priority::Priority;
 pub use project_node::{
     InvalidProjectId, PROJECT_NODE_VERSION, ProjectId, ProjectNode, ProjectStatus,
 };
+pub use skill_node::{
+    SKILL_DOCUMENT_VERSION, SkillDocument, SkillResource, valid_resource_path, valid_skill_id,
+};
+pub use skill_package::{SkillPackageManifest, parse_skill_md};

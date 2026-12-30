@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
+    StopReason,
     cancel::CancellationToken,
     chat_wire::{append_name, local_name, request_body},
     error::{AgentError, AgentResult},
@@ -107,6 +108,18 @@ pub(crate) fn stream_http(
     }
 }
 
+fn parse_tool_arguments(raw: &str, name: &str, stop_reason: StopReason) -> AgentResult<Value> {
+    match serde_json::from_str(raw) {
+        Ok(value) => Ok(value),
+        Err(_) if stop_reason == StopReason::Length => Ok(serde_json::json!({
+            "__truncated_arguments": raw,
+        })),
+        Err(_) => Err(AgentError::InvalidEvent(format!(
+            "invalid tool arguments for {name}"
+        ))),
+    }
+}
+
 pub struct DeepSeekAdapter {
     config: DeepSeekConfig,
 }
@@ -162,6 +175,7 @@ impl DeepSeekAdapter {
                 "DeepSeek response has no choices".into(),
             ));
         };
+        let stop_reason = StopReason::from_openai(choice.finish_reason.as_deref());
 
         if let Some(content) = choice.message.content.as_ref()
             && !content.trim().is_empty()
@@ -171,13 +185,11 @@ impl DeepSeekAdapter {
 
         if let Some(tool_calls) = choice.message.tool_calls.as_ref() {
             for call in tool_calls {
-                let arguments: Value =
-                    serde_json::from_str(&call.function.arguments).map_err(|_| {
-                        AgentError::InvalidEvent(format!(
-                            "invalid tool arguments for {}",
-                            call.function.name
-                        ))
-                    })?;
+                let arguments = parse_tool_arguments(
+                    &call.function.arguments,
+                    &call.function.name,
+                    stop_reason,
+                )?;
                 actions.push(ModelAction::ToolCall {
                     name: local_name(&call.function.name)?,
                     arguments,
@@ -187,7 +199,11 @@ impl DeepSeekAdapter {
 
         let usage = response.usage.map(DeepSeekUsage::into_token_usage);
 
-        Ok(ModelResponse { actions, usage })
+        Ok(ModelResponse {
+            actions,
+            usage,
+            stop_reason,
+        })
     }
 }
 
@@ -255,6 +271,8 @@ struct DeepSeekResponse {
 #[derive(Debug, Deserialize)]
 struct DeepSeekChoice {
     message: DeepSeekMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,6 +311,7 @@ impl DeepSeekAdapter {
         let mut full_text = String::new();
         let mut tool_calls: BTreeMap<usize, StreamToolCallAccumulator> = BTreeMap::new();
         let mut usage = None;
+        let mut stop_reason = None;
 
         for line_result in reader.lines() {
             check_cancelled(cancellation)?;
@@ -317,6 +336,9 @@ impl DeepSeekAdapter {
             let Some(choice) = chunk.choices.first() else {
                 continue;
             };
+            if choice.finish_reason.is_some() {
+                stop_reason = choice.finish_reason.clone();
+            }
 
             if let Some(reasoning) = choice.delta.reasoning_content.as_ref()
                 && !reasoning.is_empty()
@@ -357,20 +379,20 @@ impl DeepSeekAdapter {
             actions.push(ModelAction::Text(full_text));
         }
 
+        let stop_reason = StopReason::from_openai(stop_reason.as_deref());
         for call in tool_calls.into_values() {
-            let arguments: Value = serde_json::from_str(&call.arguments).map_err(|_| {
-                AgentError::InvalidEvent(format!(
-                    "invalid streamed tool arguments for {}",
-                    call.name
-                ))
-            })?;
+            let arguments = parse_tool_arguments(&call.arguments, &call.name, stop_reason)?;
             actions.push(ModelAction::ToolCall {
                 name: local_name(&call.name)?,
                 arguments,
             });
         }
 
-        let response = ModelResponse { actions, usage };
+        let response = ModelResponse {
+            actions,
+            usage,
+            stop_reason,
+        };
         check_cancelled(cancellation)?;
         on_event(ModelStreamEvent::Done(response.clone()))?;
         Ok(response)
@@ -386,6 +408,8 @@ struct DeepSeekStreamChunk {
 #[derive(Debug, Deserialize)]
 struct DeepSeekStreamChoice {
     delta: DeepSeekDelta,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,6 +485,7 @@ mod tests {
                 description: "Echo".into(),
                 parameters: json!({"type": "object"}),
                 risk: ToolRisk::ReadOnly,
+                ..Default::default()
             }],
         }
     }

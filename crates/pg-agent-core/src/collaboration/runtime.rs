@@ -239,6 +239,13 @@ fn outcome(result: &AgentResult<TurnEndReason>) -> (AgentStatus, AgentMessageKin
             AgentMessageKind::MaxSteps,
             "step limit reached",
         ),
+        Ok(TurnEndReason::Stalled) => (AgentStatus::Failed, AgentMessageKind::Failed, "stalled"),
+        Ok(TurnEndReason::Error) => (AgentStatus::Failed, AgentMessageKind::Failed, "error"),
+        Ok(TurnEndReason::ContextOverflow) => (
+            AgentStatus::Failed,
+            AgentMessageKind::Failed,
+            "context_overflow",
+        ),
         Err(AgentError::Cancelled) | Ok(TurnEndReason::Cancelled) => (
             AgentStatus::Cancelled,
             AgentMessageKind::Cancelled,

@@ -134,7 +134,7 @@ pub(crate) fn panel(node: &Node) -> Option<&'static Panel> {
     use graphite_company_model::{CompanyContent, DISPLAY_CARD, TEXT_CARD};
     match node.kind {
         DISPLAY_CARD | TEXT_CARD => match CompanyContent::read(node).ok()? {
-            CompanyContent::Document(_) => Some(document_panel()),
+            CompanyContent::Document(_) | CompanyContent::Skill(_) => Some(document_panel()),
             _ => Some(employee_panel()),
         },
         kind if graphite_notes::is_note(kind) && !graphite_notes::editable(node) => None,
@@ -297,7 +297,7 @@ pub(crate) fn cell_text(node: &Node, key: &str) -> String {
 pub(crate) fn company_title(doc: &Document, id: NodeId, text: &str) -> Option<Cmd> {
     use graphite_company_model::CompanyContent;
     let key = match CompanyContent::read(doc.nodes().get(id)?).ok()? {
-        CompanyContent::Document(_) => "document.title",
+        CompanyContent::Document(_) | CompanyContent::Skill(_) => "document.title",
         _ => return None,
     };
     CompanyContent::edit_field(doc, id, key, text.to_owned())

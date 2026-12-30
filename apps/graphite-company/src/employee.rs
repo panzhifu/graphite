@@ -1,3 +1,4 @@
+mod asset_panel;
 #[cfg(feature = "agent")]
 mod chat;
 mod document_panel;
@@ -24,6 +25,7 @@ use crate::{
     canvas_view,
     employee_scene::{Scene, Spot},
 };
+use asset_panel::AssetPanel;
 use document_panel::DocumentPanel;
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, MouseButton,
@@ -83,6 +85,7 @@ pub(crate) struct EmployeeView {
     panel: Option<Entity<organization::Management>>,
     task_panel: Option<Entity<TaskPanel>>,
     document_panel: Option<Entity<DocumentPanel>>,
+    asset_panel: Option<Entity<AssetPanel>>,
     plugin_panel: Option<Entity<PluginPanel>>,
     project_canvas: Option<Entity<ProjectCanvas>>,
     project_diff: Option<Entity<ProjectDiffPanel>>,
@@ -152,6 +155,7 @@ impl EmployeeView {
             panel: None,
             task_panel: None,
             document_panel: None,
+            asset_panel: None,
             plugin_panel: None,
             project_canvas: None,
             project_diff: None,
@@ -332,6 +336,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
+        self.asset_panel = None;
         self.plugin_panel = None;
         self.project_canvas = None;
         self.project_diff = None;
@@ -389,6 +394,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
+        self.asset_panel = None;
         self.plugin_panel = None;
         self.project_canvas = None;
         self.project_diff = None;

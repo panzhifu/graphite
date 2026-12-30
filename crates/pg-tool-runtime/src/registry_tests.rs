@@ -1,6 +1,17 @@
 use super::*;
-use pg_tool_api::ToolRisk;
+use pg_tool_api::{ToolCapabilities, ToolRisk};
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::json;
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EchoArgs {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    allowed: Option<bool>,
+}
 
 #[derive(Default)]
 struct State {
@@ -12,30 +23,32 @@ struct Echo {
 }
 
 impl Tool<State> for Echo {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "echo.echo".into(),
-            description: "echo".into(),
-            parameters: json!({"type": "object"}),
-            risk: ToolRisk::ReadOnly,
-        }
+    type Args = EchoArgs;
+    type Output = String;
+
+    fn name(&self) -> &str {
+        "echo.echo"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "echo".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
     }
 
     fn capability(&self) -> Option<ToolCapability> {
         self.capability.clone()
     }
 
-    fn execute(
-        &self,
-        ctx: &mut State,
-        call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+    fn execute(&self, ctx: &mut State, call: &ToolCall<'_>, args: EchoArgs) -> AgentResult<String> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
+        let _ = args.allowed;
         ctx.calls += 1;
-        Ok(arguments["text"].as_str().unwrap_or("").to_owned())
+        Ok(args.text.unwrap_or_default())
     }
 }
 
@@ -282,20 +295,26 @@ fn resolved_set_invalidates_after_replacement() {
 struct Labeled(&'static str);
 
 impl Tool<State> for Labeled {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "echo.echo".into(),
-            description: self.0.into(),
-            parameters: json!({"type": "object"}),
-            risk: ToolRisk::ReadOnly,
-        }
+    type Args = EchoArgs;
+    type Output = String;
+
+    fn name(&self) -> &str {
+        "echo.echo"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.0.into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
     }
 
     fn execute(
         &self,
         ctx: &mut State,
         _call: &ToolCall<'_>,
-        _arguments: &Value,
+        _args: EchoArgs,
     ) -> AgentResult<String> {
         ctx.calls += 1;
         Ok(self.0.to_owned())
@@ -375,20 +394,26 @@ fn scoped_restrictions_and_render_projection() {
 struct Derived;
 
 impl Tool<State> for Derived {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "derived.tool".into(),
-            description: "derived capability".into(),
-            parameters: json!({"type": "object"}),
-            risk: ToolRisk::ReadOnly,
-        }
+    type Args = EchoArgs;
+    type Output = String;
+
+    fn name(&self) -> &str {
+        "derived.tool"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "derived capability".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
     }
 
     fn execute(
         &self,
         ctx: &mut State,
         _call: &ToolCall<'_>,
-        _arguments: &Value,
+        _args: EchoArgs,
     ) -> AgentResult<String> {
         ctx.calls += 1;
         Ok("derived".into())
@@ -436,13 +461,19 @@ struct StructuredOutput {
 }
 
 impl Tool<State> for StructuredOutput {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "structured.output".into(),
-            description: "structured output".into(),
-            parameters: json!({"type": "object"}),
-            risk: ToolRisk::ReadOnly,
-        }
+    type Args = EchoArgs;
+    type Output = String;
+
+    fn name(&self) -> &str {
+        "structured.output"
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "structured output".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
     }
 
     fn output(&self) -> pg_tool_api::ToolOutputSpec {
@@ -460,7 +491,7 @@ impl Tool<State> for StructuredOutput {
         &self,
         _ctx: &mut State,
         _call: &ToolCall<'_>,
-        _arguments: &Value,
+        _args: EchoArgs,
     ) -> AgentResult<String> {
         if self.valid {
             Ok(r#"{"ok":true}"#.into())
@@ -494,22 +525,30 @@ fn output_schema_validation_rejects_nonconforming_output() {
 
 struct TimedTool;
 impl Tool<State> for TimedTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "timed.tool".into(),
-            description: "timed".into(),
-            parameters: json!({"type": "object"}),
-            risk: ToolRisk::ReadOnly,
-        }
+    type Args = EchoArgs;
+    type Output = String;
+
+    fn name(&self) -> &str {
+        "timed.tool"
     }
-    fn timeout(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_millis(1))
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "timed".into()
     }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities::from_risk(self.risk()).with_timeout_ms(1)
+    }
+
     fn execute(
         &self,
         _ctx: &mut State,
         _call: &ToolCall<'_>,
-        _arguments: &Value,
+        _args: EchoArgs,
     ) -> AgentResult<String> {
         std::thread::sleep(std::time::Duration::from_millis(5));
         Ok("late".into())
@@ -554,4 +593,98 @@ fn timeout_and_around_hooks_are_applied_around_the_tool_body() {
         .unwrap();
     assert_eq!(output, "wrapped:hi");
     assert_eq!(state.calls, 1);
+}
+
+struct ContextEcho;
+
+impl Tool<State> for ContextEcho {
+    type Args = EchoArgs;
+    type Output = String;
+
+    fn name(&self) -> &str {
+        "context.echo"
+    }
+
+    fn description(&self, ctx: &ListToolsContext) -> String {
+        format!("viewer={}", ctx.actor.as_deref().unwrap_or("none"))
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        use pg_tool_api::{ToolConcurrency, ToolScope};
+        ToolCapabilities {
+            read_only: true,
+            destructive: false,
+            scope: ToolScope::Read,
+            concurrency: ToolConcurrency::ParallelSafe,
+            timeout_ms: Some(1500),
+            supports_cancel: true,
+            streaming: true,
+        }
+    }
+
+    fn should_list(&self, ctx: &ListToolsContext) -> bool {
+        ctx.attributes.get("hide").map(String::as_str) != Some("true")
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut State,
+        _call: &ToolCall<'_>,
+        _args: EchoArgs,
+    ) -> AgentResult<String> {
+        ctx.calls += 1;
+        Ok("context".into())
+    }
+}
+
+#[test]
+fn list_context_drives_description_filtering_and_capabilities() {
+    let mut registry = ToolRegistry::<State, &str>::new().with_authorizer(|_, _, _| true);
+    registry.register(ContextEcho);
+    let visible = ListToolsContext::new().with_actor("alice");
+    let specs = registry.discover_with_context(&"agent", &ToolRestriction::default(), &visible);
+    assert_eq!(specs.len(), 1);
+    assert_eq!(specs[0].description, "viewer=alice");
+    assert_eq!(
+        specs[0].capabilities.concurrency,
+        pg_tool_api::ToolConcurrency::ParallelSafe
+    );
+    assert_eq!(specs[0].capabilities.timeout_ms, Some(1500));
+    assert!(specs[0].capabilities.supports_cancel);
+    assert!(specs[0].capabilities.streaming);
+
+    let hidden = ListToolsContext::new()
+        .with_actor("bob")
+        .with_attribute("hide", "true");
+    assert!(
+        registry
+            .discover_with_context(&"agent", &ToolRestriction::default(), &hidden)
+            .is_empty()
+    );
+    assert!(
+        registry
+            .resolve_with_context(&"agent", &ToolRestriction::default(), &hidden)
+            .is_empty()
+    );
+}
+
+#[test]
+fn terminal_only_and_progress_stream_items() {
+    use crate::{ToolStreamItem, terminal_only, with_progress};
+    let items = terminal_only::<String>(Ok("ok".into()));
+    assert!(matches!(
+        items.as_slice(),
+        [ToolStreamItem::Terminal(Ok(value))] if value == "ok"
+    ));
+    let items = with_progress(
+        [pg_tool_api::ToolProgress::text("working")],
+        Ok::<String, AgentError>("done".into()),
+    );
+    assert_eq!(items.len(), 2);
+    assert!(matches!(items[0], ToolStreamItem::Progress(_)));
+    assert!(matches!(items[1], ToolStreamItem::Terminal(Ok(_))));
 }

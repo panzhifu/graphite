@@ -153,11 +153,16 @@ impl EmployeeView {
                     ));
                 match tool.status {
                     ToolCallStatus::Running => {
+                        let running_text = if tool.progress.trim().is_empty() {
+                            "运行中，等待输出…".to_owned()
+                        } else {
+                            tool.progress.clone()
+                        };
                         details = details.child(
                             div()
                                 .text_size(px(10.))
                                 .text_color(theme.muted_foreground)
-                                .child("运行中，等待输出…"),
+                                .child(running_text),
                         );
                     }
                     ToolCallStatus::Succeeded => {

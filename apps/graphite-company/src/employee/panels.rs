@@ -1,6 +1,7 @@
 use super::{
     BAR, EmployeeView,
-    document_panel::{DocumentPanel, DocumentPanelEvent},
+    asset_panel::{AssetPanel, AssetPanelEvent},
+    document_panel::{DocumentCanvas, DocumentPanel, DocumentPanelEvent},
     organization::{Management, ManagementEvent},
     plugin_panel::{PluginPanel, PluginPanelEvent},
     project_canvas::{ProjectCanvas, ProjectCanvasEvent},
@@ -86,6 +87,28 @@ impl EmployeeView {
         cx.notify();
     }
 
+    pub(super) fn open_assets_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        let panel = cx.new(|cx| AssetPanel::new(window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |view, source, event: &AssetPanelEvent, window, cx| {
+                if view.asset_panel.as_ref() != Some(source) {
+                    return;
+                }
+                if matches!(event, AssetPanelEvent::Close) {
+                    view.close_side_panels(None, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.asset_panel = Some(panel);
+        cx.notify();
+    }
+
     pub(super) fn open_projects_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
         self.task_panel = None;
@@ -150,6 +173,13 @@ impl EmployeeView {
         self.open_documents_panel_at(None, window, cx);
     }
 
+    pub(super) fn open_skills_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+        self.scene.leave();
+        self.focus.focus(window, cx);
+        self.show_document_panel_at(DocumentCanvas::Skills, None, window, cx);
+    }
+
     pub(super) fn open_skill_document(
         &mut self,
         skill_id: &str,
@@ -158,11 +188,16 @@ impl EmployeeView {
         cx: &mut Context<Self>,
     ) {
         let root = pg_config::FileConfigStore::default_directory();
-        match crate::company_workbench::skill_store::ensure_document(&root, skill_id, label) {
+        match crate::company_workbench::skill_store::ensure_skill(&root, skill_id, label) {
             Ok(document) => {
                 // Switch only the right-side card: keep the employee canvas,
                 // selection, drawer state and chat untouched.
-                self.show_document_panel_at(Some(document.document_id), window, cx);
+                self.show_document_panel_at(
+                    DocumentCanvas::Skills,
+                    Some(document.document_id),
+                    window,
+                    cx,
+                );
             }
             Err(error) => {
                 self.error = Some(format!("打开技能文档失败 · {error}"));
@@ -173,14 +208,16 @@ impl EmployeeView {
 
     fn show_document_panel_at(
         &mut self,
+        canvas: DocumentCanvas,
         selected: Option<pg_model::NodeId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.panel = None;
         self.task_panel = None;
+        self.asset_panel = None;
         self.focus.focus(window, cx);
-        let panel = cx.new(|cx| DocumentPanel::new_with_selection(window, selected, cx));
+        let panel = cx.new(|cx| DocumentPanel::new_with_selection(window, canvas, selected, cx));
         cx.subscribe_in(
             &panel,
             window,
@@ -207,7 +244,7 @@ impl EmployeeView {
         self.reset(cx);
         self.scene.leave();
         self.focus.focus(window, cx);
-        self.show_document_panel_at(selected, window, cx);
+        self.show_document_panel_at(DocumentCanvas::Documents, selected, window, cx);
     }
 
     pub(super) fn close_side_panels(
@@ -219,6 +256,7 @@ impl EmployeeView {
         self.panel = None;
         self.task_panel = None;
         self.document_panel = None;
+        self.asset_panel = None;
         self.plugin_panel = None;
         self.focus.focus(window, cx);
         if employee.is_some() {

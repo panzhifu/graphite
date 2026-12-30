@@ -205,7 +205,8 @@ pub(crate) fn event_delta_tokens(event: &SessionEvent) -> usize {
         SessionEvent::TurnEnd { .. }
         | SessionEvent::Usage { .. }
         | SessionEvent::SandboxMode { .. }
-        | SessionEvent::Compaction { .. } => 0,
+        | SessionEvent::Compaction { .. }
+        | SessionEvent::ToolsLoaded { .. } => 0,
     }
 }
 

@@ -9,7 +9,9 @@ use serde_json::Value;
 use crate::around::ToolAround;
 use crate::policy::{ResolvedToolSet, ToolRestriction};
 use crate::schema::validate_output;
-use crate::tool::{RegisterError, Registration, Tool, ToolCall};
+use crate::tool::{
+    ListToolsContext, RegisterError, Registration, Tool, ToolAdapter, ToolCall, ToolDispatch,
+};
 
 type Authorizer<A> = dyn Fn(&A, &ToolSpec, Option<&Value>) -> bool + Send + Sync;
 type CapabilityGate<A> = dyn Fn(&A, &ToolCapability) -> bool + Send + Sync;
@@ -49,7 +51,7 @@ impl<A> ToolApproval<A> for AllowAllApproval {
 
 struct Registered<C, A> {
     generation: u64,
-    tool: Box<dyn Tool<C>>,
+    tool: Box<dyn ToolDispatch<C>>,
     spec: ToolSpec,
     capability: Option<ToolCapability>,
     output: ToolOutputSpec,
@@ -224,7 +226,8 @@ impl<C, A> ToolRegistry<C, A> {
         tool: T,
         when: Option<Arc<Activation<A>>>,
     ) -> Result<Registration, RegisterError> {
-        let spec = tool.spec();
+        let tool: Box<dyn ToolDispatch<C>> = Box::new(ToolAdapter::new(tool));
+        let spec = tool.spec(&ListToolsContext::default());
         if spec.name.trim().is_empty() {
             return Err(RegisterError::EmptyName);
         }
@@ -245,7 +248,7 @@ impl<C, A> ToolRegistry<C, A> {
         let output = tool.output();
         let registered = Registered {
             generation,
-            tool: Box::new(tool),
+            tool,
             spec,
             capability,
             output,
@@ -411,6 +414,33 @@ impl<C, A> ToolRegistry<C, A> {
         self.discover_in(access, None, restriction)
     }
 
+    pub fn discover_with_context(
+        &self,
+        access: &A,
+        restriction: &ToolRestriction,
+        context: &ListToolsContext,
+    ) -> Vec<ToolSpec> {
+        self.discover_in_with_context(access, None, restriction, context)
+    }
+
+    pub fn discover_in_with_context(
+        &self,
+        access: &A,
+        scope: Option<&str>,
+        restriction: &ToolRestriction,
+        context: &ListToolsContext,
+    ) -> Vec<ToolSpec> {
+        self.visible_tools(scope)
+            .into_iter()
+            .filter(|(name, tool)| {
+                restriction.permits(name)
+                    && self.active(access, tool)
+                    && tool.tool.should_list(context)
+            })
+            .map(|(_, tool)| tool.tool.spec(context))
+            .collect()
+    }
+
     pub fn allows(&self, access: &A, name: &str, arguments: &Value) -> bool {
         self.allows_in(access, None, &ToolRestriction::default(), name, arguments)
     }
@@ -445,17 +475,39 @@ impl<C, A> ToolRegistry<C, A> {
         self.resolve_in(access, None, restriction)
     }
 
+    pub fn resolve_with_context(
+        &self,
+        access: &A,
+        restriction: &ToolRestriction,
+        context: &ListToolsContext,
+    ) -> ResolvedToolSet {
+        self.resolve_in_with_context(access, None, restriction, context)
+    }
+
     pub fn resolve_in(
         &self,
         access: &A,
         scope: Option<&str>,
         restriction: &ToolRestriction,
     ) -> ResolvedToolSet {
+        self.resolve_in_with_context(access, scope, restriction, &ListToolsContext::default())
+    }
+
+    pub fn resolve_in_with_context(
+        &self,
+        access: &A,
+        scope: Option<&str>,
+        restriction: &ToolRestriction,
+        context: &ListToolsContext,
+    ) -> ResolvedToolSet {
         let mut specs = Vec::new();
         let mut generations = BTreeMap::new();
         for (name, tool) in self.visible_tools(scope) {
-            if restriction.permits(name) && self.active(access, tool) {
-                specs.push(tool.spec.clone());
+            if restriction.permits(name)
+                && self.active(access, tool)
+                && tool.tool.should_list(context)
+            {
+                specs.push(tool.tool.spec(context));
                 generations.insert(name.to_owned(), tool.generation);
             }
         }

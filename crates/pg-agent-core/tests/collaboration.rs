@@ -161,6 +161,7 @@ fn actions(items: impl Into<Vec<ModelAction>>) -> ModelResponse {
     ModelResponse {
         actions: items.into(),
         usage: None,
+        stop_reason: pg_agent_core::StopReason::Stop,
     }
 }
 fn saw(req: &ModelRequest, needle: &str) -> bool {

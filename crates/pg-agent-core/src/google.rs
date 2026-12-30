@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    StopReason,
     chat_wire::{local_name, wire_name},
     error::{AgentError, AgentResult},
     loop_engine::{Message, ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
@@ -121,6 +122,7 @@ impl GoogleGenerativeAiAdapter {
             .candidates
             .first()
             .ok_or_else(|| AgentError::InvalidEvent("Gemini response has no candidates".into()))?;
+        let stop_reason = StopReason::from_google(candidate.finish_reason.as_deref());
         let mut actions = Vec::new();
         for part in &candidate.content.parts {
             if let Some(text) = part.text.as_ref()
@@ -143,7 +145,11 @@ impl GoogleGenerativeAiAdapter {
                 .min(usage.prompt_token_count),
             cache_write_tokens: 0,
         });
-        Ok(ModelResponse { actions, usage })
+        Ok(ModelResponse {
+            actions,
+            usage,
+            stop_reason,
+        })
     }
 }
 
@@ -187,6 +193,8 @@ struct GeminiResponse {
 #[derive(Debug, Deserialize)]
 struct GeminiCandidate {
     content: GeminiContent,
+    #[serde(rename = "finishReason", default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,6 +252,7 @@ mod tests {
                 description: "create".into(),
                 parameters: json!({"type":"object"}),
                 risk: ToolRisk::Write,
+                ..Default::default()
             }],
         };
         let body = GoogleGenerativeAiAdapter::build_request_body(&request).unwrap();

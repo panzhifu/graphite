@@ -176,6 +176,13 @@ impl Streams {
                             lines.push("将撤销当前画布最近一步，可能包含你的编辑。".into());
                         }
                     }
+                    AgentStreamEvent::ToolProgress { name, progress } => {
+                        lines.push(format!(
+                            "{} · 工具进度 · {name} · {}",
+                            label(&agent),
+                            progress.render_text()
+                        ));
+                    }
                     AgentStreamEvent::ToolResult { name, ok, output } => {
                         let status = if ok { "成功" } else { "失败" };
                         let summary = output

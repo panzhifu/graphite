@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
+    StopReason,
     cancel::CancellationToken,
     chat_wire::{append_name, local_name, request_body},
     deepseek::{check_cancelled, stream_http},
@@ -45,6 +46,18 @@ impl OpenAiCompatibleConfig {
             ));
         }
         Ok(())
+    }
+}
+
+fn parse_tool_arguments(raw: &str, name: &str, stop_reason: StopReason) -> AgentResult<Value> {
+    match serde_json::from_str(raw) {
+        Ok(value) => Ok(value),
+        Err(_) if stop_reason == StopReason::Length => Ok(serde_json::json!({
+            "__truncated_arguments": raw,
+        })),
+        Err(_) => Err(AgentError::InvalidEvent(format!(
+            "invalid tool arguments for {name}"
+        ))),
     }
 }
 
@@ -111,6 +124,7 @@ impl OpenAiCompatibleAdapter {
             ));
         };
 
+        let stop_reason = StopReason::from_openai(choice.finish_reason.as_deref());
         let mut actions = Vec::new();
         if let Some(content) = choice.message.content.as_ref()
             && !content.trim().is_empty()
@@ -119,13 +133,11 @@ impl OpenAiCompatibleAdapter {
         }
         if let Some(tool_calls) = choice.message.tool_calls.as_ref() {
             for call in tool_calls {
-                let arguments: Value =
-                    serde_json::from_str(&call.function.arguments).map_err(|_| {
-                        AgentError::InvalidEvent(format!(
-                            "invalid tool arguments for {}",
-                            call.function.name
-                        ))
-                    })?;
+                let arguments = parse_tool_arguments(
+                    &call.function.arguments,
+                    &call.function.name,
+                    stop_reason,
+                )?;
                 actions.push(ModelAction::ToolCall {
                     name: local_name(&call.function.name)?,
                     arguments,
@@ -134,7 +146,11 @@ impl OpenAiCompatibleAdapter {
         }
 
         let usage = response.usage.map(OpenAiUsage::into_token_usage);
-        Ok(ModelResponse { actions, usage })
+        Ok(ModelResponse {
+            actions,
+            usage,
+            stop_reason,
+        })
     }
 
     pub fn parse_sse_stream<R: Read>(
@@ -154,6 +170,7 @@ impl OpenAiCompatibleAdapter {
         let mut full_text = String::new();
         let mut tool_calls: BTreeMap<usize, StreamToolCallAccumulator> = BTreeMap::new();
         let mut usage = None;
+        let mut stop_reason = None;
 
         for line_result in reader.lines() {
             check_cancelled(cancellation)?;
@@ -177,6 +194,9 @@ impl OpenAiCompatibleAdapter {
             let Some(choice) = chunk.choices.first() else {
                 continue;
             };
+            if choice.finish_reason.is_some() {
+                stop_reason = choice.finish_reason.clone();
+            }
             if let Some(reasoning) = choice
                 .delta
                 .reasoning_content
@@ -219,20 +239,20 @@ impl OpenAiCompatibleAdapter {
         if !full_text.trim().is_empty() {
             actions.push(ModelAction::Text(full_text));
         }
+        let stop_reason = StopReason::from_openai(stop_reason.as_deref());
         for call in tool_calls.into_values() {
-            let arguments: Value = serde_json::from_str(&call.arguments).map_err(|_| {
-                AgentError::InvalidEvent(format!(
-                    "invalid streamed tool arguments for {}",
-                    call.name
-                ))
-            })?;
+            let arguments = parse_tool_arguments(&call.arguments, &call.name, stop_reason)?;
             actions.push(ModelAction::ToolCall {
                 name: local_name(&call.name)?,
                 arguments,
             });
         }
 
-        let response = ModelResponse { actions, usage };
+        let response = ModelResponse {
+            actions,
+            usage,
+            stop_reason,
+        };
         check_cancelled(cancellation)?;
         on_event(ModelStreamEvent::Done(response.clone()))?;
         Ok(response)
@@ -303,6 +323,8 @@ struct OpenAiResponse {
 #[derive(Debug, Deserialize)]
 struct OpenAiChoice {
     message: OpenAiMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -333,6 +355,8 @@ struct OpenAiStreamChunk {
 #[derive(Debug, Deserialize)]
 struct OpenAiStreamChoice {
     delta: OpenAiDelta,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -427,6 +451,7 @@ mod tests {
                 description: "Create".into(),
                 parameters: json!({"type": "object"}),
                 risk: ToolRisk::Write,
+                ..Default::default()
             }],
         }
     }
@@ -607,5 +632,28 @@ mod tests {
             body["messages"][0]["content"][1]["image_url"]["url"],
             "data:image/png;base64,AAAA"
         );
+    }
+
+    #[test]
+    fn finish_reason_length_marks_truncated_tool_arguments() {
+        let body = r#"{
+            "choices": [{
+                "finish_reason": "length",
+                "message": {
+                    "content": null,
+                    "tool_calls": [{
+                        "function": {"name": "developer__file__write", "arguments": "{\"path\":\"a"}
+                    }]
+                }
+            }]
+        }"#;
+        let response = OpenAiCompatibleAdapter::parse_response_body(body).unwrap();
+        assert_eq!(response.stop_reason, StopReason::Length);
+        assert!(matches!(
+            response.actions.first(),
+            Some(ModelAction::ToolCall { name, arguments })
+                if name == "developer.file.write"
+                    && arguments.get("__truncated_arguments").is_some()
+        ));
     }
 }

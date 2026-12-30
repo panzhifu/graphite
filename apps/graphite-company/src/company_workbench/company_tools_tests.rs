@@ -71,9 +71,10 @@ fn profiles_filter_tools_and_capabilities() {
     let head = access(&permissions, "GH-0002");
     let employee = access(&permissions, "GH-0003");
     let boss_names: Vec<_> = registry
-        .discover(CompanyProfile::Boss, &boss)
-        .into_iter()
-        .map(|s| s.name)
+        .resolve(CompanyProfile::Boss, &boss)
+        .specs()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     assert!(boss_names.iter().any(|name| name == "company.permission"));
     assert!(boss_names.iter().any(|name| name == "developer.shell"));
@@ -91,9 +92,10 @@ fn profiles_filter_tools_and_capabilities() {
     assert!(boss_names.iter().any(|name| name == "company.github.query"));
     assert!(boss_names.iter().any(|name| name == "company.github.write"));
     let head_names: Vec<_> = registry
-        .discover(CompanyProfile::DepartmentHead, &head)
-        .into_iter()
-        .map(|s| s.name)
+        .resolve(CompanyProfile::DepartmentHead, &head)
+        .specs()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     assert!(head_names.iter().any(|name| name == "company.permission"));
     assert!(head_names.iter().any(|name| name == "company.task.create"));
@@ -111,9 +113,10 @@ fn profiles_filter_tools_and_capabilities() {
     );
     assert!(!head_names.iter().any(|name| name == "developer.shell"));
     let employee_names: Vec<_> = registry
-        .discover(CompanyProfile::Employee, &employee)
-        .into_iter()
-        .map(|s| s.name)
+        .resolve(CompanyProfile::Employee, &employee)
+        .specs()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     assert!(
         employee_names
@@ -167,7 +170,8 @@ fn profiles_filter_tools_and_capabilities() {
         .insert(ToolCapability::parse("company.permission.grant_department").unwrap());
     assert!(
         !registry
-            .discover(CompanyProfile::Employee, &elevated)
+            .resolve(CompanyProfile::Employee, &elevated)
+            .specs()
             .iter()
             .any(|s| s.name == "company.permission")
     );
@@ -483,59 +487,74 @@ fn workspace_agent_resolves_developer_tools_with_operator_access() {
 }
 
 #[test]
-fn standard_tool_mode_hides_low_frequency_admin_tools() {
+fn permitted_tools_are_direct_or_deferred_without_hidden_modes() {
     let (_registry, permissions, _org) = setup();
     let boss = access(&permissions, "GH-0001");
-    let standard = CompanyToolRegistry::with_mode(CompanyToolMode::Standard);
-    let names: Vec<String> = standard
+    let registry = CompanyToolRegistry::new();
+    let discovered: Vec<String> = registry
         .discover(CompanyProfile::Boss, &boss)
         .into_iter()
         .map(|spec| spec.name)
         .collect();
-    assert!(names.iter().any(|name| name == "developer.shell"));
-    assert!(names.iter().any(|name| name == "company.project.query"));
-    assert!(names.iter().any(|name| name == "company.task.query"));
-    assert!(names.iter().any(|name| name == "company.permission"));
-    assert!(names.iter().any(|name| name == "company.skill.load"));
-    assert!(names.iter().any(|name| name == "company.tool.search"));
-    assert!(!names.iter().any(|name| name == "company.github.query"));
-    assert!(!names.iter().any(|name| name == "company.memory.query"));
-    assert!(!names.iter().any(|name| name == "company.project.register"));
-    assert!(!names.iter().any(|name| name.starts_with("company.avatar.")));
-    assert!(!names.iter().any(|name| name.starts_with("company.member.")));
+    assert!(discovered.iter().any(|name| name == "developer.shell"));
     assert!(
-        !names
+        discovered
             .iter()
-            .any(|name| name.starts_with("company.message."))
+            .any(|name| name == "company.project.query")
     );
-    assert!(
-        !names
-            .iter()
-            .any(|name| name.starts_with("developer.terminal."))
-    );
-    assert!(!names.iter().any(|name| name == "company.memory.review"));
+    assert!(discovered.iter().any(|name| name == "company.task.query"));
+    assert!(discovered.iter().any(|name| name == "company.permission"));
+    assert!(discovered.iter().any(|name| name == "company.skill.load"));
+    assert!(discovered.iter().any(|name| name == "tool_search"));
+    for deferred in [
+        "company.github.query",
+        "company.memory.query",
+        "company.project.register",
+        "company.avatar.spec",
+        "company.member.query",
+        "company.message.send",
+        "developer.terminal.open",
+        "company.memory.review",
+    ] {
+        assert!(
+            !discovered.iter().any(|name| name == deferred),
+            "{deferred} should be deferred, not sent directly"
+        );
+    }
 
-    let full: Vec<String> = CompanyToolRegistry::new()
-        .discover(CompanyProfile::Boss, &boss)
-        .into_iter()
-        .map(|spec| spec.name)
-        .collect();
-    assert!(full.iter().any(|name| name == "company.member.query"));
-    assert!(full.iter().any(|name| name == "developer.terminal.open"));
-    assert!(full.iter().any(|name| name == "company.memory.review"));
-    assert!(full.iter().any(|name| name == "company.github.query"));
-    assert!(!full.iter().any(|name| name == "company.tool.search"));
+    let resolved: Vec<ToolSpec> = registry
+        .resolve(CompanyProfile::Boss, &boss)
+        .specs()
+        .to_vec();
+    let names: Vec<&str> = resolved.iter().map(|spec| spec.name.as_str()).collect();
+    for name in [
+        "company.member.query",
+        "developer.terminal.open",
+        "company.memory.review",
+        "company.github.query",
+        "company.avatar.spec",
+        "company.project.register",
+    ] {
+        assert!(
+            names.contains(&name),
+            "{name} must be permitted, not hidden"
+        );
+    }
+    assert!(resolved.iter().all(|spec| {
+        spec.exposure() == pg_tool_api::ToolExposure::Direct
+            || spec.exposure() == pg_tool_api::ToolExposure::Deferred
+    }));
 }
 
 #[test]
-fn loaded_deferred_tools_persist_across_turns_and_dispatchers() {
+fn loaded_deferred_tools_are_session_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("agent_company.db");
     let mut permissions = CompanyPermissions::open(&db).unwrap();
     let org = org();
     set_employee_level(&mut permissions, &org, "operator", "GH-0001", LEVEL_BOSS).unwrap();
     let access = PermissionAccess::for_employee(&permissions, "GH-0001").unwrap();
-    let standard = Arc::new(CompanyToolRegistry::with_mode(CompanyToolMode::Standard));
+    let registry = Arc::new(CompanyToolRegistry::new());
     let ctx = CompanyPermissionContext {
         actor: "GH-0001".into(),
         permissions,
@@ -544,51 +563,69 @@ fn loaded_deferred_tools_persist_across_turns_and_dispatchers() {
         message_depth: 0,
         session_events: None,
     };
-    let first_turn = standard.dispatcher(CompanyProfile::Boss, access, ctx);
+    let first_turn = registry.dispatcher(CompanyProfile::Boss, access.clone(), ctx);
     let loaded = first_turn
-        .execute(
-            "company.tool.search",
-            &json!({"action": "load", "tools": ["company.project.update"]}),
-        )
+        .execute("tool_search", &json!({"query": "company.project.update"}))
         .unwrap();
     assert!(loaded.contains("company.project.update"));
+    let pending = first_turn.drain_loaded_tools();
+    assert!(pending.contains(&"company.project.update".to_owned()));
     drop(first_turn);
 
-    // A new dispatcher (new user turn) reads the persisted loaded tool set.
     let permissions = CompanyPermissions::open(&db).unwrap();
     let access = PermissionAccess::for_employee(&permissions, "GH-0001").unwrap();
     let ctx = CompanyPermissionContext {
         actor: "GH-0001".into(),
         permissions,
-        org,
+        org: org.clone(),
         workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
         message_depth: 0,
         session_events: None,
     };
-    let second_turn = standard.dispatcher(CompanyProfile::Boss, access, ctx);
-    let names: Vec<String> = second_turn
+    let fresh_turn = registry.dispatcher(CompanyProfile::Boss, access.clone(), ctx);
+    let names: Vec<String> = fresh_turn
         .specs()
         .into_iter()
         .map(|spec| spec.name)
         .collect();
-    assert!(names.contains(&"company.project.update".to_owned()));
-    assert!(second_turn.allows(
+    assert!(!names.contains(&"company.project.update".to_owned()));
+    assert!(
+        fresh_turn
+            .unavailable_reason("company.project.update")
+            .is_some()
+    );
+
+    let permissions = CompanyPermissions::open(&db).unwrap();
+    let resumed = registry.dispatcher_with_loaded(
+        CompanyProfile::Boss,
+        access,
+        CompanyPermissionContext {
+            actor: "GH-0001".into(),
+            permissions,
+            org,
+            workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+            message_depth: 0,
+            session_events: None,
+        },
+        pending,
+    );
+    assert!(
+        resumed
+            .specs()
+            .iter()
+            .any(|spec| spec.name == "company.project.update")
+    );
+    assert!(resumed.allows(
         "company.project.update",
         &json!({"project_id": "PRJ-0001", "priority": "urgent"})
     ));
-    assert_eq!(
-        second_turn.unavailable_reason("company.github.query"),
-        Some(
-            "TOOL_NOT_LOADED: company.github.query 是延迟加载工具，当前尚未加载；请先调用 company.tool.search action=\"load\" tools=[\"company.github.query\"]，或把 AI 工具模式切到完整工具".into()
-        )
-    );
 }
 
 #[test]
-fn standard_mode_loads_deferred_tools_on_demand() {
+fn tool_search_activates_deferred_tools_in_one_call() {
     let (_registry, permissions, org) = setup();
     let boss = access(&permissions, "GH-0001");
-    let standard = Arc::new(CompanyToolRegistry::with_mode(CompanyToolMode::Standard));
+    let registry = Arc::new(CompanyToolRegistry::new());
     let ctx = CompanyPermissionContext {
         actor: "GH-0001".into(),
         permissions,
@@ -597,32 +634,22 @@ fn standard_mode_loads_deferred_tools_on_demand() {
         message_depth: 0,
         session_events: None,
     };
-    let dispatcher = standard.dispatcher(CompanyProfile::Boss, boss, ctx);
+    let dispatcher = registry.dispatcher(CompanyProfile::Boss, boss, ctx);
     let initial: Vec<_> = dispatcher
         .specs()
         .into_iter()
         .map(|spec| spec.name)
         .collect();
-    assert!(initial.contains(&"company.tool.search".to_owned()));
+    assert!(initial.contains(&"tool_search".to_owned()));
     assert!(!initial.contains(&"company.github.query".to_owned()));
     assert!(!dispatcher.allows(
         "company.github.query",
         &json!({"action": "search_repositories", "query": "graphite"})
     ));
     let search = dispatcher
-        .execute(
-            "company.tool.search",
-            &json!({"action": "search", "query": "github"}),
-        )
+        .execute("tool_search", &json!({"query": "github"}))
         .unwrap();
     assert!(search.contains("company.github.query"));
-    let loaded = dispatcher
-        .execute(
-            "company.tool.search",
-            &json!({"action": "load", "tools": ["company.github.query"]}),
-        )
-        .unwrap();
-    assert!(loaded.contains("company.github.query"));
     let after: Vec<_> = dispatcher
         .specs()
         .into_iter()
@@ -630,19 +657,57 @@ fn standard_mode_loads_deferred_tools_on_demand() {
         .collect();
     assert!(after.contains(&"company.github.query".to_owned()));
     assert!(
-        after.iter().position(|name| name == "company.tool.search")
+        after.iter().position(|name| name == "tool_search")
             < after.iter().position(|name| name == "company.github.query")
     );
     assert!(dispatcher.allows(
         "company.github.query",
         &json!({"action": "search_repositories", "query": "graphite"})
     ));
+    // The old two-step protocol is intentionally gone.
     assert!(
         dispatcher
             .execute(
-                "company.tool.search",
+                "tool_search",
                 &json!({"action": "load", "tools": ["company.task.query"]})
             )
             .is_err()
     );
+}
+
+#[test]
+fn tool_search_finds_avatar_and_former_hidden_tools_by_name_or_alias() {
+    let (_registry, permissions, org) = setup();
+    let boss = access(&permissions, "GH-0001");
+    let registry = Arc::new(CompanyToolRegistry::new());
+    let ctx = CompanyPermissionContext {
+        actor: "GH-0001".into(),
+        permissions,
+        org,
+        workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+        message_depth: 0,
+        session_events: None,
+    };
+    let dispatcher = registry.dispatcher(CompanyProfile::Boss, boss, ctx);
+    for query in ["形象", "avatar", "avatar image"] {
+        let search = dispatcher
+            .execute("tool_search", &json!({"query": query}))
+            .unwrap();
+        assert!(
+            search.contains("company.avatar.spec") && search.contains("company.avatar.save"),
+            "query {query} did not find avatar tools: {search}"
+        );
+    }
+    let exact = dispatcher
+        .execute("tool_search", &json!({"query": "company.avatar.spec"}))
+        .unwrap();
+    assert!(exact.contains("company.avatar.spec"), "{exact}");
+    let search = dispatcher
+        .execute("tool_search", &json!({"query": "成员"}))
+        .unwrap();
+    assert!(search.contains("company.member.query"), "{search}");
+    let search = dispatcher
+        .execute("tool_search", &json!({"query": "终端"}))
+        .unwrap();
+    assert!(search.contains("developer.terminal.open"), "{search}");
 }

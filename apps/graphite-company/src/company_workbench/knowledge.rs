@@ -107,25 +107,23 @@ impl EmployeeKnowledgeStore {
                 },
             );
         }
-        let workspace = super::workspace_store::CompanyWorkspace::new(&self.config_root);
-        let mut documents = None;
         for skill in &node.profile.skills {
-            let Ok(Some(document_id)) = super::skill_store::document_id(&self.config_root, skill)
+            let Ok(Some(document)) = super::skill_store::read_skill(&self.config_root, skill)
             else {
                 continue;
             };
-            if documents.is_none() {
-                documents = workspace.open_documents().ok();
+            if document.skill.as_ref().is_some_and(|value| !value.enabled) {
+                continue;
             }
-            let Some(documents) = documents.as_ref() else {
-                continue;
-            };
-            let Ok(document) = documents.read(document_id) else {
-                continue;
-            };
             if document.markdown.trim().is_empty() {
                 continue;
             }
+            let description = document
+                .skill
+                .as_ref()
+                .map(|value| value.description.trim())
+                .filter(|value| !value.is_empty())
+                .unwrap_or("");
             let key = KnowledgeKey {
                 scope: scope.clone(),
                 kind: KnowledgeKind::Skill,
@@ -138,10 +136,17 @@ impl EmployeeKnowledgeStore {
                 .with_source(format!("skill-document:{skill}"))
                 .with_attribute("skill_id", skill.clone())
                 .with_attribute("document_id", document.document_id.to_string());
-            let summary = format!(
-                "技能文档「{}」（skill_id: {skill}）。需要完整说明时调用 company.skill.load(skill_id=\"{skill}\")。",
-                document.title
-            );
+            let summary = if description.is_empty() {
+                format!(
+                    "技能文档「{}」（skill_id: {skill}）。需要完整说明时调用 company.skill.load(skill_id=\"{skill}\")。",
+                    document.title
+                )
+            } else {
+                format!(
+                    "技能「{}」（skill_id: {skill}）：{description}。需要完整说明时调用 company.skill.load(skill_id=\"{skill}\")。",
+                    document.title
+                )
+            };
             items.insert(
                 key.clone(),
                 KnowledgeItem {
@@ -222,10 +227,41 @@ impl KnowledgeStore for EmployeeKnowledgeStore {
     }
 }
 
+fn vector_index(config_root: &Path) -> Option<Arc<pg_memory::MemoryVectorIndex>> {
+    let path = config_root
+        .join("agent-company")
+        .join("memory_vectors.sqlite");
+    let index = if let (Ok(base), Ok(model)) = (
+        std::env::var("GRAPHITE_EMBEDDING_BASE_URL"),
+        std::env::var("GRAPHITE_EMBEDDING_MODEL"),
+    ) {
+        let api_key = std::env::var("GRAPHITE_EMBEDDING_API_KEY").ok();
+        let dimension = std::env::var("GRAPHITE_EMBEDDING_DIMENSION")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(pg_memory::DEFAULT_DIMENSION);
+        pg_memory::MemoryVectorIndex::open_with_embedder(
+            &path,
+            Arc::new(pg_memory::OpenAiEmbedder::new(
+                base, model, api_key, dimension,
+            )),
+        )
+    } else {
+        pg_memory::MemoryVectorIndex::open(&path)
+    };
+    match index {
+        Ok(index) => Some(Arc::new(index)),
+        Err(error) => {
+            log::warn!(target: "company.memory", "vector index unavailable: {error}");
+            None
+        }
+    }
+}
+
 /// Build the knowledge context attached to an employee conversation turn.
 pub fn knowledge_for_employee(config_root: &Path, employee_id: &str) -> Knowledge {
     let store = Arc::new(EmployeeKnowledgeStore::new(config_root, employee_id));
-    Knowledge::new(
+    let knowledge = Knowledge::new(
         employee_scope(employee_id),
         store,
         KnowledgeBudget {
@@ -234,7 +270,67 @@ pub fn knowledge_for_employee(config_root: &Path, employee_id: &str) -> Knowledg
         },
         |_, _, action| matches!(action, KnowledgeAction::Read),
     )
-    .with_context_query_filter(true)
+    .with_context_query_filter(true);
+    match vector_index(config_root) {
+        Some(index) => {
+            let rerank_index = index.clone();
+            knowledge
+                .with_semantic_scorer(move |item, query| {
+                    let kind = match item.key.kind {
+                        KnowledgeKind::Memory => "memory",
+                        KnowledgeKind::Skill => "skill",
+                    };
+                    index.semantic_score(
+                        item.key.scope.as_str(),
+                        kind,
+                        &item.key.id,
+                        item.key.version,
+                        &item.text,
+                        query,
+                    )
+                })
+                .with_result_reranker(move |hits, query| {
+                    if hits.len() <= 1 || query.trim().is_empty() {
+                        return;
+                    }
+                    let mut ids = Vec::new();
+                    let mut vectors = std::collections::HashMap::new();
+                    for hit in hits.iter() {
+                        let kind = match hit.item.key.kind {
+                            KnowledgeKind::Memory => "memory",
+                            KnowledgeKind::Skill => "skill",
+                        };
+                        let key = format!("{kind}:{}", hit.item.key.id);
+                        if let Ok(vector) = rerank_index.ensure_vector(
+                            hit.item.key.scope.as_str(),
+                            kind,
+                            &hit.item.key.id,
+                            hit.item.key.version,
+                            &hit.item.text,
+                        ) {
+                            ids.push(key.clone());
+                            vectors.insert(key, vector);
+                        }
+                    }
+                    if ids.len() <= 1 {
+                        return;
+                    }
+                    let ordered = rerank_index.mmr_order(query, &ids, &vectors, ids.len(), 0.7);
+                    hits.sort_by_key(|hit| {
+                        let kind = match hit.item.key.kind {
+                            KnowledgeKind::Memory => "memory",
+                            KnowledgeKind::Skill => "skill",
+                        };
+                        let key = format!("{kind}:{}", hit.item.key.id);
+                        ordered
+                            .iter()
+                            .position(|item| item == &key)
+                            .unwrap_or(usize::MAX)
+                    });
+                })
+        }
+        None => knowledge,
+    }
 }
 
 #[cfg(test)]
@@ -383,14 +479,14 @@ mod tests {
                 skills: vec!["rust-best-practices".into()],
             })
             .unwrap();
-        let document = super::super::skill_store::ensure_document(
+        let document = super::super::skill_store::ensure_skill(
             dir.path(),
             "rust-best-practices",
             Some("Rust 工程实践"),
         )
         .unwrap();
         let workspace = super::super::workspace_store::CompanyWorkspace::new(dir.path());
-        let mut documents = workspace.open_documents().unwrap();
+        let mut documents = workspace.open_skills().unwrap();
         documents
             .update(
                 document.document_id,
@@ -429,7 +525,7 @@ mod tests {
             .remember("GH-0001", "graphite", "memory", "已核实结论", "证据一")
             .unwrap();
         company.verify_memory("GH-0001", memory).unwrap();
-        let _document = super::super::skill_store::ensure_document(
+        let _document = super::super::skill_store::ensure_skill(
             dir.path(),
             "rust-best-practices",
             Some("Rust 工程实践"),
@@ -510,5 +606,29 @@ mod tests {
             .join("\n");
         assert!(injected.contains("GPUI"));
         assert!(!injected.contains("SQLite"));
+    }
+
+    #[test]
+    fn verified_memory_search_populates_vector_cache() {
+        let dir = setup();
+        let company = DirectoryCompany::open_at(dir.path()).unwrap();
+        let memory = company
+            .remember("GH-0001", "graphite", "界面", "GPUI 渲染节点", "证据")
+            .unwrap();
+        company.verify_memory("GH-0001", memory).unwrap();
+        let knowledge = knowledge_for_employee(dir.path(), "GH-0001");
+        let hits = knowledge
+            .search(
+                &SessionId::new("vector-query"),
+                &pg_agent_core::KnowledgeQuery::text("GPUI 渲染"),
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(
+            dir.path()
+                .join("agent-company")
+                .join("memory_vectors.sqlite")
+                .is_file()
+        );
     }
 }

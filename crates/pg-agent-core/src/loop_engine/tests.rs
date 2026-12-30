@@ -14,6 +14,7 @@ impl ToolDispatcher for EchoDispatcher {
             description: "Echo text".into(),
             parameters: json!({"type": "object"}),
             risk: ToolRisk::ReadOnly,
+            ..Default::default()
         }]
     }
 
@@ -166,6 +167,7 @@ impl ModelAdapter for UsageAdapter {
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
             }),
+            stop_reason: StopReason::Stop,
         })
     }
 }
@@ -273,15 +275,18 @@ fn peer_message_turn_records_untrusted_data_without_user_event() {
 }
 
 #[test]
-fn turn_runs_without_a_built_in_step_limit() {
+fn turn_has_a_generous_default_step_limit() {
     let model = MockModelAdapter::new();
-    for _ in 0..40 {
-        model.push_response(ModelResponse::tool_call("echo", json!({"text": "again"})));
+    for index in 0..40 {
+        model.push_response(ModelResponse::tool_call(
+            "echo",
+            json!({"text": format!("again-{index}")}),
+        ));
     }
     model.push_response(ModelResponse::text("done"));
 
     let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher);
-    assert_eq!(loop_engine.step_limit(), None);
+    assert_eq!(loop_engine.step_limit(), Some(DEFAULT_MAX_STEPS));
     let mut session = Session::new(SessionId::new("unbounded"));
     let reason = loop_engine.run_turn(&mut session, "long task").unwrap();
 
@@ -484,10 +489,14 @@ fn queued_input_joins_the_turn_at_the_next_step_boundary() {
             _ => None,
         })
         .collect();
-    assert_eq!(texts, vec!["开始".to_owned(), "顺便也检查测试".to_owned()]);
+    assert_eq!(texts.len(), 2);
+    assert_eq!(texts[0], "开始");
+    assert!(texts[1].contains("<user_query>"));
+    assert!(texts[1].contains("顺便也检查测试"));
+    assert!(texts[1].contains("unfinished tasks"));
     assert!(session.events().any(|event| matches!(
         event,
-        SessionEvent::User { text } if text == "顺便也检查测试"
+        SessionEvent::User { text } if text.contains("顺便也检查测试")
     )));
     assert!(session.events().any(|event| matches!(
         event,
@@ -540,7 +549,9 @@ fn queued_input_with_images_is_persisted_with_the_user_message() {
     assert!(session.events().any(|event| matches!(
         event,
         SessionEvent::UserWithImages { text, images }
-            if text == "看这张图" && images.len() == 1
+            if text.contains("看这张图")
+                && text.contains("<user_query>")
+                && images.len() == 1
     )));
 }
 
@@ -563,7 +574,7 @@ fn queued_input_behind_the_step_limit_stays_with_the_host() {
     assert!(
         !session
             .events()
-            .any(|event| matches!(event, SessionEvent::User { text } if text == "晚到的"))
+            .any(|event| matches!(event, SessionEvent::User { text } if text.contains("晚到的")))
     );
 }
 
@@ -635,12 +646,9 @@ fn subagent_built_from_a_host_loop_keeps_pending_input_for_the_host() {
         pending.snapshot(),
         vec![(queued, UserInput::text("给主 Agent 的"))]
     );
-    assert!(
-        !result
-            .session
-            .events()
-            .any(|event| matches!(event, SessionEvent::User { text } if text == "给主 Agent 的"))
-    );
+    assert!(!result.session.events().any(
+        |event| matches!(event, SessionEvent::User { text } if text.contains("给主 Agent 的"))
+    ));
 }
 
 struct DeferredDispatcher;

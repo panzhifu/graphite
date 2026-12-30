@@ -240,9 +240,10 @@ fn registry_limits_memory_tools_by_capability_and_profile() {
     let runtime = CompanyRuntime::open_at(dir.path(), "GH-0001").unwrap();
     let names: Vec<_> = runtime
         .registry
-        .discover(runtime.profile, &runtime.access)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(runtime.profile, &runtime.access)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(names.iter().any(|name| name == "company.memory.query"));
     assert!(names.iter().any(|name| name == "company.memory.propose"));
@@ -254,9 +255,10 @@ fn registry_limits_memory_tools_by_capability_and_profile() {
     let employee = CompanyRuntime::open_at(dir.path(), "GH-0099").unwrap();
     let employee_names: Vec<_> = employee
         .registry
-        .discover(CompanyProfile::Employee, &employee.access)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(CompanyProfile::Employee, &employee.access)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(
         employee_names
@@ -313,9 +315,10 @@ fn destructive_memory_tools_are_audited_and_guarded() {
     ctx.actor = "GH-0002".into();
     let supervisor = PermissionAccess::for_employee(&ctx.permissions, "GH-0002").unwrap();
     let head_names: Vec<_> = registry
-        .discover(CompanyProfile::DepartmentHead, &supervisor)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(CompanyProfile::DepartmentHead, &supervisor)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(
         head_names

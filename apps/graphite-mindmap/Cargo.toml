@@ -10,6 +10,7 @@ agent = ["dep:pg-agent-core", "dep:pg-agent-canvas-host", "dep:async-channel"]
 workflow = ["dep:pg-workflow"]
 
 [dependencies]
+schemars.workspace = true
 graphite-mindmap-model = { path = "model" }
 graphite-notes = { path = "../graphite-notes" }
 pg-agent-core = { workspace = true, optional = true }

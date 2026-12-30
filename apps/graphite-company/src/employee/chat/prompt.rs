@@ -71,8 +71,8 @@ pub(super) fn system_prompt(
                 .into(),
         );
     }
-    if has(available_tools, &["company.tool.search"]) {
-        tools.push("更多低频工具：项目维护、GitHub、记忆、任务匹配、插件安装等可用 company.tool.search action=search 搜索，再 action=load 加载后调用".into());
+    if has(available_tools, &["tool_search"]) {
+        tools.push("更多工具（形象、成员、消息、终端、记忆、项目维护、GitHub、技能、插件等）可用 tool_search 按关键词或工具名搜索，命中后会自动加载，下一步即可直接调用".into());
     }
     if has(
         available_tools,

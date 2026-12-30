@@ -3518,8 +3518,10 @@ dependencies = [
  "pg-error",
  "pg-github",
  "pg-history",
+ "pg-hooks",
  "pg-interaction",
  "pg-log",
+ "pg-memory",
  "pg-model",
  "pg-notify",
  "pg-plugin-host",
@@ -3528,6 +3530,7 @@ dependencies = [
  "pg-storage",
  "pg-tool-api",
  "pg-tool-runtime",
+ "pg-tool-search",
  "pg-updater",
  "pg-wasm",
  "pg-workflow",
@@ -3538,10 +3541,13 @@ dependencies = [
  "regex",
  "resvg",
  "rusqlite",
+ "schemars",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "toml 0.8.23",
+ "ureq",
  "uuid",
 ]
 
@@ -3591,6 +3597,7 @@ dependencies = [
  "ratex-parser",
  "ratex-render",
  "resvg",
+ "schemars",
  "serde_json",
  "toml 0.8.23",
 ]
@@ -5800,6 +5807,8 @@ dependencies = [
  "pg-model",
  "pg-tool-api",
  "pg-tool-runtime",
+ "schemars",
+ "serde",
  "serde_json",
 ]
 
@@ -5850,6 +5859,7 @@ dependencies = [
  "ratex-parser",
  "ratex-render",
  "resvg",
+ "schemars",
  "serde_json",
  "toml 0.8.23",
 ]
@@ -5933,6 +5943,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-hooks"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pg-interaction"
 version = "0.1.1"
 dependencies = [
@@ -5950,6 +5968,17 @@ dependencies = [
  "log",
  "pg-error",
  "serde_json",
+]
+
+[[package]]
+name = "pg-memory"
+version = "0.1.1"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]
@@ -6031,6 +6060,7 @@ dependencies = [
 name = "pg-tool-api"
 version = "0.1.1"
 dependencies = [
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -6041,7 +6071,17 @@ version = "0.1.1"
 dependencies = [
  "pg-agent-core",
  "pg-tool-api",
+ "schemars",
  "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "pg-tool-search"
+version = "0.1.1"
+dependencies = [
+ "pg-tool-api",
  "serde_json",
 ]
 

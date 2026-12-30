@@ -344,7 +344,7 @@ pub(crate) fn paint(
             );
             return true;
         }
-        Ok(CompanyContent::Document(_)) => {
+        Ok(CompanyContent::Document(_) | CompanyContent::Skill(_)) => {
             p.document(node);
             return true;
         }

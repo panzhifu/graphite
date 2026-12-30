@@ -14,6 +14,7 @@ pub(crate) struct Summary {
 fn payload_of(node: &Node) -> Option<DocumentNode> {
     match CompanyContent::read(node).ok()? {
         CompanyContent::Document(value) => Some(value),
+        CompanyContent::Skill(skill) => Some(skill.document),
         _ => None,
     }
 }

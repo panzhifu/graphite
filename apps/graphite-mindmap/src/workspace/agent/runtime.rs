@@ -364,6 +364,7 @@ impl Turn {
                 model.push_response(ModelResponse {
                     actions: vec![],
                     usage: None,
+                    stop_reason: pg_agent_core::StopReason::Stop,
                 });
                 Arc::new(model)
             }
@@ -431,6 +432,9 @@ impl Turn {
                     TurnEndReason::Completed => "completed",
                     TurnEndReason::Cancelled => "cancelled",
                     TurnEndReason::MaxSteps => "max_steps",
+                    TurnEndReason::Stalled => "stalled",
+                    TurnEndReason::Error => "error",
+                    TurnEndReason::ContextOverflow => "context_overflow",
                 }
                 .into(),
             });

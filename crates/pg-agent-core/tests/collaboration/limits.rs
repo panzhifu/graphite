@@ -77,6 +77,7 @@ impl ToolDispatcher for Probe {
                 risk,
                 description: name.into(),
                 parameters: json!({}),
+                ..Default::default()
             });
         }
         specs

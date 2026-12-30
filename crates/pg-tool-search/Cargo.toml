@@ -1,0 +1,8 @@
+[package]
+name = "pg-tool-search"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pg-tool-api.workspace = true
+serde_json.workspace = true

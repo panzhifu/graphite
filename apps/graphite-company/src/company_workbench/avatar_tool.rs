@@ -5,13 +5,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use graphite_company_model::EmployeeId;
 use image::{ExtendedColorType, ImageEncoder as _, codecs::png::PngEncoder};
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::{EmployeeDirectory, is_canvas_visible};
 use pg_error::AppError;
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS company_avatar_recipe_history (
 );
 "#;
 
+#[path = "avatar_tool_args.rs"]
+mod avatar_tool_args;
+use avatar_tool_args::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvatarOp {
     Spec,
@@ -163,53 +166,11 @@ impl AvatarTool {
     }
 }
 
-impl Tool<CompanyPermissionContext> for AvatarTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
-        }
-    }
+#[path = "avatar_tool_impl.rs"]
+mod avatar_tool_impl;
 
-    fn capability(&self) -> Option<ToolCapability> {
-        ToolCapability::parse(capabilities::AVATAR_EDIT_SELF).ok()
-    }
-
-    fn output(&self) -> ToolOutputSpec {
-        ToolOutputSpec {
-            schema: json!({"type": "object"}),
-        }
-    }
-
-    fn execute(
-        &self,
-        ctx: &mut CompanyPermissionContext,
-        call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
-        if call.cancellation.is_cancelled() {
-            return Err(AgentError::Cancelled);
-        }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        let value = match self.op {
-            AvatarOp::Spec => spec(object)?,
-            AvatarOp::Read => read(ctx, object)?,
-            AvatarOp::Eval => eval(object)?,
-            AvatarOp::Preview => preview(ctx, object)?,
-            AvatarOp::Save => save(ctx, object)?,
-            AvatarOp::Rollback => rollback(ctx, object)?,
-        };
-        serde_json::to_string(&value).map_err(|error| invalid(&format!("serialize: {error}")))
-    }
-}
-
-fn spec(object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["topic"])?;
-    let topic = optional_str(object, "topic")?.unwrap_or("overview");
+fn spec(args: &AvatarSpecArgs) -> AgentResult<Value> {
+    let topic = optional_employee_id(args.topic.as_deref())?.unwrap_or("overview");
     let text = match topic {
         "overview" => {
             "Avatar recipe schema_version=2, employee_id=GH-xxxx, title, intent, parts[]. Each part has kind, color (#RRGGBB), optional name/gloss/metallic/roughness/center/rotation and kind-specific fields. Always eval first, then preview, then save. Recipe is stored with the avatar so read returns your current source recipe."
@@ -231,9 +192,8 @@ fn spec(object: &Map<String, Value>) -> AgentResult<Value> {
     Ok(json!({"topic": topic, "spec": text}))
 }
 
-fn read(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["employee_id"])?;
-    let target = target_employee(ctx, object)?;
+fn read(ctx: &CompanyPermissionContext, args: &AvatarReadArgs) -> AgentResult<Value> {
+    let target = target_employee(ctx, args.employee_id.as_deref())?;
     authorize_target(ctx, &target)?;
     let directory = open_directory(ctx)?;
     let snapshot = directory.snapshot().map_err(directory_error)?;
@@ -275,11 +235,8 @@ fn read(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRes
     Ok(result)
 }
 
-fn eval(object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["recipe"])?;
-    let recipe = object
-        .get("recipe")
-        .ok_or_else(|| invalid("recipe is required"))?;
+fn eval(args: &AvatarEvalArgs) -> AgentResult<Value> {
+    let recipe = &args.recipe;
     if !recipe.is_object() {
         return Err(invalid("recipe must be an object"));
     }
@@ -297,22 +254,16 @@ fn eval(object: &Map<String, Value>) -> AgentResult<Value> {
     }))
 }
 
-fn preview(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["recipe", "angle_deg", "side"])?;
-    let recipe = object
-        .get("recipe")
-        .ok_or_else(|| invalid("recipe is required"))?;
+fn preview(ctx: &CompanyPermissionContext, args: &AvatarPreviewArgs) -> AgentResult<Value> {
+    let recipe = &args.recipe;
     if !recipe.is_object() {
         return Err(invalid("recipe must be an object"));
     }
-    let angle = object
-        .get("angle_deg")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
+    let angle = args.angle_deg.unwrap_or(0.0);
     if !angle.is_finite() {
         return Err(invalid("angle_deg must be finite"));
     }
-    let side = object.get("side").and_then(Value::as_u64).unwrap_or(512);
+    let side = args.side.unwrap_or(512) as u64;
     if !(64..=1024).contains(&side) {
         return Err(invalid("side must be between 64 and 1024"));
     }
@@ -364,13 +315,10 @@ fn preview(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> Agent
     }))
 }
 
-fn save(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["recipe", "employee_id"])?;
-    let target = target_employee(ctx, object)?;
+fn save(ctx: &mut CompanyPermissionContext, args: &AvatarSaveArgs) -> AgentResult<Value> {
+    let target = target_employee(ctx, args.employee_id.as_deref())?;
     authorize_target(ctx, &target)?;
-    let recipe = object
-        .get("recipe")
-        .ok_or_else(|| invalid("recipe is required"))?;
+    let recipe = &args.recipe;
     if !recipe.is_object() {
         return Err(invalid("recipe must be an object"));
     }
@@ -433,15 +381,14 @@ fn save(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Agen
     }))
 }
 
-fn rollback(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["version", "employee_id"])?;
-    let target = target_employee(ctx, object)?;
+fn rollback(ctx: &mut CompanyPermissionContext, args: &AvatarRollbackArgs) -> AgentResult<Value> {
+    let target = target_employee(ctx, args.employee_id.as_deref())?;
     authorize_target(ctx, &target)?;
-    let version = object
-        .get("version")
-        .and_then(Value::as_u64)
-        .filter(|value| *value > 0)
-        .ok_or_else(|| invalid("version must be a positive integer"))? as i64;
+    if args.version == 0 {
+        return Err(invalid("version must be a positive integer"));
+    }
+    let version =
+        i64::try_from(args.version).map_err(|_| invalid("version must be a positive integer"))?;
     let Some(recipe_json) = load_history_recipe(ctx, &target, version)? else {
         return Ok(json!({"ok": false, "error": format!("配方版本 {version} 不存在")}));
     };
@@ -512,14 +459,28 @@ fn compile_value(recipe: &Value) -> Result<Compiled, String> {
 
 fn target_employee(
     ctx: &CompanyPermissionContext,
-    object: &Map<String, Value>,
+    employee_id: Option<&str>,
 ) -> AgentResult<String> {
-    let target = match optional_str(object, "employee_id")? {
+    let target = match optional_employee_id(employee_id)? {
         Some(id) => id.to_owned(),
         None => ctx.actor.clone(),
     };
     parse_id(&target)?;
     Ok(target)
+}
+
+fn optional_employee_id(value: Option<&str>) -> AgentResult<Option<&str>> {
+    match value {
+        None => Ok(None),
+        Some(value) => {
+            let value = value.trim();
+            if value.is_empty() {
+                Err(invalid("value must be a non-empty string"))
+            } else {
+                Ok(Some(value))
+            }
+        }
+    }
 }
 
 fn authorize_target(ctx: &CompanyPermissionContext, target: &str) -> AgentResult<()> {
@@ -723,21 +684,6 @@ fn store_recipe(
         ))
     })?;
     Ok(version)
-}
-
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(&format!("unknown argument {key}")));
-    }
-    Ok(())
-}
-
-fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim())),
-        Some(_) => Err(invalid(&format!("{key} must be a non-empty string"))),
-    }
 }
 
 fn invalid(message: &str) -> AgentError {

@@ -91,4 +91,8 @@ impl ToolDispatcher for Delegated {
         }
         self.child.execute_with(call)
     }
+
+    fn drain_loaded_tools(&self) -> Vec<String> {
+        self.child.drain_loaded_tools()
+    }
 }

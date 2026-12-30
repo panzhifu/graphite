@@ -488,25 +488,35 @@ mod tests {
         assert_eq!(variables.get("draft"), Some(&json!("generated")));
     }
 
+    #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+    #[serde(transparent)]
+    struct EchoArgs(std::collections::BTreeMap<String, Value>);
+
     struct EchoTool;
 
-    impl Tool<CanvasContext> for EchoTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: "echo".into(),
-                description: "echo args".into(),
-                parameters: json!({"type": "object"}),
-                risk: pg_agent_core::ToolRisk::ReadOnly,
-            }
+    impl pg_tool_runtime::Tool<CanvasContext> for EchoTool {
+        type Args = EchoArgs;
+        type Output = String;
+
+        fn name(&self) -> &str {
+            "echo"
+        }
+
+        fn description(&self, _ctx: &pg_tool_runtime::ListToolsContext) -> String {
+            "echo args".into()
+        }
+
+        fn risk(&self) -> pg_agent_core::ToolRisk {
+            pg_agent_core::ToolRisk::ReadOnly
         }
 
         fn execute(
             &self,
             _ctx: &mut CanvasContext,
             _call: &ToolCall<'_>,
-            arguments: &Value,
+            args: EchoArgs,
         ) -> pg_agent_core::AgentResult<String> {
-            Ok(arguments.to_string())
+            Ok(Value::Object(args.0.into_iter().collect()).to_string())
         }
     }
 

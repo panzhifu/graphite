@@ -92,6 +92,51 @@ impl WorkflowHost {
         cancel_run(&mut handle.session)
     }
 
+    /// Export a serializable run journal for deterministic persistence/resume.
+    pub fn export_session(
+        &self,
+        run_id: &str,
+    ) -> Result<crate::model::WorkflowSession, WorkflowError> {
+        let id = RunId::parse(run_id)?;
+        let runs = self.lock()?;
+        runs.get(&id)
+            .map(|handle| handle.session.clone())
+            .ok_or(WorkflowError::UnknownRun { run: id })
+    }
+
+    /// Restore a validated run journal; the run keeps its original id and can
+    /// be stepped/resumed exactly where it stopped.
+    pub fn restore_session(
+        &self,
+        session: crate::model::WorkflowSession,
+    ) -> Result<RunId, WorkflowError> {
+        if session.run.schema_version != crate::model::WORKFLOW_SCHEMA_VERSION
+            || session.plan.schema_version != crate::model::WORKFLOW_SCHEMA_VERSION
+            || session.run.document != session.plan.document
+            || !session.plan.contains(session.run.entry)
+            || session.run.events.len() > session.run.budget.max_events()
+        {
+            return Err(WorkflowError::InvalidRequest {
+                reason: "invalid workflow journal".into(),
+            });
+        }
+        let id = session.run.id;
+        let mut runs = self.lock()?;
+        if runs.contains_key(&id) {
+            return Err(WorkflowError::InvalidRequest {
+                reason: format!("workflow run {id} already exists"),
+            });
+        }
+        runs.insert(
+            id,
+            RunHandle {
+                session,
+                cancel: WorkflowCancellation::default(),
+            },
+        );
+        Ok(id)
+    }
+
     pub fn cancel_all(&self) -> usize {
         let Ok(mut runs) = self.lock() else {
             return 0;

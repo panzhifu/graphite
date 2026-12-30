@@ -4,14 +4,16 @@
 //! Safety relies on the shell capability, command-level policy, `ToolRisk`
 //! approval and change-prefer-worktree guidance.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_shell::jobs::{self, JobStatus};
 use pg_shell::{
     LocalShell, SandboxMode, ShellDecision, ShellError, ShellOutput, ShellPolicy, ShellRequest,
 };
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec, ToolProgress};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 use super::code_tool::{current_mode, jailed_path, resolve_workspace, sandbox_denied};
@@ -22,37 +24,41 @@ const NAME: &str = "developer.shell";
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 3600;
 const AUDIT_COMMAND_CHARS: usize = 200;
-const SHELL_PARAMETERS: &[&str] = &[
-    "workspace",
-    "command",
-    "workdir",
-    "description",
-    "timeout_secs",
-    "run_in_background",
-];
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShellArgs {
+    #[schemars(description = "Registered active project root path or linked worktree path.")]
+    pub workspace: String,
+    #[schemars(description = "Shell command to execute.")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 3600))]
+    pub timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_in_background: Option<bool>,
+}
 
 pub struct ShellTool;
 
 impl Tool<CompanyPermissionContext> for ShellTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: NAME.into(),
-            description: "Run one shell command in a registered project root or linked worktree. Each call starts a fresh shell (bash on POSIX; PowerShell/pwsh inside the Windows restricted-token sandbox, Git Bash only with danger-full-access); pass workdir instead of using cd. Safe read-only commands allowed by the shell policy run without approval; other commands require user approval. Non-zero exits may include a diagnosis hint for known sandbox/network limits; follow it instead of retrying with different arguments. Output is truncated to the last 2000 lines or 50KB; the full log path is returned when truncated. With run_in_background=true returns {job_id,status} and is read/killed via developer.job.*. Requires developer.shell.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "workspace": {"type": "string", "description": "Registered active project root path or linked worktree path."},
-                    "command": {"type": "string", "description": "Shell command to execute."},
-                    "workdir": {"type": "string", "description": "Relative subdirectory under workspace; defaults to the workspace root."},
-                    "description": {"type": "string", "description": "Short human-readable summary shown in audit records."},
-                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECS, "description": "Timeout in seconds for foreground commands; defaults to 120 and is capped at 3600."},
-                    "run_in_background": {"type": "boolean", "description": "Start the command as a background job and return its job_id immediately. Defaults to false."}
-                },
-                "required": ["workspace", "command"],
-                "additionalProperties": false
-            }),
-            risk: ToolRisk::Shell,
-        }
+    type Args = ShellArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Run one shell command in a registered project root or linked worktree. Each call starts a fresh shell (bash on POSIX; PowerShell/pwsh inside the Windows restricted-token sandbox, Git Bash only with danger-full-access); pass workdir instead of using cd. Safe read-only commands allowed by the shell policy run without approval; other commands require user approval. Non-zero exits may include a diagnosis hint for known sandbox/network limits; follow it instead of retrying with different arguments. Output is truncated to the last 2000 lines or 50KB; the full log path is returned when truncated. With run_in_background=true returns {job_id,status} and is read/killed via developer.job.*. Requires developer.shell.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Shell
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -69,142 +75,166 @@ impl Tool<CompanyPermissionContext> for ShellTool {
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: ShellArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        check_keys(object, SHELL_PARAMETERS)?;
-        let workspace_arg = required_str(object, "workspace")?;
-        let command = required_str(object, "command")?;
-        if command.trim().is_empty() {
+        let workspace_arg = args.workspace.trim();
+        if workspace_arg.is_empty() {
+            return Err(invalid("workspace must be a non-empty string"));
+        }
+        let command = args.command.trim();
+        if command.is_empty() {
             return Err(invalid("command must be a non-empty string"));
         }
-        let description = optional_str(object, "description")?.unwrap_or_default();
-        let timeout_secs = timeout_secs(object)?;
-        let background = optional_bool(object, "run_in_background", false)?;
-        let workspace = resolve_workspace(ctx, workspace_arg)?;
-        let workdir = object.get("workdir").and_then(Value::as_str).unwrap_or("");
-        let (dir, _) = jailed_path(&workspace, workdir, false)
-            .map_err(|error| invalid(&format!("invalid workdir: {error}")))?;
-        if !dir.is_dir() {
-            return Err(invalid("workdir is not a directory"));
-        }
-        let target = audit_target(&workspace, &dir);
-        let decision = ShellPolicy::default().evaluate(command);
-        if decision == ShellDecision::Deny {
-            audit(
-                ctx,
-                &target,
-                &audit_detail(command, description, "policy-denied", decision, None, false),
-            );
-            return Err(failed(
-                "SHELL_POLICY_DENIED: command denied by shell policy",
-            ));
-        }
-        let mode = current_mode(ctx, call.session_id);
-        if mode == SandboxMode::ReadOnly && decision != ShellDecision::Allow {
-            audit(
-                ctx,
-                &target,
-                &audit_detail(
-                    command,
-                    description,
-                    "sandbox-denied",
-                    decision,
-                    None,
-                    false,
-                ),
-            );
-            return Err(sandbox_denied(
-                "read-only sandbox mode only allows policy-allowed read-only commands",
-            ));
-        }
-        let shell = LocalShell::for_sandbox(mode, workspace.clone())
-            .map_err(|error| failed(error.to_string()))?;
-        let request =
-            ShellRequest::new(command, dir).with_timeout(Some(Duration::from_secs(timeout_secs)));
-        if background {
-            let job_id = jobs::start(&shell, &request, call.session_id)
+        let description = args
+            .description
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default();
+        let timeout_secs = match args.timeout_secs {
+            None => DEFAULT_TIMEOUT_SECS,
+            Some(seconds) if (1..=MAX_TIMEOUT_SECS).contains(&seconds) => seconds,
+            Some(_) => {
+                return Err(invalid(&format!(
+                    "timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"
+                )));
+            }
+        };
+        let background = args.run_in_background.unwrap_or(false);
+        let output = (|| -> AgentResult<String> {
+            call.emit_progress(ToolProgress::text(format!(
+                "开始执行命令：{}",
+                command.chars().take(120).collect::<String>()
+            )));
+            let workspace = resolve_workspace(ctx, workspace_arg)?;
+            let workdir = args.workdir.as_deref().unwrap_or("");
+            let (dir, _) = jailed_path(&workspace, workdir, false)
+                .map_err(|error| invalid(&format!("invalid workdir: {error}")))?;
+            if !dir.is_dir() {
+                return Err(invalid("workdir is not a directory"));
+            }
+            if let Some(policy) = super::permission_config::load_project_policy(&workspace)
+                && let Some(reason) =
+                    super::permission_config::blocked_reason(policy.evaluate_bash(command))
+            {
+                return Err(failed(&reason));
+            }
+            let target = audit_target(&workspace, &dir);
+            let decision = ShellPolicy::default().evaluate(command);
+            if decision == ShellDecision::Deny {
+                audit(
+                    ctx,
+                    &target,
+                    &audit_detail(command, description, "policy-denied", decision, None, false),
+                );
+                return Err(failed(
+                    "SHELL_POLICY_DENIED: command denied by shell policy",
+                ));
+            }
+            let mode = current_mode(ctx, call.session_id);
+            if mode == SandboxMode::ReadOnly && decision != ShellDecision::Allow {
+                audit(
+                    ctx,
+                    &target,
+                    &audit_detail(
+                        command,
+                        description,
+                        "sandbox-denied",
+                        decision,
+                        None,
+                        false,
+                    ),
+                );
+                return Err(sandbox_denied(
+                    "read-only sandbox mode only allows policy-allowed read-only commands",
+                ));
+            }
+            let shell = LocalShell::for_sandbox(mode, workspace.clone())
                 .map_err(|error| failed(error.to_string()))?;
+            let request = ShellRequest::new(command, dir)
+                .with_timeout(Some(Duration::from_secs(timeout_secs)));
+            if background {
+                let job_id = jobs::start(&shell, &request, call.session_id)
+                    .map_err(|error| failed(error.to_string()))?;
+                super::code_tool::clear_session(call.session_id);
+                audit(
+                    ctx,
+                    &target,
+                    &audit_detail(command, description, "background", decision, None, false),
+                );
+                return Ok(json!({"job_id": job_id, "status": "running"}).to_string());
+            }
+            let result = shell.run(&request, &|| call.cancellation.is_cancelled());
+            // Shell commands can change any file; drop observed versions so later
+            // edits require a fresh read instead of trusting stale state.
             super::code_tool::clear_session(call.session_id);
-            audit(
-                ctx,
-                &target,
-                &audit_detail(command, description, "background", decision, None, false),
-            );
-            return Ok(json!({"job_id": job_id, "status": "running"}).to_string());
-        }
-        let result = shell.run(&request, &|| call.cancellation.is_cancelled());
-        // Shell commands can change any file; drop observed versions so later
-        // edits require a fresh read instead of trusting stale state.
-        super::code_tool::clear_session(call.session_id);
-        match result {
-            Ok(output) => {
-                audit(
-                    ctx,
-                    &target,
-                    &audit_detail(
-                        command,
-                        description,
-                        "ok",
-                        decision,
-                        output.exit_code,
-                        output.truncated,
-                    ),
-                );
-                Ok(success_json(&output).to_string())
-            }
-            Err(ShellError::Cancelled { output }) => {
-                audit(
-                    ctx,
-                    &target,
-                    &audit_detail(
-                        command,
-                        description,
-                        "cancelled",
-                        decision,
-                        output.exit_code,
-                        output.truncated,
-                    ),
-                );
-                Err(AgentError::Cancelled)
-            }
-            Err(ShellError::TimedOut { timeout, output }) => {
-                audit(
-                    ctx,
-                    &target,
-                    &audit_detail(
-                        command,
-                        description,
-                        "timeout",
-                        decision,
-                        output.exit_code,
-                        output.truncated,
-                    ),
-                );
-                let mut message = format!("command timed out after {}s", timeout.as_secs_f64());
-                append_output(&mut message, &output);
-                if let Some(diagnosis) = pg_shell::diagnose_failure(&output.output) {
-                    message.push_str(&format!(
-                        "\ndiagnosis[{}]: {}",
-                        diagnosis.kind, diagnosis.hint
-                    ));
+            match result {
+                Ok(output) => {
+                    audit(
+                        ctx,
+                        &target,
+                        &audit_detail(
+                            command,
+                            description,
+                            "ok",
+                            decision,
+                            output.exit_code,
+                            output.truncated,
+                        ),
+                    );
+                    Ok(success_json(&output).to_string())
                 }
-                Err(failed(message))
+                Err(ShellError::Cancelled { output }) => {
+                    audit(
+                        ctx,
+                        &target,
+                        &audit_detail(
+                            command,
+                            description,
+                            "cancelled",
+                            decision,
+                            output.exit_code,
+                            output.truncated,
+                        ),
+                    );
+                    Err(AgentError::Cancelled)
+                }
+                Err(ShellError::TimedOut { timeout, output }) => {
+                    audit(
+                        ctx,
+                        &target,
+                        &audit_detail(
+                            command,
+                            description,
+                            "timeout",
+                            decision,
+                            output.exit_code,
+                            output.truncated,
+                        ),
+                    );
+                    let mut message = format!("command timed out after {}s", timeout.as_secs_f64());
+                    append_output(&mut message, &output);
+                    if let Some(diagnosis) = pg_shell::diagnose_failure(&output.output) {
+                        message.push_str(&format!(
+                            "\ndiagnosis[{}]: {}",
+                            diagnosis.kind, diagnosis.hint
+                        ));
+                    }
+                    Err(failed(message))
+                }
+                Err(ShellError::EmptyCommand) => Err(invalid("command must be a non-empty string")),
+                Err(ShellError::InvalidCwd(path)) => Err(invalid(&format!(
+                    "working directory does not exist: {}",
+                    path.display()
+                ))),
+                Err(error @ (ShellError::Spawn(_) | ShellError::Io(_))) => {
+                    Err(failed(error.to_string()))
+                }
             }
-            Err(ShellError::EmptyCommand) => Err(invalid("command must be a non-empty string")),
-            Err(ShellError::InvalidCwd(path)) => Err(invalid(&format!(
-                "working directory does not exist: {}",
-                path.display()
-            ))),
-            Err(error @ (ShellError::Spawn(_) | ShellError::Io(_))) => {
-                Err(failed(error.to_string()))
-            }
-        }
+        })()?;
+        Ok(ToolOutput::Text(output))
     }
 }
 
@@ -274,14 +304,52 @@ impl ShellJobTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ShellJobArgs {
+    Output(JobOutputArgs),
+    List(JobListArgs),
+    Kill(JobKillArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobOutputArgs {
+    pub job_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobListArgs {}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobKillArgs {
+    pub job_id: String,
+}
+
 impl Tool<CompanyPermissionContext> for ShellJobTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = ShellJobArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            JobOp::Output => schema_for_type::<JobOutputArgs>(),
+            JobOp::List => schema_for_type::<JobListArgs>(),
+            JobOp::Kill => schema_for_type::<JobKillArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -294,22 +362,41 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<ShellJobArgs> {
+        match self.op {
+            JobOp::Output => serde_json::from_value::<JobOutputArgs>(arguments)
+                .map(ShellJobArgs::Output)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            JobOp::List => serde_json::from_value::<JobListArgs>(arguments)
+                .map(ShellJobArgs::List)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            JobOp::Kill => serde_json::from_value::<JobKillArgs>(arguments)
+                .map(ShellJobArgs::Kill)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: ShellJobArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        let value = match self.op {
-            JobOp::Output => {
-                check_keys(object, &["job_id"])?;
-                let job_id = required_str(object, "job_id")?;
+        let value = match args {
+            ShellJobArgs::Output(args) => {
+                let job_id = args.job_id.trim();
+                if job_id.is_empty() {
+                    return Err(invalid("job_id must be a non-empty string"));
+                }
                 let output = jobs::output(job_id, call.session_id)
                     .map_err(|error| failed(error.to_string()))?;
                 let (status, exit_code) = job_status(output.status);
@@ -325,8 +412,7 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
                 attach_diagnosis(&mut value, exit_code, &output_text);
                 value
             }
-            JobOp::List => {
-                check_keys(object, &[])?;
+            ShellJobArgs::List(_) => {
                 let summaries: Vec<Value> = jobs::list(call.session_id)
                     .into_iter()
                     .map(|summary| {
@@ -342,9 +428,11 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
                     .collect();
                 json!({"jobs": summaries})
             }
-            JobOp::Kill => {
-                check_keys(object, &["job_id"])?;
-                let job_id = required_str(object, "job_id")?;
+            ShellJobArgs::Kill(args) => {
+                let job_id = args.job_id.trim();
+                if job_id.is_empty() {
+                    return Err(invalid("job_id must be a non-empty string"));
+                }
                 let summary = jobs::kill(job_id, call.session_id)
                     .map_err(|error| failed(error.to_string()))?;
                 let (status, _) = job_status(summary.status);
@@ -357,7 +445,7 @@ impl Tool<CompanyPermissionContext> for ShellJobTool {
                 json!({"job_id": summary.job_id, "status": status})
             }
         };
-        Ok(value.to_string())
+        Ok(ToolOutput::json(value))
     }
 }
 
@@ -366,28 +454,6 @@ fn job_status(status: JobStatus) -> (&'static str, Option<i32>) {
         JobStatus::Running => ("running", None),
         JobStatus::Exited { exit_code } => ("exited", Some(exit_code)),
         JobStatus::Killed => ("killed", None),
-    }
-}
-
-fn optional_bool(object: &Map<String, Value>, key: &str, default: bool) -> AgentResult<bool> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => Err(invalid(&format!("{key} must be a boolean"))),
-    }
-}
-
-fn timeout_secs(object: &Map<String, Value>) -> AgentResult<u64> {
-    match object.get("timeout_secs") {
-        None => Ok(DEFAULT_TIMEOUT_SECS),
-        Some(value) => value
-            .as_u64()
-            .filter(|seconds| (1..=MAX_TIMEOUT_SECS).contains(seconds))
-            .ok_or_else(|| {
-                invalid(&format!(
-                    "timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"
-                ))
-            }),
     }
 }
 
@@ -498,28 +564,5 @@ fn failed(message: impl Into<String>) -> AgentError {
     AgentError::ToolFailed {
         name: NAME.into(),
         message: message.into(),
-    }
-}
-
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid(&format!("unexpected argument field `{key}`")));
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.as_str())),
-        Some(_) => Err(invalid(&format!("{key} must be a string"))),
     }
 }

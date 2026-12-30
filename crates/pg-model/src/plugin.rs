@@ -118,6 +118,51 @@ pub struct PluginToolDescriptor {
     /// Stable risk id consumed by `pg-agent-core`: `read`, `write`, `network`, `shell`.
     #[serde(default = "default_agent_tool_risk")]
     pub risk: String,
+    /// `direct` or `deferred`. Plugin tools default to `deferred` so they are
+    /// discovered through the unified `tool_search`.
+    #[serde(default = "default_plugin_exposure")]
+    pub exposure: String,
+    #[serde(default = "default_plugin_category")]
+    pub category: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub guidance: Option<String>,
+    #[serde(default = "default_plugin_concurrency")]
+    pub concurrency: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_plugin_exposure() -> String {
+    "deferred".into()
+}
+
+fn default_plugin_category() -> String {
+    "plugin".into()
+}
+
+fn default_plugin_concurrency() -> String {
+    "sequential".into()
+}
+
+impl Default for PluginToolDescriptor {
+    fn default() -> Self {
+        Self {
+            plugin_id: String::new(),
+            id: String::new(),
+            label: String::new(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object"}),
+            risk: default_agent_tool_risk(),
+            exposure: default_plugin_exposure(),
+            category: default_plugin_category(),
+            keywords: Vec::new(),
+            guidance: None,
+            concurrency: default_plugin_concurrency(),
+            timeout_ms: None,
+        }
+    }
 }
 
 /// Metadata for one host-rendered panel contributed by a plugin.

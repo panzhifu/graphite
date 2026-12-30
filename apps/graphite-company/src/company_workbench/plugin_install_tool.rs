@@ -5,11 +5,13 @@
 //! only the manifest and module into `<config>/plugins/<id>` outside the
 //! sandbox. The next agent request loads the installed plugin tools.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_plugin_host::PluginCatalog;
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::code_tool::{jailed_path, resolve_workspace};
 use super::permission_tool::CompanyPermissionContext;
@@ -17,25 +19,34 @@ use super::permissions::capabilities;
 
 pub const NAME: &str = "company.plugin.install";
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginInstallArgs {
+    #[schemars(description = "Registered active project root path or linked worktree path.")]
+    pub workspace: String,
+    #[schemars(
+        description = "Plugin directory relative to workspace (contains plugin.toml); defaults to the workspace root."
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 pub struct PluginInstallTool;
 
 impl Tool<CompanyPermissionContext> for PluginInstallTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: NAME.into(),
-            description: "Install or update a WASM plugin from a folder inside a registered company project. `workspace` is a registered project root or worktree and `path` is the plugin folder relative to it (default '.'), containing plugin.toml and its declared module. Validates the manifest, module path, WASM and declared tools, then copies the manifest and module into the app plugin directory so the plugin tools become available on the next request. Requires company.plugin.manage and user approval."
-                .into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "workspace": {"type": "string", "description": "Registered active project root path or linked worktree path."},
-                    "path": {"type": "string", "description": "Plugin directory relative to workspace (contains plugin.toml); defaults to the workspace root."}
-                },
-                "required": ["workspace"],
-                "additionalProperties": false
-            }),
-            risk: ToolRisk::Shell,
-        }
+    type Args = PluginInstallArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Install or update a WASM plugin from a folder inside a registered company project. `workspace` is a registered project root or worktree and `path` is the plugin folder relative to it (default '.'), containing plugin.toml and its declared module. Validates the manifest, module path, WASM and declared tools, then copies the manifest and module into the app plugin directory so the plugin tools become available on the next request. Requires company.plugin.manage and user approval.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Shell
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -52,19 +63,18 @@ impl Tool<CompanyPermissionContext> for PluginInstallTool {
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: PluginInstallArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        check_keys(object)?;
-        let workspace_arg = required_str(object, "workspace")?;
-        let relative = object
-            .get("path")
-            .and_then(Value::as_str)
+        let workspace_arg = args.workspace.trim();
+        if workspace_arg.is_empty() {
+            return Err(invalid("workspace must be a non-empty string"));
+        }
+        let relative = args
+            .path
+            .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(".");
@@ -104,8 +114,7 @@ impl Tool<CompanyPermissionContext> for PluginInstallTool {
                     "tools": tools,
                     "hint": "Plugin tools become available on the next request."
                 });
-                serde_json::to_string(&value)
-                    .map_err(|error| invalid(&format!("serialize result: {error}")))
+                Ok(ToolOutput::json(value))
             }
             Err(error) => {
                 let detail = format!("source={relative} error={error}");
@@ -123,25 +132,6 @@ impl Tool<CompanyPermissionContext> for PluginInstallTool {
             }
         }
     }
-}
-
-fn check_keys(object: &Map<String, Value>) -> AgentResult<()> {
-    if let Some(key) = object
-        .keys()
-        .find(|key| !matches!(key.as_str(), "workspace" | "path"))
-    {
-        return Err(invalid(&format!("unknown argument {key}")));
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
 }
 
 fn invalid(message: &str) -> AgentError {
@@ -200,13 +190,15 @@ mod tests {
             .execute(
                 &mut ctx,
                 &call,
-                &json!({
-                    "workspace": project_root.to_string_lossy(),
-                    "path": "plugins/web-search"
-                }),
+                PluginInstallArgs {
+                    workspace: project_root.to_string_lossy().into_owned(),
+                    path: Some("plugins/web-search".into()),
+                },
             )
+            .unwrap()
+            .render_text()
             .unwrap();
-        let value: Value = serde_json::from_str(&output).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&output).unwrap();
         assert_eq!(value["installed"], true);
         assert_eq!(value["plugin_id"], "plugin.web-search");
         assert_eq!(value["tools"][0], "plugin.web-search.search");
@@ -262,10 +254,10 @@ mod tests {
             .execute(
                 &mut ctx,
                 &call,
-                &json!({
-                    "workspace": project_root.to_string_lossy(),
-                    "path": "../outside"
-                }),
+                PluginInstallArgs {
+                    workspace: project_root.to_string_lossy().into_owned(),
+                    path: Some("../outside".into()),
+                },
             )
             .unwrap_err();
         assert!(error.to_string().contains("..") || error.to_string().contains("escapes"));

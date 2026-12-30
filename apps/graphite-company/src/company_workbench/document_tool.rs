@@ -1,11 +1,13 @@
 //! Native company document tools backed by the persistent company documents
 //! canvas (`agent-company/company_documents.graphite`).
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_error::AppError;
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::canvas_task_repository::CanvasTaskRepository;
 use super::ledger::TaskLedger;
@@ -118,14 +120,71 @@ impl DocumentTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DocumentArgs {
+    Query(DocumentQueryArgs),
+    Create(DocumentCreateArgs),
+    Update(DocumentUpdateArgs),
+    Delete(DocumentDeleteArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentQueryArgs {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentCreateArgs {
+    pub markdown: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentUpdateArgs {
+    pub document_id: String,
+    pub markdown: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentDeleteArgs {
+    pub document_id: String,
+}
+
 impl Tool<CompanyPermissionContext> for DocumentTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = DocumentArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            DocumentOp::Query => schema_for_type::<DocumentQueryArgs>(),
+            DocumentOp::Create => schema_for_type::<DocumentCreateArgs>(),
+            DocumentOp::Update => schema_for_type::<DocumentUpdateArgs>(),
+            DocumentOp::Delete => schema_for_type::<DocumentDeleteArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -138,108 +197,124 @@ impl Tool<CompanyPermissionContext> for DocumentTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<DocumentArgs> {
+        match self.op {
+            DocumentOp::Query => serde_json::from_value::<DocumentQueryArgs>(arguments)
+                .map(DocumentArgs::Query)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            DocumentOp::Create => serde_json::from_value::<DocumentCreateArgs>(arguments)
+                .map(DocumentArgs::Create)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            DocumentOp::Update => serde_json::from_value::<DocumentUpdateArgs>(arguments)
+                .map(DocumentArgs::Update)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            DocumentOp::Delete => serde_json::from_value::<DocumentDeleteArgs>(arguments)
+                .map(DocumentArgs::Delete)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: DocumentArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        execute(ctx, self.op, arguments)
+        let value = match args {
+            DocumentArgs::Query(args) => query(ctx, &args)?,
+            DocumentArgs::Create(args) => {
+                let markdown = args.markdown.trim();
+                if markdown.is_empty() {
+                    return Err(invalid("markdown must be a non-empty string"));
+                }
+                let title = args
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty());
+                let doc = open_docs(ctx)?
+                    .create(title, markdown)
+                    .map_err(tool_error)?;
+                json!({"document": document_json(&doc)})
+            }
+            DocumentArgs::Update(args) => {
+                let id = parse_document_id(args.document_id.trim()).map_err(tool_error)?;
+                let markdown = args.markdown.trim();
+                if markdown.is_empty() {
+                    return Err(invalid("markdown must be a non-empty string"));
+                }
+                let doc = open_docs(ctx)?
+                    .update(id, markdown, args.expected_version)
+                    .map_err(tool_error)?;
+                json!({"document": document_json(&doc)})
+            }
+            DocumentArgs::Delete(args) => {
+                let id = parse_document_id(args.document_id.trim()).map_err(tool_error)?;
+                let mut docs = open_docs(ctx)?;
+                let reference = docs.reference(id).map_err(tool_error)?;
+                ensure_not_referenced(ctx, reference)?;
+                let reference = docs.delete(id).map_err(tool_error)?;
+                json!({
+                    "deleted": id.to_string(),
+                    "document_id": id.to_string(),
+                    "canvas_id": reference.canvas_id.to_string()
+                })
+            }
+        };
+        Ok(ToolOutput::json(value))
     }
 }
 
-fn execute(
-    ctx: &mut CompanyPermissionContext,
-    op: DocumentOp,
-    arguments: &Value,
-) -> AgentResult<String> {
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| invalid("arguments must be an object"))?;
-    let value = match op {
-        DocumentOp::Query => {
-            check_keys(object, &["action", "document_id", "query"])?;
-            match required_str(object, "action")? {
-                "list" => {
-                    let query = object
-                        .get("query")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|query| !query.is_empty())
-                        .map(str::to_lowercase);
-                    let documents = ctx
-                        .workspace
-                        .open_documents()
-                        .and_then(|docs| docs.list())
-                        .map_err(tool_error)?;
-                    let documents: Vec<_> = documents
-                        .into_iter()
-                        .filter(|doc| {
-                            query.as_ref().is_none_or(|needle| {
-                                doc.title.to_lowercase().contains(needle)
-                                    || doc.markdown.to_lowercase().contains(needle)
-                            })
-                        })
-                        .map(summary_json)
-                        .collect();
-                    json!({"documents": documents})
-                }
-                "read" => {
-                    require_keys(object, &["document_id"])?;
-                    let id = parse_document_id(required_str(object, "document_id")?)
-                        .map_err(tool_error)?;
-                    let doc = open_docs(ctx)?.read(id).map_err(tool_error)?;
-                    json!({"document": document_json(&doc)})
-                }
-                _ => return Err(invalid("unsupported action")),
-            }
-        }
-        DocumentOp::Create => {
-            check_keys(object, &["title", "markdown"])?;
-            require_keys(object, &["markdown"])?;
-            let markdown = required_str(object, "markdown")?;
-            let title = optional_str(object, "title")?;
-            let doc = open_docs(ctx)?
-                .create(title, markdown)
+fn query(ctx: &CompanyPermissionContext, args: &DocumentQueryArgs) -> AgentResult<Value> {
+    match args.action.trim() {
+        "list" => {
+            let query = args
+                .query
+                .as_deref()
+                .map(str::trim)
+                .filter(|query| !query.is_empty())
+                .map(str::to_lowercase);
+            let documents = ctx
+                .workspace
+                .open_documents()
+                .and_then(|docs| docs.list())
                 .map_err(tool_error)?;
-            json!({"document": document_json(&doc)})
+            let documents: Vec<_> = documents
+                .into_iter()
+                .filter(|doc| {
+                    query.as_ref().is_none_or(|needle| {
+                        doc.title.to_lowercase().contains(needle)
+                            || doc.markdown.to_lowercase().contains(needle)
+                    })
+                })
+                .map(summary_json)
+                .collect();
+            Ok(json!({"documents": documents}))
         }
-        DocumentOp::Update => {
-            check_keys(object, &["document_id", "markdown", "expected_version"])?;
-            require_keys(object, &["document_id", "markdown"])?;
-            let id = parse_document_id(required_str(object, "document_id")?).map_err(tool_error)?;
-            let markdown = required_str(object, "markdown")?;
-            let expected =
-                match object.get("expected_version") {
-                    None | Some(Value::Null) => None,
-                    Some(value) => Some(value.as_u64().ok_or_else(|| {
-                        invalid("expected_version must be a non-negative integer")
-                    })?),
-                };
-            let doc = open_docs(ctx)?
-                .update(id, markdown, expected)
-                .map_err(tool_error)?;
-            json!({"document": document_json(&doc)})
+        "read" => {
+            let id = args
+                .document_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| invalid("document_id must be a non-empty string"))?;
+            let id = parse_document_id(id).map_err(tool_error)?;
+            let doc = open_docs(ctx)?.read(id).map_err(tool_error)?;
+            Ok(json!({"document": document_json(&doc)}))
         }
-        DocumentOp::Delete => {
-            check_keys(object, &["document_id"])?;
-            require_keys(object, &["document_id"])?;
-            let id = parse_document_id(required_str(object, "document_id")?).map_err(tool_error)?;
-            let mut docs = open_docs(ctx)?;
-            let reference = docs.reference(id).map_err(tool_error)?;
-            ensure_not_referenced(ctx, reference)?;
-            let reference = docs.delete(id).map_err(tool_error)?;
-            json!({
-                "deleted": id.to_string(),
-                "document_id": id.to_string(),
-                "canvas_id": reference.canvas_id.to_string()
-            })
-        }
-    };
-    serde_json::to_string(&value).map_err(|error| invalid(&format!("serialize result: {error}")))
+        _ => Err(invalid("unsupported action")),
+    }
 }
 
 fn open_docs(ctx: &CompanyPermissionContext) -> AgentResult<CompanyDocuments> {
@@ -284,39 +359,6 @@ fn document_json(doc: &CompanyDocument) -> Value {
         "markdown": doc.markdown,
         "version": doc.version
     })
-}
-
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("unexpected argument field"));
-    }
-    Ok(())
-}
-
-fn require_keys(object: &Map<String, Value>, keys: &[&str]) -> AgentResult<()> {
-    for key in keys {
-        if !object.contains_key(*key) {
-            return Err(invalid(&format!("missing required field `{key}`")));
-        }
-    }
-    Ok(())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<Option<&'a str>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim())),
-        Some(_) => Err(invalid(&format!("{key} must be a non-empty string"))),
-    }
 }
 
 fn invalid(message: &str) -> AgentError {

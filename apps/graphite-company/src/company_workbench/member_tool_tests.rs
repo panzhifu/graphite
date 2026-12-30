@@ -184,9 +184,10 @@ fn employee_cannot_discover_or_execute_member_manage_tools() {
         )
         .unwrap();
     let names: Vec<_> = registry
-        .discover(CompanyProfile::Employee, &employee_access)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(CompanyProfile::Employee, &employee_access)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(names.iter().any(|name| name == "company.member.query"));
     assert!(!names.iter().any(|name| name == "company.member.recruit"));

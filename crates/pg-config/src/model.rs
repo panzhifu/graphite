@@ -232,10 +232,6 @@ pub struct AiConfig {
     pub context_max_chars: usize,
     #[serde(default = "default_context_keep_recent")]
     pub context_keep_recent: usize,
-    /// Company tool visibility: `standard` hides low-frequency admin tools,
-    /// `full` exposes every permitted tool.
-    #[serde(default = "default_tool_mode")]
-    pub tool_mode: String,
 }
 
 fn default_ai_api() -> String {
@@ -252,10 +248,6 @@ fn default_context_max_chars() -> usize {
 
 fn default_context_keep_recent() -> usize {
     30
-}
-
-fn default_tool_mode() -> String {
-    "standard".into()
 }
 
 impl Default for AiConfig {
@@ -338,7 +330,6 @@ impl AiConfig {
             context_max_events: default_context_max_events(),
             context_max_chars: default_context_max_chars(),
             context_keep_recent: default_context_keep_recent(),
-            tool_mode: default_tool_mode(),
         }
     }
 }

@@ -1,11 +1,13 @@
 //! Generic GitHub CLI tools: search repositories/issues/code, list/view issues
 //! and PRs, create issues and post comments. All calls go through local `gh`.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_github::{GhCli, GitHubClient, GitHubGenericOps, GitHubOps, GitHubRepo};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::permission_tool::CompanyPermissionContext;
 use super::permissions::capabilities;
@@ -16,36 +18,55 @@ pub const WRITE_NAME: &str = "company.github.write";
 pub struct GithubQueryTool;
 pub struct GithubWriteTool;
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GithubQueryArgs {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_prs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GithubWriteArgs {
+    pub action: String,
+    pub repository: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+}
+
 impl Tool<CompanyPermissionContext> for GithubQueryTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: QUERY_NAME.into(),
-            description: "Read GitHub through the local gh CLI: search repositories/issues/code, list or view issues, list pull requests, or view one pull request. Requires company.github.read.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": [
-                        "search_repositories",
-                        "search_issues",
-                        "search_code",
-                        "list_issues",
-                        "view_issue",
-                        "list_pull_requests",
-                        "view_pull_request"
-                    ]},
-                    "query": {"type": "string", "description": "GitHub search query, e.g. `repo:owner/project is:issue label:bug`."},
-                    "repository": {"type": "string", "description": "Repository owner/name or GitHub URL."},
-                    "number": {"type": "integer", "minimum": 1, "description": "Issue or pull request number."},
-                    "state": {"type": "string", "description": "open|closed|all for issues; open|closed|merged|all for pull requests."},
-                    "search": {"type": "string", "description": "Optional search filter for list_issues/list_pull_requests."},
-                    "include_prs": {"type": "boolean", "description": "Include pull requests in search_issues."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results, default 20."}
-                },
-                "required": ["action"],
-                "additionalProperties": false
-            }),
-            risk: ToolRisk::ReadOnly,
-        }
+    type Args = GithubQueryArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        QUERY_NAME
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Read GitHub through the local gh CLI: search repositories/issues/code, list or view issues, list pull requests, or view one pull request. Requires company.github.read.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::ReadOnly
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -60,44 +81,33 @@ impl Tool<CompanyPermissionContext> for GithubQueryTool {
 
     fn execute(
         &self,
-        ctx: &mut CompanyPermissionContext,
+        _ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: GithubQueryArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let _ = ctx;
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
         let client = GitHubClient::new(GhCli::new());
-        let value = query_with(object, &client)?;
-        serde_json::to_string(&value)
-            .map_err(|error| invalid(&format!("serialize result: {error}")))
+        let value = query_typed(&args, &client)?;
+        Ok(ToolOutput::json(value))
     }
 }
 
 impl Tool<CompanyPermissionContext> for GithubWriteTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: WRITE_NAME.into(),
-            description: "Write to GitHub through the local gh CLI: create an issue, comment on an issue, or comment on a pull request. Requires company.github.write and user approval.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["create_issue", "comment_issue", "comment_pull_request"]},
-                    "repository": {"type": "string", "description": "Repository owner/name or GitHub URL."},
-                    "number": {"type": "integer", "minimum": 1, "description": "Issue or pull request number."},
-                    "title": {"type": "string", "description": "Issue title for create_issue."},
-                    "body": {"type": "string", "description": "Issue body or comment text."},
-                    "labels": {"type": "array", "items": {"type": "string"}, "description": "Optional issue labels for create_issue."}
-                },
-                "required": ["action", "repository"],
-                "additionalProperties": false
-            }),
-            risk: ToolRisk::Network,
-        }
+    type Args = GithubWriteArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        WRITE_NAME
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Write to GitHub through the local gh CLI: create an issue, comment on an issue, or comment on a pull request. Requires company.github.write and user approval.".into()
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Network
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -114,94 +124,77 @@ impl Tool<CompanyPermissionContext> for GithubWriteTool {
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: GithubWriteArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
         let client = GitHubClient::new(GhCli::new());
-        let value = write_with(ctx, object, &client)?;
-        serde_json::to_string(&value)
-            .map_err(|error| invalid(&format!("serialize result: {error}")))
+        let value = write_typed(ctx, &args, &client)?;
+        Ok(ToolOutput::json(value))
     }
 }
 
-fn query_with<G: GitHubOps + GitHubGenericOps>(
-    object: &Map<String, Value>,
+fn query_typed<G: GitHubOps + GitHubGenericOps>(
+    args: &GithubQueryArgs,
     github: &G,
 ) -> AgentResult<Value> {
-    let action = required_str(object, "action")?;
+    let action = args.action.trim();
+    let limit = valid_limit(args.limit)?;
     match action {
         "search_repositories" => {
-            check_keys(object, &["action", "query", "limit"])?;
-            let query = required_str(object, "query")?;
-            let limit = limit(object)?;
+            let query = required_query(args.query.as_deref())?;
             let items = github
                 .search_repositories(query, limit)
                 .map_err(github_error)?;
             Ok(json!({"count": items.len(), "items": items}))
         }
         "search_issues" => {
-            check_keys(object, &["action", "query", "include_prs", "limit"])?;
-            let query = required_str(object, "query")?;
-            let include_prs = optional_bool(object, "include_prs")?.unwrap_or(false);
-            let limit = limit(object)?;
+            let query = required_query(args.query.as_deref())?;
+            let include_prs = args.include_prs.unwrap_or(false);
             let items = github
                 .search_issues(query, include_prs, limit)
                 .map_err(github_error)?;
             Ok(json!({"count": items.len(), "items": items}))
         }
         "search_code" => {
-            check_keys(object, &["action", "query", "limit"])?;
-            let query = required_str(object, "query")?;
-            let limit = limit(object)?;
+            let query = required_query(args.query.as_deref())?;
             let items = github.search_code(query, limit).map_err(github_error)?;
             Ok(json!({"count": items.len(), "items": items}))
         }
         "list_issues" => {
-            check_keys(
-                object,
-                &["action", "repository", "state", "search", "limit"],
-            )?;
-            let repository = repository(object)?;
-            let state = state(object, &["open", "closed", "all"], "open")?;
-            let search = optional_str(object, "search")?;
-            let limit = limit(object)?;
+            let repository = repository(args.repository.as_deref())?;
+            let state = valid_state(args.state.as_deref(), &["open", "closed", "all"], "open")?;
+            let search = clean_option(args.search.as_deref());
             let items = github
-                .list_issues(&repository, &state, search.as_deref(), limit)
+                .list_issues(&repository, &state, search, limit)
                 .map_err(github_error)?;
             Ok(json!({"repository": repository.full_name(), "count": items.len(), "items": items}))
         }
         "view_issue" => {
-            check_keys(object, &["action", "repository", "number"])?;
-            let repository = repository(object)?;
-            let number = positive_number(object, "number")?;
+            let repository = repository(args.repository.as_deref())?;
+            let number = positive_number(args.number, "number")?;
             let issue = github
                 .view_issue(&repository, number)
                 .map_err(github_error)?;
             Ok(json!({"issue": issue}))
         }
         "list_pull_requests" => {
-            check_keys(
-                object,
-                &["action", "repository", "state", "search", "limit"],
+            let repository = repository(args.repository.as_deref())?;
+            let state = valid_state(
+                args.state.as_deref(),
+                &["open", "closed", "merged", "all"],
+                "open",
             )?;
-            let repository = repository(object)?;
-            let state = state(object, &["open", "closed", "merged", "all"], "open")?;
-            let search = optional_str(object, "search")?;
-            let limit = limit(object)?;
+            let search = clean_option(args.search.as_deref());
             let items = github
-                .list_pull_requests(&repository, &state, search.as_deref(), limit)
+                .list_pull_requests(&repository, &state, search, limit)
                 .map_err(github_error)?;
             Ok(json!({"repository": repository.full_name(), "count": items.len(), "items": items}))
         }
         "view_pull_request" => {
-            check_keys(object, &["action", "repository", "number"])?;
-            let repository = repository(object)?;
-            let number = positive_number(object, "number")?;
+            let repository = repository(args.repository.as_deref())?;
+            let number = positive_number(args.number, "number")?;
             let pull_request = github
                 .view_pull_request(&repository, &number.to_string())
                 .map_err(github_error)?;
@@ -211,21 +204,39 @@ fn query_with<G: GitHubOps + GitHubGenericOps>(
     }
 }
 
-fn write_with<G: GitHubOps + GitHubGenericOps>(
+fn write_typed<G: GitHubOps + GitHubGenericOps>(
     ctx: &mut CompanyPermissionContext,
-    object: &Map<String, Value>,
+    args: &GithubWriteArgs,
     github: &G,
 ) -> AgentResult<Value> {
-    let action = required_str(object, "action")?;
+    let action = args.action.trim();
+    let repository = repository(Some(args.repository.as_str()))?;
+    let required_body = || -> AgentResult<&str> {
+        args.body
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| invalid("body must be a non-empty string"))
+    };
     match action {
         "create_issue" => {
-            check_keys(object, &["action", "repository", "title", "body", "labels"])?;
-            let repository = repository(object)?;
-            let title = required_str(object, "title")?;
-            let body = optional_str(object, "body")?.unwrap_or_default();
-            let labels = optional_string_list(object, "labels")?;
+            let title = args
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| invalid("title must be a non-empty string"))?;
+            let body = clean_option(args.body.as_deref()).unwrap_or("");
+            let labels: Vec<String> = args
+                .labels
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|label| label.trim().to_owned())
+                .filter(|label| !label.is_empty())
+                .collect();
             let created = github
-                .create_issue(&repository, title, &body, &labels)
+                .create_issue(&repository, title, body, &labels)
                 .map_err(github_error)?;
             audit(
                 ctx,
@@ -236,10 +247,8 @@ fn write_with<G: GitHubOps + GitHubGenericOps>(
             Ok(json!({"issue": created}))
         }
         "comment_issue" => {
-            check_keys(object, &["action", "repository", "number", "body"])?;
-            let repository = repository(object)?;
-            let number = positive_number(object, "number")?;
-            let body = required_str(object, "body")?;
+            let number = positive_number(args.number, "number")?;
+            let body = required_body()?;
             let url = github
                 .comment_issue(&repository, number, body)
                 .map_err(github_error)?;
@@ -252,10 +261,8 @@ fn write_with<G: GitHubOps + GitHubGenericOps>(
             Ok(json!({"url": url}))
         }
         "comment_pull_request" => {
-            check_keys(object, &["action", "repository", "number", "body"])?;
-            let repository = repository(object)?;
-            let number = positive_number(object, "number")?;
-            let body = required_str(object, "body")?;
+            let number = positive_number(args.number, "number")?;
+            let body = required_body()?;
             github
                 .comment_pull_request(&repository, number, body)
                 .map_err(github_error)?;
@@ -275,14 +282,24 @@ fn write_with<G: GitHubOps + GitHubGenericOps>(
     }
 }
 
-fn repository(object: &Map<String, Value>) -> AgentResult<GitHubRepo> {
-    let raw = required_str(object, "repository")?;
+fn required_query(value: Option<&str>) -> AgentResult<&str> {
+    clean_option(value).ok_or_else(|| invalid("query must be a non-empty string"))
+}
+
+fn repository(raw: Option<&str>) -> AgentResult<GitHubRepo> {
+    let raw = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid("repository must be a non-empty string"))?;
     GitHubRepo::parse(raw).map_err(|error| invalid(&format!("invalid repository: {error}")))
 }
 
-fn state(object: &Map<String, Value>, allowed: &[&str], default: &str) -> AgentResult<String> {
-    let value = optional_str(object, "state")?.unwrap_or_else(|| default.to_owned());
-    let value = value.to_ascii_lowercase();
+fn clean_option(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn valid_state(value: Option<&str>, allowed: &[&str], default: &str) -> AgentResult<String> {
+    let value = clean_option(value).unwrap_or(default).to_ascii_lowercase();
     if allowed.contains(&value.as_str()) {
         Ok(value)
     } else {
@@ -293,69 +310,39 @@ fn state(object: &Map<String, Value>, allowed: &[&str], default: &str) -> AgentR
     }
 }
 
-fn limit(object: &Map<String, Value>) -> AgentResult<u32> {
-    match object.get("limit") {
-        None | Some(Value::Null) => Ok(20),
-        Some(value) => value
-            .as_u64()
-            .filter(|limit| (1..=50).contains(limit))
-            .map(|limit| limit as u32)
-            .ok_or_else(|| invalid("limit must be an integer from 1 to 50")),
+fn valid_limit(limit: Option<u32>) -> AgentResult<u32> {
+    match limit {
+        None => Ok(20),
+        Some(value) if (1..=50).contains(&value) => Ok(value),
+        Some(_) => Err(invalid("limit must be an integer from 1 to 50")),
     }
 }
 
-fn positive_number(object: &Map<String, Value>, key: &str) -> AgentResult<u64> {
-    object
-        .get(key)
-        .and_then(Value::as_u64)
+fn positive_number(number: Option<u64>, key: &str) -> AgentResult<u64> {
+    number
         .filter(|number| *number > 0)
         .ok_or_else(|| invalid(&format!("{key} must be a positive integer")))
 }
 
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("unexpected argument field"));
-    }
-    Ok(())
+#[cfg(test)]
+fn query_with<G: GitHubOps + GitHubGenericOps>(
+    object: &serde_json::Map<String, Value>,
+    github: &G,
+) -> AgentResult<Value> {
+    let args: GithubQueryArgs = serde_json::from_value(Value::Object(object.clone()))
+        .map_err(|error| invalid(&format!("invalid arguments: {error}")))?;
+    query_typed(&args, github)
 }
 
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn optional_str(object: &Map<String, Value>, key: &str) -> AgentResult<Option<String>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
-        Some(_) => Err(invalid(&format!("{key} must be a non-empty string"))),
-    }
-}
-
-fn optional_bool(object: &Map<String, Value>, key: &str) -> AgentResult<Option<bool>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(_) => Err(invalid(&format!("{key} must be a boolean"))),
-    }
-}
-
-fn optional_string_list(object: &Map<String, Value>, key: &str) -> AgentResult<Vec<String>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| match item {
-                Value::String(value) if !value.trim().is_empty() => Ok(value.trim().to_owned()),
-                _ => Err(invalid(&format!("{key} entries must be non-empty strings"))),
-            })
-            .collect(),
-        Some(_) => Err(invalid(&format!("{key} must be an array of strings"))),
-    }
+#[cfg(test)]
+fn write_with<G: GitHubOps + GitHubGenericOps>(
+    ctx: &mut CompanyPermissionContext,
+    object: &serde_json::Map<String, Value>,
+    github: &G,
+) -> AgentResult<Value> {
+    let args: GithubWriteArgs = serde_json::from_value(Value::Object(object.clone()))
+        .map_err(|error| invalid(&format!("invalid arguments: {error}")))?;
+    write_typed(ctx, &args, github)
 }
 
 fn audit(

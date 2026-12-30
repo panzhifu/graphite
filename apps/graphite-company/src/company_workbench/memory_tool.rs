@@ -3,9 +3,11 @@
 //! memories, propose pending memories, verify subordinate proposals, and
 //! supersede/disable/forget/archive memories under destructive approval.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::permission_tool::CompanyPermissionContext;
@@ -187,14 +189,112 @@ impl MemoryTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MemoryArgs {
+    Query(MemoryQueryArgs),
+    Propose(MemoryProposeArgs),
+    Review(MemoryReviewArgs),
+    Supersede(MemorySupersedeArgs),
+    Disable(MemoryDisableArgs),
+    Forget(MemoryForgetArgs),
+    Archive(MemoryArchiveArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryQueryArgs {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryProposeArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
+    pub project: String,
+    pub module: String,
+    #[schemars(description = "Concise verified conclusion to remember.")]
+    pub summary: String,
+    #[schemars(description = "Supporting evidence or source reference.")]
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryReviewArgs {
+    pub employee_id: String,
+    pub memory_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySupersedeArgs {
+    pub employee_id: String,
+    pub old_memory_id: i64,
+    pub new_memory_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryDisableArgs {
+    pub action: String,
+    pub employee_id: String,
+    pub memory_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryForgetArgs {
+    pub employee_id: String,
+    pub memory_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryArchiveArgs {
+    pub action: String,
+    pub project: String,
+}
+
 impl Tool<CompanyPermissionContext> for MemoryTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = MemoryArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            MemoryOp::Query => schema_for_type::<MemoryQueryArgs>(),
+            MemoryOp::Propose => schema_for_type::<MemoryProposeArgs>(),
+            MemoryOp::Review => schema_for_type::<MemoryReviewArgs>(),
+            MemoryOp::Supersede => schema_for_type::<MemorySupersedeArgs>(),
+            MemoryOp::Disable => schema_for_type::<MemoryDisableArgs>(),
+            MemoryOp::Forget => schema_for_type::<MemoryForgetArgs>(),
+            MemoryOp::Archive => schema_for_type::<MemoryArchiveArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -207,29 +307,70 @@ impl Tool<CompanyPermissionContext> for MemoryTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<MemoryArgs> {
+        match self.op {
+            MemoryOp::Query => serde_json::from_value::<MemoryQueryArgs>(arguments)
+                .map(MemoryArgs::Query)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemoryOp::Propose => serde_json::from_value::<MemoryProposeArgs>(arguments)
+                .map(MemoryArgs::Propose)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemoryOp::Review => serde_json::from_value::<MemoryReviewArgs>(arguments)
+                .map(MemoryArgs::Review)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemoryOp::Supersede => serde_json::from_value::<MemorySupersedeArgs>(arguments)
+                .map(MemoryArgs::Supersede)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemoryOp::Disable => serde_json::from_value::<MemoryDisableArgs>(arguments)
+                .map(MemoryArgs::Disable)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemoryOp::Forget => serde_json::from_value::<MemoryForgetArgs>(arguments)
+                .map(MemoryArgs::Forget)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            MemoryOp::Archive => serde_json::from_value::<MemoryArchiveArgs>(arguments)
+                .map(MemoryArgs::Archive)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: MemoryArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| AgentError::InvalidArguments("arguments must be an object".into()))?;
-        let value = match self.op {
-            MemoryOp::Query => ops::query(ctx, object)?,
-            MemoryOp::Propose => ops::propose(ctx, object)?,
-            MemoryOp::Review => ops::review(ctx, object)?,
-            MemoryOp::Supersede => ops::supersede(ctx, object)?,
-            MemoryOp::Disable => ops::disable(ctx, object)?,
-            MemoryOp::Forget => ops::forget(ctx, object)?,
-            MemoryOp::Archive => ops::archive(ctx, object)?,
+        let value = match (self.op, args) {
+            (MemoryOp::Query, MemoryArgs::Query(args)) => ops::query(ctx, &args)?,
+            (MemoryOp::Propose, MemoryArgs::Propose(args)) => ops::propose(ctx, &args)?,
+            (MemoryOp::Review, MemoryArgs::Review(args)) => ops::review(ctx, &args)?,
+            (MemoryOp::Supersede, MemoryArgs::Supersede(args)) => ops::supersede(ctx, &args)?,
+            (MemoryOp::Disable, MemoryArgs::Disable(args)) => ops::disable(ctx, &args)?,
+            (MemoryOp::Forget, MemoryArgs::Forget(args)) => ops::forget(ctx, &args)?,
+            (MemoryOp::Archive, MemoryArgs::Archive(args)) => ops::archive(ctx, &args)?,
+            _ => {
+                return Err(AgentError::InvalidArguments(
+                    "arguments must match memory operation".into(),
+                ));
+            }
         };
-        serde_json::to_string(&value)
-            .map_err(|error| AgentError::InvalidArguments(format!("serialize result: {error}")))
+        Ok(ToolOutput::json(value))
     }
 }
 

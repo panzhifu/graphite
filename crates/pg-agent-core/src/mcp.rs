@@ -536,6 +536,7 @@ impl McpToolBridge {
                 },
                 parameters: tool.input_schema,
                 risk,
+                ..Default::default()
             });
         }
         if let Some(instructions) = instructions {
@@ -667,6 +668,10 @@ impl<D: ToolDispatcher> ToolDispatcher for McpToolDispatcher<D> {
         } else {
             self.inner.unavailable_reason(name)
         }
+    }
+
+    fn drain_loaded_tools(&self) -> Vec<String> {
+        self.inner.drain_loaded_tools()
     }
 }
 

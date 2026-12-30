@@ -1,11 +1,13 @@
 //! Company department tools backed by department nodes on the company canvas.
 
-use pg_agent_core::{AgentError, AgentResult, ToolRisk, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_employee::directory::compat::DirectoryCompany;
 use pg_error::{AppError, ErrorCode};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall, schema_for_type};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::canvas_task_repository::CanvasTaskRepository;
 use super::ledger::TaskLedger;
@@ -108,14 +110,67 @@ impl DepartmentTool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DepartmentArgs {
+    Query(DepartmentQueryArgs),
+    Create(DepartmentCreateArgs),
+    Update(DepartmentUpdateArgs),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DepartmentQueryArgs {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub department_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DepartmentCreateArgs {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "NullableField::is_missing")]
+    #[schemars(with = "Option<i64>")]
+    pub parent_id: NullableField<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DepartmentUpdateArgs {
+    pub department_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "NullableField::is_missing")]
+    #[schemars(with = "Option<i64>")]
+    pub parent_id: NullableField<i64>,
+    #[serde(default, skip_serializing_if = "NullableField::is_missing")]
+    #[schemars(with = "Option<String>")]
+    pub supervisor: NullableField<String>,
+}
+
 impl Tool<CompanyPermissionContext> for DepartmentTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = DepartmentArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            DepartmentOp::Query => schema_for_type::<DepartmentQueryArgs>(),
+            DepartmentOp::Create => schema_for_type::<DepartmentCreateArgs>(),
+            DepartmentOp::Update => schema_for_type::<DepartmentUpdateArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -128,30 +183,45 @@ impl Tool<CompanyPermissionContext> for DepartmentTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<DepartmentArgs> {
+        match self.op {
+            DepartmentOp::Query => serde_json::from_value::<DepartmentQueryArgs>(arguments)
+                .map(DepartmentArgs::Query)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            DepartmentOp::Create => serde_json::from_value::<DepartmentCreateArgs>(arguments)
+                .map(DepartmentArgs::Create)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            DepartmentOp::Update => serde_json::from_value::<DepartmentUpdateArgs>(arguments)
+                .map(DepartmentArgs::Update)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: DepartmentArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let object = arguments
-            .as_object()
-            .ok_or_else(|| invalid("arguments must be an object"))?;
-        let value = match self.op {
-            DepartmentOp::Query => query(ctx, object)?,
-            DepartmentOp::Create => create(ctx, object)?,
-            DepartmentOp::Update => update(ctx, object)?,
+        let value = match args {
+            DepartmentArgs::Query(args) => query(ctx, &args)?,
+            DepartmentArgs::Create(args) => create(ctx, &args)?,
+            DepartmentArgs::Update(args) => update(ctx, &args)?,
         };
-        serde_json::to_string(&value)
-            .map_err(|error| invalid(&format!("serialize result: {error}")))
+        Ok(ToolOutput::json(value))
     }
 }
 
-fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["action", "department_id"])?;
+fn query(ctx: &CompanyPermissionContext, args: &DepartmentQueryArgs) -> AgentResult<Value> {
     let company = open_company(ctx)?;
     let snapshot = company
         .directory()
@@ -191,7 +261,7 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             "open_task_count": open_tasks,
         })
     };
-    match required_str(object, "action")? {
+    match args.action.trim() {
         "list" => {
             let mut departments = company_info.departments;
             departments.sort_by_key(|department| department.id);
@@ -199,7 +269,10 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             Ok(json!({"departments": items}))
         }
         "get" => {
-            let id = required_department_id(object)?;
+            let id = args
+                .department_id
+                .filter(|id| *id > 0)
+                .ok_or_else(|| invalid("department_id must be a positive integer"))?;
             let department = company_info
                 .departments
                 .iter()
@@ -211,10 +284,12 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
     }
 }
 
-fn create(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["name", "parent_id"])?;
-    let name = required_str(object, "name")?.to_owned();
-    let parent = optional_parent(object)?;
+fn create(ctx: &mut CompanyPermissionContext, args: &DepartmentCreateArgs) -> AgentResult<Value> {
+    let name = args.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(invalid("name must be a non-empty string"));
+    }
+    let parent = parent_value(&args.parent_id)?;
     let company = open_company(ctx)?;
     let id = company
         .add_department(&name, parent)
@@ -229,12 +304,11 @@ fn create(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
     Ok(json!({"department_id": id, "name": name, "parent_id": parent}))
 }
 
-fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &["department_id", "name", "parent_id", "supervisor"],
-    )?;
-    let id = required_department_id(object)?;
+fn update(ctx: &mut CompanyPermissionContext, args: &DepartmentUpdateArgs) -> AgentResult<Value> {
+    let id = args.department_id;
+    if id <= 0 {
+        return Err(invalid("department_id must be a positive integer"));
+    }
     let company = open_company(ctx)?;
     let snapshot = company
         .directory()
@@ -244,37 +318,44 @@ fn update(ctx: &mut CompanyPermissionContext, object: &Map<String, Value>) -> Ag
         .department(id)
         .cloned()
         .ok_or_else(|| invalid(&format!("unknown department_id: {id}")))?;
-    let name = match object.get("name") {
-        Some(value) => value
-            .as_str()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| invalid("name must be a non-empty string"))?
-            .to_owned(),
+    let name = match args.name.as_deref() {
+        Some(value) => {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(invalid("name must be a non-empty string"));
+            }
+            value.to_owned()
+        }
         None => current.name.clone(),
     };
-    let parent = if object.contains_key("parent_id") {
-        optional_parent(object)?
-    } else {
+    let parent = if args.parent_id.is_missing() {
         current.parent_id
+    } else {
+        parent_value(&args.parent_id)?
     };
     if name != current.name || parent != current.parent_id {
         company
             .edit_department(id, &name, parent)
             .map_err(|error| directory_error("update department", error))?;
     }
-    let supervisor_changed = if let Some(value) = object.get("supervisor") {
-        let supervisor = match value {
-            Value::Null => None,
-            Value::String(raw) if !raw.trim().is_empty() => Some(raw.trim()),
-            _ => return Err(invalid("supervisor must be an employee id or null")),
+    let supervisor_changed = if args.supervisor.is_missing() {
+        false
+    } else {
+        let supervisor = if args.supervisor.is_null() {
+            None
+        } else {
+            Some(
+                args.supervisor
+                    .value()
+                    .map(|value| value.trim())
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| invalid("supervisor must be an employee id or null"))?,
+            )
         };
         company
             .set_department_supervisor(id, supervisor)
             .map_err(|error| directory_error("set department supervisor", error))?;
         true
-    } else {
-        false
     };
     record_audit(
         ctx,
@@ -322,39 +403,16 @@ fn record_audit(
         .map_err(tool_error)
 }
 
-fn optional_parent(object: &Map<String, Value>) -> AgentResult<Option<i64>> {
-    match object.get("parent_id") {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_i64()
-            .filter(|id| *id > 0)
-            .map(Some)
-            .ok_or_else(|| invalid("parent_id must be a positive integer or null")),
+fn parent_value(value: &NullableField<i64>) -> AgentResult<Option<i64>> {
+    if value.is_missing() || value.is_null() {
+        return Ok(None);
     }
-}
-
-fn required_department_id(object: &Map<String, Value>) -> AgentResult<i64> {
-    object
-        .get("department_id")
-        .and_then(Value::as_i64)
+    value
+        .value()
+        .copied()
         .filter(|id| *id > 0)
-        .ok_or_else(|| invalid("department_id must be a positive integer"))
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
-}
-
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("unexpected argument field"));
-    }
-    Ok(())
+        .map(Some)
+        .ok_or_else(|| invalid("parent_id must be a positive integer or null"))
 }
 
 fn invalid(message: &str) -> AgentError {

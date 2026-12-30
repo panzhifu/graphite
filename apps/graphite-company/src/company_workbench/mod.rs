@@ -9,6 +9,8 @@
 //! command engine — this module records pins, diffs, and review decisions
 //! but never writes documents itself.
 
+pub mod asset_library;
+pub mod asset_tool;
 pub mod avatar_tool;
 pub mod canvas_task_repository;
 pub mod code_tool;
@@ -18,7 +20,9 @@ pub mod document_adapter;
 pub mod document_tool;
 pub mod github_flow;
 pub mod github_tool;
+pub mod hooks;
 pub mod host;
+pub mod instruction_discovery;
 pub mod knowledge;
 pub mod ledger;
 #[cfg(feature = "agent")]
@@ -28,16 +32,22 @@ pub mod memory_tool;
 pub mod message_bus;
 pub mod message_tool;
 pub mod model;
+pub mod permission_config;
 pub mod permission_policy;
 pub mod permission_tool;
 pub mod permissions;
 pub mod plugin_dev;
 pub mod plugin_install_tool;
 pub mod plugin_runtime;
+pub mod project_files;
 pub mod project_github;
 pub mod project_tool;
 pub mod sandbox_tool;
 pub mod shell_tool;
+pub mod skill_bundle;
+mod skill_git;
+pub mod skill_market;
+pub mod skill_market_tool;
 pub mod skill_store;
 pub mod skill_tool;
 pub(crate) mod sqlite;
@@ -47,6 +57,7 @@ pub mod task_pr_tool;
 pub mod task_project;
 pub mod task_tool;
 pub mod terminal_tool;
+pub mod tool_meta;
 pub mod tool_search;
 pub mod workspace_canvas_engines;
 pub mod workspace_store;

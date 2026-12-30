@@ -9,9 +9,11 @@ use pg_model::{
 };
 use pg_tool_api::{
     OperationError, OperationOutcome, OperationRequest, OperationStatus, Receipt, ToolCapability,
-    ToolOutputSpec,
+    ToolOutput, ToolOutputSpec,
 };
-use pg_tool_runtime::{Reservation, Tool, ToolCall};
+use pg_tool_runtime::{ListToolsContext, Reservation, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -151,6 +153,7 @@ fn move_spec() -> ToolSpec {
             "additionalProperties": false
         }),
         risk: ToolRisk::Write,
+        ..Default::default()
     }
 }
 
@@ -200,6 +203,16 @@ fn agent_operation(
     Ok((key, request))
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveNodeArgs {
+    document_id: String,
+    id: String,
+    expected_version: u64,
+    x: f64,
+    y: f64,
+}
+
 pub(crate) struct MoveNodeTool {
     services: Arc<CanvasServices>,
 }
@@ -211,12 +224,31 @@ impl MoveNodeTool {
 }
 
 impl Tool<CanvasContext> for MoveNodeTool {
-    fn spec(&self) -> ToolSpec {
-        move_spec()
+    type Args = MoveNodeArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        MOVE_NODE
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        "Move a node to absolute coordinates using its previously read version.".into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        move_spec().parameters
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Write
     }
 
     fn capability(&self) -> Option<ToolCapability> {
         ToolCapability::parse("canvas.write").ok()
+    }
+
+    fn capabilities(&self) -> pg_tool_api::ToolCapabilities {
+        pg_tool_api::ToolCapabilities::from_risk(self.risk()).with_cancel()
     }
 
     fn output(&self) -> ToolOutputSpec {
@@ -229,20 +261,27 @@ impl Tool<CanvasContext> for MoveNodeTool {
         &self,
         ctx: &mut CanvasContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: MoveNodeArgs,
+    ) -> AgentResult<ToolOutput> {
         let caller = ctx.caller();
+        let arguments = json!({
+            "document_id": args.document_id,
+            "id": args.id,
+            "expected_version": args.expected_version,
+            "x": args.x,
+            "y": args.y,
+        });
         let (key, request) =
-            agent_operation(call.session_id, call.call_id, arguments).map_err(|_| failed())?;
+            agent_operation(call.session_id, call.call_id, &arguments).map_err(|_| failed())?;
         let status = self
             .services
-            .invoke_move_ctx(ctx, caller, &request, arguments, call.cancellation, &key)
+            .invoke_move_ctx(ctx, caller, &request, &arguments, call.cancellation, &key)
             .map_err(move_error)?;
         move_output(status, &request)
     }
 }
 
-fn move_output(status: OperationStatus, request: &MoveNodeRequest) -> AgentResult<String> {
+fn move_output(status: OperationStatus, request: &MoveNodeRequest) -> AgentResult<ToolOutput> {
     let value = match status {
         OperationStatus::Committed(Some(receipt)) => json!({
             "moved": request.node_id,
@@ -261,7 +300,7 @@ fn move_output(status: OperationStatus, request: &MoveNodeRequest) -> AgentResul
         }
         OperationStatus::NotCommitted => return Err(failed()),
     };
-    Ok(value.to_string())
+    Ok(ToolOutput::json(value))
 }
 
 fn move_error(error: OperationError) -> AgentError {

@@ -285,6 +285,7 @@ fn wasm_tool_call_enforces_network_capability() {
         description: "Search the web".into(),
         parameters: serde_json::json!({"type": "object"}),
         risk: "network".into(),
+        ..Default::default()
     };
     let plugin =
         WasmPlugin::from_wat_with_tools("plugin.web-search", wat, vec![], vec![descriptor], false)

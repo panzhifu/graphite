@@ -133,6 +133,7 @@ fn actions(actions: Vec<ModelAction>) -> ModelResponse {
     ModelResponse {
         actions,
         usage: None,
+        stop_reason: pg_agent_core::StopReason::Stop,
     }
 }
 

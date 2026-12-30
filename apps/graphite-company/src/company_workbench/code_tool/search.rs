@@ -3,11 +3,11 @@
 use std::fs;
 
 use pg_agent_core::AgentResult;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use super::CodeSearchArgs;
 use super::workspace::{
-    MAX_SEARCH_FILE_BYTES, check_keys, collect_search_files, invalid, positive_usize, required_str,
-    resolve_workspace, spill,
+    MAX_SEARCH_FILE_BYTES, collect_search_files, invalid, positive_usize, resolve_workspace, spill,
 };
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 
@@ -15,36 +15,19 @@ const MAX_SCAN_FILES: usize = 4000;
 const MAX_SCAN_MATCHES: usize = 2000;
 const MAX_CONTEXT_LINES: usize = 5;
 
-pub(super) fn search(
-    ctx: &CompanyPermissionContext,
-    object: &Map<String, Value>,
-) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "workspace",
-            "pattern",
-            "literal",
-            "ignore_case",
-            "context",
-            "max_results",
-        ],
-    )?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
-    let pattern = required_str(object, "pattern")?;
+pub(super) fn search(ctx: &CompanyPermissionContext, args: &CodeSearchArgs) -> AgentResult<Value> {
+    let workspace = resolve_workspace(ctx, &args.workspace)?;
+    let pattern = &args.pattern;
     if pattern.is_empty() {
         return Err(invalid("pattern must not be empty"));
     }
-    let literal = optional_bool(object, "literal", false)?;
-    let ignore_case = optional_bool(object, "ignore_case", false)?;
-    let context = match object.get("context") {
-        None | Some(Value::Null) => 0,
-        Some(value) => value
-            .as_u64()
-            .map(|value| (value as usize).min(MAX_CONTEXT_LINES))
-            .ok_or_else(|| invalid("`context` must be a non-negative integer"))?,
-    };
-    let max_results = positive_usize(object, "max_results", 50)?.min(200);
+    let literal = args.literal.unwrap_or(false);
+    let ignore_case = args.ignore_case.unwrap_or(false);
+    let context = args
+        .context
+        .map(|value| (value as usize).min(MAX_CONTEXT_LINES))
+        .unwrap_or(0);
+    let max_results = positive_usize(args.max_results, "max_results", 50)?.min(200);
     let expression = if literal {
         regex::escape(pattern)
     } else {
@@ -124,14 +107,6 @@ pub(super) fn search(
         "truncated": truncated,
         "full_results_path": full_results_path
     }))
-}
-
-fn optional_bool(object: &Map<String, Value>, key: &str, default: bool) -> AgentResult<bool> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => Err(invalid(format!("`{key}` must be a boolean"))),
-    }
 }
 
 fn context_slice(lines: &[&str], index: usize, context: usize, before: bool) -> Value {

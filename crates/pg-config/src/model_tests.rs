@@ -16,7 +16,6 @@ fn default_is_complete() {
     assert_eq!(config.ai.context_max_events, 200);
     assert_eq!(config.ai.context_max_chars, 100_000);
     assert_eq!(config.ai.context_keep_recent, 30);
-    assert_eq!(config.ai.tool_mode, "standard");
     assert_eq!(config.voice.provider, "local");
     assert_eq!(config.voice.language, "zh");
     assert!(config.editor.grid_visible);
@@ -28,6 +27,12 @@ fn default_is_complete() {
             .starts_with("https://github.com/panzhifu/graphite/releases/latest/download/latest-")
     );
     assert!(!config.update.public_key.is_empty());
+}
+
+#[test]
+fn ai_config_no_longer_serializes_legacy_tool_mode() {
+    let value = serde_json::to_value(AppConfig::default()).unwrap();
+    assert!(value["ai"].get("tool_mode").is_none());
 }
 
 #[test]

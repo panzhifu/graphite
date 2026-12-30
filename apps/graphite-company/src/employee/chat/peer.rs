@@ -143,11 +143,20 @@ impl PeerDelivery for WorkerDeliveryService {
             runtime.has_capability(crate::company_workbench::permissions::capabilities::PLUGIN_USE);
         let mut visible_tools: std::collections::BTreeSet<String> = runtime
             .registry
-            .discover(runtime.profile, &runtime.access)
-            .into_iter()
-            .map(|spec| spec.name)
+            .resolve(runtime.profile, &runtime.access)
+            .specs()
+            .iter()
+            .map(|spec| spec.name.clone())
             .collect();
-        visible_tools.extend(runtime.loaded_deferred_tools());
+        if runtime
+            .registry
+            .discover(runtime.profile, &runtime.access)
+            .iter()
+            .any(|spec| spec.name == crate::company_workbench::tool_search::TOOL_SEARCH_NAME)
+        {
+            visible_tools.insert(crate::company_workbench::tool_search::TOOL_SEARCH_NAME.into());
+        }
+        let loaded_tools = session.loaded_tools();
         let mcp_tools = !bridge.specs().is_empty();
         let knowledge =
             crate::company_workbench::knowledge::knowledge_for_employee(root, &target.id);
@@ -160,15 +169,12 @@ impl PeerDelivery for WorkerDeliveryService {
             prompt.push_str(&instructions);
         }
         let dispatcher = crate::company_workbench::mcp_runtime::AuditMcpDispatcher::new(
-            pg_agent_core::McpToolDispatcher::new(runtime.into_dispatcher(), bridge),
+            pg_agent_core::McpToolDispatcher::new(
+                runtime.into_dispatcher_with_loaded(loaded_tools),
+                bridge,
+            ),
             target.id.clone(),
             root.to_path_buf(),
-        );
-        let dispatcher = crate::company_workbench::plugin_runtime::PluginToolDispatcher::load(
-            dispatcher,
-            root,
-            target.id.clone(),
-            plugin_allowed,
         );
         let agent = AgentLoop::new(adapter, dispatcher)
             .with_system_prompt(prompt)

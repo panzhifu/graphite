@@ -295,9 +295,12 @@ fn execute_uses_the_same_normalized_arguments_as_preview() {
     );
     let token = pg_agent_core::CancellationToken::default();
     let call = ToolCall::new("s", "c", &token);
-    ConnectNodesTool
-        .execute(&mut host, &call, &normalized)
-        .unwrap();
+    let args = <ConnectNodesTool as Tool<CanvasContext>>::parse_args(
+        &ConnectNodesTool,
+        normalized.clone(),
+    )
+    .unwrap();
+    ConnectNodesTool.execute(&mut host, &call, args).unwrap();
     let recorder = host.port_as::<RecordingPort>().unwrap();
     match &recorder.submitted[0] {
         ResolvedCommand::ConnectPorts { connection, .. } => {
@@ -497,9 +500,10 @@ fn connect_rejects_non_string_port_arguments() {
         json!({"source": a.to_string(), "target": b.to_string(), "source_port": 1}),
         json!({"source": a.to_string(), "target": b.to_string(), "target_port": true}),
     ] {
-        let token = pg_agent_core::CancellationToken::default();
-        let call = ToolCall::new("s", "c", &token);
-        let result = ConnectNodesTool.execute(&mut ctx, &call, &arguments);
+        let result = <ConnectNodesTool as Tool<CanvasContext>>::parse_args(
+            &ConnectNodesTool,
+            arguments.clone(),
+        );
         assert!(matches!(result, Err(AgentError::InvalidArguments(_))));
 
         let result = registry.execute("canvas.connect_nodes", &mut ctx, &arguments);

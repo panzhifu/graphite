@@ -69,6 +69,7 @@ impl CollaborationTool {
             description: description.into(),
             risk: ToolRisk::ReadOnly,
             parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+            ..Default::default()
         }
     }
 }

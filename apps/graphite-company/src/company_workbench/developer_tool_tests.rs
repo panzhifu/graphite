@@ -76,21 +76,24 @@ fn developer_shell_is_l3_only_and_profile_scoped() {
     let head = access(&permissions, "GH-0002");
     let employee = access(&permissions, "GH-0003");
     let boss_names: Vec<_> = registry
-        .discover(CompanyProfile::Boss, &boss)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(CompanyProfile::Boss, &boss)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(boss_names.iter().any(|name| name == "developer.shell"));
     let head_names: Vec<_> = registry
-        .discover(CompanyProfile::DepartmentHead, &head)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(CompanyProfile::DepartmentHead, &head)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(!head_names.iter().any(|name| name == "developer.shell"));
     let employee_names: Vec<_> = registry
-        .discover(CompanyProfile::Employee, &employee)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(CompanyProfile::Employee, &employee)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     assert!(!employee_names.iter().any(|name| name == "developer.shell"));
     assert!(boss.allows(&ToolCapability::parse("developer.shell").unwrap()));
@@ -225,9 +228,10 @@ fn developer_shell_policy_and_background_jobs_through_registry() {
     let token = CancellationToken::default();
     let call = ToolCall::new(&session, "c", &token);
     let names: Vec<_> = registry
-        .discover(profile, &access)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(profile, &access)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     for expected in [
         "developer.shell",
@@ -334,9 +338,10 @@ fn terminal_tools_persist_state_and_enforce_policy() {
     let token = CancellationToken::default();
     let call = ToolCall::new(&session, "c", &token);
     let names: Vec<_> = registry
-        .discover(profile, &access)
-        .into_iter()
-        .map(|spec| spec.name)
+        .resolve(profile, &access)
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
         .collect();
     for expected in [
         "developer.terminal.open",

@@ -22,7 +22,18 @@ fn document_content(
 
 pub(crate) fn is_document(node: &pg_model::Node) -> bool {
     blocks_of(node).is_some()
-        || matches!(CompanyContent::read(node), Ok(CompanyContent::Document(_)))
+        || matches!(
+            CompanyContent::read(node),
+            Ok(CompanyContent::Document(_) | CompanyContent::Skill(_))
+        )
+}
+
+fn company_document_payload(node: &pg_model::Node) -> Option<DocumentNode> {
+    match CompanyContent::read(node).ok()? {
+        CompanyContent::Document(document) => Some(document),
+        CompanyContent::Skill(skill) => Some(skill.document),
+        _ => None,
+    }
 }
 
 /// Default placement for a document node created by an import.
@@ -101,7 +112,7 @@ pub fn export_document_markdown(document: &Document, reference: CanvasRef) -> Ap
             blocks_of(node).ok_or_else(|| invalid("unsupported document content", reference))?;
         return Ok(render_markdown(&composite_to_markdown(&blocks)?)?);
     }
-    if let Ok(CompanyContent::Document(doc)) = CompanyContent::read(node) {
+    if let Some(doc) = company_document_payload(node) {
         let mut body = doc.body;
         if !doc.title.is_empty() && body.title() != Some(doc.title.as_str()) {
             if let Some(graphite_company_model::MarkdownBlock::Heading { level: 1, text }) =
@@ -287,6 +298,10 @@ impl DocumentWorkbenchService {
         let mut payloads = Vec::new();
         let title = document_title(doc).unwrap_or_default().to_owned();
         let current = engine.nodes().get(id);
+        let existing_skill = current.and_then(|node| match CompanyContent::read(node) {
+            Ok(CompanyContent::Skill(skill)) => Some(*skill),
+            _ => None,
+        });
         if let Some(node) = current {
             if node.flags.contains(pg_model::NodeFlags::LOCKED) || !is_document(node) {
                 return Err(invalid("unsupported or locked document", reference));
@@ -310,6 +325,13 @@ impl DocumentWorkbenchService {
             CompositeBlocks { title, ..blocks }
                 .content()
                 .ok_or_else(|| invalid("invalid blocks", reference))?
+        } else if let Some(mut skill) = existing_skill {
+            let mut value = DocumentNode::new(title);
+            value.body = doc.clone();
+            skill.document = value;
+            CompanyContent::Skill(Box::new(skill))
+                .content()
+                .map_err(|_| invalid("invalid skill document content", reference))?
         } else {
             let mut value = DocumentNode::new(title);
             value.body = doc.clone();
@@ -385,7 +407,7 @@ impl DocumentWorkbenchService {
                 .ok_or_else(|| invalid("unsupported document content", reference))?;
             return Ok(composite_to_markdown(&blocks)?);
         }
-        if let Ok(CompanyContent::Document(doc)) = CompanyContent::read(node) {
+        if let Some(doc) = company_document_payload(node) {
             let mut body = doc.body;
             if !doc.title.is_empty() && body.title() != Some(doc.title.as_str()) {
                 if let Some(graphite_company_model::MarkdownBlock::Heading { level: 1, text }) =

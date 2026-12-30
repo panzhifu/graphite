@@ -581,3 +581,33 @@ fn host_cancel_all_cancels_only_active_runs() {
     assert_eq!(host.status(&id).unwrap().status, ExecutionStatus::Cancelled);
     assert_eq!(host.cancel_all(), 0);
 }
+
+#[test]
+fn journal_round_trip_restores_and_resumes_a_waiting_run() {
+    let document = document(
+        &[(1, START), (2, WORKFLOW_INFO_KIND), (3, WORKFLOW_END_KIND)],
+        &[(10, 1, 2), (11, 2, 3)],
+    );
+    let host = WorkflowHost::default();
+    let id = host
+        .start(
+            &document,
+            ExecutionRequest {
+                entry: node(1, START),
+                initial_state: json!({"seed": 1}),
+                budget: ExecutionBudget::new(4, 16),
+            },
+        )
+        .unwrap();
+    host.step(&id.to_string()).unwrap();
+    let session = host.export_session(&id.to_string()).unwrap();
+    let journal = session.to_journal_json().unwrap();
+    let restored = pg_workflow::model::WorkflowSession::from_journal_json(&journal).unwrap();
+    let host2 = WorkflowHost::default();
+    let restored_id = host2.restore_session(restored).unwrap();
+    assert_eq!(restored_id, id);
+    host2.run_to_completion(&restored_id.to_string()).unwrap();
+    let state = host2.status(&restored_id.to_string()).unwrap();
+    assert_eq!(state.status, ExecutionStatus::Completed);
+    assert_eq!(state.state["seed"], json!(1));
+}

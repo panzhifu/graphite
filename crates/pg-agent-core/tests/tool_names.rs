@@ -14,6 +14,7 @@ fn request(names: &[&str]) -> ModelRequest {
             description: "test".into(),
             parameters: json!({}),
             risk: ToolRisk::ReadOnly,
+            ..Default::default()
         })
         .collect();
     ModelRequest {

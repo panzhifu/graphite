@@ -340,6 +340,11 @@ impl Workspace {
                         .push("将撤销当前画布最近一步，可能包含你的编辑。".into());
                 }
             }
+            Event::Stream(AgentStreamEvent::ToolProgress { name, progress }) => {
+                panel
+                    .lines
+                    .push(format!("工具进度 · {name} · {}", progress.render_text()));
+            }
             Event::Stream(AgentStreamEvent::ToolResult { name, ok, output }) => {
                 panel.streaming = false;
                 let status = if ok { "成功" } else { "失败" };

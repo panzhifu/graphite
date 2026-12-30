@@ -1,31 +1,13 @@
 use super::*;
+use crate::company_workbench::company_tools::{CompanyProfile, CompanyToolRegistry};
+use crate::company_workbench::permission_policy::{OrganizationPolicy, PermissionAccess};
+use crate::company_workbench::permission_tool::CompanyPermissionContext;
+use crate::company_workbench::permissions::CompanyPermissions;
+use crate::company_workbench::tool_search::TOOL_SEARCH_NAME;
+use pg_agent_core::ToolDispatcher;
 use pg_model::{ComponentSchema, KindId, Plugin, PluginToolDescriptor, ValidationError};
+use pg_tool_api::ToolExposure;
 use serde_json::json;
-
-struct InnerDispatcher;
-
-impl ToolDispatcher for InnerDispatcher {
-    fn specs(&self) -> Vec<ToolSpec> {
-        vec![ToolSpec {
-            name: "company.demo".into(),
-            description: "Inner".into(),
-            parameters: json!({"type": "object"}),
-            risk: ToolRisk::ReadOnly,
-        }]
-    }
-
-    fn risk(&self, name: &str) -> Option<ToolRisk> {
-        (name == "company.demo").then_some(ToolRisk::ReadOnly)
-    }
-
-    fn execute(&self, name: &str, _: &Value) -> AgentResult<String> {
-        if name == "company.demo" {
-            Ok("inner".into())
-        } else {
-            Err(AgentError::UnknownTool(name.into()))
-        }
-    }
-}
 
 struct SearchPlugin;
 
@@ -46,14 +28,15 @@ impl Plugin for SearchPlugin {
         vec![PluginToolDescriptor {
             plugin_id: self.id().into(),
             id: "plugin.demo.search".into(),
-            label: "Search".into(),
-            description: "Search demo".into(),
+            label: "演示搜索".into(),
+            description: "Search demo data".into(),
             parameters: json!({
                 "type": "object",
-                "properties": {"query": {"type": "string"}},
+                "properties": {"query": {"type": "string", "description": "Search query"}},
                 "required": ["query"]
             }),
             risk: "network".into(),
+            ..Default::default()
         }]
     }
 
@@ -78,59 +61,70 @@ fn registry() -> Arc<PluginRegistry> {
     Arc::new(registry)
 }
 
+fn context(permissions: CompanyPermissions) -> CompanyPermissionContext {
+    CompanyPermissionContext {
+        actor: "GH-0001".into(),
+        permissions,
+        org: OrganizationPolicy::new(),
+        workspace: crate::company_workbench::workspace_store::CompanyWorkspace::default(),
+        message_depth: 0,
+        session_events: None,
+    }
+}
+
 #[test]
-fn specs_and_execution_require_capability() {
-    let mut permissions = CompanyPermissions::in_memory().unwrap();
-    permissions
-        .set_employee_level("operator", "GH-0001", 3)
-        .unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let allowed = PluginToolDispatcher::from_registry(
-        InnerDispatcher,
-        registry(),
-        "GH-0001",
-        root.path(),
-        true,
-    );
-    let specs = allowed.specs();
-    assert!(specs.iter().any(|spec| spec.name == "company.demo"));
-    let search = specs
+fn plugin_tools_share_schema_search_and_capability_gate() {
+    let registry = Arc::new(CompanyToolRegistry::with_plugin_registry(registry()));
+    let operator = PermissionAccess::operator();
+    let resolved = registry.resolve(CompanyProfile::Boss, &operator);
+    let spec = resolved
+        .specs()
         .iter()
         .find(|spec| spec.name == "plugin.demo.search")
+        .expect("plugin tool must be in unified resolved set");
+    assert_eq!(spec.risk, ToolRisk::Network);
+    assert_eq!(spec.exposure(), ToolExposure::Deferred);
+    assert_eq!(spec.meta.category, "plugin");
+    assert!(
+        spec.meta
+            .keywords
+            .iter()
+            .any(|keyword| keyword == "演示搜索")
+    );
+
+    let dispatcher = registry.dispatcher(
+        CompanyProfile::Boss,
+        operator,
+        context(CompanyPermissions::in_memory().unwrap()),
+    );
+    let found = dispatcher
+        .execute(TOOL_SEARCH_NAME, &json!({"query": "演示搜索"}))
         .unwrap();
-    assert_eq!(search.risk, ToolRisk::Network);
-    assert!(allowed.allows("plugin.demo.search", &json!({"query": "rust"})));
+    assert!(found.contains("plugin.demo.search"), "{found}");
+    assert!(
+        dispatcher
+            .specs()
+            .iter()
+            .any(|spec| spec.name == "plugin.demo.search")
+    );
     assert_eq!(
-        allowed
+        dispatcher
             .execute("plugin.demo.search", &json!({"query": "rust"}))
             .unwrap(),
         r#"{"echo":"rust"}"#
     );
-    assert_eq!(
-        allowed.execute("company.demo", &json!({})).unwrap(),
-        "inner"
-    );
 
-    let denied = PluginToolDispatcher::from_registry(
-        InnerDispatcher,
-        registry(),
-        "GH-0001",
-        root.path(),
-        false,
-    );
+    let denied = PermissionAccess {
+        principal: "GH-0001".into(),
+        is_operator: false,
+        capabilities: Default::default(),
+    };
+    let resolved = registry.resolve(CompanyProfile::Boss, &denied);
     assert!(
-        denied
+        !resolved
             .specs()
             .iter()
-            .all(|spec| spec.name != "plugin.demo.search")
-    );
-    assert!(!denied.allows("plugin.demo.search", &json!({"query": "rust"})));
-    assert!(
-        denied
-            .execute("plugin.demo.search", &json!({"query": "rust"}))
-            .unwrap_err()
-            .to_string()
-            .contains("company.plugin.use")
+            .any(|spec| spec.name == "plugin.demo.search")
     );
 }
 
@@ -140,17 +134,17 @@ fn plugin_calls_write_audit_and_surface_errors() {
     let db_dir = root.path().join("agent-company");
     std::fs::create_dir_all(&db_dir).unwrap();
     let db = db_dir.join("agent_company.db");
-    let mut permissions = CompanyPermissions::open(&db).unwrap();
-    permissions
-        .set_employee_level("operator", "GH-0001", 3)
-        .unwrap();
-    let dispatcher = PluginToolDispatcher::from_registry(
-        InnerDispatcher,
-        registry(),
-        "GH-0001",
-        root.path(),
-        true,
+    CompanyPermissions::open(&db).unwrap();
+    let permissions = CompanyPermissions::open(&db).unwrap();
+    let registry = Arc::new(CompanyToolRegistry::with_plugin_registry(registry()));
+    let dispatcher = registry.dispatcher(
+        CompanyProfile::Boss,
+        PermissionAccess::operator(),
+        context(permissions),
     );
+    dispatcher
+        .execute(TOOL_SEARCH_NAME, &json!({"query": "plugin.demo.search"}))
+        .unwrap();
     assert!(
         dispatcher
             .execute("plugin.demo.search", &json!({"query": "bad"}))
@@ -190,20 +184,29 @@ fn plugin_calls_write_audit_and_surface_errors() {
 }
 
 #[test]
-fn loads_bundled_web_search_plugin_from_config_root() {
+fn loads_bundled_web_search_plugin_into_unified_search() {
     let root = tempfile::tempdir().unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/web-search");
     let target = root.path().join("plugins/web-search");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::copy(source.join("plugin.toml"), target.join("plugin.toml")).unwrap();
     std::fs::copy(source.join("plugin.wat"), target.join("plugin.wat")).unwrap();
-    let dispatcher = PluginToolDispatcher::load(InnerDispatcher, root.path(), "GH-0001", true);
-    let specs = dispatcher.specs();
-    let search = specs
-        .iter()
+    let registry = Arc::new(CompanyToolRegistry::with_plugins(root.path()));
+    let spec = registry
+        .specs()
+        .into_iter()
         .find(|spec| spec.name == "plugin.web-search.search")
-        .expect("web search tool must be visible");
-    assert_eq!(search.risk, ToolRisk::Network);
-    assert_eq!(search.parameters["required"][0], "query");
-    assert!(dispatcher.allows("plugin.web-search.search", &json!({"query": "rust"})));
+        .expect("web search tool must be registered");
+    assert_eq!(spec.risk, ToolRisk::Network);
+    assert_eq!(spec.parameters["required"][0], "query");
+    assert_eq!(spec.exposure(), ToolExposure::Deferred);
+    let dispatcher = registry.dispatcher(
+        CompanyProfile::Boss,
+        PermissionAccess::operator(),
+        context(CompanyPermissions::in_memory().unwrap()),
+    );
+    let found = dispatcher
+        .execute(TOOL_SEARCH_NAME, &json!({"query": "网络搜索"}))
+        .unwrap();
+    assert!(found.contains("plugin.web-search.search"), "{found}");
 }

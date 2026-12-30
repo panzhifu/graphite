@@ -106,7 +106,7 @@ pub fn compress_session(
         selected_chars = selected_chars.saturating_add(chars);
     }
     let mut split = events.len().saturating_sub(selected);
-    split = extend_to_tool_call_start(&events, split);
+    split = snap_split_to_tool_boundaries(&events, split);
     let (older, recent) = events.split_at(split);
 
     let summary_chars = (budget.max_chars / 3).max(256);
@@ -166,20 +166,26 @@ fn rendered_event_chars(event: &&SessionEvent) -> usize {
     event_rendered_chars(event)
 }
 
-fn extend_to_tool_call_start(events: &[&SessionEvent], mut start: usize) -> usize {
-    while start > 0 {
-        let Some(SessionEvent::ToolResult { call_id, .. }) = events.get(start) else {
-            break;
-        };
-        let Some(SessionEvent::ToolCall { id, .. }) = events.get(start - 1) else {
-            break;
-        };
-        if id != call_id {
+pub(crate) fn snap_split_to_tool_boundaries(events: &[&SessionEvent], mut split: usize) -> usize {
+    split = split.min(events.len());
+    // If the kept tail starts at a ToolResult, walk back to the first
+    // ToolCall of the contiguous tool group so a call/result pair is never
+    // split across the compaction boundary.
+    while split > 0
+        && split < events.len()
+        && matches!(events[split], SessionEvent::ToolResult { .. })
+    {
+        let previous = split - 1;
+        if matches!(
+            events[previous],
+            SessionEvent::ToolCall { .. } | SessionEvent::ToolResult { .. }
+        ) {
+            split = previous;
+        } else {
             break;
         }
-        start -= 1;
     }
-    start
+    split
 }
 
 fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
@@ -252,7 +258,8 @@ fn compress_event(event: &SessionEvent, limit: usize) -> Option<Message> {
         SessionEvent::TurnEnd { .. }
         | SessionEvent::Usage { .. }
         | SessionEvent::SandboxMode { .. }
-        | SessionEvent::Compaction { .. } => None,
+        | SessionEvent::Compaction { .. }
+        | SessionEvent::ToolsLoaded { .. } => None,
     }
 }
 
@@ -360,7 +367,8 @@ pub(crate) fn serialize_for_summary(events: &[&SessionEvent]) -> String {
             SessionEvent::TurnEnd { .. }
             | SessionEvent::Usage { .. }
             | SessionEvent::SandboxMode { .. }
-            | SessionEvent::Compaction { .. } => {}
+            | SessionEvent::Compaction { .. }
+            | SessionEvent::ToolsLoaded { .. } => {}
         }
     }
     lines.join("\n\n")
@@ -390,13 +398,8 @@ pub(crate) fn prepare_compaction(
             break;
         }
     }
-    // Never split a ToolCall/ToolResult pair across the boundary.
-    while split > 0
-        && matches!(events[split].1, SessionEvent::ToolResult { .. })
-        && matches!(events[split - 1].1, SessionEvent::ToolCall { .. })
-    {
-        split -= 1;
-    }
+    let refs: Vec<&SessionEvent> = events.iter().map(|(_, event)| *event).collect();
+    split = snap_split_to_tool_boundaries(&refs, split);
     if split == 0 {
         return None;
     }
@@ -428,13 +431,8 @@ pub(crate) fn compress_session_with_spec(
             break;
         }
     }
-    while split > 0
-        && split < events.len()
-        && matches!(events[split].1, SessionEvent::ToolResult { .. })
-        && matches!(events[split - 1].1, SessionEvent::ToolCall { .. })
-    {
-        split -= 1;
-    }
+    let refs: Vec<&SessionEvent> = events.iter().map(|(_, event)| *event).collect();
+    split = snap_split_to_tool_boundaries(&refs, split);
     let (older, recent) = events.split_at(split);
     let mut messages = vec![Message::System {
         text: system_prompt.to_string(),
@@ -529,7 +527,8 @@ fn summarize(events: &[&SessionEvent]) -> String {
             }
             SessionEvent::TurnEnd { .. }
             | SessionEvent::Usage { .. }
-            | SessionEvent::Compaction { .. } => {}
+            | SessionEvent::Compaction { .. }
+            | SessionEvent::ToolsLoaded { .. } => {}
         }
     }
 

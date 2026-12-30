@@ -10,6 +10,7 @@ agent = ["dep:pg-agent-core", "dep:pg-agent-canvas-host"]
 workflow = ["dep:pg-workflow"]
 
 [dependencies]
+schemars.workspace = true
 pg-agent-core = { workspace = true, optional = true }
 pg-agent-canvas-host = { workspace = true, optional = true }
 async-channel = "2"
@@ -28,6 +29,9 @@ pg-model.workspace = true
 pg-notify.workspace = true
 pg-tool-api.workspace = true
 pg-tool-runtime.workspace = true
+pg-tool-search.workspace = true
+pg-memory.workspace = true
+pg-hooks.workspace = true
 pg-canvas-ui.workspace = true
 pg-shell.workspace = true
 pg-worktree.workspace = true
@@ -47,6 +51,8 @@ pg-updater.workspace = true
 pg-workflow = { workspace = true, optional = true }
 serde.workspace = true
 base64.workspace = true
+sha2.workspace = true
+ureq.workspace = true
 serde_json.workspace = true
 regex.workspace = true
 ignore.workspace = true

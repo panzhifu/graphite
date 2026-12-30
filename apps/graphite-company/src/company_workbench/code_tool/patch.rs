@@ -4,13 +4,13 @@
 use std::{fs, path::PathBuf};
 
 use pg_agent_core::AgentResult;
-use serde_json::{Map, Value, json};
+use pg_tool_runtime::file_locks;
+use serde_json::{Value, json};
 
+use super::CodeApplyPatchArgs;
 use super::observe::{self, WriteIntent};
 use super::sandbox;
-use super::workspace::{
-    atomic_write, audit, check_keys, invalid, jailed_path, required_str, resolve_workspace,
-};
+use super::workspace::{atomic_write, audit, invalid, jailed_path, resolve_workspace};
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 use pg_shell::SandboxMode;
 
@@ -66,18 +66,17 @@ struct Plan {
 pub(super) fn apply_patch(
     ctx: &mut CompanyPermissionContext,
     session_id: &str,
-    object: &Map<String, Value>,
+    args: &CodeApplyPatchArgs,
 ) -> AgentResult<Value> {
     if sandbox::current_mode(ctx, session_id) == SandboxMode::ReadOnly {
         return Err(sandbox::denied("read-only mode forbids patch application"));
     }
-    check_keys(object, &["workspace", "patch"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
-    let patch = required_str(object, "patch")?;
-    let ops = parse(patch)?;
+    let workspace = resolve_workspace(ctx, &args.workspace)?;
+    let ops = parse(&args.patch)?;
     if ops.is_empty() {
         return Err(invalid("PATCH_SYNTAX: patch contains no file operations"));
     }
+    let _lock = file_locks().lock_exclusive_blocking();
     let plans = preflight(&workspace, session_id, &ops)?;
     commit(ctx, session_id, &plans)
 }

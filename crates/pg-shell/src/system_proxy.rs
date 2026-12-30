@@ -6,6 +6,7 @@
 //! Windows proxy into the process environment once at startup; sandboxed and
 //! plain child processes inherit those variables.
 
+#[cfg(any(windows, test))]
 use std::ffi::OsString;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub fn inherit_system_proxy() -> Vec<(&'static str, String)> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn proxy_env(
     settings: &ProxySettings,
     existing: impl Fn(&str) -> Option<OsString>,
@@ -74,6 +76,7 @@ fn proxy_env(
 
 /// Parses `host:port` (shared by both schemes) or per-scheme
 /// `http=host:port;https=host:port`.
+#[cfg(any(windows, test))]
 fn parse_server(server: &str) -> (Option<String>, Option<String>) {
     let mut http = None;
     let mut https = None;
@@ -101,6 +104,7 @@ fn parse_server(server: &str) -> (Option<String>, Option<String>) {
     (http, https)
 }
 
+#[cfg(any(windows, test))]
 fn normalize_address(address: &str) -> String {
     let address = address.trim();
     if address.contains("://") {
@@ -110,6 +114,7 @@ fn normalize_address(address: &str) -> String {
     }
 }
 
+#[cfg(any(windows, test))]
 fn no_proxy(overrides: &str) -> String {
     let mut entries = vec![
         "localhost".to_owned(),

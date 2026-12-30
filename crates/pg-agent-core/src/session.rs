@@ -141,6 +141,10 @@ pub enum SessionEvent {
     TurnEnd {
         reason: String,
     },
+    /// Deferred tools discovered by `tool_search` during this session.
+    ToolsLoaded {
+        tools: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -207,6 +211,22 @@ impl Session {
 
     pub fn events(&self) -> impl Iterator<Item = &SessionEvent> {
         self.records.iter().map(|record| &record.event)
+    }
+
+    /// Session-scoped deferred tool loadout. Loading is not inherited by new
+    /// sessions or child sessions unless their history explicitly contains it.
+    pub fn loaded_tools(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for event in self.events() {
+            if let SessionEvent::ToolsLoaded { tools } = event {
+                for name in tools {
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+            }
+        }
+        names
     }
 
     pub fn last_seq(&self) -> Option<SessionSeq> {

@@ -2,12 +2,12 @@
 //! persistent company document canvas for pins and diff proof.
 
 use graphite_company_model::CanvasRef;
-use pg_agent_core::{AgentError, AgentResult, ToolSpec};
+use pg_agent_core::{AgentError, AgentResult, ToolRisk};
 use pg_error::{AppError, ErrorCode};
 use pg_github::{GhCli, GitHubClient};
-use pg_tool_api::{ToolCapability, ToolOutputSpec};
-use pg_tool_runtime::{Tool, ToolCall};
-use serde_json::{Map, Value, json};
+use pg_tool_api::{ToolCapability, ToolOutput, ToolOutputSpec};
+use pg_tool_runtime::{ListToolsContext, NullableField, Tool, ToolCall, schema_for_type};
+use serde_json::{Value, json};
 
 use super::canvas_task_repository::CanvasTaskRepository;
 use super::document_adapter::EngineCanvasResolver;
@@ -29,6 +29,9 @@ mod extra;
 mod spec;
 use spec::TaskOp;
 
+#[path = "task_tool_args.rs"]
+mod task_tool_args;
+use task_tool_args::*;
 pub struct TaskTool {
     op: TaskOp,
 }
@@ -44,13 +47,34 @@ impl TaskTool {
 }
 
 impl Tool<CompanyPermissionContext> for TaskTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.op.name().into(),
-            description: self.op.description().into(),
-            parameters: self.op.parameters(),
-            risk: self.op.risk(),
+    type Args = TaskArgs;
+    type Output = ToolOutput;
+
+    fn name(&self) -> &str {
+        self.op.name()
+    }
+
+    fn description(&self, _ctx: &ListToolsContext) -> String {
+        self.op.description().into()
+    }
+
+    fn schema(&self, _ctx: &ListToolsContext) -> Value {
+        match self.op {
+            TaskOp::Query => schema_for_type::<TaskQueryArgs>(),
+            TaskOp::Create => schema_for_type::<TaskCreateArgs>(),
+            TaskOp::Assign => schema_for_type::<TaskAssignArgs>(),
+            TaskOp::Project => schema_for_type::<TaskProjectArgs>(),
+            TaskOp::Department => schema_for_type::<TaskDepartmentArgs>(),
+            TaskOp::Priority => schema_for_type::<TaskPriorityArgs>(),
+            TaskOp::Match => schema_for_type::<TaskMatchArgs>(),
+            TaskOp::Update => schema_for_type::<TaskUpdateArgs>(),
+            TaskOp::Review => schema_for_type::<TaskReviewArgs>(),
+            TaskOp::Cancel => schema_for_type::<TaskCancelArgs>(),
         }
+    }
+
+    fn risk(&self) -> ToolRisk {
+        self.op.risk()
     }
 
     fn capability(&self) -> Option<ToolCapability> {
@@ -63,71 +87,105 @@ impl Tool<CompanyPermissionContext> for TaskTool {
         }
     }
 
+    fn parse_args(&self, arguments: Value) -> AgentResult<TaskArgs> {
+        match self.op {
+            TaskOp::Query => serde_json::from_value::<TaskQueryArgs>(arguments)
+                .map(TaskArgs::Query)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Create => serde_json::from_value::<TaskCreateArgs>(arguments)
+                .map(TaskArgs::Create)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Assign => serde_json::from_value::<TaskAssignArgs>(arguments)
+                .map(TaskArgs::Assign)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Project => serde_json::from_value::<TaskProjectArgs>(arguments)
+                .map(TaskArgs::Project)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Department => serde_json::from_value::<TaskDepartmentArgs>(arguments)
+                .map(TaskArgs::Department)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Priority => serde_json::from_value::<TaskPriorityArgs>(arguments)
+                .map(TaskArgs::Priority)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Match => serde_json::from_value::<TaskMatchArgs>(arguments)
+                .map(TaskArgs::Match)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Update => serde_json::from_value::<TaskUpdateArgs>(arguments)
+                .map(TaskArgs::Update)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Review => serde_json::from_value::<TaskReviewArgs>(arguments)
+                .map(TaskArgs::Review)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+            TaskOp::Cancel => serde_json::from_value::<TaskCancelArgs>(arguments)
+                .map(TaskArgs::Cancel)
+                .map_err(|error| {
+                    AgentError::InvalidArguments(format!("invalid arguments: {error}"))
+                }),
+        }
+    }
+
     fn execute(
         &self,
         ctx: &mut CompanyPermissionContext,
         call: &ToolCall<'_>,
-        arguments: &Value,
-    ) -> AgentResult<String> {
+        args: TaskArgs,
+    ) -> AgentResult<ToolOutput> {
         if call.cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        execute(ctx, self.op, arguments)
+        let value = match (self.op, args) {
+            (TaskOp::Query, TaskArgs::Query(args)) => query(ctx, &args)?,
+            (TaskOp::Create, TaskArgs::Create(args)) => create(ctx, &args)?,
+            (TaskOp::Assign, TaskArgs::Assign(args)) => assign(ctx, &args)?,
+            (TaskOp::Project, TaskArgs::Project(args)) => extra::set_project(ctx, &args)?,
+            (TaskOp::Department, TaskArgs::Department(args)) => extra::set_department(ctx, &args)?,
+            (TaskOp::Priority, TaskArgs::Priority(args)) => extra::set_priority(ctx, &args)?,
+            (TaskOp::Match, TaskArgs::Match(args)) => extra::match_employees(ctx, &args)?,
+            (TaskOp::Update, TaskArgs::Update(args)) => update(ctx, &args)?,
+            (TaskOp::Review, TaskArgs::Review(args)) => review(ctx, &args)?,
+            (TaskOp::Cancel, TaskArgs::Cancel(args)) => cancel(ctx, &args)?,
+            _ => return Err(invalid("arguments do not match task operation")),
+        };
+        Ok(ToolOutput::json(value))
     }
 }
 
-fn execute(
-    ctx: &mut CompanyPermissionContext,
-    op: TaskOp,
-    arguments: &Value,
-) -> AgentResult<String> {
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| invalid("arguments must be an object"))?;
-    let value = match op {
-        TaskOp::Query => query(ctx, object)?,
-        TaskOp::Create => create(ctx, object)?,
-        TaskOp::Assign => assign(ctx, object)?,
-        TaskOp::Project => extra::set_project(ctx, object)?,
-        TaskOp::Department => extra::set_department(ctx, object)?,
-        TaskOp::Priority => extra::set_priority(ctx, object)?,
-        TaskOp::Match => extra::match_employees(ctx, object)?,
-        TaskOp::Update => update(ctx, object)?,
-        TaskOp::Review => review(ctx, object)?,
-        TaskOp::Cancel => cancel(ctx, object)?,
-    };
-    serde_json::to_string(&value).map_err(|error| invalid(&format!("serialize result: {error}")))
-}
-
-fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "action",
-            "task_id",
-            "status",
-            "priority",
-            "project_id",
-            "assignee_id",
-            "department_id",
-        ],
-    )?;
+fn query(ctx: &CompanyPermissionContext, args: &TaskQueryArgs) -> AgentResult<Value> {
     let ledger = open_ledger(ctx)?;
-    match required_str(object, "action")? {
+    match required_text(&args.action, "action")? {
         "list" => {
-            let status_filter = optional_string(object, "status");
+            let status_filter = optional_text(args.status.as_deref());
             if let Some(filter) = status_filter {
                 parse_status(filter)?;
             }
-            let priority_filter = optional_string(object, "priority")
+            let priority_filter = optional_text(args.priority.as_deref())
                 .map(|value| {
                     Priority::parse(value)
                         .ok_or_else(|| invalid("priority must be low, normal, high or urgent"))
                 })
                 .transpose()?;
-            let project_filter = optional_string(object, "project_id");
-            let assignee_filter = optional_string(object, "assignee_id");
-            let department_filter = optional_string(object, "department_id");
+            let project_filter = optional_text(args.project_id.as_deref());
+            let assignee_filter = optional_text(args.assignee_id.as_deref());
+            let department_text = args.department_id.map(|id| id.to_string());
+            let department_filter = optional_text(department_text.as_deref());
             let tasks = ledger.list().map_err(tool_error)?;
             let tasks: Vec<_> = tasks
                 .into_iter()
@@ -162,8 +220,7 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
             Ok(json!({"tasks": tasks}))
         }
         "get" => {
-            require_keys(object, &["task_id"])?;
-            let id = parse_task_id(required_str(object, "task_id")?)?;
+            let id = parse_task_id(required_option_text(args.task_id.as_deref(), "task_id")?)?;
             let task = ledger.get(id).map_err(tool_error)?;
             Ok(json!({"task": task_json(&task)?}))
         }
@@ -171,53 +228,32 @@ fn query(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentRe
     }
 }
 
-fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(
-        object,
-        &[
-            "title",
-            "department_id",
-            "assignee_id",
-            "documents",
-            "ready",
-            "project_id",
-            "priority",
-        ],
-    )?;
-    require_keys(object, &["title"])?;
-    let title = required_str(object, "title")?;
-    let department = match object.get("department_id") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(
-            value
-                .as_i64()
-                .filter(|id| *id > 0)
-                .ok_or_else(|| invalid("department_id must be a positive integer"))?,
-        ),
+fn create(ctx: &CompanyPermissionContext, args: &TaskCreateArgs) -> AgentResult<Value> {
+    let title = required_text(&args.title, "title")?;
+    let department = match args.department_id {
+        None => None,
+        Some(id) if id > 0 => Some(id),
+        Some(_) => return Err(invalid("department_id must be a positive integer")),
     };
     if let Some(department) = department
         && ctx.org.department(department).is_none()
     {
         return Err(invalid(&format!("unknown department {department}")));
     }
-    let assignee = nullable_employee(object, "assignee_id")?;
+    let assignee = nullable_employee(&args.assignee_id, "assignee_id")?;
     if let Some(assignee) = &assignee
         && ctx.org.member(assignee.as_str()).is_none()
     {
         return Err(invalid(&format!("unknown employee {assignee}")));
     }
-    let references = parse_documents(ctx, object.get("documents"))?;
-    let ready = match object.get("ready") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(value)) => *value,
-        Some(_) => return Err(invalid("ready must be a boolean")),
-    };
+    let references = parse_documents(ctx, args.documents.as_deref())?;
+    let ready = args.ready.unwrap_or(false);
     let department = department
         .map(|id| DepartmentId::new(id.to_string()).map_err(|_| invalid("invalid department_id")))
         .transpose()?;
-    let project_id = object
-        .get("project_id")
-        .and_then(Value::as_str)
+    let project_id = args
+        .project_id
+        .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
@@ -227,7 +263,7 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
                 .map_err(tool_error)
         })
         .transpose()?;
-    let priority = optional_string(object, "priority")
+    let priority = optional_text(args.priority.as_deref())
         .map(|value| {
             Priority::parse(value)
                 .ok_or_else(|| invalid("priority must be low, normal, high or urgent"))
@@ -254,15 +290,10 @@ fn create(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     Ok(json!({"task": task_json(&task)?}))
 }
 
-fn assign(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["task_id", "expected_revision", "assignee_id"])?;
-    require_keys(object, &["task_id", "expected_revision", "assignee_id"])?;
-    let id = parse_task_id(required_str(object, "task_id")?)?;
-    let expected = object
-        .get("expected_revision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| invalid("expected_revision must be a non-negative integer"))?;
-    let assignee = nullable_employee(object, "assignee_id")?;
+fn assign(ctx: &CompanyPermissionContext, args: &TaskAssignArgs) -> AgentResult<Value> {
+    let id = parse_task_id(required_text(&args.task_id, "task_id")?)?;
+    let expected = args.expected_revision;
+    let assignee = nullable_employee(&args.assignee_id, "assignee_id")?;
     if let Some(assignee) = &assignee
         && ctx.org.member(assignee.as_str()).is_none()
     {
@@ -277,11 +308,9 @@ fn assign(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     Ok(json!({"task": task_json(&task)?}))
 }
 
-fn update(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["task_id", "action", "reason"])?;
-    require_keys(object, &["task_id", "action"])?;
-    let id = parse_task_id(required_str(object, "task_id")?)?;
-    let action = required_str(object, "action")?;
+fn update(ctx: &CompanyPermissionContext, args: &TaskUpdateArgs) -> AgentResult<Value> {
+    let id = parse_task_id(required_text(&args.task_id, "task_id")?)?;
+    let action = required_text(&args.action, "action")?;
     let mut ledger = open_ledger(ctx)?;
     let task = ledger.get(id).map_err(tool_error)?;
     if !may_act_on_task(ctx, &task)? {
@@ -313,31 +342,26 @@ fn update(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
                 .propose_completion(id, &resolver)
                 .map_err(tool_error)?
         }
-        "block" => {
-            require_keys(object, &["reason"])?;
-            ledger
-                .block(id, required_str(object, "reason")?)
-                .map_err(tool_error)?
-        }
+        "block" => ledger
+            .block(id, required_option_text(args.reason.as_deref(), "reason")?)
+            .map_err(tool_error)?,
         "resume" => ledger.resume(id).map_err(tool_error)?,
         _ => return Err(invalid("unsupported action")),
     };
     Ok(json!({"task": task_json(&task)?}))
 }
 
-fn review(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["task_id", "outcome", "comment"])?;
-    require_keys(object, &["task_id", "outcome"])?;
-    let id = parse_task_id(required_str(object, "task_id")?)?;
-    let outcome = match required_str(object, "outcome")? {
+fn review(ctx: &CompanyPermissionContext, args: &TaskReviewArgs) -> AgentResult<Value> {
+    let id = parse_task_id(required_text(&args.task_id, "task_id")?)?;
+    let outcome = match required_text(&args.outcome, "outcome")? {
         "accepted" => ReviewOutcome::Accepted,
         "rejected" => ReviewOutcome::Rejected,
         "changes_requested" => ReviewOutcome::ChangesRequested,
         _ => return Err(invalid("unsupported review outcome")),
     };
-    let comment = object
-        .get("comment")
-        .and_then(Value::as_str)
+    let comment = args
+        .comment
+        .as_deref()
         .map(str::trim)
         .filter(|comment| !comment.is_empty())
         .map(str::to_owned);
@@ -360,11 +384,9 @@ fn review(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentR
     Ok(json!({"task": task_json(&reviewed)?}))
 }
 
-fn cancel(ctx: &CompanyPermissionContext, object: &Map<String, Value>) -> AgentResult<Value> {
-    check_keys(object, &["task_id", "reason"])?;
-    require_keys(object, &["task_id", "reason"])?;
-    let id = parse_task_id(required_str(object, "task_id")?)?;
-    let reason = required_str(object, "reason")?;
+fn cancel(ctx: &CompanyPermissionContext, args: &TaskCancelArgs) -> AgentResult<Value> {
+    let id = parse_task_id(required_text(&args.task_id, "task_id")?)?;
+    let reason = required_text(&args.reason, "reason")?;
     let client = GitHubClient::new(GhCli::new());
     let task = github_flow::cancel_task_with(&ctx.workspace.config_root, &client, id, reason)
         .map_err(tool_error)?;
@@ -384,17 +406,11 @@ fn open_documents(
 
 fn parse_documents(
     ctx: &CompanyPermissionContext,
-    value: Option<&Value>,
+    items: Option<&[Value]>,
 ) -> AgentResult<Vec<CanvasRef>> {
-    let Some(value) = value else {
+    let Some(items) = items else {
         return Ok(Vec::new());
     };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let items = value
-        .as_array()
-        .ok_or_else(|| invalid("documents must be an array"))?;
     let mut references = Vec::new();
     let mut company_docs = None;
     for item in items {
@@ -422,13 +438,13 @@ fn parse_documents(
     Ok(references)
 }
 
-fn nullable_employee(object: &Map<String, Value>, key: &str) -> AgentResult<Option<EmployeeId>> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.trim().is_empty() => EmployeeId::new(value.trim())
+fn nullable_employee(field: &NullableField<String>, key: &str) -> AgentResult<Option<EmployeeId>> {
+    match &field.0 {
+        None | Some(None) => Ok(None),
+        Some(Some(value)) if !value.trim().is_empty() => EmployeeId::new(value.trim())
             .map(Some)
             .map_err(|_| invalid("invalid employee id")),
-        Some(_) => Err(invalid(&format!("{key} must be an employee id or null"))),
+        Some(Some(_)) => Err(invalid(&format!("{key} must be an employee id or null"))),
     }
 }
 
@@ -558,37 +574,24 @@ fn task_json(task: &Task) -> AgentResult<Value> {
     serde_json::to_value(task).map_err(|error| invalid(&format!("serialize task: {error}")))
 }
 
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> AgentResult<()> {
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("unexpected argument field"));
+fn required_text<'a>(value: &'a str, key: &str) -> AgentResult<&'a str> {
+    let value = value.trim();
+    if value.is_empty() {
+        Err(invalid(&format!("{key} must be a non-empty string")))
+    } else {
+        Ok(value)
     }
-    Ok(())
 }
 
-fn require_keys(object: &Map<String, Value>, keys: &[&str]) -> AgentResult<()> {
-    for key in keys {
-        if !object.contains_key(*key) {
-            return Err(invalid(&format!("missing required field `{key}`")));
-        }
+fn required_option_text<'a>(value: Option<&'a str>, key: &str) -> AgentResult<&'a str> {
+    match value {
+        Some(value) => required_text(value, key),
+        None => Err(invalid(&format!("{key} must be a non-empty string"))),
     }
-    Ok(())
 }
 
-fn optional_string<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
-
-fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> AgentResult<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid(&format!("{key} must be a non-empty string")))
+fn optional_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 fn invalid(message: &str) -> AgentError {

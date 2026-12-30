@@ -156,6 +156,20 @@ impl EmployeeView {
         cx.notify();
     }
 
+    pub(super) fn apply_tool_progress(
+        &mut self,
+        name: String,
+        progress: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.cancel.is_cancelled() {
+            return;
+        }
+        let message = super::approval::assistant_message_mut(&mut self.chat.messages);
+        super::approval::record_tool_progress(message, &name, progress);
+        cx.notify();
+    }
+
     pub(super) fn chat_pending_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.chat.pending.snapshot();
         if pending.is_empty() {

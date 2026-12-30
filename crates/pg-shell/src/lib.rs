@@ -7,6 +7,7 @@
 mod accumulator;
 pub mod diagnosis;
 pub mod jobs;
+pub mod permission_rules;
 pub mod policy;
 mod process;
 pub mod sandbox;
@@ -18,6 +19,10 @@ mod tests;
 mod windows_sandbox;
 
 pub use diagnosis::{Diagnosis, diagnose_failure};
+pub use permission_rules::{
+    DecisionProvenance, PermissionPolicy, PermissionRule, PolicyDecision, RuleAction, RuleSource,
+    RuleTool,
+};
 pub use policy::{ShellDecision, ShellPolicy};
 pub use sandbox::{SandboxBackend, SandboxMode};
 pub use system_proxy::inherit_system_proxy;

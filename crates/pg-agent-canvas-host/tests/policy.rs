@@ -11,29 +11,43 @@ use pg_model::{
     DocumentId, EngineError, KindId, NodeId, Policy, Principal, PrincipalKind, ResolvedCommand,
     Revision,
 };
-use pg_tool_runtime::{Tool, ToolCall};
+use pg_tool_runtime::{ListToolsContext, Tool, ToolCall};
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+struct EchoArgs(serde_json::Map<String, Value>);
+
 struct Echo(&'static str);
 impl Tool<CanvasContext> for Echo {
-    fn spec(&self) -> pg_agent_core::ToolSpec {
-        pg_agent_core::ToolSpec {
-            name: "app.read".into(),
-            description: self.0.into(),
-            parameters: json!({}),
-            risk: pg_agent_core::ToolRisk::ReadOnly,
-        }
+    type Args = EchoArgs;
+    type Output = String;
+
+    fn name(&self) -> &str {
+        "app.read"
     }
+
+    fn description(&self, _: &ListToolsContext) -> String {
+        self.0.into()
+    }
+
+    fn risk(&self) -> pg_agent_core::ToolRisk {
+        pg_agent_core::ToolRisk::ReadOnly
+    }
+
     fn execute(
         &self,
         _: &mut CanvasContext,
         _: &ToolCall<'_>,
-        _: &Value,
+        args: EchoArgs,
     ) -> pg_agent_core::AgentResult<String> {
+        let _ = args.0;
         Ok(self.0.to_owned())
     }
 }

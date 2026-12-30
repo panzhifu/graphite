@@ -53,6 +53,30 @@ pub struct PluginToolManifest {
     pub risk: String,
     #[serde(default = "default_tool_parameters")]
     pub parameters: serde_json::Value,
+    #[serde(default = "default_tool_exposure")]
+    pub exposure: String,
+    #[serde(default = "default_tool_category")]
+    pub category: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub guidance: Option<String>,
+    #[serde(default = "default_tool_concurrency")]
+    pub concurrency: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_tool_exposure() -> String {
+    "deferred".into()
+}
+
+fn default_tool_category() -> String {
+    "plugin".into()
+}
+
+fn default_tool_concurrency() -> String {
+    "sequential".into()
 }
 
 /// One host-rendered panel declared in the manifest.
@@ -168,6 +192,12 @@ impl PluginManifest {
                     description,
                     parameters: tool.parameters.clone(),
                     risk: tool.risk.clone(),
+                    exposure: tool.exposure.clone(),
+                    category: tool.category.clone(),
+                    keywords: tool.keywords.clone(),
+                    guidance: tool.guidance.clone(),
+                    concurrency: tool.concurrency.clone(),
+                    timeout_ms: tool.timeout_ms,
                 })
             })
             .collect()
@@ -285,6 +315,22 @@ impl PluginManifest {
                 return Err(AppError::new(
                     ErrorCode::PluginLoadFailed,
                     "plugin tool parameters must be a JSON object",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("tool", name.to_string()));
+            }
+            if !matches!(tool.exposure.as_str(), "direct" | "deferred") {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "plugin tool exposure must be direct or deferred",
+                )
+                .with_field("plugin", self.id.clone())
+                .with_field("tool", name.to_string()));
+            }
+            if !matches!(tool.concurrency.as_str(), "sequential" | "parallel_safe") {
+                return Err(AppError::new(
+                    ErrorCode::PluginLoadFailed,
+                    "plugin tool concurrency must be sequential or parallel_safe",
                 )
                 .with_field("plugin", self.id.clone())
                 .with_field("tool", name.to_string()));

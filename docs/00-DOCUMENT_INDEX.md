@@ -75,6 +75,9 @@
 | DOC-062 | [`docs/17-COMPANY-PILOT.md`](17-COMPANY-PILOT.md) | 公司工作台与员工总览 | 已实现 |
 | DOC-063 | [`docs/12-AGENT_COMPANY_WORKBENCH.md`](12-AGENT_COMPANY_WORKBENCH.md) | Agent 公司工作台技术设计 | 设计中 |
 | DOC-064 | [`docs/23-MINDMAP.md`](23-MINDMAP.md) | 思维导图 | 第一阶段 |
+| DOC-088 | [`docs/32-PROJECT-FILE-REVIEW-TODO.md`](32-PROJECT-FILE-REVIEW-TODO.md) | 项目右侧文件树、Diff 审阅与文件编辑 TODO | 已实现 |
+| DOC-089 | [`docs/33-TOOL-SCHEMA-SEARCH-TODO.md`](33-TOOL-SCHEMA-SEARCH-TODO.md) | 工具 Schema 统一、搜索重构与循环加固 TODO | 已实现 |
+| DOC-090 | [`docs/34-TYPED-TOOLS-VECTOR-MEMORY-REVIEW-TODO.md`](34-TYPED-TOOLS-VECTOR-MEMORY-REVIEW-TODO.md) | 类型化工具、Tokio 文件锁、向量记忆与代码审阅 TODO | 已实现 |
 
 旧引用 `DOC-AGENT-COMPANY` 对应 DOC-063。文件名前缀同为 `12-` 的 [SQLite 设计](12-SQLITE_STORAGE.md) 仍为 DOC-022。开发入口见 [DOC-074](22-WORKSPACE_APPS.md)。
 

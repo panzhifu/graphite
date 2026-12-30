@@ -3,30 +3,27 @@
 use std::{fs, path::Path};
 
 use pg_agent_core::AgentResult;
-use serde_json::{Map, Value, json};
+use pg_tool_runtime::file_locks;
+use serde_json::{Value, json};
 
 use super::observe::{self, FileVersion, WriteIntent};
 use super::sandbox;
 use super::workspace::{
     MAX_LIST_ENTRIES, MAX_READ_BYTES, MAX_READ_LINES, MAX_WRITE_BYTES, atomic_write, audit,
-    check_keys, collect_entries, invalid, jailed_path, positive_usize, required_str,
-    resolve_workspace,
+    collect_entries, invalid, jailed_path, positive_usize, resolve_workspace,
 };
+use super::{CodeDiffArgs, CodeEditArgs, CodeListArgs, CodeReadArgs, CodeWriteArgs};
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 use pg_shell::SandboxMode;
 
-pub(super) fn list(
-    ctx: &CompanyPermissionContext,
-    object: &Map<String, Value>,
-) -> AgentResult<Value> {
-    check_keys(object, &["workspace", "path", "depth"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
-    let relative = object.get("path").and_then(Value::as_str).unwrap_or("");
+pub(super) fn list(ctx: &CompanyPermissionContext, args: &CodeListArgs) -> AgentResult<Value> {
+    let workspace = resolve_workspace(ctx, &args.workspace)?;
+    let relative = args.path.as_deref().unwrap_or("");
     let (root, _) = jailed_path(&workspace, relative, false)?;
     if !root.is_dir() {
         return Err(invalid("path is not a directory"));
     }
-    let depth = positive_usize(object, "depth", 2)?.min(6);
+    let depth = positive_usize(args.depth, "depth", 2)?.min(6);
     let mut entries = Vec::new();
     collect_entries(&workspace, &root, depth, &mut entries, MAX_LIST_ENTRIES);
     Ok(json!({
@@ -59,18 +56,17 @@ fn read_utf8_versioned(path: &Path) -> AgentResult<(String, FileVersion)> {
 pub(super) fn read(
     ctx: &CompanyPermissionContext,
     session_id: &str,
-    object: &Map<String, Value>,
+    args: &CodeReadArgs,
 ) -> AgentResult<Value> {
-    check_keys(object, &["workspace", "path", "start_line", "end_line"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
-    let (path, _) = jailed_path(&workspace, required_str(object, "path")?, false)?;
+    let workspace = resolve_workspace(ctx, &args.workspace)?;
+    let (path, _) = jailed_path(&workspace, &args.path, false)?;
+    let _lock = file_locks().lock_path_blocking(&path);
     let (text, version) = read_utf8_versioned(&path)?;
     observe::record_present(session_id, &path, version);
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
-    let start = object
-        .get("start_line")
-        .and_then(Value::as_u64)
+    let start = args
+        .start_line
         .map(|value| value.max(1) as usize)
         .unwrap_or(1);
     if start > total && total > 0 {
@@ -78,10 +74,7 @@ pub(super) fn read(
             "start_line {start} exceeds total_lines {total}"
         )));
     }
-    let requested_end = object
-        .get("end_line")
-        .and_then(Value::as_u64)
-        .map(|value| value as usize);
+    let requested_end = args.end_line.map(|value| value as usize);
     let end = requested_end
         .unwrap_or(total)
         .min(total)
@@ -108,30 +101,31 @@ pub(super) fn read(
 pub(super) fn edit(
     ctx: &mut CompanyPermissionContext,
     session_id: &str,
-    object: &Map<String, Value>,
+    args: &CodeEditArgs,
 ) -> AgentResult<Value> {
     if sandbox::current_mode(ctx, session_id) == SandboxMode::ReadOnly {
         return Err(sandbox::denied("read-only mode forbids file edits"));
     }
-    check_keys(
-        object,
-        &["workspace", "path", "old_text", "new_text", "replace_all"],
-    )?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
-    let relative = required_str(object, "path")?;
+    let workspace = resolve_workspace(ctx, &args.workspace)?;
+    let relative = &args.path;
     if relative.trim().is_empty() {
         return Err(invalid("path must not be empty"));
     }
-    let old_text = required_str(object, "old_text")?;
+    let old_text = &args.old_text;
     if old_text.is_empty() {
         return Err(invalid("old_text must not be empty"));
     }
-    let new_text = required_str(object, "new_text")?;
-    let replace_all = object
-        .get("replace_all")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let new_text = &args.new_text;
+    let replace_all = args.replace_all.unwrap_or(false);
     let (path, _) = jailed_path(&workspace, relative, false)?;
+    if let Some(policy) = super::super::permission_config::load_project_policy(&workspace)
+        && let Some(reason) = super::super::permission_config::blocked_reason(
+            policy.evaluate_path(pg_shell::RuleTool::Edit, &path),
+        )
+    {
+        return Err(invalid(&reason));
+    }
+    let _lock = file_locks().lock_path_blocking(&path);
     let observed = observe::require_present(session_id, &path, "edit")?;
     let (current, version) = read_utf8_versioned(&path)?;
     if version != observed {
@@ -178,27 +172,31 @@ pub(super) fn edit(
 pub(super) fn write(
     ctx: &mut CompanyPermissionContext,
     session_id: &str,
-    object: &Map<String, Value>,
+    args: &CodeWriteArgs,
 ) -> AgentResult<Value> {
     if sandbox::current_mode(ctx, session_id) == SandboxMode::ReadOnly {
         return Err(sandbox::denied("read-only mode forbids file writes"));
     }
-    check_keys(object, &["workspace", "path", "content", "overwrite"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
-    let relative_arg = required_str(object, "path")?;
+    let workspace = resolve_workspace(ctx, &args.workspace)?;
+    let relative_arg = &args.path;
     if relative_arg.trim().is_empty() {
         return Err(invalid("path must not be empty"));
     }
     let (path, _) = jailed_path(&workspace, relative_arg, true)?;
+    if let Some(policy) = super::super::permission_config::load_project_policy(&workspace)
+        && let Some(reason) = super::super::permission_config::blocked_reason(
+            policy.evaluate_path(pg_shell::RuleTool::Edit, &path),
+        )
+    {
+        return Err(invalid(&reason));
+    }
+    let _lock = file_locks().lock_path_blocking(&path);
     let intent = observe::write_intent(session_id, &path)?;
-    let overwrite = object
-        .get("overwrite")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let overwrite = args.overwrite.unwrap_or(false);
     if intent == WriteIntent::Replace && !overwrite {
         return Err(invalid("file exists; pass overwrite=true to replace it"));
     }
-    let content = required_str(object, "content")?;
+    let content = &args.content;
     if content.len() > MAX_WRITE_BYTES {
         return Err(invalid("content exceeds 1 MiB limit"));
     }
@@ -227,12 +225,8 @@ pub(super) fn write(
     }))
 }
 
-pub(super) fn diff(
-    ctx: &CompanyPermissionContext,
-    object: &Map<String, Value>,
-) -> AgentResult<Value> {
-    check_keys(object, &["workspace"])?;
-    let workspace = resolve_workspace(ctx, required_str(object, "workspace")?)?;
+pub(super) fn diff(ctx: &CompanyPermissionContext, args: &CodeDiffArgs) -> AgentResult<Value> {
+    let workspace = resolve_workspace(ctx, &args.workspace)?;
     let repo = pg_worktree::WorktreeRepo::open(&workspace)
         .map_err(|error| invalid(format!("not a git repository: {error}")))?;
     let diff = repo

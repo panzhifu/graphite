@@ -163,7 +163,13 @@ Claude Code 常见 Skill 位置（供参考，不是 Graphite 运行时路径）
 
 - 仓库开发规范使用 `.agents/skills/<skill-name>/SKILL.md` 作为内容来源，并在 `.claude/skills/` 保存真实目录副本，供 Claude Code 读取（见 [DOC-051](11-AI_WORKFLOW.md)）。
 - 这些是开发期 Agent 的操作规范，不是 Graphite 应用的运行时 Skill 系统。
-- 工具层已完成 [DOC-080](adr/0011-unified-tool-runtime.md) 统一运行时与 [DOC-081](adr/0012-company-permission-hierarchy.md) 公司分层权限；Skill 运行时后续接入时必须复用该运行时与 `CompanyToolRegistry`，不得另建权限/执行通道。员工对话目前只在系统提示词中列出员工档案的 skills 文本，尚未加载 `SKILL.md` 正文。
+- 工具层已完成 [DOC-080](adr/0011-unified-tool-runtime.md) 统一运行时与 [DOC-081](adr/0012-company-permission-hierarchy.md) 公司分层权限；Skill 运行时复用该运行时与 `CompanyToolRegistry`，不另建权限/执行通道。
+- 公司技能作为文档特例的节点存储在独立技能画布 `agent-company/company_skills.graphite`（`CompanyContent::Skill`，节点类型仍为 `TEXT_CARD`），公司文档画布 `company_documents.graphite` 不再存放技能；`company_skill_documents` 只保留 `skill_id -> document_id` 索引。
+- 员工 `profile.skills` 保存已分配技能编号；对话上下文只注入技能名称、描述摘要，`company.skill.load` 在调用者已分配且技能启用时按需加载正文；旧版映射到文档画布的技能文档通过一次性迁移转入技能画布，运行时保留文档画布回退读取。
+- 技能包格式由 `parse_skill_md` 校验 YAML frontmatter（`name` / `description` / 可选 `version`）与 Markdown 正文；`references/`、`scripts/`、`assets/` 资源以内容寻址 `AssetRef` 保存在技能画布，资源路径使用 `valid_resource_path` 校验且拒绝符号链接、路径穿越和超限文件。
+- 技能市场来源配置保存在 `agent-company/skill_sources.json`，支持 `local` 本地目录、`github` 仓库（浅克隆缓存）与 `registry` JSON 索引（HTTP 缓存）；缓存位于 `agent-company/skill-market/`。
+- 新增技能能力 `company.skill.read`（阅读/搜索）与 `company.skill.manage`（安装/更新/卸载/启停/来源管理，默认仅 L3）；工具 `company.skill.search/install/update/uninstall/set_enabled/read_file/source.query/source.manage` 均延迟加载并写入权限审计；资源文件通过 `company.skill.read_file` 按需读取（文本 UTF-8 或二进制 base64，上限 512 KiB）。
+- 公司资产管理通过 `company.asset.query` 与「资产」面板聚合软件项目仓库、已安装技能和资源资产；软件项目以既有 `PRJ-xxxx` 项目节点作为唯一事实来源，不复制第二份元数据。
 
 ### 目标运行时 [设计中]
 
@@ -184,9 +190,10 @@ Claude Code 常见 Skill 位置（供参考，不是 Graphite 运行时路径）
   - 总智能体、部门总管、员工的权限按既有分级授权模型管理；
   - 消息不自动获得权限，接收方仍受自身权限和审批约束。
 - **存储**：
-  - 公司运行时 Skill 的来源、作用域、员工引用关系放在公司内部数据中；
-  - 不写入员工节点，不在画布节点里保存大段 Skill 正文；
-  - 具体目录布局和表结构在实现阶段确定并登记文档。
+  - 公司运行时 Skill 以文档特例节点存放在独立技能画布 `agent-company/company_skills.graphite`，节点元数据包含 `skill_id`、描述、来源、校验和、启用状态与时间戳；
+  - `references/`、`scripts/`、`assets/` 等资源按需作为文档资源资产保存（后续阶段）；
+  - 不写入员工节点；员工档案只保存技能编号引用，`company_skill_documents` 只做编号到节点 ID 的索引；
+  - 市场索引缓存与来源配置不保存在技能节点正文中。
 
 ### 实施约束 [设计中]
 

@@ -15,6 +15,9 @@ members = [
     "crates/pg-config",
     "crates/pg-tool-api",
     "crates/pg-tool-runtime",
+    "crates/pg-tool-search",
+    "crates/pg-memory",
+    "crates/pg-hooks",
     "crates/pg-github",
     "crates/pg-agent-core",
     "crates/pg-agent-canvas-host",
@@ -68,6 +71,9 @@ pg-agent-canvas-host = { path = "crates/pg-agent-canvas-host" }
 pg-tool-api = { path = "crates/pg-tool-api" }
 pg-github = { path = "crates/pg-github" }
 pg-tool-runtime = { path = "crates/pg-tool-runtime" }
+pg-tool-search = { path = "crates/pg-tool-search" }
+pg-memory = { path = "crates/pg-memory" }
+pg-hooks = { path = "crates/pg-hooks" }
 pg-workflow = { path = "crates/pg-workflow" }
 graphite-company-model = { path = "apps/graphite-company/model" }
 pg-employee = { path = "apps/graphite-company/pg-employee" }
@@ -78,6 +84,8 @@ regex = "1"
 ignore = "0.4"
 toml = "0.8"
 uuid = { version = "1", features = ["v7", "serde"] }
+schemars = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
 sha2 = "0.10"
 base64 = "0.22"
 log = { version = "0.4", features = ["std"] }
