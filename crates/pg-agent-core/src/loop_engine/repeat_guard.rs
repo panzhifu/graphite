@@ -1,6 +1,7 @@
 //! Advisory guards for unproductive tool-call loops within one turn:
 //! identical consecutive calls and consecutive failures (even with different
-//! arguments).
+//! arguments). Reminders are injected into the session; the model remains in
+//! control, so a long task is never terminated by a hard repeat/stall cap.
 
 use serde_json::Value;
 
@@ -16,10 +17,6 @@ impl LoopGuards {
             failures: ConsecutiveFailureGuard::new(),
         }
     }
-
-    pub(super) fn stalled(&self) -> bool {
-        self.repeat.is_stalled() || self.failures.is_stalled()
-    }
 }
 
 pub(super) struct ConsecutiveFailureGuard {
@@ -31,20 +28,17 @@ impl ConsecutiveFailureGuard {
         Self { count: 0 }
     }
 
-    pub(super) fn is_stalled(&self) -> bool {
-        self.count >= 8
-    }
-
     /// Record one tool result (`ok` plus whether its output carries a
     /// structured environment diagnosis) and return a reminder at the
-    /// 3rd/5th/8th consecutive failure. Any success resets the streak.
+    /// 3rd/5th/8th consecutive failure, then every 5 failures. Any success
+    /// resets the streak; the loop keeps running for the model to decide.
     pub(super) fn record(&mut self, tool: &str, failed: bool) -> Option<String> {
         if !failed {
             self.count = 0;
             return None;
         }
         self.count = self.count.saturating_add(1);
-        if !matches!(self.count, 3 | 5 | 8) {
+        if !matches!(self.count, 3 | 5 | 8) && !(self.count > 8 && self.count % 5 == 0) {
             return None;
         }
         Some(failure_reminder(tool, self.count))
@@ -75,13 +69,10 @@ impl RepeatGuard {
         Self { chain: None }
     }
 
-    pub(super) fn is_stalled(&self) -> bool {
-        self.chain.as_ref().is_some_and(|(_, count)| *count >= 8)
-    }
-
     /// Record one tool call and return a reminder at the 3rd/5th/8th
-    /// consecutive identical repeat. Arguments are canonicalized recursively so
-    /// object key order cannot hide a loop.
+    /// consecutive identical repeat, then every 5 repeats. Arguments are
+    /// canonicalized recursively so object key order cannot hide a loop; the
+    /// reminder is advisory and never hard-stops the turn.
     pub(super) fn record(&mut self, tool: &str, arguments: &Value) -> Option<String> {
         let canonical = canonical_json(arguments);
         let key = format!("{tool}\0{canonical}");
@@ -90,7 +81,7 @@ impl RepeatGuard {
             _ => 1,
         };
         self.chain = Some((key, count));
-        if !matches!(count, 3 | 5 | 8) {
+        if !matches!(count, 3 | 5 | 8) && !(count > 8 && count % 5 == 0) {
             return None;
         }
         Some(reminder(tool, count, &canonical))

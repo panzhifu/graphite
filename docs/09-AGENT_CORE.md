@@ -204,7 +204,7 @@ pub struct AgentLoop {
 
 流程：写入 Session → 按 `ContextBudget` 压缩为请求消息 → 模型返回文本或 ToolCall → 执行工具并写回 `ToolResult` → 循环直到模型不再发起工具调用、取消或错误 → `TurnEnd`。与 dsh 核心循环一致，普通对话/AI 面板不设内置步数上限；仅协作子代理等有界嵌入场景可通过 `with_step_limit(Some(n))` 显式选择步数上限。`ai.max_steps` 配置项和设置页「最大步数」已删除（旧配置读取时忽略该字段）。
 
-上下文压缩只投影到 `ModelRequest`，不修改 append-only Session，也不做每轮摘要：未达到压缩阈值时按原文完整渲染事件（长工具结果仍在模型视图做 8192/4096/1024 头尾裁剪，Session 日志保留原文）；真正达到阈值时才由 AgentLoop 写入 `SessionEvent::Compaction` checkpoint，之后投影为带 preamble 的 User 背景 checkpoint + `first_kept_seq` 之后的事件原文，不再二次切分摘要；再次压缩会把上一份 checkpoint 摘要合并进摘要请求。旧版固定预算 `compress_session` 仅在事件数或字符数超出预算时才折叠较早事件。
+上下文压缩只投影到 `ModelRequest`，不修改 append-only Session，也不做每轮摘要：未达到压缩阈值时按原文完整渲染事件（长工具结果仍在模型视图做 8192/4096/1024 头尾裁剪，Session 日志保留原文）；真正达到阈值时才由 AgentLoop 写入 `SessionEvent::Compaction` checkpoint，之后投影为带 preamble 的 User 背景 checkpoint + 恢复的 `File read ledger` 系统消息 + `first_kept_seq` 之后的事件原文，不再二次切分摘要；再次压缩会把上一份 checkpoint 摘要合并进摘要请求。文件账本由 `context/read_ledger.rs` 从持久工具结果重建，记录路径、hash、已读行范围与原因；`developer.file.read` 使用 `offset/limit` 分段流式读取并返回 `file_hash` / `read_ranges` / `already_read`，重复读取仅提示而不硬拦截。重复调用与失败保护只注入提醒，不再强制结束回合。旧版固定预算 `compress_session` 仅在事件数或字符数超出预算时才折叠较早事件。
 
 ### 待发输入（PendingInput）[已实现]
 

@@ -1,6 +1,12 @@
 //! Read/list/edit/write/diff operations for the native filesystem tools.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::Path,
+};
+
+use sha2::{Digest, Sha256};
 
 use pg_agent_core::AgentResult;
 use pg_tool_runtime::file_locks;
@@ -8,8 +14,8 @@ use pg_tool_runtime::file_locks;
 use super::observe::{self, FileVersion, WriteIntent};
 use super::sandbox;
 use super::workspace::{
-    MAX_LIST_ENTRIES, MAX_READ_BYTES, MAX_READ_LINES, MAX_WRITE_BYTES, atomic_write, audit,
-    collect_entries, invalid, jailed_path, positive_usize, resolve_workspace,
+    MAX_LIST_ENTRIES, MAX_READ_BYTES, MAX_READ_LINE_CHARS, MAX_READ_LINES, MAX_WRITE_BYTES,
+    atomic_write, audit, collect_entries, invalid, jailed_path, positive_usize, resolve_workspace,
 };
 use super::{CodeDiffArgs, CodeEditArgs, CodeListArgs, CodeReadArgs, CodeWriteArgs};
 use crate::company_workbench::developer_output::{
@@ -46,9 +52,9 @@ fn read_utf8_versioned(path: &Path) -> AgentResult<(String, FileVersion)> {
     if !metadata.is_file() {
         return Err(invalid("path is not a regular file"));
     }
-    if metadata.len() > MAX_READ_BYTES {
+    if metadata.len() > MAX_READ_BYTES as u64 {
         return Err(invalid(format!(
-            "file too large ({} bytes > {MAX_READ_BYTES} bytes); use start_line/end_line not supported for huge files",
+            "file too large ({} bytes > {MAX_READ_BYTES} bytes)",
             metadata.len()
         )));
     }
@@ -60,6 +66,103 @@ fn read_utf8_versioned(path: &Path) -> AgentResult<(String, FileVersion)> {
     Ok((text, FileVersion::from_metadata(&metadata)))
 }
 
+fn sha256_hex(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+struct ReadWindow {
+    file_hash: String,
+    total_lines: usize,
+    start_line: usize,
+    end_line: usize,
+    truncated: bool,
+    next_offset: Option<usize>,
+    content: String,
+}
+
+fn read_window(path: &Path, start: usize, limit: usize) -> AgentResult<(ReadWindow, FileVersion)> {
+    let metadata =
+        fs::metadata(path).map_err(|error| invalid(format!("cannot stat file: {error}")))?;
+    if !metadata.is_file() {
+        return Err(invalid("path is not a regular file"));
+    }
+    let version = FileVersion::from_metadata(&metadata);
+    let file =
+        fs::File::open(path).map_err(|error| invalid(format!("cannot read file: {error}")))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buffer = Vec::new();
+    let mut total_lines = 0usize;
+    let mut end_line = 0usize;
+    let mut content = String::new();
+    let mut capped_by_bytes = false;
+    let last_requested = start.saturating_add(limit).saturating_sub(1);
+    loop {
+        buffer.clear();
+        let read = reader
+            .read_until(b'\n', &mut buffer)
+            .map_err(|error| invalid(format!("cannot read file: {error}")))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer);
+        total_lines += 1;
+        let mut line_bytes = buffer.as_slice();
+        if line_bytes.ends_with(b"\n") {
+            line_bytes = &line_bytes[..line_bytes.len() - 1];
+        }
+        if line_bytes.ends_with(b"\r") {
+            line_bytes = &line_bytes[..line_bytes.len() - 1];
+        }
+        if line_bytes.contains(&0) {
+            return Err(invalid("binary file is not readable as UTF-8 text"));
+        }
+        let line =
+            std::str::from_utf8(line_bytes).map_err(|_| invalid("file is not valid UTF-8"))?;
+        if total_lines < start || total_lines > last_requested || capped_by_bytes {
+            continue;
+        }
+        let line = if line.chars().count() > MAX_READ_LINE_CHARS {
+            let mut truncated: String = line.chars().take(MAX_READ_LINE_CHARS).collect();
+            truncated.push_str(&format!(
+                "... (line truncated to {MAX_READ_LINE_CHARS} chars)"
+            ));
+            truncated
+        } else {
+            line.to_owned()
+        };
+        let rendered = format!("{total_lines}\t{line}\n");
+        if content.len().saturating_add(rendered.len()) > MAX_READ_BYTES {
+            capped_by_bytes = true;
+            continue;
+        }
+        content.push_str(&rendered);
+        end_line = total_lines;
+    }
+    if start > total_lines && !(total_lines == 0 && start == 1) {
+        return Err(invalid(format!(
+            "offset {start} exceeds total_lines {total_lines}"
+        )));
+    }
+    let truncated = end_line < total_lines;
+    Ok((
+        ReadWindow {
+            file_hash: sha256_hex(hasher),
+            total_lines,
+            start_line: start,
+            end_line,
+            truncated,
+            next_offset: truncated.then_some(end_line + 1),
+            content,
+        },
+        version,
+    ))
+}
+
 pub(super) fn read(
     ctx: &CompanyPermissionContext,
     session_id: &str,
@@ -67,45 +170,54 @@ pub(super) fn read(
 ) -> AgentResult<FileReadOutput> {
     let workspace = resolve_workspace(ctx, &args.workspace)?;
     let (path, _) = jailed_path(&workspace, &args.path, false)?;
-    let _lock = file_locks().lock_path_blocking(&path);
-    let (text, version) = read_utf8_versioned(&path)?;
-    observe::record_present(session_id, &path, version);
-    let lines: Vec<&str> = text.lines().collect();
-    let total = lines.len();
-    let start = args
-        .start_line
-        .map(|value| value.max(1) as usize)
-        .unwrap_or(1);
-    if start > total && total > 0 {
+    let start = args.offset.unwrap_or(1) as usize;
+    if start == 0 {
+        return Err(invalid("offset must be a positive integer"));
+    }
+    let limit = args.limit.unwrap_or(MAX_READ_LINES as u64) as usize;
+    if limit == 0 {
+        return Err(invalid("limit must be a positive integer"));
+    }
+    if limit > MAX_READ_LINES {
         return Err(invalid(format!(
-            "start_line {start} exceeds total_lines {total}"
+            "limit must be less than or equal to {MAX_READ_LINES}"
         )));
     }
-    let requested_end = args.end_line.map(|value| value as usize);
-    let end = requested_end
-        .unwrap_or(total)
-        .min(total)
-        .min(start.saturating_add(MAX_READ_LINES - 1));
-    let mut content = String::new();
-    for (index, line) in lines
-        .iter()
-        .enumerate()
-        .skip(start - 1)
-        .take(end.saturating_sub(start) + 1)
-    {
-        content.push_str(&format!("{}\t{}\n", index + 1, line));
-    }
+    let _lock = file_locks().lock_path_blocking(&path);
+    let (window, version) = read_window(&path, start, limit)?;
+    observe::record_present(session_id, &path, version);
+    let record = super::ledger::record_read(
+        session_id,
+        &path,
+        version,
+        &window.file_hash,
+        window.start_line,
+        window.end_line,
+    );
+    let reason = args
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(200).collect::<String>());
+    let relative = path
+        .strip_prefix(&workspace)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .replace('\\', "/");
     Ok(FileReadOutput {
-        path: path
-            .strip_prefix(&workspace)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .into_owned(),
-        total_lines: total,
-        start_line: start,
-        end_line: end.min(total),
-        truncated: end < total && requested_end.is_none_or(|requested| requested > end),
-        content,
+        path: relative,
+        workspace: workspace.to_string_lossy().into_owned(),
+        total_lines: window.total_lines,
+        start_line: window.start_line,
+        end_line: window.end_line,
+        truncated: window.truncated,
+        next_offset: window.next_offset,
+        file_hash: window.file_hash,
+        already_read: record.already_read,
+        read_ranges: record.read_ranges,
+        reason,
+        content: window.content,
     })
 }
 

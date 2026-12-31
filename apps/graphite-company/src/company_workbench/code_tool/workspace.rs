@@ -15,8 +15,9 @@ use crate::company_workbench::developer_output::{FileListEntry, FileListKind};
 use crate::company_workbench::permission_tool::CompanyPermissionContext;
 use crate::company_workbench::permissions::capabilities;
 
-pub(super) const MAX_READ_BYTES: u64 = 256 * 1024;
+pub(super) const MAX_READ_BYTES: usize = 256 * 1024;
 pub(super) const MAX_READ_LINES: usize = 500;
+pub(super) const MAX_READ_LINE_CHARS: usize = 2000;
 pub(super) const MAX_WRITE_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub(super) const MAX_LIST_ENTRIES: usize = 200;

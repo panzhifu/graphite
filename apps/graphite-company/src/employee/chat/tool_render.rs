@@ -505,7 +505,7 @@ fn file_read_view(view: &FileReadOutput, theme: &Theme) -> AnyElement {
             div()
                 .text_size(px(9.5))
                 .text_color(theme.muted_foreground)
-                .child("内容已截断（可用 start_line/end_line 继续读取）"),
+                .child("内容已截断（可用 offset/limit 继续读取）"),
         );
     }
     card.into_any_element()

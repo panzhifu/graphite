@@ -85,19 +85,27 @@ fn truncated_tool_call_is_recorded_but_not_executed() {
 }
 
 #[test]
-fn repeated_identical_calls_stall_the_turn() {
+fn repeated_identical_calls_remind_without_hard_stop() {
     let model = MockModelAdapter::new();
     for _ in 0..8 {
         model.push_response(ModelResponse::tool_call("echo", json!({"text": "again"})));
     }
-    let engine = AgentLoop::new(Box::new(model), EchoDispatcher).with_step_limit(Some(20));
-    let mut session = Session::new(SessionId::new("stalled"));
+    model.push_response(ModelResponse::text("done"));
+    let engine = AgentLoop::new(Box::new(model), EchoDispatcher);
+    let mut session = Session::new(SessionId::new("reminders"));
     let reason = engine.run_turn(&mut session, "loop").unwrap();
-    assert_eq!(reason, TurnEndReason::Stalled);
-    assert!(session.events().any(|event| matches!(
-        event,
-        SessionEvent::TurnEnd { reason } if reason == "stalled"
-    )));
+    assert_eq!(reason, TurnEndReason::Completed);
+    let reminders: Vec<&str> = session
+        .events()
+        .filter_map(|event| match event {
+            SessionEvent::System { text } if text.contains("重复调用") => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reminders.len(), 3);
+    assert!(reminders[0].contains("相同参数"));
+    assert!(reminders[1].contains("consecutive_calls: 5"));
+    assert!(reminders[2].contains("consecutive_calls: 8"));
 }
 
 struct LoadedDispatcher;

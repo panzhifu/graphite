@@ -37,9 +37,7 @@ pub use types::{
     TurnEndReason,
 };
 
-pub const DEFAULT_MAX_STEPS: usize = 60;
-
-const COMPACTION_INSTRUCTION: &str = "You are a compaction engine for an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint so another model can continue the work without missing essential context. If a previous checkpoint summary is provided, merge it with the new conversation and preserve all still-valid details instead of dropping them. Output ONLY Markdown with these sections in order:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nUse terse bullets and preserve exact file paths, commands, errors, identifiers and user preferences. Do not mention this summarization request and do not call tools. Preserve design decisions, rejected alternatives, constraints and acceptance criteria when present.";
+const COMPACTION_INSTRUCTION: &str = "You are a compaction engine for an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint so another model can continue the work without missing essential context. If a previous checkpoint summary is provided, merge it with the new conversation and preserve all still-valid details instead of dropping them. Output ONLY Markdown with these sections in order:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nUse terse bullets and preserve exact file paths, line ranges, file hashes, commands, errors, identifiers, conclusions, pending deliverables and user preferences. Do not mention this summarization request and do not call tools. Preserve design decisions, rejected alternatives, constraints and acceptance criteria when present.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
@@ -165,7 +163,7 @@ impl AgentLoop {
             member: None,
             collaboration: None,
             approval_timeout: Duration::from_secs(300),
-            step_limit: Some(DEFAULT_MAX_STEPS),
+            step_limit: None,
             system_prompt: "You are a helpful assistant.".into(),
             permission: PermissionPolicy::new(PermissionMode::Yolo),
             approval: None,
@@ -525,9 +523,6 @@ impl AgentLoop {
                 &mut guards,
             )?;
             if used_tool {
-                if guards.stalled() {
-                    return Ok(TurnEndReason::Stalled);
-                }
                 step += 1;
                 continue;
             }

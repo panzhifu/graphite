@@ -134,6 +134,111 @@ fn file_read_content_uses_real_tabs_and_newlines() {
 }
 
 #[test]
+fn file_read_supports_offset_limit_ledger_and_change_detection() {
+    let mut fixture = fixture();
+    let long_text: String = (1..=1500)
+        .map(|index| format!("line-{index:04} {}\n", "x".repeat(240)))
+        .collect();
+    assert!(long_text.len() > 256 * 1024);
+    fs::write(fixture.file("large.txt"), &long_text).unwrap();
+
+    let first = fixture.ok(
+        "developer.file.read",
+        json!({
+            "workspace": fixture.worktree,
+            "path": "large.txt",
+            "offset": 1,
+            "limit": 5,
+            "reason": "inspect header"
+        }),
+    );
+    assert_eq!(first["total_lines"], 1500);
+    assert_eq!(first["start_line"], 1);
+    assert_eq!(first["end_line"], 5);
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["next_offset"], 6);
+    assert_eq!(first["already_read"], false);
+    assert_eq!(first["reason"], "inspect header");
+    assert_eq!(first["file_hash"].as_str().unwrap().len(), 64);
+    assert_eq!(first["read_ranges"], json!(["1-5"]));
+    assert!(first["content"].as_str().unwrap().contains("1\tline-0001"));
+    assert!(!first["content"].as_str().unwrap().contains("6\tline-0006"));
+
+    let second = fixture.ok(
+        "developer.file.read",
+        json!({
+            "workspace": fixture.worktree,
+            "path": "large.txt",
+            "offset": 6,
+            "limit": 5
+        }),
+    );
+    assert_eq!(second["start_line"], 6);
+    assert_eq!(second["end_line"], 10);
+    assert_eq!(second["already_read"], false);
+    assert_eq!(second["read_ranges"], json!(["1-10"]));
+    assert_eq!(second["file_hash"], first["file_hash"]);
+
+    let repeated = fixture.ok(
+        "developer.file.read",
+        json!({
+            "workspace": fixture.worktree,
+            "path": "large.txt",
+            "offset": 1,
+            "limit": 5
+        }),
+    );
+    assert_eq!(repeated["already_read"], true);
+    assert_eq!(repeated["read_ranges"], json!(["1-10"]));
+
+    let changed_hash = repeated["file_hash"].as_str().unwrap();
+    fs::write(
+        fixture.file("large.txt"),
+        format!("{long_text}appended line\n"),
+    )
+    .unwrap();
+    let after_change = fixture.ok(
+        "developer.file.read",
+        json!({
+            "workspace": fixture.worktree,
+            "path": "large.txt",
+            "offset": 1,
+            "limit": 5
+        }),
+    );
+    assert_eq!(after_change["already_read"], false);
+    assert_ne!(after_change["file_hash"], changed_hash);
+    assert_eq!(after_change["total_lines"], 1501);
+    assert_eq!(after_change["read_ranges"], json!(["1-5"]));
+}
+
+#[test]
+fn file_read_truncates_long_lines_and_reports_empty_files() {
+    let mut fixture = fixture();
+    fs::write(
+        fixture.file("long-line.txt"),
+        format!("{}\n", "y".repeat(2500)),
+    )
+    .unwrap();
+    let long = fixture.ok(
+        "developer.file.read",
+        json!({"workspace": fixture.worktree, "path": "long-line.txt"}),
+    );
+    let content = long["content"].as_str().unwrap();
+    assert!(content.contains("line truncated to 2000 chars"));
+    assert!(content.chars().count() < 2300);
+
+    fs::write(fixture.file("empty.txt"), "").unwrap();
+    let empty = fixture.ok(
+        "developer.file.read",
+        json!({"workspace": fixture.worktree, "path": "empty.txt"}),
+    );
+    assert_eq!(empty["total_lines"], 0);
+    assert_eq!(empty["content"], "");
+    assert_eq!(empty["truncated"], false);
+}
+
+#[test]
 fn relative_paths_reject_parent_and_absolute() {
     assert!(safe_relative("../secret").is_err());
     assert!(safe_relative("/etc/passwd").is_err());

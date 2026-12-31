@@ -84,6 +84,7 @@ pub(super) fn record_absent(session_id: &str, path: &Path) {
 pub(crate) fn clear_session(session_id: &str) {
     let mut guard = store().lock().unwrap_or_else(|error| error.into_inner());
     guard.retain(|(owner, _), _| owner != session_id);
+    super::ledger::clear_session(session_id);
 }
 
 /// Current version of a regular file, or `None` when it does not exist.
@@ -104,6 +105,7 @@ pub(super) fn current_version(path: &Path) -> AgentResult<Option<FileVersion>> {
 
 /// Record the post-mutation observation for `path` (present or absent).
 pub(super) fn refresh(session_id: &str, path: &Path) -> AgentResult<()> {
+    super::ledger::clear_path(session_id, path);
     match current_version(path)? {
         Some(version) => record_present(session_id, path, version),
         None => record_absent(session_id, path),

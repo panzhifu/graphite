@@ -275,9 +275,9 @@ fn peer_message_turn_records_untrusted_data_without_user_event() {
 }
 
 #[test]
-fn turn_has_a_generous_default_step_limit() {
+fn turn_has_no_default_step_limit() {
     let model = MockModelAdapter::new();
-    for index in 0..40 {
+    for index in 0..75 {
         model.push_response(ModelResponse::tool_call(
             "echo",
             json!({"text": format!("again-{index}")}),
@@ -286,7 +286,7 @@ fn turn_has_a_generous_default_step_limit() {
     model.push_response(ModelResponse::text("done"));
 
     let loop_engine = AgentLoop::new(Box::new(model), EchoDispatcher);
-    assert_eq!(loop_engine.step_limit(), Some(DEFAULT_MAX_STEPS));
+    assert_eq!(loop_engine.step_limit(), None);
     let mut session = Session::new(SessionId::new("unbounded"));
     let reason = loop_engine.run_turn(&mut session, "long task").unwrap();
 
@@ -296,7 +296,7 @@ fn turn_has_a_generous_default_step_limit() {
             .events()
             .filter(|event| matches!(event, SessionEvent::ToolCall { .. }))
             .count(),
-        40
+        75
     );
 }
 

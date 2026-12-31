@@ -11,6 +11,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod read_ledger;
+
 const PRUNE_THRESHOLD_CHARS: usize = 8192;
 const PRUNE_HEAD_CHARS: usize = 4096;
 const PRUNE_TAIL_CHARS: usize = 1024;
@@ -85,6 +87,7 @@ pub fn compress_session(
 ) -> Vec<Message> {
     let budget = budget.normalized();
     let checkpoint = latest_compaction(session);
+    let had_checkpoint = checkpoint.is_some();
     let boundary = checkpoint.as_ref().map(|(seq, _)| *seq).unwrap_or(0);
     let events: Vec<&SessionEvent> = paired_events(session)
         .into_iter()
@@ -127,6 +130,11 @@ pub fn compress_session(
         messages.push(Message::System {
             text: truncate_chars(&summarize(older), summary_chars),
         });
+    }
+    if (had_checkpoint || !older.is_empty())
+        && let Some(ledger) = read_ledger::summary(session)
+    {
+        messages.push(Message::System { text: ledger });
     }
 
     for event in recent {
@@ -437,6 +445,9 @@ pub(crate) fn compress_session_with_spec(
     }];
     if let Some((_, summary)) = checkpoint {
         messages.push(checkpoint_message(&summary));
+        if let Some(ledger) = read_ledger::summary(session) {
+            messages.push(Message::System { text: ledger });
+        }
     }
     for (_, event) in paired_events(session)
         .into_iter()

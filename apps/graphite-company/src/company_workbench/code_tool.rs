@@ -5,6 +5,7 @@
 //! freshness per agent session.
 
 mod files;
+mod ledger;
 mod observe;
 mod patch;
 mod sandbox;
@@ -93,7 +94,7 @@ impl CodeOp {
                 "List files under a registered project root or linked worktree; read-only, path-jailed, ignores build/VCS directories."
             }
             Self::Read => {
-                "Read a UTF-8 file with line numbers (start_line/end_line, max 500 lines, 256 KiB); records the observed version for later edits."
+                "Read a UTF-8 file with line numbers using offset/limit (max 500 lines and 256 KiB per call, 2000 chars per line); streams large files, returns file_hash and read ranges, and records the observed version for later edits."
             }
             Self::Search => {
                 "Search files with a regular expression (literal=true for text); supports context lines and spills the full match list when truncated."
@@ -131,8 +132,9 @@ impl CodeOp {
                 "properties": {
                     "workspace": workspace,
                     "path": {"type": "string"},
-                    "start_line": {"type": "integer", "minimum": 1},
-                    "end_line": {"type": "integer", "minimum": 1}
+                    "offset": {"type": "integer", "minimum": 1, "description": "1-based first line to return; defaults to 1."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum lines to return; defaults to 500."},
+                    "reason": {"type": "string", "description": "Optional short reason for reading this range; recorded in the read ledger."}
                 },
                 "required": ["workspace", "path"],
                 "additionalProperties": false
@@ -232,9 +234,11 @@ pub struct CodeReadArgs {
     pub workspace: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_line: Option<u64>,
+    pub offset: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_line: Option<u64>,
+    pub limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]

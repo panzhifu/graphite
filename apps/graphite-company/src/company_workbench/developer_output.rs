@@ -30,10 +30,22 @@ pub struct FileListOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileReadOutput {
     pub path: String,
+    #[serde(default)]
+    pub workspace: String,
     pub total_lines: usize,
     pub start_line: usize,
     pub end_line: usize,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+    #[serde(default)]
+    pub file_hash: String,
+    #[serde(default)]
+    pub already_read: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_ranges: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub content: String,
 }
 

@@ -3,6 +3,50 @@ use crate::context_policy::{ContextPolicy, resolve_context_spec};
 use crate::session::{SessionId, ToolCallId};
 
 #[test]
+fn compaction_projection_restores_file_read_ledger() {
+    let mut session = Session::new(SessionId::new("ledger-projection"));
+    let call = ToolCallId::generate();
+    session.append(SessionEvent::ToolCall {
+        id: call.clone(),
+        name: "developer.file.read".into(),
+        arguments: serde_json::json!({"path": "src/lib.rs"}),
+    });
+    session.append(SessionEvent::ToolResult {
+        call_id: call,
+        name: "developer.file.read".into(),
+        output: serde_json::json!({
+            "path": "src/lib.rs",
+            "workspace": "/repo",
+            "file_hash": "abcdef0123456789",
+            "start_line": 1,
+            "end_line": 120,
+            "total_lines": 500,
+            "content": "1\tfn main() {}"
+        })
+        .to_string(),
+        ok: true,
+    });
+    session.append(SessionEvent::Compaction {
+        summary: "checkpoint summary".into(),
+        first_kept_seq: 2,
+        tokens_before: 500,
+    });
+    session.append(SessionEvent::User {
+        text: "continue".into(),
+    });
+    let spec = resolve_context_spec(ContextPolicy::default(), 1_000_000, Some(32_768));
+    let messages = compress_session_with_spec(&session, &spec, "system");
+    assert!(messages.iter().any(|message| matches!(
+        message,
+        Message::System { text }
+            if text.contains("File read ledger")
+                && text.contains("repo/src/lib.rs")
+                && text.contains("hash abcdef01")
+                && text.contains("lines 1-120 of 500")
+    )));
+}
+
+#[test]
 fn serialize_prunes_long_tool_results() {
     let call = ToolCallId::generate();
     let result = SessionEvent::ToolResult {
