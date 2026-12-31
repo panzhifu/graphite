@@ -9,8 +9,11 @@ use super::permissions::{CompanyPermissions, DEFAULT_BOSS_ID, LEVEL_BOSS};
 pub fn ensure_default_boss(config_root: &Path) -> Result<(), String> {
     let data_dir = config_root.join("agent-company");
     std::fs::create_dir_all(&data_dir).map_err(|error| format!("无法创建公司数据目录：{error}"))?;
-    let mut permissions = CompanyPermissions::open(&data_dir.join("agent_company.db"))
+    let db_path = data_dir.join("agent_company.db");
+    let mut permissions = CompanyPermissions::open(&db_path)
         .map_err(|error| format!("无法打开公司权限库：{error}"))?;
+    super::task_activity_store::ensure_schema(&db_path)
+        .map_err(|error| format!("无法初始化任务活动库：{error}"))?;
     let directory = EmployeeDirectory::open_at(config_root)
         .map_err(|error| format!("无法打开员工总览：{error}"))?;
     if let Err(error) = directory.auto_verify_pending_memories() {

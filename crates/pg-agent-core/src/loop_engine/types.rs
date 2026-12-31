@@ -14,6 +14,31 @@ pub struct PeerMessageInput {
     pub body: String,
 }
 
+/// Provider-side compaction checkpoint item kind returned by the Responses API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteCompactionKind {
+    #[default]
+    Compaction,
+    ContextCompaction,
+}
+
+/// Opaque provider-side compaction checkpoint stored in the append-only session log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCompaction {
+    #[serde(default)]
+    pub kind: RemoteCompactionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub encrypted_content: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteCompactionResponse {
+    pub compaction: RemoteCompaction,
+    pub usage: Option<TokenUsage>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
     /// Total prompt-side input tokens, including cached tokens.
@@ -25,6 +50,15 @@ pub struct TokenUsage {
     /// Prompt tokens written to provider cache.
     #[serde(default)]
     pub cache_write_tokens: usize,
+}
+
+impl TokenUsage {
+    /// Total input and output tokens charged against a turn budget.
+    pub fn total(&self) -> u64 {
+        u64::try_from(self.input_tokens)
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::try_from(self.output_tokens).unwrap_or(u64::MAX))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +150,7 @@ pub enum TurnEndReason {
     MaxSteps,
     Cancelled,
     Stalled,
+    BudgetExhausted,
     Error,
     ContextOverflow,
 }

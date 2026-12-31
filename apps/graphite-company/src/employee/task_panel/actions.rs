@@ -13,7 +13,7 @@ use crate::company_workbench::{
     ledger::TaskLedger,
     model::{
         DepartmentId, EmployeeId, Priority, ReviewAuthorization, ReviewOutcome, ReviewerKind,
-        TaskId, TaskStatus,
+        TaskEvent, TaskId, TaskStatus,
     },
     task::Task,
     task_project,
@@ -23,27 +23,43 @@ use crate::company_workbench::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TaskFilter {
     All,
-    Active,
+    Todo,
+    InProgress,
     Review,
-    Done,
+    Completed,
+    Blocked,
     Cancelled,
 }
 
 impl TaskFilter {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::All,
-        Self::Active,
+        Self::Todo,
+        Self::InProgress,
         Self::Review,
-        Self::Done,
+        Self::Completed,
+        Self::Blocked,
+        Self::Cancelled,
+    ];
+
+    /// Board lanes share the status grouping with list tabs (without `All`).
+    pub(super) const LANES: [Self; 6] = [
+        Self::Todo,
+        Self::InProgress,
+        Self::Review,
+        Self::Completed,
+        Self::Blocked,
         Self::Cancelled,
     ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::All => "全部",
-            Self::Active => "进行中",
+            Self::Todo => "待开始",
+            Self::InProgress => "进行中",
             Self::Review => "待审阅",
-            Self::Done => "已完成",
+            Self::Completed => "已完成",
+            Self::Blocked => "已阻塞",
             Self::Cancelled => "已取消",
         }
     }
@@ -51,17 +67,37 @@ impl TaskFilter {
     pub(super) fn matches(self, status: TaskStatus) -> bool {
         match self {
             Self::All => true,
-            Self::Active => matches!(
-                status,
-                TaskStatus::Proposed
-                    | TaskStatus::Ready
-                    | TaskStatus::InProgress
-                    | TaskStatus::Blocked
-            ),
+            Self::Todo => matches!(status, TaskStatus::Proposed | TaskStatus::Ready),
+            Self::InProgress => status == TaskStatus::InProgress,
             Self::Review => status == TaskStatus::AwaitingDocumentReview,
-            Self::Done => status == TaskStatus::Completed,
+            Self::Completed => status == TaskStatus::Completed,
+            Self::Blocked => status == TaskStatus::Blocked,
             Self::Cancelled => status == TaskStatus::Cancelled,
         }
+    }
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Review => "review",
+            Self::Completed => "completed",
+            Self::Blocked => "blocked",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub(super) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|filter| filter.key() == key)
+    }
+
+    /// Board lane that owns a task status.
+    pub(super) fn of_status(status: TaskStatus) -> Self {
+        Self::LANES
+            .into_iter()
+            .find(|lane| lane.matches(status))
+            .unwrap_or(Self::Todo)
     }
 }
 
@@ -145,10 +181,17 @@ pub(super) struct ProjectInfo {
     pub(super) github_head: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DocumentChoice {
+    pub(super) reference: graphite_company_model::CanvasRef,
+    pub(super) title: String,
+}
+
 #[derive(Clone)]
 pub(super) struct TaskSnapshot {
     pub(super) tasks: Vec<Task>,
     pub(super) titles: HashMap<String, String>,
+    pub(super) documents: Vec<DocumentChoice>,
     pub(super) projects: HashMap<String, ProjectInfo>,
     pub(super) employees: Vec<Profile>,
     pub(super) departments: Vec<Department>,
@@ -167,6 +210,14 @@ impl TaskSnapshot {
             .iter()
             .find(|profile| profile.employee_id == id)
             .map(|profile| format!("{id} · {}", profile.name))
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    pub(super) fn employee_name(&self, id: &str) -> String {
+        self.employees
+            .iter()
+            .find(|profile| profile.employee_id == id)
+            .map(|profile| profile.name.clone())
             .unwrap_or_else(|| id.to_owned())
     }
 
@@ -214,7 +265,9 @@ impl TaskSnapshot {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum TaskAction {
+    Create(Box<super::create::CreateTaskInput>),
     MarkReady(TaskId),
     Start(TaskId),
     ProposeCompletion(TaskId),
@@ -252,17 +305,21 @@ pub(super) fn sort_tasks(tasks: &mut [&Task]) {
 
 pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
     let workspace = workspace();
-    let titles = workspace
+    let documents = workspace
         .open_documents()
-        .map(|documents| {
-            documents
-                .list()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|doc| (doc.document_id.to_string(), doc.title))
-                .collect::<HashMap<_, _>>()
-        })
+        .map(|documents| documents.list().unwrap_or_default())
         .unwrap_or_default();
+    let titles = documents
+        .iter()
+        .map(|doc| (doc.document_id.to_string(), doc.title.clone()))
+        .collect::<HashMap<_, _>>();
+    let document_choices = documents
+        .iter()
+        .map(|doc| DocumentChoice {
+            reference: doc.reference(),
+            title: doc.title.clone(),
+        })
+        .collect();
     let company = DirectoryCompany::open_at(&workspace.config_root).ok();
     let employees = company
         .as_ref()
@@ -310,6 +367,7 @@ pub(super) fn load_snapshot() -> Result<TaskSnapshot, String> {
     Ok(TaskSnapshot {
         tasks,
         titles,
+        documents: document_choices,
         projects,
         employees,
         departments,
@@ -322,6 +380,7 @@ pub(super) fn execute(action: TaskAction) -> Result<Task, String> {
     let github = GitHubClient::new(GhCli::new());
     let mut ledger = open_ledger()?;
     match action {
+        TaskAction::Create(input) => super::create::create_task(*input),
         TaskAction::MarkReady(id) => ledger.mark_ready(id).map_err(|error| error.to_string()),
         TaskAction::Start(id) => {
             let task = ledger.get(id).map_err(|error| error.to_string())?;
@@ -500,6 +559,65 @@ pub(super) fn execute(action: TaskAction) -> Result<Task, String> {
     }
 }
 
+pub(super) fn event_summary(event: &TaskEvent) -> String {
+    let transition = match event.from {
+        Some(from) => format!(
+            "{} → {}",
+            super::status_label(from),
+            super::status_label(event.to)
+        ),
+        None => format!("创建 · {}", super::status_label(event.to)),
+    };
+    let actor = event.actor_id.as_deref().unwrap_or("system");
+    match event
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+    {
+        Some(note) => format!("{transition} · {actor} · {note}"),
+        None => format!("{transition} · {actor}"),
+    }
+}
+
+pub(super) fn task_matches_query(task: &Task, snapshot: &TaskSnapshot, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let mut haystack = String::new();
+    haystack.push_str(task.title());
+    haystack.push(' ');
+    haystack.push_str(&task.id().to_string());
+    if let Some(reason) = task.blocked_reason() {
+        haystack.push(' ');
+        haystack.push_str(reason);
+    }
+    if let Some(assignee) = task.assignee_id() {
+        haystack.push(' ');
+        haystack.push_str(&snapshot.employee_label(assignee.as_str()));
+    }
+    if let Some(project_id) = task.project_id() {
+        haystack.push(' ');
+        haystack.push_str(project_id);
+        if let Some(project) = snapshot.projects.get(project_id) {
+            haystack.push(' ');
+            haystack.push_str(&project.name);
+        }
+    }
+    for event in task.events() {
+        if let Some(actor) = &event.actor_id {
+            haystack.push(' ');
+            haystack.push_str(actor);
+        }
+        if let Some(note) = &event.note {
+            haystack.push(' ');
+            haystack.push_str(note);
+        }
+    }
+    haystack.to_lowercase().contains(&query)
+}
+
 pub(super) fn check_project(task_id: TaskId) -> Result<String, String> {
     let root = FileConfigStore::default_directory();
     let task = open_ledger()?
@@ -529,12 +647,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filters_group_task_statuses() {
+    fn filters_group_task_statuses_into_lanes() {
         assert!(TaskFilter::All.matches(TaskStatus::Blocked));
-        assert!(!TaskFilter::Active.matches(TaskStatus::Completed));
+        assert!(TaskFilter::Todo.matches(TaskStatus::Proposed));
+        assert!(TaskFilter::Todo.matches(TaskStatus::Ready));
+        assert!(!TaskFilter::Todo.matches(TaskStatus::Completed));
+        assert!(TaskFilter::InProgress.matches(TaskStatus::InProgress));
+        assert!(!TaskFilter::InProgress.matches(TaskStatus::Blocked));
         assert!(TaskFilter::Review.matches(TaskStatus::AwaitingDocumentReview));
-        assert!(TaskFilter::Done.matches(TaskStatus::Completed));
+        assert!(TaskFilter::Completed.matches(TaskStatus::Completed));
+        assert!(TaskFilter::Blocked.matches(TaskStatus::Blocked));
         assert!(TaskFilter::Cancelled.matches(TaskStatus::Cancelled));
+        assert_eq!(TaskFilter::ALL.len(), 7);
+        assert_eq!(TaskFilter::LANES.len(), 6);
+    }
+
+    #[test]
+    fn filter_keys_round_trip_and_status_lanes_map() {
+        for filter in TaskFilter::ALL {
+            assert_eq!(TaskFilter::from_key(filter.key()), Some(filter));
+        }
+        assert_eq!(TaskFilter::from_key("unknown"), None);
+        assert_eq!(
+            TaskFilter::of_status(TaskStatus::Proposed),
+            TaskFilter::Todo
+        );
+        assert_eq!(TaskFilter::of_status(TaskStatus::Ready), TaskFilter::Todo);
+        assert_eq!(
+            TaskFilter::of_status(TaskStatus::InProgress),
+            TaskFilter::InProgress
+        );
+        assert_eq!(
+            TaskFilter::of_status(TaskStatus::AwaitingDocumentReview),
+            TaskFilter::Review
+        );
+        assert_eq!(
+            TaskFilter::of_status(TaskStatus::Completed),
+            TaskFilter::Completed
+        );
+        assert_eq!(
+            TaskFilter::of_status(TaskStatus::Blocked),
+            TaskFilter::Blocked
+        );
+        assert_eq!(
+            TaskFilter::of_status(TaskStatus::Cancelled),
+            TaskFilter::Cancelled
+        );
+    }
+
+    #[test]
+    fn task_search_matches_title_id_and_blocked_reason() {
+        let snapshot = TaskSnapshot {
+            tasks: Vec::new(),
+            titles: HashMap::new(),
+            documents: Vec::new(),
+            projects: HashMap::new(),
+            employees: Vec::new(),
+            departments: Vec::new(),
+        };
+        let task = Task::new("修复登录问题", None, None, Vec::new()).unwrap();
+        assert!(task_matches_query(&task, &snapshot, ""));
+        assert!(task_matches_query(&task, &snapshot, "登录"));
+        assert!(task_matches_query(
+            &task,
+            &snapshot,
+            &task.id().to_string().to_lowercase()
+        ));
+        assert!(!task_matches_query(&task, &snapshot, "部署"));
+        let mut blocked = Task::new("部署脚本", None, None, Vec::new()).unwrap();
+        blocked.block("等待审批").unwrap();
+        assert!(task_matches_query(&blocked, &snapshot, "审批"));
     }
 
     #[test]

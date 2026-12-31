@@ -2,11 +2,12 @@
 
 use super::super::{
     EmployeeView, HistoryNext, HistoryNextDirect, HistoryPrevious, HistoryPreviousDirect,
+    SlashMenuAccept, SlashMenuClose,
 };
 use super::approval::truncate_chars;
 use super::images;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window,
     assets::IconName,
     component::{
         ActiveTheme, Sizable as _,
@@ -19,12 +20,31 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use gpui_kit::{
+    ElementId,
+    component::input::{Input, InputState},
+};
 use pg_canvas_ui::{scroll::floating_scrollbar, voice::voice_panel};
 
 impl EmployeeView {
-    pub(crate) fn chat_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn chat_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.chat.visible {
             return None;
+        }
+        if let Some(form) = &mut self.chat.form {
+            for field in &mut form.fields {
+                if field.field.options.is_empty() && field.input.is_none() {
+                    let secret = field.field.secret;
+                    field.input = Some(cx.new(|cx| {
+                        let state = InputState::new(window, cx);
+                        if secret { state.masked(true) } else { state }
+                    }));
+                }
+            }
         }
         let target = self.chat.target.clone()?;
         let scroll = self.chat_messages(&target, cx);
@@ -151,6 +171,107 @@ impl EmployeeView {
                     .child(error.clone()),
             );
         }
+        if let Some(form) = &self.chat.form {
+            let mut card = v_flex()
+                .gap_2()
+                .p_3()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.primary.alpha(0.05))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .child(match form.agent.as_deref() {
+                            Some(agent) => format!("需要填写 · {agent} · {}", form.title),
+                            None => format!("需要填写 · {}", form.title),
+                        }),
+                );
+            if !form.description.trim().is_empty() {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(form.description.clone()),
+                );
+            }
+            if let Some(url) = &form.url {
+                card = card.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(truncate_chars(url, 120)),
+                        )
+                        .child(
+                            Button::new("chat-form-open-url")
+                                .small()
+                                .label("打开链接")
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.open_chat_form_url(cx)),
+                                ),
+                        ),
+                );
+            }
+            for (index, field) in form.fields.iter().enumerate() {
+                let label = if field.field.required {
+                    format!("{} *", field.field.label)
+                } else {
+                    field.field.label.clone()
+                };
+                let mut column = v_flex().gap_1().child(div().text_xs().child(label));
+                if let Some(description) = &field.field.description {
+                    column = column.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(description.clone()),
+                    );
+                }
+                if !field.field.options.is_empty() {
+                    let mut options = h_flex().gap_2().flex_wrap();
+                    for option in &field.field.options {
+                        let selected = field.selected.as_deref() == Some(option.as_str());
+                        let value = option.clone();
+                        let button = Button::new(ElementId::Name(
+                            format!("chat-form-{index}-{option}").into(),
+                        ))
+                        .small()
+                        .label(option.clone())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.select_chat_form_option(index, value.clone(), cx)
+                        }));
+                        options = options.child(if selected { button.primary() } else { button });
+                    }
+                    column = column.child(options);
+                } else if let Some(input) = &field.input {
+                    column = column.child(Input::new(input));
+                }
+                card = card.child(column);
+            }
+            card = card.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("chat-form-submit")
+                            .primary()
+                            .small()
+                            .label("提交")
+                            .on_click(cx.listener(|view, _, _, cx| view.submit_chat_form(cx))),
+                    )
+                    .child(
+                        Button::new("chat-form-cancel")
+                            .small()
+                            .label("取消")
+                            .on_click(cx.listener(|view, _, _, cx| view.cancel_chat_form(cx))),
+                    ),
+            );
+            panel = panel.child(card);
+        }
         if let Some(approval) = &self.chat.approval {
             panel = panel.child(
                 v_flex()
@@ -219,6 +340,12 @@ impl EmployeeView {
             .on_action(cx.listener(|view, _: &HistoryNextDirect, window, cx| {
                 view.chat_history_next_direct(window, cx)
             }))
+            .on_action(cx.listener(|view, _: &SlashMenuAccept, window, cx| {
+                view.accept_slash_menu_tab(window, cx)
+            }))
+            .on_action(
+                cx.listener(|view, _: &SlashMenuClose, _window, cx| view.close_slash_menu(cx)),
+            )
             .occlude()
             .w_full()
             .gap_2()
@@ -287,6 +414,9 @@ impl EmployeeView {
         }
         if let Some(strip) = self.chat_attachment_strip(cx) {
             column = column.child(strip);
+        }
+        if let Some(menu) = self.slash_menu(cx) {
+            column = column.child(menu);
         }
         column = column.child(row);
         Some(column.into_any_element())

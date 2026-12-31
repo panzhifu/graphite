@@ -275,6 +275,45 @@ fn peer_message_turn_records_untrusted_data_without_user_event() {
 }
 
 #[test]
+fn ready_turn_uses_host_recorded_user_and_command_context() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let adapter = RecordingAdapter { seen: seen.clone() };
+    let engine = AgentLoop::new(Box::new(adapter), EchoDispatcher);
+    let mut session = Session::new(SessionId::new("ready"));
+    session.append(SessionEvent::User {
+        text: "/rust-best-practices 检查".into(),
+    });
+    session.append(SessionEvent::CommandContext {
+        command: "skill".into(),
+        target: "rust-best-practices".into(),
+        title: "Rust 工程实践".into(),
+        locator: "skill://rust-best-practices".into(),
+        checksum: "abc".into(),
+        contents: "# Rust 工程实践".into(),
+    });
+    let reason = engine
+        .run_ready_turn_stream_with_cancel(
+            &mut session,
+            &mut |_| Ok(()),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    assert_eq!(reason, TurnEndReason::Completed);
+    let user_events = session
+        .events()
+        .filter(|event| matches!(event, SessionEvent::User { .. }))
+        .count();
+    assert_eq!(user_events, 1);
+    let request = seen.lock().unwrap().clone().unwrap();
+    assert!(request.messages.iter().any(|message| matches!(
+        message,
+        Message::User { text }
+            if text.contains("<name>rust-best-practices</name>")
+                && text.contains("# Rust 工程实践")
+    )));
+}
+
+#[test]
 fn turn_has_no_default_step_limit() {
     let model = MockModelAdapter::new();
     for index in 0..75 {
@@ -386,6 +425,7 @@ fn token_policy_compacts_history_and_persists_checkpoint() {
             summary,
             first_kept_seq,
             tokens_before,
+            ..
         } => Some((summary.clone(), *first_kept_seq, *tokens_before)),
         _ => None,
     });

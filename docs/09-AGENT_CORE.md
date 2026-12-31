@@ -1,6 +1,6 @@
 # [DOC-041] Agent Core 设计
 
-> [已实现] 核心 API、统一工具运行时（`pg-tool-runtime`）、画布工具包、原生插件工具自动注册、多 Provider / 多协议（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini）、Magpie 集成插件、取消与任务状态、上下文压缩、可选工作流联动、pg-app 联网面板、公司分层权限工具接入。[设计中] Agent 模块可选，运行时 Skill / MCP 接入。
+> [已实现] 核心 API、统一工具运行时（`pg-tool-runtime`）、画布工具包、原生插件工具自动注册、多 Provider / 多协议（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini）、Magpie 集成插件、取消与任务状态、上下文压缩、可选工作流联动、pg-app 联网面板、公司分层权限工具接入、外部 Agent 后端（ACP / Claude Code / Codex）。[设计中] Agent 模块可选，运行时 Skill / MCP 接入。
 > 参考：官方 `deepseek-harness` 的核心分层  
 > 相关文档：[02-ARCHITECTURE.md](02-ARCHITECTURE.md)、[08-EXTENSIBILITY.md](08-EXTENSIBILITY.md)、[01-PLATFORM_DESIGN.md](01-PLATFORM_DESIGN.md)
 
@@ -187,7 +187,28 @@ Agent 核心的 `Knowledge` / `KnowledgeStore`（`knowledge.rs`）提供按 `Sco
 
 **上下文用量（`context_snapshot`）**：`token_meter.rs` 从最近一条 `SessionEvent::Usage` 读取提供方 prompt token 作为锚点，把其后追加的消息、工具调用/结果按固定启发式（4 字符 ≈ 1 token + 结构/角色开销，图片按固定估算）折算为增量，得到下一次请求的预计占用（`projected_tokens`），并按 `system_tokens / tools_tokens / message_tokens` 拆分构成；同时通过 `compress_session` 计算当前本地裁剪预算已用字符数。该快照仅用于界面参考，不参与 `compress_session` 或压缩决策；无 usage 样本时不返回。OpenAI 兼容与 DeepSeek 流式请求自动附加 `stream_options.include_usage = true` 以获取 usage 尾块。
 
+**统一 Slash 命令与技能上下文事件**：纯逻辑框架位于 `crates/pg-slash`（解析消息开头 `/命令名 参数`、命令目录 provider 合并与内置优先冲突处理、`SlashMenuState` 过滤/选择状态机）；公司员工对话通过 `company_workbench/slash_commands.rs` 注册 `/<skill-id>` Prompt 命令，调用时读取完整技能 Markdown 并生成 `SkillPromptCommand` 快照。会话日志新增 `SessionEvent::CommandContext { command, target, title, locator, checksum, contents }`，`context.rs` 将其投影为 role=user 的 `<skill>` 参考数据消息（非 system、不授予权限），token 计量与压缩摘要保留命令标识；`AgentLoop::run_ready_turn_stream_with_cancel` 允许宿主先写入用户消息与命令上下文再运行回合；不会跨轮自动重读/重注入技能，正文按普通历史消息参与压缩；提示词明确旧技能不自动持续生效。
+
 `SessionEvent::UserWithImages { text, images }` 可在会话中持久化用户图片；`AgentLoop::with_input_images` 将其写入用户事件，`with_turn_images` 仍只把调用方显式提供的临时图片合并到最新用户请求。`Message::UserWithImages { text, images }` 携带本轮图片附件（`ModelImage { mime, data(base64) }`），`AgentLoop::with_turn_images` 将其附加到最近一条用户消息；OpenAI-compatible / DeepSeek、OpenAI Responses、Anthropic Messages、Google Gemini 适配器分别映射为对应图片内容块。`with_input_images` 的图片会写入会话日志，`with_turn_images` 的临时图片不写入会话日志。所有联网 adapter 的 SSE 流都检查 `CancellationToken`，取消后返回 `AgentError::Cancelled`。OpenAI 兼容与 DeepSeek 流式响应中的 `reasoning_content` / `reasoning` 通过 `ModelStreamEvent::ReasoningDelta` 转发为 `AgentStreamEvent::ReasoningDelta`，不并入最终回复正文。
+
+### 外部 Agent 后端（AgentBackend）[已实现]
+
+`crates/pg-agent-core/src/backend.rs` 为公司员工提供“内置 AgentLoop 或外部 Agent”边界（详见 [DOC-106](50-AGENT-BACKEND-TODO.md)）：
+
+| 后端 | 标识 | 驱动方式 |
+| --- | --- | --- |
+| 内置 AgentLoop | `builtin`（默认） | 现有 HTTP `ModelAdapter` + `AgentLoop` + 公司工具 |
+| Claude Code | `claude-code` | `claude -p --output-format stream-json --verbose`，stdin 输入 prompt，`--resume` 续接 |
+| Codex | `codex` | `codex exec --json --skip-git-repo-check -c sandbox_mode=... -`，`resume <id>` 续接 |
+| ACP Agent | `acp` | stdio JSON-RPC：`initialize` / `session/new`（或 `session/load`）/ `session/prompt` / `session/update` / `session/request_permission` / `session/cancel` |
+
+- 边界类型：`AgentBackendKind`、`AgentBackendSettings`、`BackendTurnRequest`、`BackendEvent`、`AgentBackend` trait、`run_external_turn`；宿主注入 `CommandWrapper` 与 `ApprovalResolver`。
+- 外部事件归一化后写入既有 `SessionEvent::{Assistant, ToolCall, ToolResult, Usage, TurnEnd}`；外部会话 id 保存在 log-only 的 `SessionEvent::AgentBackendSession { backend, session_id }`，上下文投影、token 计量与压缩忽略该事件。
+- 公司宿主（`employee_backend.rs`、`employee/chat/backend.rs`、`peer.rs`）负责工作目录（`ai.agent_workdir` → 首个 active 项目 → 配置目录）、OS 沙箱包装、审批桥（对话 `ChatApproval` / 后台 `BackgroundApproval`）、`company_permission_audit` 审计与任务/自动回合预算；不读取 API Key、不经 `ModelAdapter`。
+- 外部 Agent 通过 `BackendMcpServer` 接收宿主提供的 stdio MCP server：公司应用以 `graphite-company company-mcp --config-root ... --employee ... --session ... --permission-mode ...` 启动无窗口 MCP 桥，把 `company.*` / `developer.*` 工具经 `CompanyRuntime` 暴露给 Claude Code（`--mcp-config` + `--allowedTools mcp__graphite`，带审批端点时再加 `--permission-prompt-tool mcp__graphite__approve_permission`）、Codex（`codex app-server` + `-c mcp_servers.graphite.*`）与 ACP（`session/new` / `session/load` 的 `mcpServers`）；MCP 桥按员工能力/权限/命令策略/沙箱做风险决策并写 `agent.backend.tool` 审计；需要人工/自动审批的调用经本机 `127.0.0.1` 临时审批 broker 回到宿主 `ApprovalResolver`（对话弹审批条，后台走自动策略，无通道/拒绝返回工具错误）；MCP 子进程内工具产生的会话事件（如 `SessionEvent::SandboxMode`）经每回合唯一 spool JSONL 回写父会话后再持久化。
+- Claude Code 原生权限请求经 MCP `approve_permission` 工具映射走审批 broker；Codex app-server 的 command/fileChange/permissions 审批请求按权限模式与 `ApprovalResolver` 返回 accept/decline/cancel。
+- 外部回合支持图片、运行中插话（Claude stream-json 追加消息 / Codex `turn/steer`；ACP 留待下一 prompt）、结构化表单/问答与 URL 引导；后台回合通过 `BackgroundInteraction` 使用 schema 默认值并在必填缺失时显式报错，交互失败返回 JSON-RPC `-32000`。
+- 公司设置页提供外部 CLI 安装/版本/登录状态/Codex 模型目录与额度快照探测，以及终端登录与更新入口；外部会话与内置历史仍不互通，ACP 无运行中插话原语。
 
 ### AgentLoop [已实现]
 
@@ -196,6 +217,7 @@ pub struct AgentLoop {
     model: Arc<dyn ModelAdapter>,
     tools: Arc<dyn ToolDispatcher>,
     step_limit: Option<usize>, // 默认 None：无内置步数上限（对齐 dsh）
+    turn_budget: TurnBudget,   // 默认 TurnBudget::interactive()
     system_prompt: String,
     permission: PermissionPolicy,
     approval: Option<Arc<dyn ApprovalResolver>>,
@@ -204,7 +226,9 @@ pub struct AgentLoop {
 
 流程：写入 Session → 按 `ContextBudget` 压缩为请求消息 → 模型返回文本或 ToolCall → 执行工具并写回 `ToolResult` → 循环直到模型不再发起工具调用、取消或错误 → `TurnEnd`。与 dsh 核心循环一致，普通对话/AI 面板不设内置步数上限；仅协作子代理等有界嵌入场景可通过 `with_step_limit(Some(n))` 显式选择步数上限。`ai.max_steps` 配置项和设置页「最大步数」已删除（旧配置读取时忽略该字段）。
 
-上下文压缩只投影到 `ModelRequest`，不修改 append-only Session，也不做每轮摘要：未达到压缩阈值时按原文完整渲染事件（长工具结果仍在模型视图做 8192/4096/1024 头尾裁剪，Session 日志保留原文）；真正达到阈值时才由 AgentLoop 写入 `SessionEvent::Compaction` checkpoint，之后投影为带 preamble 的 User 背景 checkpoint + 恢复的 `File read ledger` 系统消息 + `first_kept_seq` 之后的事件原文，不再二次切分摘要；再次压缩会把上一份 checkpoint 摘要合并进摘要请求。文件账本由 `context/read_ledger.rs` 从持久工具结果重建，记录路径、hash、已读行范围与原因；`developer.file.read` 使用 `offset/limit` 分段流式读取并返回 `file_hash` / `read_ranges` / `already_read`，重复读取仅提示而不硬拦截。重复调用与失败保护只注入提醒，不再强制结束回合。旧版固定预算 `compress_session` 仅在事件数或字符数超出预算时才折叠较早事件。
+`TurnBudget` 按场景提供分层控制（`loop_engine/budget.rs`）：`interactive()` 为默认，无硬步数/时间/token 上限，只在累计约 10 分钟或 1,000,000 token 时注入模型提醒（按阈值周期重复，一次工具轮次软上限与硬上限均不启用）；`background()` 用于后台同事消息回合，软 50 / 硬 100 轮工具调用、5 分钟提醒 / 10 分钟硬上限、800,000 token 提醒 / 2,000,000 token 硬上限，硬上限以 `TurnEndReason::BudgetExhausted`（步数硬上限为 `MaxSteps`）结束并进入失败上报；`unlimited()` 关闭全部预算。预算统计主模型请求与上下文压缩摘要请求的 input+output token；墙钟时间不包含工具审批等待。`soft_steps` 到达时注入一次收尾提醒；所有提醒以 `SessionEvent::System` 写入会话，不硬停回合。
+
+上下文压缩只投影到 `ModelRequest`，不修改 append-only Session，也不做每轮摘要：未达到压缩阈值时按原文完整渲染事件（长工具结果仍在模型视图做 8192/4096/1024 头尾裁剪，Session 日志保留原文）；真正达到阈值时才由 AgentLoop 写入 `SessionEvent::Compaction` checkpoint，之后投影为带 preamble 的 User 背景 checkpoint + 恢复的 `File read ledger` 系统消息 + `first_kept_seq` 之后的事件原文，不再二次切分摘要；再次压缩会把上一份 checkpoint 摘要合并进摘要请求。对 OpenAI / Azure / Bedrock / Vertex Responses 后端（`api = openai-responses` 且 provider 或 base_url 匹配对应端点），`compact_if_needed` 优先发送末尾带 `{"type":"compaction_trigger"}` 的 Responses 请求，把返回的 `compaction` / `context_compaction` 不透明 item（`encrypted_content`）保存到 `SessionEvent::Compaction.remote`；后续请求在 `input` 中原样回放该 item 与 `first_kept_seq` 之后的尾部事件，同时 `summary` 保存确定性可读摘要供其他 provider 或显示/降级使用。远程压缩失败时自动回退本地摘要，远程压缩请求的 `usage` 计入回合 token 预算。文件账本由 `context/read_ledger.rs` 从持久工具结果重建，记录路径、hash、已读行范围与原因；`developer.file.read` 使用 `offset/limit` 分段流式读取并返回 `file_hash` / `read_ranges` / `already_read`，重复读取仅提示而不硬拦截。重复调用与失败保护只注入提醒，不再强制结束回合：`RepeatGuard` 除连续相同调用（3/5/8 及每 5 次）外，还用最近 16 次调用的滑动窗口识别交替/周期性重复（同一调用出现 4 次即提醒）；`ConsecutiveFailureGuard` 处理连续失败；`RepeatedOutputGuard` 在成功工具连续返回相同输出（3/5/8 及每 5 次）时提醒可能没有实际进展。旧版固定预算 `compress_session` 仅在事件数或字符数超出预算时才折叠较早事件。
 
 ### 待发输入（PendingInput）[已实现]
 

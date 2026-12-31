@@ -20,8 +20,12 @@ impl AgentLoop {
                 return input_tokens.saturating_add(delta);
             }
         }
-        let messages =
-            crate::context::compress_session_with_spec(session, spec, &self.system_prompt);
+        let messages = crate::context::compress_session_with_spec_mode(
+            session,
+            spec,
+            &self.system_prompt,
+            self.model.supports_remote_compaction(),
+        );
         let tools = self.tools.specs();
         let breakdown = crate::token_meter::request_breakdown(&messages, &tools);
         breakdown
@@ -36,27 +40,49 @@ impl AgentLoop {
         spec: &crate::ContextSpec,
         cancellation: &CancellationToken,
         force: bool,
-    ) -> AgentResult<()> {
+    ) -> AgentResult<u64> {
         if self.member.is_some() || (!spec.auto && !force) {
-            return Ok(());
+            return Ok(0);
         }
         let projected = self.pressure_tokens(session, spec);
         if !force && projected <= spec.threshold_tokens {
-            return Ok(());
+            return Ok(0);
         }
         let Some((first_kept_seq, older)) =
             crate::context::prepare_compaction(session, spec.retain_tokens)
         else {
-            return Ok(());
+            return Ok(0);
         };
         if older.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         if cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
         let previous = crate::context::latest_compaction_summary(session);
-        let summary = if self.two_pass_compaction && older.len() > 2 {
+        if self.model.supports_remote_compaction() {
+            let request = self.build_request(session)?;
+            match self.model.remote_compact(&request) {
+                Ok(response) => {
+                    let summary = self.deterministic_summary(&older, previous.as_deref());
+                    let tokens_used = response.usage.as_ref().map_or(0, TokenUsage::total);
+                    session.append(SessionEvent::Compaction {
+                        summary,
+                        first_kept_seq,
+                        tokens_before: projected,
+                        remote: Some(response.compaction),
+                    });
+                    return Ok(tokens_used);
+                }
+                Err(error) => {
+                    log::warn!(
+                        target: "agent.compaction",
+                        "remote compaction failed; falling back to local summary: {error}"
+                    );
+                }
+            }
+        }
+        let (summary, tokens_used) = if self.two_pass_compaction && older.len() > 2 {
             self.two_pass_summary(&older, previous.as_deref())
         } else {
             self.single_pass_summary(&older, previous.as_deref())
@@ -68,30 +94,35 @@ impl AgentLoop {
             summary,
             first_kept_seq,
             tokens_before: projected,
+            remote: None,
         });
-        Ok(())
+        Ok(tokens_used)
     }
 
-    fn summarize_request(&self, prompt: String) -> String {
+    fn summarize_request(&self, prompt: String) -> (String, u64) {
         let request = ModelRequest {
             messages: vec![Message::User { text: prompt }],
             tools: Vec::new(),
         };
         match self.model.complete(&request) {
-            Ok(response) => response
-                .actions
-                .into_iter()
-                .filter_map(|action| match action {
-                    ModelAction::Text(text) => Some(text),
-                    ModelAction::ToolCall { .. } => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_owned(),
+            Ok(response) => {
+                let tokens_used = response.usage.as_ref().map_or(0, TokenUsage::total);
+                let text = response
+                    .actions
+                    .into_iter()
+                    .filter_map(|action| match action {
+                        ModelAction::Text(text) => Some(text),
+                        ModelAction::ToolCall { .. } => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .trim()
+                    .to_owned();
+                (text, tokens_used)
+            }
             Err(error) => {
                 log::warn!(target: "agent.compaction", "summary request failed: {error}");
-                String::new()
+                (String::new(), 0)
             }
         }
     }
@@ -107,24 +138,28 @@ impl AgentLoop {
         }
     }
 
-    fn single_pass_summary(&self, events: &[&SessionEvent], previous: Option<&str>) -> String {
+    fn single_pass_summary(
+        &self,
+        events: &[&SessionEvent],
+        previous: Option<&str>,
+    ) -> (String, u64) {
         let conversation = crate::context::serialize_for_summary(events);
         let previous_section = previous
             .map(str::trim)
             .filter(|summary| !summary.is_empty())
             .map(|summary| format!("# Previous checkpoint summary\n{summary}\n\n"))
             .unwrap_or_default();
-        let summary = self.summarize_request(format!(
+        let (summary, tokens_used) = self.summarize_request(format!(
             "{previous_section}# Conversation\n{conversation}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
         ));
         if summary.is_empty() {
-            self.deterministic_summary(events, previous)
+            (self.deterministic_summary(events, previous), tokens_used)
         } else {
-            summary
+            (summary, tokens_used)
         }
     }
 
-    fn two_pass_summary(&self, events: &[&SessionEvent], previous: Option<&str>) -> String {
+    fn two_pass_summary(&self, events: &[&SessionEvent], previous: Option<&str>) -> (String, u64) {
         let weights: Vec<u64> = events
             .iter()
             .map(|event| crate::token_meter::event_delta_tokens(event) as u64)
@@ -146,16 +181,17 @@ impl AgentLoop {
         }
         let prefix = &events[..split];
         let tail = &events[split..];
-        let note1 = self.single_pass_summary(prefix, previous);
+        let (note1, note_tokens) = self.single_pass_summary(prefix, previous);
         let trimmed_note: String = note1.chars().take(60_000).collect();
         let tail_text = crate::context::serialize_for_summary(tail);
-        let summary = self.summarize_request(format!(
+        let (summary, tail_tokens) = self.summarize_request(format!(
             "# Earlier checkpoint note\n{trimmed_note}\n\n# Recent tail\n{tail_text}\n\n# Instructions\n{COMPACTION_INSTRUCTION}"
         ));
+        let tokens_used = note_tokens.saturating_add(tail_tokens);
         if summary.is_empty() {
-            self.deterministic_summary(events, previous)
+            (self.deterministic_summary(events, previous), tokens_used)
         } else {
-            summary
+            (summary, tokens_used)
         }
     }
 }
@@ -192,7 +228,12 @@ impl AgentLoop {
             })
             .collect();
         let mut messages = if let Some(spec) = self.context_spec {
-            crate::context::compress_session_with_spec(session, &spec, &self.system_prompt)
+            crate::context::compress_session_with_spec_mode(
+                session,
+                &spec,
+                &self.system_prompt,
+                self.model.supports_remote_compaction(),
+            )
         } else {
             crate::context::compress_session(session, self.context_budget, &self.system_prompt)
         };

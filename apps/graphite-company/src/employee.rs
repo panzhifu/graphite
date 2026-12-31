@@ -18,6 +18,7 @@ mod project_canvas;
 mod project_diff;
 mod render;
 mod settings;
+mod settings_probe;
 mod settings_voice;
 mod skill_market_panel;
 mod speech;
@@ -33,7 +34,9 @@ gpui_kit::actions!(
         HistoryNext,
         HistoryPreviousDirect,
         HistoryNextDirect,
-        ToggleVoiceInput
+        ToggleVoiceInput,
+        SlashMenuAccept,
+        SlashMenuClose
     ]
 );
 
@@ -125,6 +128,8 @@ pub(crate) struct EmployeeView {
     ai_model: Entity<InputState>,
     ai_base_url: Entity<InputState>,
     ai_api_key: Entity<InputState>,
+    ai_agent_command: Entity<InputState>,
+    ai_agent_workdir: Entity<InputState>,
     settings_open: bool,
     settings_error: Option<crate::ui_error::UiError>,
     settings_info: Option<String>,
@@ -170,6 +175,16 @@ impl EmployeeView {
             input
         });
         let ai_api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let ai_agent_command = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(config.ai.agent_command.clone(), window, cx);
+            input
+        });
+        let ai_agent_workdir = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(config.ai.agent_workdir.clone(), window, cx);
+            input
+        });
         let voice_inputs = settings_voice::VoiceInputs::new(window, cx);
         #[cfg(feature = "agent")]
         let context_windows = chat::ContextWindowCache::default();
@@ -211,6 +226,8 @@ impl EmployeeView {
             ai_model,
             ai_base_url,
             ai_api_key,
+            ai_agent_command,
+            ai_agent_workdir,
             settings_open: false,
             settings_error: None,
             settings_info: None,

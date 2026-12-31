@@ -30,6 +30,7 @@ impl super::ChatState {
             images: attachments.clone(),
             peer_from: None,
             tools: Vec::new(),
+            skills: Vec::new(),
             at: super::approval::now_secs(),
             pending: true,
         });
@@ -92,6 +93,7 @@ impl super::ChatState {
                     images,
                     peer_from: None,
                     tools: Vec::new(),
+                    skills: Vec::new(),
                     at: super::approval::now_secs(),
                     pending: false,
                 });
@@ -104,6 +106,7 @@ impl super::ChatState {
             images: Vec::new(),
             peer_from: None,
             tools: Vec::new(),
+            skills: Vec::new(),
             at: super::approval::now_secs(),
             pending: false,
         });

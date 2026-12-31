@@ -221,6 +221,9 @@ impl EmployeeView {
     }
 
     pub(super) fn chat_history_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.slash_menu_move(true, cx) {
+            return;
+        }
         let Some(input) = self.chat.input.clone() else {
             return;
         };
@@ -252,6 +255,9 @@ impl EmployeeView {
     }
 
     pub(super) fn chat_history_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.slash_menu_move(false, cx) {
+            return;
+        }
         let Some(input) = self.chat.input.clone() else {
             return;
         };
@@ -279,6 +285,9 @@ impl EmployeeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.slash_menu_move(true, cx) {
+            return;
+        }
         let Some(input) = self.chat.input.clone() else {
             return;
         };
@@ -294,6 +303,9 @@ impl EmployeeView {
     }
 
     pub(super) fn chat_history_next_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.slash_menu_move(false, cx) {
+            return;
+        }
         if let Some(selection) = self.chat.history.next() {
             self.apply_history_selection(selection, window, cx);
         }
@@ -330,6 +342,7 @@ impl EmployeeView {
         self.chat.error = None;
         self.chat.approval = None;
         self.chat.context_open = false;
+        self.chat.slash_menu.close();
         self.chat.generation = self.chat.generation.wrapping_add(1);
         cx.notify();
     }

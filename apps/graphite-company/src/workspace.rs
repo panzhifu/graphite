@@ -77,6 +77,10 @@ pub struct Workspace {
     ai_base_url: Entity<InputState>,
     #[cfg(feature = "agent")]
     ai_api_key: Entity<InputState>,
+    #[cfg(feature = "agent")]
+    ai_agent_command: Entity<InputState>,
+    #[cfg(feature = "agent")]
+    ai_agent_workdir: Entity<InputState>,
     voice_local_dir: Entity<InputState>,
     voice_cloud_base: Entity<InputState>,
     voice_cloud_model: Entity<InputState>,
@@ -259,7 +263,7 @@ impl Workspace {
         cx.subscribe(&canvas_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         #[cfg(feature = "agent")]
-        let (ai_model, ai_base_url, ai_api_key) = Self::ai_inputs(config, window, cx);
+        let ai_inputs = Self::ai_inputs(config, window, cx);
         let (voice_local_dir, voice_cloud_base, voice_cloud_model, voice_api_key) =
             Self::voice_inputs(config, window, cx);
 
@@ -284,11 +288,15 @@ impl Workspace {
             fields,
             search,
             #[cfg(feature = "agent")]
-            ai_model,
+            ai_model: ai_inputs.model,
             #[cfg(feature = "agent")]
-            ai_base_url,
+            ai_base_url: ai_inputs.base_url,
             #[cfg(feature = "agent")]
-            ai_api_key,
+            ai_api_key: ai_inputs.api_key,
+            #[cfg(feature = "agent")]
+            ai_agent_command: ai_inputs.agent_command,
+            #[cfg(feature = "agent")]
+            ai_agent_workdir: ai_inputs.agent_workdir,
             voice_local_dir,
             voice_cloud_base,
             voice_cloud_model,

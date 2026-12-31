@@ -120,6 +120,19 @@ pub fn backend_name() -> &'static str {
     backend().as_str()
 }
 
+/// Wrap a host program invocation with the active OS sandbox backend.
+///
+/// Windows' restricted-token backend currently applies only inside the shell
+/// runner, so external commands there fall through unchanged.
+pub fn wrap_command(
+    mode: SandboxMode,
+    workspace: &Path,
+    program: &Path,
+    args: Vec<OsString>,
+) -> (PathBuf, Vec<OsString>) {
+    wrap_argv(mode, workspace, program, args)
+}
+
 pub(crate) fn wrap_argv(
     mode: SandboxMode,
     workspace: &Path,

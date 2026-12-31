@@ -9,7 +9,10 @@ use crate::{
     StopReason,
     chat_wire::{local_name, wire_name},
     error::{AgentError, AgentResult},
-    loop_engine::{Message, ModelAction, ModelAdapter, ModelRequest, ModelResponse, TokenUsage},
+    loop_engine::{
+        Message, ModelAction, ModelAdapter, ModelRequest, ModelResponse, RemoteCompaction,
+        RemoteCompactionKind, RemoteCompactionResponse, TokenUsage,
+    },
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -20,6 +23,9 @@ pub struct OpenAiResponsesConfig {
     pub base_url: String,
     pub model: String,
     pub reasoning_effort: Option<String>,
+    /// Enables Responses API compaction (`compaction_trigger` / opaque checkpoint
+    /// items) for OpenAI, Azure, Bedrock and Vertex Responses backends.
+    pub remote_compaction: bool,
 }
 
 impl OpenAiResponsesConfig {
@@ -107,6 +113,24 @@ impl OpenAiResponsesAdapter {
                         "output": format!("{}: {}", if *ok { "ok" } else { "error" }, output),
                     }));
                 }
+                Message::RemoteCompaction {
+                    kind,
+                    id,
+                    encrypted_content,
+                } => {
+                    let item_type = match kind {
+                        RemoteCompactionKind::Compaction => "compaction",
+                        RemoteCompactionKind::ContextCompaction => "context_compaction",
+                    };
+                    let mut item = json!({
+                        "type": item_type,
+                        "encrypted_content": encrypted_content,
+                    });
+                    if let Some(id) = id {
+                        item["id"] = json!(id);
+                    }
+                    input.push(item);
+                }
             }
         }
         let mut body = json!({
@@ -135,6 +159,44 @@ impl OpenAiResponsesAdapter {
             body["tools"] = Value::Array(tools);
         }
         Ok(body)
+    }
+
+    pub fn parse_compaction_response_body(body: &str) -> AgentResult<RemoteCompactionResponse> {
+        let response: ResponsesResponse = serde_json::from_str(body).map_err(AgentError::Json)?;
+        let ResponsesResponse { output, usage, .. } = response;
+        let mut compactions = output.into_iter().filter_map(|item| {
+            let kind = match item.kind.as_deref() {
+                Some("compaction") => RemoteCompactionKind::Compaction,
+                Some("context_compaction") => RemoteCompactionKind::ContextCompaction,
+                _ => return None,
+            };
+            Some((kind, item))
+        });
+        let Some((kind, item)) = compactions.next() else {
+            return Err(AgentError::InvalidEvent(
+                "responses remote compaction returned no compaction item".into(),
+            ));
+        };
+        if compactions.next().is_some() {
+            return Err(AgentError::InvalidEvent(
+                "responses remote compaction returned more than one compaction item".into(),
+            ));
+        }
+        let encrypted_content = item.encrypted_content.unwrap_or_default();
+        if encrypted_content.trim().is_empty() {
+            return Err(AgentError::InvalidEvent(
+                "responses remote compaction item has empty encrypted_content".into(),
+            ));
+        }
+        let id = item.id.and_then(|id| (!id.trim().is_empty()).then_some(id));
+        Ok(RemoteCompactionResponse {
+            compaction: RemoteCompaction {
+                kind,
+                id,
+                encrypted_content,
+            },
+            usage: parse_usage(usage),
+        })
     }
 
     pub fn parse_response_body(body: &str) -> AgentResult<ModelResponse> {
@@ -186,24 +248,51 @@ impl OpenAiResponsesAdapter {
                 _ => {}
             }
         }
-        let usage = response.usage.map(|usage| {
-            let cache_read_tokens = usage
-                .input_tokens_details
-                .and_then(|details| details.cached_tokens)
-                .unwrap_or(0)
-                .min(usage.input_tokens);
-            TokenUsage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cache_read_tokens,
-                cache_write_tokens: 0,
-            }
-        });
+        let usage = parse_usage(response.usage);
         Ok(ModelResponse {
             actions,
             usage,
             stop_reason,
         })
+    }
+}
+
+fn parse_usage(usage: Option<ResponsesUsage>) -> Option<TokenUsage> {
+    usage.map(|usage| {
+        let cache_read_tokens = usage
+            .input_tokens_details
+            .and_then(|details| details.cached_tokens)
+            .unwrap_or(0)
+            .min(usage.input_tokens);
+        TokenUsage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens,
+            cache_write_tokens: 0,
+        }
+    })
+}
+
+impl OpenAiResponsesAdapter {
+    fn post_json(&self, body: Value) -> AgentResult<String> {
+        self.config.validate()?;
+        let mut http = ureq::post(&self.config.responses_url())
+            .timeout(REQUEST_TIMEOUT)
+            .set("Content-Type", "application/json");
+        if let Some(key) = self
+            .config
+            .api_key
+            .as_deref()
+            .filter(|key| !key.trim().is_empty())
+        {
+            http = http.set("Authorization", &format!("Bearer {key}"));
+        }
+        let response = http
+            .send_json(body)
+            .map_err(|error| AgentError::Http(error.to_string()))?;
+        response
+            .into_string()
+            .map_err(|error| AgentError::Http(error.to_string()))
     }
 }
 
@@ -219,24 +308,34 @@ impl ModelAdapter for OpenAiResponsesAdapter {
             &self.config.model,
             self.config.reasoning_effort.as_deref(),
         )?;
-        let mut http = ureq::post(&self.config.responses_url())
-            .timeout(REQUEST_TIMEOUT)
-            .set("Content-Type", "application/json");
-        if let Some(key) = self
-            .config
-            .api_key
-            .as_deref()
-            .filter(|key| !key.trim().is_empty())
-        {
-            http = http.set("Authorization", &format!("Bearer {key}"));
-        }
-        let response = http
-            .send_json(body)
-            .map_err(|error| AgentError::Http(error.to_string()))?;
-        let text = response
-            .into_string()
-            .map_err(|error| AgentError::Http(error.to_string()))?;
+        let text = self.post_json(body)?;
         Self::parse_response_body(&text)
+    }
+
+    fn supports_remote_compaction(&self) -> bool {
+        self.config.remote_compaction
+    }
+
+    fn remote_compact(&self, request: &ModelRequest) -> AgentResult<RemoteCompactionResponse> {
+        if !self.config.remote_compaction {
+            return Err(AgentError::InvalidArguments(
+                "remote compaction is not enabled for this Responses endpoint".into(),
+            ));
+        }
+        let mut body = Self::build_request_body(
+            request,
+            &self.config.model,
+            self.config.reasoning_effort.as_deref(),
+        )?;
+        let input = body
+            .get_mut("input")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| {
+                AgentError::InvalidEvent("Responses request has no input array".into())
+            })?;
+        input.push(json!({"type": "compaction_trigger"}));
+        let text = self.post_json(body)?;
+        Self::parse_compaction_response_body(&text)
     }
 }
 
@@ -261,6 +360,8 @@ struct ResponsesIncomplete {
 struct ResponsesItem {
     #[serde(rename = "type")]
     kind: Option<String>,
+    id: Option<String>,
+    encrypted_content: Option<String>,
     content: Option<Vec<ResponsesContent>>,
     name: Option<String>,
     arguments: Option<String>,
@@ -337,6 +438,86 @@ mod tests {
         assert_eq!(response.actions[0], ModelAction::Text("hello".into()));
         assert_eq!(response.usage.unwrap().output_tokens, 6);
     }
+    #[test]
+    fn replays_remote_compaction_items_in_input() {
+        let request = ModelRequest {
+            messages: vec![
+                Message::System { text: "sys".into() },
+                Message::RemoteCompaction {
+                    kind: RemoteCompactionKind::Compaction,
+                    id: Some("cmp_1".into()),
+                    encrypted_content: "opaque".into(),
+                },
+                Message::User {
+                    text: "tail".into(),
+                },
+            ],
+            tools: Vec::new(),
+        };
+        let body = OpenAiResponsesAdapter::build_request_body(&request, "gpt", None).unwrap();
+        assert_eq!(body["input"][0]["type"], "compaction");
+        assert_eq!(body["input"][0]["id"], "cmp_1");
+        assert_eq!(body["input"][0]["encrypted_content"], "opaque");
+        assert_eq!(body["input"][1], json!({"role":"user","content":"tail"}));
+
+        let context = ModelRequest {
+            messages: vec![Message::RemoteCompaction {
+                kind: RemoteCompactionKind::ContextCompaction,
+                id: None,
+                encrypted_content: "ctx".into(),
+            }],
+            tools: Vec::new(),
+        };
+        let body = OpenAiResponsesAdapter::build_request_body(&context, "gpt", None).unwrap();
+        assert_eq!(body["input"][0]["type"], "context_compaction");
+        assert!(body["input"][0].get("id").is_none());
+    }
+
+    #[test]
+    fn parses_remote_compaction_checkpoint_and_usage() {
+        let response = OpenAiResponsesAdapter::parse_compaction_response_body(
+            r#"{"output":[{"type":"compaction","id":"cmp_9","encrypted_content":"opaque"}],"usage":{"input_tokens":12,"output_tokens":3}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            response.compaction,
+            RemoteCompaction {
+                kind: RemoteCompactionKind::Compaction,
+                id: Some("cmp_9".into()),
+                encrypted_content: "opaque".into(),
+            }
+        );
+        assert_eq!(response.usage.unwrap().input_tokens, 12);
+
+        let missing = OpenAiResponsesAdapter::parse_compaction_response_body(
+            r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"x"}]}]}"#,
+        )
+        .unwrap_err();
+        assert!(missing.to_string().contains("no compaction item"));
+        let duplicate = OpenAiResponsesAdapter::parse_compaction_response_body(
+            r#"{"output":[{"type":"compaction","encrypted_content":"a"},{"type":"compaction","encrypted_content":"b"}]}"#,
+        )
+        .unwrap_err();
+        assert!(
+            duplicate
+                .to_string()
+                .contains("more than one compaction item")
+        );
+        let empty = OpenAiResponsesAdapter::parse_compaction_response_body(
+            r#"{"output":[{"type":"compaction","encrypted_content":"  "}]}"#,
+        )
+        .unwrap_err();
+        assert!(empty.to_string().contains("empty encrypted_content"));
+        let context = OpenAiResponsesAdapter::parse_compaction_response_body(
+            r#"{"output":[{"type":"context_compaction","id":"ctx_1","encrypted_content":"opaque"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            context.compaction.kind,
+            RemoteCompactionKind::ContextCompaction
+        );
+    }
+
     #[test]
     fn serializes_user_images_as_input_image_parts() {
         let request = ModelRequest {

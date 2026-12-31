@@ -3510,6 +3510,7 @@ dependencies = [
  "ignore",
  "image",
  "log",
+ "notify",
  "pg-agent-canvas-host",
  "pg-agent-core",
  "pg-canvas-ui",
@@ -3527,6 +3528,7 @@ dependencies = [
  "pg-plugin-host",
  "pg-shell",
  "pg-shortcuts",
+ "pg-slash",
  "pg-storage",
  "pg-tool-api",
  "pg-tool-runtime",
@@ -6042,6 +6044,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "pg-slash"
+version = "0.1.1"
 
 [[package]]
 name = "pg-storage"

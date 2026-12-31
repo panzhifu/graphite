@@ -3,8 +3,8 @@
 
 use super::super::EmployeeView;
 use super::approval::{
-    ChatMessage, ChatToolCall, Role, assistant_message_mut, mark_unfinished_tools,
-    record_tool_result,
+    ChatMessage, ChatSkillInvocation, ChatToolCall, Role, assistant_message_mut,
+    mark_unfinished_tools, record_tool_result,
 };
 use super::history::InputHistory;
 use super::images;
@@ -53,6 +53,23 @@ pub(super) fn load_latest_at(root: &Path, employee_id: &str) -> Result<Option<Se
     Ok(Some(session))
 }
 
+pub(super) fn append_user_event(
+    session: &mut Session,
+    text: &str,
+    images: &[pg_agent_core::ModelImage],
+) {
+    if images.is_empty() {
+        session.append(SessionEvent::User {
+            text: text.to_owned(),
+        });
+    } else {
+        session.append(SessionEvent::UserWithImages {
+            text: text.to_owned(),
+            images: images.to_vec(),
+        });
+    }
+}
+
 pub(super) fn save_at(root: &Path, employee_id: &str, session: &Session) -> Result<(), String> {
     let dir = session_dir(root, employee_id)?;
     let store = SessionStore::new(dir);
@@ -73,6 +90,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 images: Vec::new(),
                 peer_from: None,
                 tools: Vec::new(),
+                skills: Vec::new(),
                 at,
                 pending: false,
             }),
@@ -89,6 +107,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                     .collect(),
                 peer_from: None,
                 tools: Vec::new(),
+                skills: Vec::new(),
                 at,
                 pending: false,
             }),
@@ -111,6 +130,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                         images: Vec::new(),
                         peer_from: None,
                         tools: Vec::new(),
+                        skills: Vec::new(),
                         at,
                         pending: false,
                     });
@@ -125,6 +145,7 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
                 images: Vec::new(),
                 peer_from: Some(sender_name.clone()),
                 tools: Vec::new(),
+                skills: Vec::new(),
                 at,
                 pending: false,
             }),
@@ -141,6 +162,25 @@ pub(super) fn messages(session: &Session) -> Vec<ChatMessage> {
             } => {
                 let message = assistant_message_mut(&mut messages);
                 record_tool_result(message, name, *ok, output.clone());
+            }
+            SessionEvent::CommandContext {
+                command,
+                target,
+                title,
+                ..
+            } => {
+                let invocation = ChatSkillInvocation {
+                    skill_id: target.clone(),
+                    title: title.clone(),
+                    command: command.clone(),
+                };
+                if let Some(message) = messages
+                    .iter_mut()
+                    .rev()
+                    .find(|message| message.role == Role::User)
+                {
+                    message.skills.push(invocation);
+                }
             }
             _ => {}
         }
@@ -325,6 +365,32 @@ mod tests {
         assert_eq!(messages[0].role, Role::Peer);
         assert_eq!(messages[0].peer_from.as_deref(), Some("林知夏"));
         assert_eq!(messages[0].text, "最近有什么任务？");
+    }
+
+    #[test]
+    fn rebuilds_skill_badges_from_command_context() {
+        let mut session = Session::new(SessionId::new("skills"));
+        session.append(SessionEvent::User {
+            text: "/rust-best-practices 检查这个 PR".into(),
+        });
+        session.append(SessionEvent::CommandContext {
+            command: "skill".into(),
+            target: "rust-best-practices".into(),
+            title: "Rust 工程实践".into(),
+            locator: "skill://rust-best-practices".into(),
+            checksum: "abc123".into(),
+            contents: "# Rust 工程实践".into(),
+        });
+        session.append(SessionEvent::Assistant {
+            text: "已完成检查".into(),
+        });
+        let messages = messages(&session);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, Role::User);
+        assert_eq!(messages[0].skills.len(), 1);
+        assert_eq!(messages[0].skills[0].skill_id, "rust-best-practices");
+        assert_eq!(messages[0].skills[0].title, "Rust 工程实践");
+        assert_eq!(messages[0].skills[0].command, "skill");
     }
 
     #[test]

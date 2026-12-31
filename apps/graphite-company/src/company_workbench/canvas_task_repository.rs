@@ -125,6 +125,7 @@ fn task_transform(index: usize) -> Transform2D {
 #[derive(Clone, Debug)]
 pub struct CanvasTaskRepository {
     path: PathBuf,
+    event_log: Option<PathBuf>,
 }
 
 impl CanvasTaskRepository {
@@ -136,7 +137,14 @@ impl CanvasTaskRepository {
             std::fs::create_dir_all(parent)
                 .map_err(|error| storage_error("creating task canvas directory", error))?;
         }
-        Ok(Self { path })
+        let event_log = path.parent().and_then(|parent| {
+            let candidate = parent.join("agent_company.db");
+            let in_company_dir = parent
+                .file_name()
+                .is_some_and(|name| name == "agent-company");
+            (in_company_dir || candidate.exists()).then_some(candidate)
+        });
+        Ok(Self { path, event_log })
     }
 
     pub fn open_in_workspace(workspace: &CompanyWorkspace) -> AppResult<Self> {
@@ -196,6 +204,10 @@ impl CanvasTaskRepository {
 }
 
 impl TaskRepository for CanvasTaskRepository {
+    fn event_log_path(&self) -> Option<&Path> {
+        self.event_log.as_deref()
+    }
+
     fn insert(&mut self, task: Task) -> AppResult<Task> {
         let (mut engine, file) = self.open_canvas()?;
         if Self::find_node(&engine, task.id())?.is_some() {

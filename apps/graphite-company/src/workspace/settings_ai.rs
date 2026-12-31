@@ -16,6 +16,7 @@ use gpui_kit::{
     div,
 };
 use pg_config::{
+    AGENT_BACKEND_ACP, AGENT_BACKEND_BUILTIN, AGENT_BACKEND_CLAUDE_CODE, AGENT_BACKEND_CODEX,
     AI_API_ANTHROPIC_MESSAGES, AI_API_GOOGLE_GENERATIVE_AI, AI_API_OPENAI_COMPLETIONS,
     AI_API_OPENAI_RESPONSES, AI_PROVIDER_ANTHROPIC, AI_PROVIDER_DEEPSEEK, AI_PROVIDER_GOOGLE,
     AI_PROVIDER_MOONSHOT, AI_PROVIDER_OLLAMA, AI_PROVIDER_OPENAI, AI_PROVIDER_OPENAI_COMPATIBLE,
@@ -24,12 +25,20 @@ use pg_config::{
 use pg_error::ErrorCode;
 use std::sync::{Arc, Mutex};
 
+pub(crate) struct AiInputs {
+    pub(crate) model: Entity<InputState>,
+    pub(crate) base_url: Entity<InputState>,
+    pub(crate) api_key: Entity<InputState>,
+    pub(crate) agent_command: Entity<InputState>,
+    pub(crate) agent_workdir: Entity<InputState>,
+}
+
 impl Workspace {
     pub(crate) fn ai_inputs(
         config: &pg_config::AppConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Entity<InputState>, Entity<InputState>, Entity<InputState>) {
+    ) -> AiInputs {
         let model = cx.new(|cx| InputState::new(window, cx));
         model.update(cx, |input, cx| {
             input.set_value(config.ai.model.clone(), window, cx)
@@ -39,7 +48,21 @@ impl Workspace {
             input.set_value(config.ai.base_url.clone(), window, cx)
         });
         let api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
-        (model, base_url, api_key)
+        let agent_command = cx.new(|cx| InputState::new(window, cx));
+        agent_command.update(cx, |input, cx| {
+            input.set_value(config.ai.agent_command.clone(), window, cx)
+        });
+        let agent_workdir = cx.new(|cx| InputState::new(window, cx));
+        agent_workdir.update(cx, |input, cx| {
+            input.set_value(config.ai.agent_workdir.clone(), window, cx)
+        });
+        AiInputs {
+            model,
+            base_url,
+            api_key,
+            agent_command,
+            agent_workdir,
+        }
     }
 
     pub(crate) fn ai_page(&self, weak: &WeakEntity<Self>) -> SettingPage {
@@ -71,27 +94,50 @@ impl Workspace {
 
         let model_field = self.ai_model.clone();
         let base_url_field = self.ai_base_url.clone();
+        let command_field = self.ai_agent_command.clone();
+        let workdir_field = self.ai_agent_workdir.clone();
         let save_weak = weak.clone();
         let last_synced = Arc::new(Mutex::new((
             self.config.ai.model.clone(),
             self.config.ai.base_url.clone(),
+            self.config.ai.agent_command.clone(),
+            self.config.ai.agent_workdir.clone(),
         )));
         let endpoint = SettingItem::render(move |_, window, cx| {
             let model = model_field.clone();
             let base_url = base_url_field.clone();
+            let command = command_field.clone();
+            let workdir = workdir_field.clone();
             let values = save_weak.read_with(cx, |w, _| {
-                (w.config.ai.model.clone(), w.config.ai.base_url.clone())
+                (
+                    w.config.ai.model.clone(),
+                    w.config.ai.base_url.clone(),
+                    w.config.ai.agent_command.clone(),
+                    w.config.ai.agent_workdir.clone(),
+                )
             });
-            if let Ok((cfg_model, cfg_base)) = values {
+            if let Ok((cfg_model, cfg_base, cfg_command, cfg_workdir)) = values {
                 let mut last = last_synced.lock().unwrap();
-                if (cfg_model.clone(), cfg_base.clone()) != *last {
+                if (
+                    cfg_model.clone(),
+                    cfg_base.clone(),
+                    cfg_command.clone(),
+                    cfg_workdir.clone(),
+                ) != *last
+                {
                     model.update(cx, |input, cx| {
                         input.set_value(cfg_model.clone(), window, cx)
                     });
                     base_url.update(cx, |input, cx| {
                         input.set_value(cfg_base.clone(), window, cx)
                     });
-                    *last = (cfg_model, cfg_base);
+                    command.update(cx, |input, cx| {
+                        input.set_value(cfg_command.clone(), window, cx)
+                    });
+                    workdir.update(cx, |input, cx| {
+                        input.set_value(cfg_workdir.clone(), window, cx)
+                    });
+                    *last = (cfg_model, cfg_base, cfg_command, cfg_workdir);
                 }
             }
             div()
@@ -102,6 +148,18 @@ impl Workspace {
                 .child(Input::new(&model))
                 .child(div().text_sm().child(ui.ai_base_url))
                 .child(Input::new(&base_url))
+                .child(
+                    div()
+                        .text_sm()
+                        .child("外部 Agent 命令（空则用 claude / codex；ACP 必填）"),
+                )
+                .child(Input::new(&command))
+                .child(
+                    div()
+                        .text_sm()
+                        .child("外部 Agent 工作目录（空则用首个进行中项目或配置目录）"),
+                )
+                .child(Input::new(&workdir))
                 .child(
                     Button::new("ai-save-settings")
                         .primary()
@@ -115,7 +173,13 @@ impl Workspace {
                 )
                 .into_any_element()
         })
-        .keywords([ui.ai_model, ui.ai_base_url, ui.ai_save_settings]);
+        .keywords([
+            ui.ai_model,
+            ui.ai_base_url,
+            "外部 Agent 命令",
+            "外部 Agent 工作目录",
+            ui.ai_save_settings,
+        ]);
 
         let api = dropdown_item(
             "API 协议",
@@ -136,6 +200,19 @@ impl Workspace {
                     AI_API_GOOGLE_GENERATIVE_AI.into(),
                     "Google Gemini API".into(),
                 ),
+            ],
+        );
+
+        let backend = dropdown_item(
+            "员工 Agent 后端",
+            weak,
+            |w| w.config.ai.agent_backend.clone().into(),
+            |w, value: SharedString| w.config.ai.agent_backend = value.to_string(),
+            vec![
+                (AGENT_BACKEND_BUILTIN.into(), "内置 AgentLoop".into()),
+                (AGENT_BACKEND_CLAUDE_CODE.into(), "Claude Code".into()),
+                (AGENT_BACKEND_CODEX.into(), "Codex".into()),
+                (AGENT_BACKEND_ACP.into(), "ACP Agent".into()),
             ],
         );
 
@@ -208,7 +285,7 @@ impl Workspace {
         SettingPage::new(ui.settings_ai).groups([
             SettingGroup::new()
                 .title(ui.ai_provider)
-                .items([provider, api]),
+                .items([provider, api, backend]),
             SettingGroup::new().title(ui.ai_model).item(endpoint),
             SettingGroup::new().items([permission, reasoning_effort]),
             SettingGroup::new().title(ui.ai_api_key).item(api_key),
@@ -228,6 +305,12 @@ impl Workspace {
                     workspace.apply_preferences(cx);
                 },
             ),
+            crate::ai_settings::agent_environment_group(
+                weak,
+                |workspace, cx| workspace.probe_agent_environment(cx),
+                |workspace, kind, cx| workspace.login_agent_cli(kind, cx),
+                |workspace, kind, cx| workspace.update_agent_cli(kind, cx),
+            ),
         ])
     }
 
@@ -241,6 +324,8 @@ impl Workspace {
         }
         self.config.ai.model = model;
         self.config.ai.base_url = base_url;
+        self.config.ai.agent_command = self.ai_agent_command.read(cx).value().trim().to_string();
+        self.config.ai.agent_workdir = self.ai_agent_workdir.read(cx).value().trim().to_string();
         self.apply_preferences(cx);
         self.info = Some("AI 配置已保存".into());
         cx.notify();
@@ -295,6 +380,43 @@ impl Workspace {
             }
         })
         .detach();
+        cx.notify();
+    }
+}
+
+impl Workspace {
+    fn probe_agent_environment(&mut self, cx: &mut Context<Self>) {
+        let report = crate::company_workbench::backend_probe::probe_summary(&self.config.ai);
+        self.error = None;
+        self.info = Some(report);
+        cx.notify();
+    }
+
+    fn login_agent_cli(&mut self, kind: &str, cx: &mut Context<Self>) {
+        self.error = None;
+        self.info = Some(
+            match crate::company_workbench::backend_probe::open_login_terminal(
+                &self.config.ai,
+                kind,
+            ) {
+                Ok(()) => format!("已在终端打开 {kind} 登录流程"),
+                Err(error) => error,
+            },
+        );
+        cx.notify();
+    }
+
+    fn update_agent_cli(&mut self, kind: &str, cx: &mut Context<Self>) {
+        self.error = None;
+        self.info = Some(
+            match crate::company_workbench::backend_probe::open_update_terminal(
+                &self.config.ai,
+                kind,
+            ) {
+                Ok(()) => format!("已在终端启动 {kind} 更新"),
+                Err(error) => error,
+            },
+        );
         cx.notify();
     }
 }

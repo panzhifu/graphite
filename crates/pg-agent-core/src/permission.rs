@@ -109,6 +109,40 @@ impl ApprovalResolver for AllowAllApproval {
     }
 }
 
+impl<T: ApprovalResolver + ?Sized> ApprovalResolver for std::sync::Arc<T> {
+    fn approve(&self, tool: &str, arguments: &Value) -> AgentResult<bool> {
+        (**self).approve(tool, arguments)
+    }
+
+    fn approve_request(&self, request: &ApprovalRequest<'_>) -> AgentResult<bool> {
+        (**self).approve_request(request)
+    }
+
+    fn approve_for(
+        &self,
+        agent: &str,
+        tool: &str,
+        arguments: &Value,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<bool> {
+        (**self).approve_for(agent, tool, arguments, cancellation)
+    }
+
+    fn approve_explicit(&self, tool: &str, arguments: &Value) -> AgentResult<bool> {
+        (**self).approve_explicit(tool, arguments)
+    }
+
+    fn approve_explicit_for(
+        &self,
+        agent: &str,
+        tool: &str,
+        arguments: &Value,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<bool> {
+        (**self).approve_explicit_for(agent, tool, arguments, cancellation)
+    }
+}
+
 pub struct DenyAllApproval;
 
 impl ApprovalResolver for DenyAllApproval {

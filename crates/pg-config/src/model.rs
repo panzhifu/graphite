@@ -31,29 +31,11 @@ pub const AI_API_OPENAI_RESPONSES: &str = "openai-responses";
 pub const AI_API_ANTHROPIC_MESSAGES: &str = "anthropic-messages";
 pub const AI_API_GOOGLE_GENERATIVE_AI: &str = "google-generative-ai";
 
-/// Whether an AI endpoint needs an API key. Ollama and loopback/OpenAI-compatible
-/// local gateways (such as Magpie) work without authentication.
-pub fn ai_requires_api_key(provider: &str, base_url: &str) -> bool {
-    if provider.trim().eq_ignore_ascii_case(AI_PROVIDER_OLLAMA) {
-        return false;
-    }
-    let url = base_url.trim();
-    let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = authority.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or(host_port)
-    };
-    let host = host.trim().to_ascii_lowercase();
-    !(host == "localhost"
-        || host == "0.0.0.0"
-        || host == "::1"
-        || host == "::"
-        || host.starts_with("127.")
-        || host.ends_with(".localhost"))
-}
+/// Agent backend kinds for company employees.
+pub const AGENT_BACKEND_BUILTIN: &str = "builtin";
+pub const AGENT_BACKEND_CLAUDE_CODE: &str = "claude-code";
+pub const AGENT_BACKEND_CODEX: &str = "codex";
+pub const AGENT_BACKEND_ACP: &str = "acp";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,7 +71,7 @@ pub struct AppConfig {
     pub context: ContextPolicyConfig,
 }
 
-/// Persisted card widths for the company workbench employee view.
+/// Persisted layout preferences for the company workbench employee view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompanyUiConfig {
@@ -97,6 +79,14 @@ pub struct CompanyUiConfig {
     pub chat_width: Option<u32>,
     /// Right side panel / profile drawer width in logical pixels.
     pub side_width: Option<u32>,
+    /// Task page layout: `board` or `list`.
+    pub task_view: Option<String>,
+    /// Embedded left-column task tab layout: `board` or `list`.
+    pub task_embedded_view: Option<String>,
+    /// Task board lane order by lane key (`todo`, `in_progress`, `review`, `completed`, `blocked`, `cancelled`).
+    pub task_lane_order: Option<Vec<String>>,
+    /// Task board lane keys hidden by the operator.
+    pub task_hidden_lanes: Option<Vec<String>>,
 }
 
 /// Adaptive context compression configuration.
@@ -254,6 +244,18 @@ pub struct AiConfig {
     /// Per-employee or per-role model and reasoning-effort overrides.
     #[serde(default)]
     pub employee_overrides: Vec<AiEmployeeOverride>,
+    /// Employee agent backend: `builtin` or an external agent (`claude-code` / `codex` / `acp`).
+    #[serde(default = "default_agent_backend")]
+    pub agent_backend: String,
+    /// External agent executable; empty uses the backend default (`claude` / `codex`).
+    #[serde(default)]
+    pub agent_command: String,
+    /// Extra command-line arguments passed to the external agent.
+    #[serde(default)]
+    pub agent_args: Vec<String>,
+    /// Working directory for external agents; empty uses the first active project or config root.
+    #[serde(default)]
+    pub agent_workdir: String,
 }
 
 /// Model and reasoning-effort override matched by employee id or role id.
@@ -268,17 +270,24 @@ pub struct AiEmployeeOverride {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_backend: Option<String>,
 }
 
-/// Effective model and reasoning effort for one employee.
+/// Effective model, reasoning effort and agent backend for one employee.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSelection {
     pub model: String,
     pub reasoning_effort: Option<String>,
+    pub agent_backend: String,
 }
 
 fn default_ai_api() -> String {
     AI_API_OPENAI_COMPLETIONS.into()
+}
+
+fn default_agent_backend() -> String {
+    AGENT_BACKEND_BUILTIN.into()
 }
 
 fn default_context_max_events() -> usize {
@@ -375,6 +384,10 @@ impl AiConfig {
             context_keep_recent: default_context_keep_recent(),
             reasoning_effort: String::new(),
             employee_overrides: Vec::new(),
+            agent_backend: AGENT_BACKEND_BUILTIN.into(),
+            agent_command: String::new(),
+            agent_args: Vec::new(),
+            agent_workdir: String::new(),
         }
     }
 
@@ -392,6 +405,11 @@ impl AiConfig {
         let mut selection = AiSelection {
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort_value().map(str::to_owned),
+            agent_backend: if self.agent_backend.trim().is_empty() {
+                AGENT_BACKEND_BUILTIN.into()
+            } else {
+                self.agent_backend.trim().to_ascii_lowercase()
+            },
         };
         for entry in &self.employee_overrides {
             let role = entry.role_id.trim();
@@ -421,6 +439,14 @@ fn apply_override(entry: &AiEmployeeOverride, selection: &mut AiSelection) {
     if let Some(effort) = &entry.reasoning_effort {
         let effort = effort.trim();
         selection.reasoning_effort = (!effort.is_empty()).then(|| effort.to_owned());
+    }
+    if let Some(backend) = entry
+        .agent_backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        selection.agent_backend = backend.to_ascii_lowercase();
     }
 }
 

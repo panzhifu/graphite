@@ -145,6 +145,29 @@ impl EmployeeView {
                                 }
                                 column.child(images)
                             })
+                            .when(!entry.skills.is_empty(), |column| {
+                                let mut badges = h_flex().gap_1().flex_wrap().justify_end();
+                                for skill in &entry.skills {
+                                    let title = if skill.title.trim().is_empty() {
+                                        skill.skill_id.clone()
+                                    } else {
+                                        skill.title.clone()
+                                    };
+                                    badges = badges.child(
+                                        div()
+                                            .rounded(px(999.))
+                                            .px(px(8.))
+                                            .py(px(2.))
+                                            .text_size(px(10.))
+                                            .bg(theme.primary.alpha(0.10))
+                                            .border_1()
+                                            .border_color(theme.primary.alpha(0.22))
+                                            .text_color(theme.primary)
+                                            .child(format!("/{} · {}", skill.skill_id, title)),
+                                    );
+                                }
+                                column.child(badges)
+                            })
                             .when(!entry.text.is_empty(), |column| {
                                 column.child(
                                     div()

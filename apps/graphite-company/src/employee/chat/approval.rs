@@ -1,9 +1,10 @@
 //! Chat event, tool activity and approval types.
 
 use super::images::ChatImage;
+use gpui_kit::{Entity, component::input::InputState};
 use pg_agent_core::{
-    AgentError, AgentResult, ApprovalResolver, CancellationToken, Interjection, InterjectionId,
-    Session, TurnEndReason,
+    AgentError, AgentResult, ApprovalResolver, BackendFormRequest, BackendFormResponse,
+    BackendInteraction, CancellationToken, Interjection, InterjectionId, Session, TurnEndReason,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -27,6 +28,13 @@ pub(super) enum Role {
     Peer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChatSkillInvocation {
+    pub(super) command: String,
+    pub(super) skill_id: String,
+    pub(super) title: String,
+}
+
 pub(super) struct ChatMessage {
     pub(super) role: Role,
     pub(super) text: String,
@@ -36,6 +44,7 @@ pub(super) struct ChatMessage {
     #[allow(dead_code)]
     pub(super) peer_from: Option<String>,
     pub(super) tools: Vec<ChatToolCall>,
+    pub(super) skills: Vec<ChatSkillInvocation>,
     pub(super) at: Option<i64>,
     /// True for an optimistic user bubble whose interjection has not reached
     /// the model's next step boundary yet.
@@ -102,6 +111,7 @@ pub(super) fn assistant_message_mut(messages: &mut Vec<ChatMessage>) -> &mut Cha
             images: Vec::new(),
             peer_from: None,
             tools: Vec::new(),
+            skills: Vec::new(),
             at: now_secs(),
             pending: false,
         });
@@ -205,6 +215,23 @@ pub(super) struct PendingApproval {
     pub(super) reply: mpsc::Sender<bool>,
 }
 
+pub(super) struct PendingFormField {
+    pub(super) field: pg_agent_core::BackendFormField,
+    pub(super) input: Option<Entity<InputState>>,
+    pub(super) selected: Option<String>,
+}
+
+pub(super) struct PendingForm {
+    #[allow(dead_code)]
+    pub(super) id: u64,
+    pub(super) agent: Option<String>,
+    pub(super) title: String,
+    pub(super) description: String,
+    pub(super) url: Option<String>,
+    pub(super) fields: Vec<PendingFormField>,
+    pub(super) reply: mpsc::Sender<Option<BackendFormResponse>>,
+}
+
 pub(super) enum ChatEvent {
     Delta(String),
     Reasoning(String),
@@ -230,6 +257,12 @@ pub(super) enum ChatEvent {
         tool: String,
         arguments: String,
         reply: mpsc::Sender<bool>,
+    },
+    Form {
+        id: u64,
+        agent: Option<String>,
+        request: BackendFormRequest,
+        reply: mpsc::Sender<Option<BackendFormResponse>>,
     },
     Finished(Box<Session>, AgentResult<TurnEndReason>, Option<String>),
     Failed(String),
@@ -362,6 +395,98 @@ impl ApprovalResolver for ChatApproval {
     }
 }
 
+pub(super) struct ChatInteraction {
+    pub(super) events: async_channel::Sender<ChatEvent>,
+    pub(super) cancel: CancellationToken,
+    pub(super) agent: Option<String>,
+}
+
+impl BackendInteraction for ChatInteraction {
+    fn request_form(
+        &self,
+        request: BackendFormRequest,
+    ) -> AgentResult<Option<BackendFormResponse>> {
+        let (reply, rx) = mpsc::channel();
+        let id = NEXT_APPROVAL.fetch_add(1, Ordering::Relaxed);
+        if self
+            .events
+            .send_blocking(ChatEvent::Form {
+                id,
+                agent: self.agent.clone(),
+                request,
+                reply,
+            })
+            .is_err()
+        {
+            return Ok(None);
+        }
+        loop {
+            if self.cancel.is_cancelled() {
+                return Ok(None);
+            }
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(response) => return Ok(response),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
+    }
+}
+
+pub(super) struct BackgroundInteraction;
+
+impl BackendInteraction for BackgroundInteraction {
+    fn request_form(
+        &self,
+        request: BackendFormRequest,
+    ) -> AgentResult<Option<BackendFormResponse>> {
+        let mut values = std::collections::BTreeMap::new();
+        for field in &request.fields {
+            if let Some(default) = &field.default_value {
+                values.insert(field.id.clone(), default.clone());
+            } else if field.required {
+                return Err(AgentError::InvalidEvent(format!(
+                    "后台回合无法填写交互字段：{}",
+                    field.label
+                )));
+            }
+        }
+        Ok(Some(BackendFormResponse { values }))
+    }
+}
+
+pub(super) fn open_external_url(url: &str) -> Result<(), String> {
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持 http/https 链接".into());
+    }
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开浏览器：{error}"))
+}
+
 pub(super) fn truncate_chars(value: &str, limit: usize) -> String {
     let mut chars = value.chars();
     let truncated: String = chars.by_ref().take(limit).collect();
@@ -453,5 +578,43 @@ mod sandbox_first_tests {
                 .approve("developer.sandbox.set", &sandbox_set)
                 .unwrap()
         );
+    }
+    #[test]
+    fn background_interaction_uses_defaults_and_rejects_missing_required() {
+        use pg_agent_core::{BackendFormField, BackendFormOrigin};
+        let field = |id: &str, required: bool, default: Option<&str>| BackendFormField {
+            id: id.into(),
+            label: id.into(),
+            description: None,
+            options: Vec::new(),
+            secret: false,
+            required,
+            default_value: default.map(str::to_owned),
+        };
+        let request = |fields: Vec<BackendFormField>| BackendFormRequest {
+            origin: BackendFormOrigin::Elicitation {
+                server: "srv".into(),
+                mode: "form".into(),
+            },
+            title: "t".into(),
+            description: String::new(),
+            fields,
+            url: None,
+        };
+        let response = BackgroundInteraction
+            .request_form(request(vec![
+                field("a", true, Some("x")),
+                field("b", false, None),
+            ]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.values.get("a").map(String::as_str), Some("x"));
+        assert!(!response.values.contains_key("b"));
+        assert!(
+            BackgroundInteraction
+                .request_form(request(vec![field("q", true, None)]))
+                .is_err()
+        );
+        assert!(open_external_url("javascript:alert(1)").is_err());
     }
 }

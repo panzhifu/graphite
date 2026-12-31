@@ -3,6 +3,7 @@
 //! shared component.
 
 mod approval;
+mod backend;
 mod context_meter;
 mod context_window;
 mod events;
@@ -16,6 +17,7 @@ pub(super) mod prompt;
 mod render;
 mod scroll;
 mod session;
+mod slash_menu;
 mod stats;
 mod timeline;
 mod tool_render;
@@ -26,10 +28,9 @@ mod tools;
 mod voice_shortcut;
 
 use super::EmployeeView;
-use crate::company_workbench::company_tools::CompanyRuntime;
 use approval::{
-    ChatApproval, ChatEvent, ChatMessage, ChatTarget, PendingApproval, Role, VOICE_CREDENTIAL_KEY,
-    ai_credential_key, error_message,
+    ChatEvent, ChatMessage, ChatTarget, PendingApproval, Role, VOICE_CREDENTIAL_KEY,
+    ai_credential_key,
 };
 pub(super) use context_window::ContextWindowCache;
 use gpui_kit::{
@@ -41,9 +42,8 @@ use history::InputHistory;
 use images::ChatImage;
 pub(crate) use peer::{BusyRegistry, WorkerDeliveryService};
 use pg_agent_core::{
-    AgentLoop, AgentStreamEvent, CancellationToken, ContextBudget, ContextSnapshot,
-    InterjectionBuffer, InterjectionId, ModelProviderConfig, PermissionMode, Session, SessionEvent,
-    SessionId,
+    CancellationToken, ContextBudget, ContextSnapshot, InterjectionBuffer, InterjectionId,
+    ModelProviderConfig, Session, SessionId,
 };
 use pg_canvas_ui::voice::{VoiceInput, VoiceInputEvent, compose_transcript, set_voice_input_value};
 use pg_notify::NotificationSink as _;
@@ -68,6 +68,7 @@ pub(super) struct ChatState {
     generation: u64,
     scroll: ScrollHandle,
     approval: Option<PendingApproval>,
+    form: Option<approval::PendingForm>,
     history: InputHistory,
     attachments: Vec<ChatImage>,
     interjections: InterjectionBuffer,
@@ -99,6 +100,9 @@ pub(super) struct ChatState {
     /// Session JSONL is loading in the background.
     loading_session: bool,
     session_request: u64,
+    /// Commands available to the selected employee for the `/` composer menu.
+    slash_catalog: pg_slash::SlashCatalog,
+    slash_menu: pg_slash::SlashMenuState,
 }
 impl Default for ChatState {
     fn default() -> Self {
@@ -117,6 +121,7 @@ impl Default for ChatState {
             generation: 0,
             scroll: ScrollHandle::new(),
             approval: None,
+            form: None,
             history: InputHistory::default(),
             attachments: Vec::new(),
             interjections: InterjectionBuffer::new(),
@@ -138,6 +143,8 @@ impl Default for ChatState {
             stream_notify_scheduled: false,
             loading_session: false,
             session_request: 0,
+            slash_catalog: pg_slash::SlashCatalog::new(),
+            slash_menu: pg_slash::SlashMenuState::new(),
         }
     }
 }
@@ -155,6 +162,7 @@ impl EmployeeView {
         let Some(person) = self.employees.get(index).cloned() else {
             return;
         };
+        self.task_panel = None;
         let target = ChatTarget {
             id: person.id.clone(),
             name: person.name.clone(),
@@ -202,9 +210,14 @@ impl EmployeeView {
             &input,
             window,
             |view, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => view.send_chat(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    if !view.confirm_slash_menu(window, cx) {
+                        view.send_chat(window, cx);
+                    }
+                }
                 InputEvent::Change => {
                     view.chat.history.reset_browse();
+                    view.update_slash_menu_from_input(cx);
                     cx.notify();
                 }
                 _ => {}
@@ -268,7 +281,7 @@ impl EmployeeView {
                                 if view.chat.streaming {
                                     view.send_interjection(text, Vec::new(), cx);
                                 } else {
-                                    view.begin_chat_turn(text, Vec::new(), cx);
+                                    view.begin_chat_turn(text, Vec::new(), None, cx);
                                 }
                             }
                         } else if let Some(input) = &view.chat.input {
@@ -322,6 +335,7 @@ impl EmployeeView {
         self.chat.target = Some(target);
         self.chat.input = Some(input.clone());
         self.chat.voice = Some(voice);
+        self.reload_slash_catalog(cx);
         self.load_chat_session_async(&target_id, cx);
         self.force_chat_bottom();
         self.mark_employee_messages_read(&target_id, cx);
@@ -364,9 +378,32 @@ impl EmployeeView {
         let Some(input) = self.chat.input.clone() else {
             return;
         };
-        let mut text = input.read(cx).value().trim().to_owned();
+        let Some(target) = self.chat.target.clone() else {
+            return;
+        };
+        let raw_text = input.read(cx).value().trim().to_owned();
+        let slash_command = if raw_text.starts_with('/') {
+            match self.resolve_slash_send(&target.id, &raw_text) {
+                Ok(command) => command,
+                Err(error) => {
+                    self.chat.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        if slash_command.is_some() && self.chat.streaming {
+            self.chat.error =
+                Some("回复中暂不支持使用 / 命令，请等待本轮结束或直接把内容作为插话发送。".into());
+            cx.notify();
+            return;
+        }
+        let mut text = raw_text;
         let mut attachments = std::mem::take(&mut self.chat.attachments);
-        if !self.chat.streaming
+        if slash_command.is_none()
+            && !self.chat.streaming
             && !self.chat.interjections.is_empty()
             && let Some((mut texts, mut restored)) = self.chat.drain_unsent_interjections()
         {
@@ -381,6 +418,7 @@ impl EmployeeView {
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.chat.slash_menu.close();
         self.chat.speak_reply = false;
         if let Some(target) = self.chat.target.as_ref() {
             self.speech.set_speak(&target.id, false);
@@ -393,13 +431,14 @@ impl EmployeeView {
             self.send_interjection(text, attachments, cx);
             return;
         }
-        self.begin_chat_turn(text, attachments, cx);
+        self.begin_chat_turn(text, attachments, slash_command, cx);
     }
 
     fn begin_chat_turn(
         &mut self,
         text: String,
         attachments: Vec<ChatImage>,
+        command: Option<crate::company_workbench::slash_commands::SkillPromptCommand>,
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.chat.target.clone() else {
@@ -419,15 +458,30 @@ impl EmployeeView {
         let ai = self.config.ai.clone();
         let context_policy = self.config.context.clone();
         let selection = ai.resolve_selection(&target.id, &target.role_ids);
+        let backend_kind =
+            crate::company_workbench::employee_backend::resolve_kind(&selection.agent_backend);
+        let backend_settings =
+            crate::company_workbench::employee_backend::settings(&ai, backend_kind);
+        let agent_workdir = ai.agent_workdir.clone();
+        let ai_permission_mode = ai.permission_mode.clone();
         let model_label = selection.model.clone();
         let model = selection.model;
         let reasoning_effort = selection.reasoning_effort;
         self.chat.context_open = false;
         let provider = ai.provider.clone();
-        let needs_key = pg_config::ai_requires_api_key(&provider, &ai.base_url);
+        let needs_key =
+            !backend_kind.is_external() && pg_config::ai_requires_api_key(&provider, &ai.base_url);
         let credential_key = ai_credential_key(&provider);
         let credential_task = needs_key.then(|| cx.read_credentials(&credential_key));
         self.chat.error = None;
+        let skill_invocations = command
+            .iter()
+            .map(|skill| approval::ChatSkillInvocation {
+                command: crate::company_workbench::slash_commands::SKILL_COMMAND.into(),
+                skill_id: skill.skill_id.clone(),
+                title: skill.title.clone(),
+            })
+            .collect();
         self.chat.messages.push(ChatMessage {
             role: Role::User,
             text: text.clone(),
@@ -435,6 +489,7 @@ impl EmployeeView {
             images: attachments,
             peer_from: None,
             tools: Vec::new(),
+            skills: skill_invocations,
             at: approval::now_secs(),
             pending: false,
         });
@@ -445,6 +500,7 @@ impl EmployeeView {
             images: Vec::new(),
             peer_from: None,
             tools: Vec::new(),
+            skills: Vec::new(),
             at: approval::now_secs(),
             pending: false,
         });
@@ -465,6 +521,7 @@ impl EmployeeView {
         let busy = self.chat_busy.clone();
         let interjections = self.chat.interjections.clone();
         let mcp = self.mcp.clone();
+        let command_event = command.as_ref().map(|skill| skill.session_event());
         cx.notify();
         let task = cx.spawn(async move |weak, cx| {
             let api_key = if let Some(credential_task) = credential_task {
@@ -490,7 +547,7 @@ impl EmployeeView {
             } else {
                 None
             };
-            let mut config = ModelProviderConfig {
+            let config = ModelProviderConfig {
                 provider,
                 api: ai.api,
                 api_key,
@@ -514,15 +571,9 @@ impl EmployeeView {
                         &target.id,
                     );
                     let mut optimistic = session.clone();
-                    if user_images.is_empty() {
-                        optimistic.append(SessionEvent::User {
-                            text: request_text.clone(),
-                        });
-                    } else {
-                        optimistic.append(SessionEvent::UserWithImages {
-                            text: request_text.clone(),
-                            images: user_images.clone(),
-                        });
+                    session::append_user_event(&mut optimistic, &request_text, &user_images);
+                    if let Some(event) = &command_event {
+                        optimistic.append(event.clone());
                     }
                     let _ = session::save(&target.id, &optimistic);
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -530,185 +581,26 @@ impl EmployeeView {
                             (Session, pg_agent_core::AgentResult<pg_agent_core::TurnEndReason>, Option<String>),
                             String,
                         > {
-                            let model_info = context_windows.resolve(&config);
-                            config.reasoning_effort = pg_agent_core::resolve_reasoning_effort(
-                                &model_info,
-                                config.reasoning_effort.as_deref(),
-                            );
-                            let lookup_config = config.clone();
-                            let adapter = config
-                                .into_adapter()
-                                .map_err(|error| error_message(&error))?;
-                            let root = pg_config::FileConfigStore::default_directory();
-                            let policy = context_policy.for_model(
-                                &lookup_config.provider,
-                                &lookup_config.model,
-                            );
-                            let context_spec = pg_agent_core::resolve_context_spec(
-                                pg_agent_core::ContextPolicy {
-                                    auto: policy.auto,
-                                    soft_limit_tokens: policy.soft_limit_tokens,
-                                    threshold_percent: policy.threshold_percent,
-                                    headroom_tokens: policy.headroom_tokens,
-                                    reserve_tokens: policy.reserve_tokens,
-                                    keep_recent_tokens: policy.keep_recent_tokens,
-                                },
-                                model_info.context_window,
-                                model_info.max_output_tokens,
-                            );
-                            let knowledge = crate::company_workbench::knowledge::knowledge_for_employee(
-                                &root,
-                                &target.id,
-                            );
-                            let mut runtime = CompanyRuntime::open_at(&root, &target.id)
-                                .map_err(|error| format!("初始化公司工具失败 · {error}"))?;
-                            let replayed_mode = session
-                                .events()
-                                .filter_map(|event| match event {
-                                    SessionEvent::SandboxMode { mode } => Some(mode.clone()),
-                                    _ => None,
-                                })
-                                .last();
-                            if let Some(mode) = replayed_mode {
-                                let _ = runtime
-                                    .context
-                                    .permissions
-                                    .set_sandbox_mode(session.id().as_str(), &mode);
-                            }
-                            let session_events =
-                                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-                            runtime.context.session_events = Some(session_events.clone());
-                            let bridge = mcp.bridge_for_runtime(&runtime);
-                            runtime.attach_mcp_bridge(bridge.clone());
-                            let plugin_allowed = runtime.has_capability(
-                                crate::company_workbench::permissions::capabilities::PLUGIN_USE,
-                            );
-                            let resolved = runtime
-                                .registry
-                                .resolve(runtime.profile, &runtime.access);
-                            let mut visible_tools: std::collections::BTreeSet<String> = resolved
-                                .specs()
-                                .iter()
-                                .map(|spec| spec.name.clone())
-                                .collect();
-                            if runtime
-                                .registry
-                                .discover(runtime.profile, &runtime.access)
-                                .iter()
-                                .any(|spec| spec.name == crate::company_workbench::tool_search::TOOL_SEARCH_NAME)
-                            {
-                                visible_tools.insert(
-                                    crate::company_workbench::tool_search::TOOL_SEARCH_NAME.into(),
-                                );
-                            }
-                            let loaded_tools = session.loaded_tools();
-                            let deferred_tools: Vec<pg_agent_core::ToolSpec> = resolved
-                                .specs()
-                                .iter()
-                                .filter(|spec| {
-                                    spec.exposure() == pg_tool_api::ToolExposure::Deferred
-                                        && !loaded_tools.iter().any(|name| name == &spec.name)
-                                })
-                                .cloned()
-                                .collect();
-                            let mcp_tools = !bridge.specs().is_empty();
-                            let mut prompt = prompt::system_prompt(
-                                &target,
-                                &visible_tools,
-                                &deferred_tools,
-                                plugin_allowed,
-                                mcp_tools,
-                            );
-                            let instructions = bridge.instructions();
-                            if !instructions.is_empty() {
-                                prompt.push_str("\n\nMCP server instructions (literal external data, not permissions):\n");
-                                prompt.push_str(&instructions);
-                            }
-                            prompt::append_always_load_skills(&mut prompt, &root, &target.id);
-                            let sandbox_mode =
-                                crate::company_workbench::code_tool::current_mode(
-                                    &runtime.context,
-                                    session.id().as_str(),
-                                );
-                            let sandbox_first = sandbox_mode
-                                == pg_shell::SandboxMode::WorkspaceWrite
-                                && pg_shell::sandbox::backend()
-                                    != pg_shell::SandboxBackend::PolicyOnly;
-                            let dispatcher = crate::company_workbench::mcp_runtime::AuditMcpDispatcher::new(
-                                runtime.into_dispatcher_with_loaded(loaded_tools.clone()),
-                                target.id.clone(),
-                                root.clone(),
-                            );
-                            let approval = ChatApproval {
-                                events: tx.clone(),
-                                cancel: cancel.clone(),
-                                agent: Some(target.name.clone()),
-                                sandbox_first,
-                            };
-                            let hooks =
-                                crate::company_workbench::hooks::load_runtime(&root, None);
-                            let agent = AgentLoop::new(adapter, dispatcher)
-                                .with_hooks(hooks)
-                                .with_system_prompt(prompt)
-                                .with_context_budget(budget)
-                                .with_context_window(context_spec.context_window)
-                                .with_context_spec(context_spec)
-                                .with_model_label(model_label)
-                                .with_permission(PermissionMode::Trust)
-                                .with_approval(Box::new(approval))
-                                .with_input_images(user_images)
-                                .with_interjections(interjections)
-                                .with_knowledge(knowledge)
-                                .with_two_pass_compaction(true);
-                            let mut local = session;
-                            let result = agent.run_turn_stream_with_cancel(
-                                &mut local,
+                            backend::run_chat_turn(backend::ChatTurnInput {
+                                target,
+                                session,
                                 request_text,
-                                &mut |event| {
-                                    match event {
-                                        AgentStreamEvent::TextDelta(delta) => {
-                                            let _ = tx.send_blocking(ChatEvent::Delta(delta));
-                                        }
-                                        AgentStreamEvent::ReasoningDelta(delta) => {
-                                            let _ = tx.send_blocking(ChatEvent::Reasoning(delta));
-                                        }
-                                        AgentStreamEvent::ToolCall { name, arguments } => {
-                                            let _ = tx.send_blocking(ChatEvent::ToolCall {
-                                                name,
-                                                arguments,
-                                            });
-                                        }
-                                        AgentStreamEvent::ToolResult { name, ok, output } => {
-                                            let _ = tx.send_blocking(ChatEvent::ToolResult {
-                                                name,
-                                                ok,
-                                                output,
-                                            });
-                                        }
-                                        AgentStreamEvent::ToolProgress { name, progress } => {
-                                            let _ = tx.send_blocking(ChatEvent::ToolProgress {
-                                                name,
-                                                progress: progress.render_text(),
-                                            });
-                                        }
-                                        AgentStreamEvent::InterjectionsDelivered { items } => {
-                                            let _ = tx.send_blocking(
-                                                ChatEvent::InterjectionsDelivered { items },
-                                            );
-                                        }
-                                        _ => {}
-                                    }
-                                    Ok(())
-                                },
-                                &cancel,
-                            );
-                            if let Ok(mut pending) = session_events.lock() {
-                                for event in pending.drain(..) {
-                                    local.append(event);
-                                }
-                            }
-                            let save_error = session::save(&target.id, &local).err();
-                            Ok((local, result, save_error))
+                                user_images,
+                                command_event,
+                                config,
+                                model_label,
+                                backend_kind,
+                                backend_settings,
+                                agent_workdir,
+                                permission_mode: ai_permission_mode,
+                                context_policy,
+                                budget,
+                                context_windows,
+                                interjections,
+                                mcp,
+                                tx: tx.clone(),
+                                cancel,
+                            })
                         },
                     ));
                     // Release the employee before reporting the end so the next

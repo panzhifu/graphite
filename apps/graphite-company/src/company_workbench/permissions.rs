@@ -309,6 +309,7 @@ impl CompanyPermissions {
         connection
             .execute_batch(SCHEMA)
             .map_err(|error| sqlite("initializing company permission schema", error))?;
+        crate::company_workbench::orchestration::init_schema(&connection)?;
         let mut store = Self { connection };
         store.seed_defaults()?;
         Ok(store)
@@ -579,6 +580,26 @@ impl CompanyPermissions {
             .transaction()
             .map_err(|error| sqlite("starting audit record", error))?;
         audit(&tx, &actor, target, action, capability, detail)?;
+        let event = crate::company_workbench::orchestration::CompanyEvent::new(
+            "audit.recorded",
+            target,
+            serde_json::json!({
+                "actor": actor,
+                "target": target,
+                "action": action,
+                "capability": capability,
+                "detail": detail,
+            }),
+        );
+        let batch = crate::company_workbench::orchestration::CommitBatch {
+            events: vec![event],
+            ..Default::default()
+        };
+        crate::company_workbench::orchestration::commit_in(
+            &tx,
+            &batch,
+            crate::company_workbench::orchestration::now_secs(),
+        )?;
         tx.commit()
             .map_err(|error| sqlite("committing audit record", error))
     }

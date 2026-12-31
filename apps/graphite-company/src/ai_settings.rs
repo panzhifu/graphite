@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString,
     Styled, WeakEntity, Window,
     component::{
-        ActiveTheme,
+        ActiveTheme, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
@@ -89,6 +89,16 @@ fn parse_overrides(text: &str) -> Result<Vec<AiEmployeeOverride>, String> {
             .is_some_and(|model| model.trim().is_empty())
         {
             return Err("model 不能为空字符串，跟随全局模型请省略该字段".into());
+        }
+        if let Some(backend) = entry.agent_backend.as_deref() {
+            if backend.trim().is_empty() {
+                return Err("agent_backend 不能为空字符串，跟随全局后端请省略该字段".into());
+            }
+            if pg_agent_core::AgentBackendKind::parse(backend).is_none() {
+                return Err(format!(
+                    "未知 agent_backend：{backend}（可选 builtin / claude-code / codex / acp）"
+                ));
+            }
         }
     }
     Ok(overrides)
@@ -243,4 +253,73 @@ fn overrides_form<T: 'static>(
         container = container.child(div().text_xs().text_color(color).child(text));
     }
     container.into_any_element()
+}
+
+type AgentAction<T> = Rc<dyn Fn(&mut T, &mut Context<T>)>;
+type AgentKindAction<T> = Rc<dyn Fn(&mut T, &str, &mut Context<T>)>;
+
+/// External agent CLI controls: probe install/auth/model catalog/usage, open a
+/// terminal for login, or launch the CLI self-update flow.
+pub(crate) fn agent_environment_group<T: 'static>(
+    weak: &WeakEntity<T>,
+    probe: impl Fn(&mut T, &mut Context<T>) + 'static,
+    login: impl Fn(&mut T, &str, &mut Context<T>) + 'static,
+    update: impl Fn(&mut T, &str, &mut Context<T>) + 'static,
+) -> SettingGroup {
+    let probe = Rc::new(probe) as AgentAction<T>;
+    let login = Rc::new(login) as AgentKindAction<T>;
+    let update = Rc::new(update) as AgentKindAction<T>;
+    let weak = weak.clone();
+    let item = SettingItem::render(move |_, _, _| {
+        let probe_button = {
+            let weak = weak.clone();
+            let probe = probe.clone();
+            Button::new("agent-env-probe")
+                .small()
+                .label("检测外部 Agent 环境")
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |view, cx| probe(view, cx));
+                })
+        };
+        let kind_button = |id: &'static str,
+                           label: &'static str,
+                           kind: &'static str,
+                           action: AgentKindAction<T>| {
+            let weak = weak.clone();
+            let action = action.clone();
+            let kind = kind.to_owned();
+            Button::new(id)
+                .small()
+                .label(label)
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |view, cx| action(view, &kind, cx));
+                })
+        };
+        let login_claude = kind_button(
+            "agent-login-claude",
+            "登录 Claude Code",
+            "claude-code",
+            login.clone(),
+        );
+        let login_codex = kind_button("agent-login-codex", "登录 Codex", "codex", login.clone());
+        let update_claude = kind_button(
+            "agent-update-claude",
+            "更新 Claude Code",
+            "claude-code",
+            update.clone(),
+        );
+        let update_codex = kind_button("agent-update-codex", "更新 Codex", "codex", update.clone());
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(probe_button)
+            .child(login_claude)
+            .child(login_codex)
+            .child(update_claude)
+            .child(update_codex)
+            .into_any_element()
+    })
+    .keywords(["外部 Agent", "检测", "登录", "更新", "Claude", "Codex"]);
+    SettingGroup::new().title("外部 Agent 环境").item(item)
 }

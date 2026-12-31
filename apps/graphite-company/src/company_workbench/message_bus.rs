@@ -18,42 +18,13 @@ use super::permissions::{
 use crate::company_workbench::sqlite::error::sqlite;
 
 mod auto_turns;
+mod events;
+mod query;
+mod schema;
 pub use auto_turns::reset_employee_auto_turns;
+use schema::SCHEMA;
 
 pub const MAX_BODY_CHARS: usize = 8_000;
-
-const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS company_messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    thread_id INTEGER NOT NULL DEFAULT 0,
-    reply_to_id INTEGER,
-    sender_employee_id TEXT NOT NULL,
-    body TEXT NOT NULL,
-    task_id TEXT,
-    created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS company_message_deliveries (
-    message_id INTEGER NOT NULL,
-    recipient_employee_id TEXT NOT NULL,
-    status TEXT NOT NULL,
-    error TEXT,
-    created_at INTEGER NOT NULL,
-    delivered_at INTEGER,
-    completed_at INTEGER,
-    priority INTEGER NOT NULL DEFAULT 0,
-    read_at INTEGER,
-    PRIMARY KEY (message_id, recipient_employee_id)
-);
-CREATE TABLE IF NOT EXISTS company_employee_auto_turns (
-    employee_id TEXT PRIMARY KEY,
-    turns INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_company_message_deliveries_recipient
-    ON company_message_deliveries(recipient_employee_id, status);
-CREATE INDEX IF NOT EXISTS idx_company_messages_thread
-    ON company_messages(thread_id, id);
-"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryRecord {
@@ -261,16 +232,7 @@ impl MessageBus {
         connection
             .execute_batch(SCHEMA)
             .map_err(|error| sqlite("initializing message bus schema", error))?;
-        // Existing databases created before unread/priority support: add the
-        // columns once; an already-present column returns a harmless error.
-        let _ = connection.execute(
-            "ALTER TABLE company_message_deliveries ADD COLUMN read_at INTEGER",
-            [],
-        );
-        let _ = connection.execute(
-            "ALTER TABLE company_message_deliveries ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
+        crate::company_workbench::orchestration::init_schema(&connection)?;
         Ok(Self { connection })
     }
 
@@ -337,6 +299,16 @@ impl MessageBus {
             )
             .map_err(|error| sqlite("inserting message delivery", error))?;
         }
+        events::commit_created(
+            &tx,
+            message_id,
+            message_id,
+            sender_employee_id,
+            recipients,
+            task_id,
+            priority,
+            created,
+        )?;
         tx.commit()
             .map_err(|error| sqlite("committing message insert", error))?;
         Ok((message_id, message_id, recipients.to_vec()))
@@ -387,7 +359,12 @@ impl MessageBus {
     }
 
     pub fn requeue_processing(&self, message_id: i64, recipient: &str) -> AppResult<()> {
-        self.connection
+        let now = now();
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| sqlite("starting requeue transaction", error))?;
+        let changed = tx
             .execute(
                 "UPDATE company_message_deliveries
                  SET status = 'queued', error = NULL, delivered_at = NULL, completed_at = NULL
@@ -395,7 +372,20 @@ impl MessageBus {
                 params![message_id, recipient],
             )
             .map_err(|error| sqlite("requeuing processing delivery", error))?;
+        if changed > 0 {
+            events::commit_requeued(&tx, message_id, recipient, now)?;
+        }
+        tx.commit()
+            .map_err(|error| sqlite("committing requeue", error))?;
         Ok(())
+    }
+
+    pub fn delivery_job(
+        &self,
+        message_id: i64,
+        recipient: &str,
+    ) -> AppResult<Option<(QueuedDelivery, String)>> {
+        events::delivery_job(&self.connection, message_id, recipient)
     }
 
     pub fn unread_counts(&self) -> AppResult<std::collections::HashMap<String, usize>> {
@@ -439,18 +429,25 @@ impl MessageBus {
     }
 
     pub fn mark_processing(&self, message_id: i64, recipient: &str) -> AppResult<()> {
-        let changed = self
+        let now = now();
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(|error| sqlite("starting processing transaction", error))?;
+        let changed = tx
             .execute(
                 "UPDATE company_message_deliveries
                  SET status = 'processing', error = NULL, delivered_at = ?1, completed_at = NULL
                  WHERE message_id = ?2 AND recipient_employee_id = ?3",
-                params![now(), message_id, recipient],
+                params![now, message_id, recipient],
             )
             .map_err(|error| sqlite("marking message processing", error))?;
         if changed != 1 {
             return Err(invalid("消息投递记录不存在"));
         }
+        events::commit_processing(&tx, message_id, recipient, now)?;
+        tx.commit()
+            .map_err(|error| sqlite("committing message processing", error))?;
         Ok(())
     }
 
@@ -506,6 +503,14 @@ impl MessageBus {
             params![reply_id, sender_employee_id, completed],
         )
         .map_err(|error| sqlite("inserting reply delivery", error))?;
+        events::commit_replied(
+            &tx,
+            message_id,
+            recipient_employee_id,
+            reply_id,
+            thread_id,
+            completed,
+        )?;
         tx.commit()
             .map_err(|error| sqlite("committing message reply", error))?;
         Ok(reply_id)
@@ -513,34 +518,48 @@ impl MessageBus {
 
     pub fn mark_failed(&self, message_id: i64, recipient: &str, error: &str) -> AppResult<()> {
         let error: String = error.chars().take(500).collect();
-        let changed = self
+        let now = now();
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(|error| sqlite("starting failure transaction", error))?;
+        let changed = tx
             .execute(
                 "UPDATE company_message_deliveries
                  SET status = 'failed', error = ?1, completed_at = ?2
                  WHERE message_id = ?3 AND recipient_employee_id = ?4",
-                params![error, now(), message_id, recipient],
+                params![error, now, message_id, recipient],
             )
             .map_err(|error| sqlite("marking message failed", error))?;
         if changed != 1 {
             return Err(invalid("消息投递记录不存在"));
         }
+        events::commit_failed(&tx, message_id, recipient, &error, now)?;
+        tx.commit()
+            .map_err(|error| sqlite("committing message failure", error))?;
         Ok(())
     }
 
     pub fn mark_cancelled(&self, message_id: i64, recipient: &str) -> AppResult<()> {
-        let changed = self
+        let now = now();
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(|error| sqlite("starting cancellation transaction", error))?;
+        let changed = tx
             .execute(
                 "UPDATE company_message_deliveries
                  SET status = 'cancelled', error = NULL, completed_at = ?1
                  WHERE message_id = ?2 AND recipient_employee_id = ?3",
-                params![now(), message_id, recipient],
+                params![now, message_id, recipient],
             )
             .map_err(|error| sqlite("marking message cancelled", error))?;
         if changed != 1 {
             return Err(invalid("消息投递记录不存在"));
         }
+        events::commit_cancelled(&tx, message_id, recipient, now)?;
+        tx.commit()
+            .map_err(|error| sqlite("committing message cancellation", error))?;
         Ok(())
     }
 
@@ -584,8 +603,12 @@ impl MessageBus {
     }
 
     pub fn reset_for_retry(&mut self, message_id: i64, recipient: &str) -> AppResult<()> {
-        let changed = self
+        let now = now();
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(|error| sqlite("starting retry transaction", error))?;
+        let changed = tx
             .execute(
                 "UPDATE company_message_deliveries
                  SET status = 'queued', error = NULL, delivered_at = NULL, completed_at = NULL
@@ -596,177 +619,30 @@ impl MessageBus {
         if changed != 1 {
             return Err(invalid("只能重试已失败或已取消的投递"));
         }
+        let info: Option<(i64, String, Option<String>)> = tx
+            .query_row(
+                "SELECT thread_id, sender_employee_id, task_id FROM company_messages WHERE id = ?1",
+                params![message_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|error| sqlite("reading retry message", error))?;
+        if let Some((thread_id, sender_employee_id, task_id)) = info {
+            let priority = events::delivery_priority(&tx, message_id, recipient)?;
+            events::commit_retry_queued(
+                &tx,
+                message_id,
+                thread_id,
+                &sender_employee_id,
+                recipient,
+                task_id.as_deref(),
+                priority,
+                now,
+            )?;
+        }
+        tx.commit()
+            .map_err(|error| sqlite("committing retry reset", error))?;
         Ok(())
-    }
-
-    pub fn query(
-        &self,
-        actor: &str,
-        scope: &str,
-        thread_id: Option<i64>,
-        status: Option<&str>,
-        limit: usize,
-    ) -> AppResult<Vec<MessageRecord>> {
-        let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
-        let mut sql = String::from(
-            "SELECT m.id, m.thread_id, m.reply_to_id, m.sender_employee_id, m.body, m.created_at,
-                    (SELECT p.sender_employee_id FROM company_messages p WHERE p.id = m.reply_to_id),
-                    m.task_id
-             FROM company_messages m WHERE ",
-        );
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
-        match scope {
-            "inbox" => {
-                sql.push_str(
-                    "EXISTS (SELECT 1 FROM company_message_deliveries d
-                     WHERE d.message_id = m.id AND d.recipient_employee_id = ?",
-                );
-                values.push(actor.to_owned().into());
-                if let Some(status) = status {
-                    sql.push_str(" AND d.status = ?");
-                    values.push(status.to_owned().into());
-                }
-                sql.push(')');
-            }
-            "sent" => {
-                sql.push_str("m.sender_employee_id = ?");
-                values.push(actor.to_owned().into());
-                if let Some(status) = status {
-                    sql.push_str(
-                        " AND EXISTS (SELECT 1 FROM company_message_deliveries d
-                         WHERE d.message_id = m.id AND d.status = ?)",
-                    );
-                    values.push(status.to_owned().into());
-                }
-            }
-            "thread" => {
-                let Some(thread_id) = thread_id else {
-                    return Err(invalid("scope=thread 需要 thread_id"));
-                };
-                sql.push_str(
-                    "m.thread_id = ?
-                     AND EXISTS (SELECT 1 FROM company_messages x
-                         JOIN company_message_deliveries xd ON x.id = xd.message_id
-                         WHERE x.thread_id = m.thread_id
-                           AND (x.sender_employee_id = ? OR xd.recipient_employee_id = ?))",
-                );
-                values.push(thread_id.into());
-                values.push(actor.to_owned().into());
-                values.push(actor.to_owned().into());
-                if let Some(status) = status {
-                    sql.push_str(
-                        " AND EXISTS (SELECT 1 FROM company_message_deliveries d
-                         WHERE d.message_id = m.id AND d.status = ?)",
-                    );
-                    values.push(status.to_owned().into());
-                }
-            }
-            other => return Err(invalid(format!("未知的消息查询范围：{other}"))),
-        }
-        if scope == "thread" {
-            sql.push_str(" ORDER BY m.id ASC LIMIT ?");
-        } else {
-            sql.push_str(" ORDER BY m.id DESC LIMIT ?");
-        }
-        values.push(limit.into());
-        let mut statement = self
-            .connection
-            .prepare(&sql)
-            .map_err(|error| sqlite("preparing message query", error))?;
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                Ok(MessageRecord {
-                    message_id: row.get(0)?,
-                    thread_id: row.get(1)?,
-                    reply_to_id: row.get(2)?,
-                    reply_to_sender_id: row.get(6)?,
-                    sender_employee_id: row.get(3)?,
-                    body: row.get(4)?,
-                    created_at: row.get(5)?,
-                    task_id: row.get(7)?,
-                    task_title: None,
-                    task_status: None,
-                    deliveries: Vec::new(),
-                })
-            })
-            .map_err(|error| sqlite("querying messages", error))?;
-        let mut messages = Vec::new();
-        for row in rows {
-            let mut message = row.map_err(|error| sqlite("reading message row", error))?;
-            message.deliveries = self.deliveries(message.message_id)?;
-            messages.push(message);
-        }
-        Ok(messages)
-    }
-
-    /// Recent messages involving one employee (sent or received), for UI.
-    pub fn involving(&self, employee_id: &str, limit: usize) -> AppResult<Vec<MessageRecord>> {
-        let limit = i64::try_from(limit.clamp(1, 200)).unwrap_or(200);
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT m.id, m.thread_id, m.reply_to_id, m.sender_employee_id, m.body, m.created_at,
-                        (SELECT p.sender_employee_id FROM company_messages p WHERE p.id = m.reply_to_id),
-                        m.task_id
-                 FROM company_messages m
-                 WHERE m.sender_employee_id = ?1
-                    OR EXISTS (SELECT 1 FROM company_message_deliveries d
-                               WHERE d.message_id = m.id AND d.recipient_employee_id = ?1)
-                 ORDER BY m.id DESC LIMIT ?2",
-            )
-            .map_err(|error| sqlite("preparing employee messages", error))?;
-        let rows = statement
-            .query_map(params![employee_id, limit], |row| {
-                Ok(MessageRecord {
-                    message_id: row.get(0)?,
-                    thread_id: row.get(1)?,
-                    reply_to_id: row.get(2)?,
-                    reply_to_sender_id: row.get(6)?,
-                    sender_employee_id: row.get(3)?,
-                    body: row.get(4)?,
-                    created_at: row.get(5)?,
-                    task_id: row.get(7)?,
-                    task_title: None,
-                    task_status: None,
-                    deliveries: Vec::new(),
-                })
-            })
-            .map_err(|error| sqlite("querying employee messages", error))?;
-        let mut messages = Vec::new();
-        for row in rows {
-            let mut message = row.map_err(|error| sqlite("reading employee message", error))?;
-            message.deliveries = self.deliveries(message.message_id)?;
-            messages.push(message);
-        }
-        Ok(messages)
-    }
-
-    fn deliveries(&self, message_id: i64) -> AppResult<Vec<DeliveryRecord>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT recipient_employee_id, status, error, created_at, delivered_at, completed_at
-                 FROM company_message_deliveries
-                 WHERE message_id = ?1 ORDER BY recipient_employee_id",
-            )
-            .map_err(|error| sqlite("preparing message deliveries", error))?;
-        let rows = statement
-            .query_map(params![message_id], |row| {
-                Ok(DeliveryRecord {
-                    recipient_employee_id: row.get(0)?,
-                    status: row.get(1)?,
-                    error: row.get(2)?,
-                    created_at: row.get(3)?,
-                    delivered_at: row.get(4)?,
-                    completed_at: row.get(5)?,
-                })
-            })
-            .map_err(|error| sqlite("querying message deliveries", error))?;
-        let mut deliveries = Vec::new();
-        for row in rows {
-            deliveries.push(row.map_err(|error| sqlite("reading message delivery", error))?);
-        }
-        Ok(deliveries)
     }
 }
 

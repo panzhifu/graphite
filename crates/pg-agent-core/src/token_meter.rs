@@ -158,6 +158,7 @@ pub(crate) fn estimate_message(message: &Message) -> usize {
             name, arguments, ..
         } => call_tokens(name, arguments),
         Message::ToolResult { name, output, .. } => result_tokens(name, output),
+        Message::RemoteCompaction { .. } => 64,
     }
 }
 
@@ -202,11 +203,13 @@ pub(crate) fn event_delta_tokens(event: &SessionEvent) -> usize {
             );
             user_tokens(&text, 0)
         }
+        SessionEvent::CommandContext { contents, .. } => user_tokens(contents, 0),
         SessionEvent::TurnEnd { .. }
         | SessionEvent::Usage { .. }
         | SessionEvent::SandboxMode { .. }
         | SessionEvent::Compaction { .. }
         | SessionEvent::ToolsLoaded { .. }
+        | SessionEvent::AgentBackendSession { .. }
         | SessionEvent::TimelineReset { .. } => 0,
     }
 }
@@ -221,6 +224,7 @@ fn message_chars(message: &Message) -> usize {
             name, arguments, ..
         } => name.chars().count() + arguments.to_string().chars().count(),
         Message::ToolResult { name, output, .. } => name.chars().count() + output.chars().count(),
+        Message::RemoteCompaction { .. } => 64,
     }
 }
 

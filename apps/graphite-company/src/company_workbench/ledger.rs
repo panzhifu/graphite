@@ -7,6 +7,7 @@
 //! task status, pins, and review decisions.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use graphite_company_model::CanvasResolver;
@@ -16,6 +17,10 @@ use super::model::TaskStatus;
 use super::model::{
     AiSuggestion, DepartmentId, EmployeeId, Priority, ReviewAuthorization, ReviewOutcome, TaskId,
     TaskPullRequest,
+};
+use super::orchestration::{
+    CURRENT_PROJECTION_VERSION, CommitBatch, CompanyEvent, DurableOrchestrator, PendingProjection,
+    TASK_BOARD_PROJECTION, TaskBoardEntry, task_board_state,
 };
 use super::task::Task;
 use super::task_notification::{TaskNotificationObserver, TaskTransitionObserver};
@@ -28,6 +33,10 @@ pub trait TaskRepository {
     /// stored task is left untouched.
     fn update(&mut self, task: Task, expected_revision: u64) -> AppResult<Task>;
     fn list(&self) -> AppResult<Vec<Task>>;
+    /// Company orchestration database path for durable task events, if any.
+    fn event_log_path(&self) -> Option<&Path> {
+        None
+    }
 }
 
 fn conflict(task_id: TaskId, expected: u64, actual: u64) -> AppError {
@@ -97,13 +106,16 @@ impl TaskRepository for MemoryTaskRepository {
 pub struct TaskLedger<R> {
     repository: R,
     observer: Arc<dyn TaskTransitionObserver>,
+    event_log: Option<PathBuf>,
 }
 
 impl<R: TaskRepository> TaskLedger<R> {
     pub fn new(repository: R) -> Self {
+        let event_log = repository.event_log_path().map(Path::to_path_buf);
         Self {
             repository,
             observer: Arc::new(TaskNotificationObserver),
+            event_log,
         }
     }
 
@@ -300,12 +312,14 @@ impl<R: TaskRepository> TaskLedger<R> {
             Ok(()) => {
                 let saved = self.repository.update(task, expected_revision)?;
                 self.notify_transition(before_status, &saved);
+                self.record_transition(before_status, &saved);
                 Ok(saved)
             }
             Err(business) if !mutated => Err(business),
             Err(business) => match self.repository.update(task, expected_revision) {
                 Ok(saved) => {
                     self.notify_transition(before_status, &saved);
+                    self.record_transition(before_status, &saved);
                     Err(business)
                 }
                 Err(storage) => Err(storage
@@ -313,5 +327,149 @@ impl<R: TaskRepository> TaskLedger<R> {
                     .with_field("business_outcome_message", business.message.clone())),
             },
         }
+    }
+
+    fn board_entries(&self) -> AppResult<Vec<TaskBoardEntry>> {
+        Ok(self
+            .repository
+            .list()?
+            .into_iter()
+            .map(|task| TaskBoardEntry {
+                task_id: task.id().to_string(),
+                title: task.title().to_owned(),
+                status: status_key(task.status()).to_owned(),
+                priority: task.priority().as_str().to_owned(),
+                assignee_id: task.assignee_id().map(|id| id.to_string()),
+                department_id: task.department_id().map(|id| id.to_string()),
+                project_id: task.project_id().map(str::to_owned),
+                revision: task.revision(),
+            })
+            .collect())
+    }
+
+    /// Reconcile the persisted `task_board` projection and event log against
+    /// the task canvas (the source of truth). Returns the number of repair
+    /// events appended; an already consistent projection returns zero.
+    pub fn reconcile_projection(&self) -> AppResult<usize> {
+        let Some(path) = &self.event_log else {
+            return Ok(0);
+        };
+        let entries = self.board_entries()?;
+        let state = task_board_state(&entries);
+        let mut orchestrator = DurableOrchestrator::open(path)?;
+        let existing = orchestrator.projection(TASK_BOARD_PROJECTION)?;
+        if existing.as_ref().is_some_and(|projection| {
+            projection.schema_version == CURRENT_PROJECTION_VERSION && projection.state == state
+        }) {
+            return Ok(0);
+        }
+        let previous_tasks: Vec<TaskBoardEntry> = existing
+            .as_ref()
+            .and_then(|projection| projection.state.get("tasks").cloned())
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        let mut events = Vec::new();
+        for entry in &entries {
+            let previous = previous_tasks
+                .iter()
+                .find(|task| task.task_id == entry.task_id);
+            if previous
+                .is_none_or(|task| task.status != entry.status || task.revision != entry.revision)
+            {
+                let from = previous
+                    .map(|task| task.status.clone())
+                    .unwrap_or_else(|| "missing".into());
+                events.push(CompanyEvent::new(
+                    "task.transition",
+                    entry.task_id.clone(),
+                    serde_json::json!({
+                        "task_id": entry.task_id,
+                        "from": from,
+                        "to": entry.status,
+                        "revision": entry.revision,
+                        "reconciled": true,
+                    }),
+                ));
+            }
+        }
+        for previous in &previous_tasks {
+            if !entries
+                .iter()
+                .any(|entry| entry.task_id == previous.task_id)
+            {
+                events.push(CompanyEvent::new(
+                    "task.removed",
+                    previous.task_id.clone(),
+                    serde_json::json!({
+                        "task_id": previous.task_id,
+                        "previous_status": previous.status,
+                        "reconciled": true,
+                    }),
+                ));
+            }
+        }
+        let repaired = events.len();
+        let batch = CommitBatch {
+            events,
+            projections: vec![PendingProjection::new(TASK_BOARD_PROJECTION, state)],
+            ..Default::default()
+        };
+        orchestrator.commit(batch)?;
+        Ok(repaired)
+    }
+
+    fn record_transition(&self, before: TaskStatus, after: &Task) {
+        if before == after.status() {
+            return;
+        }
+        let Some(path) = &self.event_log else {
+            return;
+        };
+        let entries = match self.board_entries() {
+            Ok(entries) => entries,
+            Err(error) => {
+                log::warn!(target: "company.task_ledger", "failed to list tasks for projection: {error}");
+                return;
+            }
+        };
+        let last_event = after.events().last();
+        let event = CompanyEvent::new(
+            "task.transition",
+            after.id().to_string(),
+            serde_json::json!({
+                "task_id": after.id().to_string(),
+                "from": status_key(before),
+                "to": status_key(after.status()),
+                "revision": after.revision(),
+                "assignee_id": after.assignee_id().map(|id| id.to_string()),
+                "department_id": after.department_id().map(|id| id.to_string()),
+                "project_id": after.project_id(),
+                "actor_id": last_event.and_then(|event| event.actor_id.clone()),
+                "note": last_event.and_then(|event| event.note.clone()),
+            }),
+        );
+        let batch = CommitBatch {
+            events: vec![event],
+            projections: vec![PendingProjection::new(
+                TASK_BOARD_PROJECTION,
+                task_board_state(&entries),
+            )],
+            ..Default::default()
+        };
+        if let Err(error) = DurableOrchestrator::open(path).and_then(|mut o| o.commit(batch)) {
+            log::warn!(target: "company.task_ledger", "failed to record task transition: {error}");
+        }
+    }
+}
+
+fn status_key(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Proposed => "proposed",
+        TaskStatus::Ready => "ready",
+        TaskStatus::InProgress => "in_progress",
+        TaskStatus::AwaitingDocumentReview => "awaiting_document_review",
+        TaskStatus::Completed => "completed",
+        TaskStatus::Blocked => "blocked",
+        TaskStatus::Cancelled => "cancelled",
     }
 }

@@ -107,6 +107,9 @@ impl GoogleGenerativeAiAdapter {
                         "response":{"output":output,"ok":ok}
                     }}),
                 ),
+                Message::RemoteCompaction { .. } => system.push(
+                    "[Earlier conversation is stored in a provider-specific compaction checkpoint that this backend cannot read.]".into(),
+                ),
             }
         }
         let contents: Vec<Value> = contents

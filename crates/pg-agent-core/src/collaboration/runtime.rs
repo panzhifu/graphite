@@ -240,6 +240,11 @@ fn outcome(result: &AgentResult<TurnEndReason>) -> (AgentStatus, AgentMessageKin
             "step limit reached",
         ),
         Ok(TurnEndReason::Stalled) => (AgentStatus::Failed, AgentMessageKind::Failed, "stalled"),
+        Ok(TurnEndReason::BudgetExhausted) => (
+            AgentStatus::Failed,
+            AgentMessageKind::Failed,
+            "budget exhausted",
+        ),
         Ok(TurnEndReason::Error) => (AgentStatus::Failed, AgentMessageKind::Failed, "error"),
         Ok(TurnEndReason::ContextOverflow) => (
             AgentStatus::Failed,

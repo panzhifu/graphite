@@ -14,6 +14,8 @@ pub mod asset_library;
 pub mod asset_tool;
 #[cfg(feature = "agent")]
 pub mod avatar_tool;
+#[cfg(feature = "agent")]
+pub mod backend_probe;
 pub mod bootstrap;
 pub mod canvas_task_repository;
 #[cfg(feature = "agent")]
@@ -28,6 +30,8 @@ pub mod developer_output;
 pub mod document_adapter;
 #[cfg(feature = "agent")]
 pub mod document_tool;
+#[cfg(feature = "agent")]
+pub mod employee_backend;
 pub mod failure_report;
 pub mod github_flow;
 #[cfg(feature = "agent")]
@@ -40,7 +44,11 @@ pub mod instruction_discovery;
 pub mod knowledge;
 pub mod ledger;
 #[cfg(feature = "agent")]
+pub mod mcp_approval;
+#[cfg(feature = "agent")]
 pub mod mcp_runtime;
+#[cfg(feature = "agent")]
+pub mod mcp_server;
 #[cfg(feature = "agent")]
 pub mod member_tool;
 #[cfg(feature = "agent")]
@@ -49,6 +57,7 @@ pub mod message_bus;
 #[cfg(feature = "agent")]
 pub mod message_tool;
 pub mod model;
+pub mod orchestration;
 pub mod permission_config;
 pub mod permission_policy;
 #[cfg(feature = "agent")]
@@ -78,8 +87,12 @@ pub mod skill_market_tool;
 pub mod skill_store;
 #[cfg(feature = "agent")]
 pub mod skill_tool;
+pub mod slash_commands;
 pub(crate) mod sqlite;
 pub mod task;
+pub(crate) mod task_activity;
+pub(crate) mod task_activity_notify;
+pub(crate) mod task_activity_store;
 pub mod task_matching;
 pub(crate) mod task_notification;
 #[cfg(feature = "agent")]
@@ -105,6 +118,10 @@ mod adapter_tests;
 mod conflict_cleanup_tests;
 #[cfg(all(test, feature = "agent"))]
 mod developer_tool_tests;
+#[cfg(test)]
+mod orchestration_extra_tests;
+#[cfg(test)]
+mod orchestration_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "agent"))]

@@ -124,6 +124,9 @@ impl AnthropicMessagesAdapter {
                         "is_error": !ok,
                     }),
                 ),
+                Message::RemoteCompaction { .. } => system.push(
+                    "[Earlier conversation is stored in a provider-specific compaction checkpoint that this backend cannot read.]".into(),
+                ),
             }
         }
         let messages: Vec<Value> = messages

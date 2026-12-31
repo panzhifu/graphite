@@ -1,0 +1,6 @@
+[package]
+name = "pg-slash"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

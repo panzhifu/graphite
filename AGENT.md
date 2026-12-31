@@ -117,6 +117,7 @@ Claude Code 项目级注册入口在：
 /pstack-how
 /pstack-why
 /pstack-recall
+/pstack-todo-first
 ```
 
 ## 3. 修改前检查

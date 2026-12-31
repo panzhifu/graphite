@@ -114,6 +114,10 @@ pub(crate) fn request_body(
                 "role":"tool","tool_call_id":call_id,
                 "content":format!("{}: {}", if *ok {"ok"} else {"error"},output),
             }),
+            Message::RemoteCompaction { .. } => json!({
+                "role":"system",
+                "content":"[Earlier conversation is stored in a provider-specific compaction checkpoint that this backend cannot read.]",
+            }),
         });
     }
     let mut tools = Vec::with_capacity(request.tools.len());

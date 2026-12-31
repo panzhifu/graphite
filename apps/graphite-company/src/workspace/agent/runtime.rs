@@ -517,6 +517,7 @@ impl Turn {
                     TurnEndReason::Cancelled => "cancelled",
                     TurnEndReason::MaxSteps => "max_steps",
                     TurnEndReason::Stalled => "stalled",
+                    TurnEndReason::BudgetExhausted => "budget_exhausted",
                     TurnEndReason::Error => "error",
                     TurnEndReason::ContextOverflow => "context_overflow",
                 }

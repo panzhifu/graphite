@@ -16,7 +16,10 @@ use gpui_kit::{
 };
 use pg_canvas_ui::scroll::floating_scrollbar;
 
-fn status_color(status: TaskStatus, theme: &gpui_kit::component::Theme) -> gpui_kit::Hsla {
+pub(super) fn status_color(
+    status: TaskStatus,
+    theme: &gpui_kit::component::Theme,
+) -> gpui_kit::Hsla {
     match status {
         TaskStatus::Completed => theme.success,
         TaskStatus::Blocked | TaskStatus::Cancelled => theme.danger,
@@ -53,6 +56,12 @@ impl TaskPanel {
             || "未设置".to_owned(),
             |id| snapshot.department_label(id.as_str()),
         );
+        let updated = super::format::relative_time(task.updated_at(), super::format::now_millis());
+        let updated_label = if updated.is_empty() {
+            String::new()
+        } else {
+            format!(" · 更新 {updated}")
+        };
         let mut body = v_flex().w_full().gap_3().p_3();
 
         body = body.child(
@@ -107,7 +116,7 @@ impl TaskPanel {
                         .text_size(px(11.))
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "{} · 优先级 {} · 负责人 {} · 部门 {} · revision {}",
+                            "{} · 优先级 {} · 负责人 {} · 部门 {} · revision {}{updated_label}",
                             task.id(),
                             priority.label(),
                             assignee,

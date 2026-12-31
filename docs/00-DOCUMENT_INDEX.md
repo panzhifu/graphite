@@ -90,6 +90,12 @@
 | DOC-100 | [`docs/44-TASK-ID-MESSAGE-REFERENCE-TODO.md`](44-TASK-ID-MESSAGE-REFERENCE-TODO.md) | 任务 ID 复用与消息任务引用 TODO | 已实现 |
 | DOC-101 | [`docs/45-CANCEL-AND-FAILURE-ESCALATION-TODO.md`](45-CANCEL-AND-FAILURE-ESCALATION-TODO.md) | 统一取消入口与失败上报 L3 TODO | 已实现 |
 | DOC-102 | [`docs/46-READ-LEDGER-UNBOUNDED-LOOP-TODO.md`](46-READ-LEDGER-UNBOUNDED-LOOP-TODO.md) | 文件读取账本、分段读取与无步数上限 TODO | 已实现 |
+| DOC-103 | [`docs/47-AGENT-LOOP-BUDGET-AND-STALL-TODO.md`](47-AGENT-LOOP-BUDGET-AND-STALL-TODO.md) | Agent 循环预算、无进展守卫与后台累计预算 TODO | 已实现 |
+| DOC-104 | [`docs/48-RESPONSES-REMOTE-COMPACTION-TODO.md`](48-RESPONSES-REMOTE-COMPACTION-TODO.md) | Responses 远程压缩接入 TODO | 已实现 |
+| DOC-105 | [`docs/49-UNIFIED-SLASH-COMMAND-TODO.md`](49-UNIFIED-SLASH-COMMAND-TODO.md) | 统一 Slash 命令框架与 `/skill-id` 技能调用 TODO | 已实现 |
+| DOC-106 | [`docs/50-AGENT-BACKEND-TODO.md`](50-AGENT-BACKEND-TODO.md) | 员工 AgentBackend 边界与外部 Agent 适配 TODO | 进行中 |
+| DOC-107 | [`docs/51-DURABLE-ORCHESTRATION-TODO.md`](51-DURABLE-ORCHESTRATION-TODO.md) | Durable 事件日志、投影与 Outbox Worker lanes TODO | 进行中 |
+| DOC-108 | [`docs/52-STANDALONE-TASK-BOARD-TODO.md`](52-STANDALONE-TASK-BOARD-TODO.md) | 独立任务看板页面 TODO | 已实现 |
 
 旧引用 `DOC-AGENT-COMPANY` 对应 DOC-063。文件名前缀同为 `12-` 的 [SQLite 设计](12-SQLITE_STORAGE.md) 仍为 DOC-022。开发入口见 [DOC-074](22-WORKSPACE_APPS.md)。
 

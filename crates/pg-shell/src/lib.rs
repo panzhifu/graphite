@@ -372,6 +372,65 @@ impl LocalShell {
     }
 }
 
+/// Child process launched through the host's restricted-token sandbox.
+#[cfg(windows)]
+pub struct SandboxedChild {
+    inner: ShellChild,
+}
+
+#[cfg(windows)]
+impl SandboxedChild {
+    pub fn try_wait(&mut self) -> Option<i32> {
+        self.inner.try_wait().ok().flatten()
+    }
+
+    pub fn wait(&mut self) -> Option<i32> {
+        self.inner.wait().ok()
+    }
+
+    pub fn kill(&mut self) {
+        self.inner.kill();
+    }
+}
+
+/// Piped stdio and child handle for one sandboxed launch.
+#[cfg(windows)]
+pub struct SandboxedProcess {
+    pub stdin: Option<Box<dyn std::io::Write + Send>>,
+    pub stdout: Option<Box<dyn std::io::Read + Send>>,
+    pub stderr: Option<Box<dyn std::io::Read + Send>>,
+    pub child: SandboxedChild,
+}
+
+/// Spawn an external command under the Windows restricted-token sandbox with
+/// piped stdio. The caller closes/drains the pipes and reaps the child.
+#[cfg(windows)]
+pub fn spawn_sandboxed(
+    mode: SandboxMode,
+    workspace: &Path,
+    program: &Path,
+    args: Vec<OsString>,
+    cwd: &Path,
+) -> Result<SandboxedProcess, ShellError> {
+    let spawned = process::spawn(SpawnSpec {
+        program: program.to_path_buf(),
+        args,
+        cwd: cwd.to_path_buf(),
+        stdin_pipe: true,
+        stdout_pipe: true,
+        stderr_pipe: true,
+        sandbox: Some((mode, workspace.to_path_buf())),
+    })?;
+    Ok(SandboxedProcess {
+        stdin: spawned.stdin,
+        stdout: spawned.stdout,
+        stderr: spawned.stderr,
+        child: SandboxedChild {
+            inner: spawned.child,
+        },
+    })
+}
+
 fn powershell_loop_script() -> &'static str {
     r#"$ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Continue'

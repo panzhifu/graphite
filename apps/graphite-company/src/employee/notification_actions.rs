@@ -41,6 +41,7 @@ impl EmployeeView {
                     return;
                 };
                 self.panel = None;
+                self.task_panel = None;
                 self.document_panel = None;
                 self.asset_panel = None;
                 self.skill_market_panel = None;

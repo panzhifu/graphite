@@ -319,8 +319,12 @@ fn play_audio(audio: Vec<u8>) -> Result<TtsPlayback, VoiceError> {
 }
 
 fn speak_system(config: &VoiceConfig, text: &str) -> Result<TtsPlayback, VoiceError> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let voice = config.tts_voice.trim();
+    #[cfg(target_os = "linux")]
     let language = config.language.trim();
+    #[cfg(target_os = "windows")]
+    let _ = config;
     #[cfg(target_os = "linux")]
     {
         let mut args: Vec<String> = vec!["--wait".into()];
@@ -413,7 +417,7 @@ fn speak_system(config: &VoiceConfig, text: &str) -> Result<TtsPlayback, VoiceEr
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
-        let _ = (config, text, voice, language);
+        let _ = (config, text);
         Err(VoiceError::NotConfigured(
             "当前平台不支持系统语音朗读".into(),
         ))

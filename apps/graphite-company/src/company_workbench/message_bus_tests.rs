@@ -1,4 +1,7 @@
-use super::auto_turns::{AUTO_TURN_RESET_SECS, MAX_CONSECUTIVE_AUTO_TURNS};
+use super::auto_turns::{
+    AUTO_TURN_RESET_SECS, MAX_CONSECUTIVE_AUTO_TOKENS, MAX_CONSECUTIVE_AUTO_TURNS,
+    MAX_CONSECUTIVE_AUTO_WALL_MS,
+};
 use super::*;
 use crate::company_workbench::permissions::LEVEL_EMPLOYEE;
 
@@ -163,6 +166,34 @@ fn auto_turn_counter_enforces_limit_and_resets() {
         )
         .unwrap();
     assert_eq!(bus.try_begin_auto_turn("GH-0002").unwrap(), 1);
+}
+
+#[test]
+fn auto_turn_chain_enforces_cumulative_token_and_wall_budget() {
+    let mut bus = MessageBus::in_memory().unwrap();
+    assert_eq!(bus.try_begin_auto_turn("GH-0002").unwrap(), 1);
+    bus.charge_auto_turn_usage("GH-0002", MAX_CONSECUTIVE_AUTO_TOKENS, 100)
+        .unwrap();
+    let error = bus.try_begin_auto_turn("GH-0002").unwrap_err();
+    assert!(error.to_string().contains("累计 token 超过上限"));
+    bus.reset_auto_turns("GH-0002").unwrap();
+
+    assert_eq!(bus.try_begin_auto_turn("GH-0002").unwrap(), 1);
+    bus.charge_auto_turn_usage("GH-0002", 10, MAX_CONSECUTIVE_AUTO_WALL_MS)
+        .unwrap();
+    let error = bus.try_begin_auto_turn("GH-0002").unwrap_err();
+    assert!(error.to_string().contains("累计执行时间超过上限"));
+    bus.connection
+        .execute(
+            "UPDATE company_employee_auto_turns SET updated_at = ?1 WHERE employee_id = ?2",
+            rusqlite::params![
+                crate::company_workbench::message_bus::now() - AUTO_TURN_RESET_SECS - 1,
+                "GH-0002"
+            ],
+        )
+        .unwrap();
+    assert_eq!(bus.try_begin_auto_turn("GH-0002").unwrap(), 1);
+    assert_eq!(bus.auto_turn_usage("GH-0002").unwrap(), (1, 0, 0));
 }
 
 #[test]

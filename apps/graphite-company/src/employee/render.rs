@@ -60,6 +60,27 @@ fn panel_widths(
 }
 
 impl EmployeeView {
+    fn tasks_root(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let panel = self.task_panel.clone();
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .track_focus(&self.focus)
+            .child(self.title_bar(cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.navigation(cx))
+                    .when_some(panel, |row, panel| {
+                        row.child(div().flex_1().min_w_0().h_full().child(panel))
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn projects_root(
         &mut self,
         window: &mut Window,
@@ -175,11 +196,13 @@ impl Render for EmployeeView {
         if self.project_canvas.is_some() {
             return self.projects_root(window, cx);
         }
+        if self.task_panel.is_some() {
+            return self.tasks_root(window, cx);
+        }
         let size = window.viewport_size();
         let window_w = size.width.as_f32();
         let narrow = window_w < 1100.;
         let side_panel_open = self.panel.is_some()
-            || self.task_panel.is_some()
             || self.document_panel.is_some()
             || self.asset_panel.is_some()
             || self.skill_market_panel.is_some()
@@ -415,7 +438,6 @@ impl Render for EmployeeView {
                             view.focus.focus(window, cx);
                         }
                         if view.panel.is_some()
-                            || view.task_panel.is_some()
                             || view.document_panel.is_some()
                             || view.asset_panel.is_some()
                             || view.skill_market_panel.is_some()
@@ -464,17 +486,6 @@ impl Render for EmployeeView {
                         ))
                     })
                     .when_some(self.panel.as_ref(), |row, panel| {
-                        row.child(
-                            div()
-                                .h_full()
-                                .w(px(width))
-                                .flex_shrink_0()
-                                .py(px(10.))
-                                .pr(px(10.))
-                                .child(panel.clone()),
-                        )
-                    })
-                    .when_some(self.task_panel.as_ref(), |row, panel| {
                         row.child(
                             div()
                                 .h_full()

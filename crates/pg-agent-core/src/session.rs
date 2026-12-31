@@ -103,11 +103,14 @@ pub enum SessionEvent {
     System {
         text: String,
     },
-    /// Model-generated compaction checkpoint covering earlier history.
+    /// Compaction checkpoint covering earlier history. `remote` carries an
+    /// opaque provider-side checkpoint when the Responses backend compacted the
+    /// history; `summary` holds a readable fallback summary for other models.
     Compaction {
         summary: String,
         first_kept_seq: u64,
         tokens_before: usize,
+        remote: Option<crate::RemoteCompaction>,
     },
     /// An untrusted persistent message from another employee agent.
     PeerMessage {
@@ -149,6 +152,23 @@ pub enum SessionEvent {
     /// Deferred tools discovered by `tool_search` during this session.
     ToolsLoaded {
         tools: Vec<String>,
+    },
+    /// External agent backend session reference used to resume later turns.
+    /// Log-only: context projection, token metering and compaction ignore it.
+    AgentBackendSession {
+        backend: String,
+        session_id: String,
+    },
+    /// Reference content injected by an explicit user slash command (for
+    /// example a skill invocation). Saved as a snapshot so later document edits
+    /// do not change the historical turn.
+    CommandContext {
+        command: String,
+        target: String,
+        title: String,
+        locator: String,
+        checksum: String,
+        contents: String,
     },
 }
 
@@ -236,6 +256,19 @@ impl Session {
             }
         }
         names
+    }
+
+    /// Most recent external backend session id recorded for `backend`.
+    pub fn latest_backend_session(&self, backend: &str) -> Option<&str> {
+        self.events()
+            .filter_map(|event| match event {
+                SessionEvent::AgentBackendSession {
+                    backend: kind,
+                    session_id,
+                } if kind == backend => Some(session_id.as_str()),
+                _ => None,
+            })
+            .last()
     }
 
     pub fn last_seq(&self) -> Option<SessionSeq> {

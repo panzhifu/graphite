@@ -90,6 +90,7 @@ fn append_turn_end(session: &mut Session, reason: &TurnEndReason) {
         TurnEndReason::MaxSteps => "max_steps",
         TurnEndReason::Cancelled => "cancelled",
         TurnEndReason::Stalled => "stalled",
+        TurnEndReason::BudgetExhausted => "budget_exhausted",
         TurnEndReason::Error => "error",
         TurnEndReason::ContextOverflow => "context_overflow",
     };
@@ -106,7 +107,7 @@ impl AgentLoop {
         offered: &[ToolSpec],
         on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
         cancellation: &CancellationToken,
-        guards: &mut LoopGuards,
+        state: &mut super::TurnState,
     ) -> AgentResult<bool> {
         let truncated = response.stop_reason == StopReason::Length;
         let mut used_tool = false;
@@ -134,7 +135,7 @@ impl AgentLoop {
                     }
                     let repeat_name = name.clone();
                     let repeat_reminder = if self.member.is_none() {
-                        guards.repeat.record(&repeat_name, &arguments)
+                        state.guards.repeat.record(&repeat_name, &arguments)
                     } else {
                         None
                     };
@@ -147,7 +148,7 @@ impl AgentLoop {
                     if truncated {
                         let output = "TOOL_CALL_TRUNCATED: model stopped at its token limit before this tool call was complete; it was not executed. Retry with a smaller payload or split the request into smaller steps.";
                         if self.member.is_none() {
-                            let _ = guards.failures.record(&name, true);
+                            let _ = state.guards.failures.record(&name, true);
                         }
                         session.append(SessionEvent::ToolCall {
                             id: call_id.clone(),
@@ -210,7 +211,10 @@ impl AgentLoop {
                                 member: self.member.as_ref(),
                                 agent: self.member.as_ref().map(Member::path),
                             };
-                            let granted = self.request_explicit_approval(&approval_call)?;
+                            let approval_started = Instant::now();
+                            let granted = self.request_explicit_approval(&approval_call);
+                            state.budget.pause_approval(approval_started.elapsed());
+                            let granted = granted?;
                             if !granted || cancellation.is_cancelled() {
                                 preflight_denied = Some(format!("permission denied: {reason}"));
                             } else {
@@ -240,7 +244,10 @@ impl AgentLoop {
                         (false, Some(reason))
                     } else {
                         match spec {
-                            Some(spec) => (self.authorize(&call, spec, preflight_approved)?, None),
+                            Some(spec) => (
+                                self.authorize(&call, spec, preflight_approved, &mut state.budget)?,
+                                None,
+                            ),
                             None => (false, self.tools.unavailable_reason(&name)),
                         }
                     };
@@ -273,7 +280,12 @@ impl AgentLoop {
                     }
                     let failure_reminder = if self.member.is_none() {
                         let failed = !ok || repeat_guard::output_reports_diagnosis(&output);
-                        guards.failures.record(&name, failed)
+                        state.guards.failures.record(&name, failed)
+                    } else {
+                        None
+                    };
+                    let output_reminder = if self.member.is_none() && ok {
+                        state.guards.outputs.record(&name, &output)
                     } else {
                         None
                     };
@@ -299,6 +311,9 @@ impl AgentLoop {
                     if let Some(text) = repeat_reminder {
                         session.append(SessionEvent::System { text });
                     }
+                    if let Some(text) = output_reminder {
+                        session.append(SessionEvent::System { text });
+                    }
                     if cancellation.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
@@ -314,6 +329,7 @@ impl AgentLoop {
         call: &ToolInvocation<'_>,
         spec: &ToolSpec,
         preflight_approved: bool,
+        budget: &mut super::budget::BudgetTracker,
     ) -> AgentResult<bool> {
         let current = || {
             self.tools.risk(call.name) == Some(spec.risk)
@@ -333,7 +349,10 @@ impl AgentLoop {
                 Ok(!call.cancellation.is_cancelled() && current())
             }
             PermissionDecision::Ask => {
-                let granted = self.request_tool_approval(call)?;
+                let approval_started = Instant::now();
+                let granted = self.request_tool_approval(call);
+                budget.pause_approval(approval_started.elapsed());
+                let granted = granted?;
                 Ok(granted && !call.cancellation.is_cancelled() && current())
             }
         }

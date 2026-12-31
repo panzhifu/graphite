@@ -106,7 +106,7 @@ impl EmployeeView {
             self.set_left_tab(LeftTab::Tasks, window, cx);
         }
         let theme = cx.theme().clone();
-        let chat = self.chat_panel(cx);
+        let chat = self.chat_panel(window, cx);
         let tabs = h_flex()
             .flex_shrink_0()
             .w_full()

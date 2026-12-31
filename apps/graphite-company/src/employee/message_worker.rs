@@ -21,6 +21,8 @@ use crate::company_workbench::message_bus::{
     MessageBus, PeerDelivery, PeerTurnRequest, QueuedDelivery,
 };
 use crate::company_workbench::model::{TaskId, TaskStatus};
+use crate::company_workbench::orchestration;
+use crate::company_workbench::orchestration::DurableOrchestrator;
 use crate::company_workbench::permissions::{CompanyPermissions, capabilities};
 use crate::company_workbench::workspace_store::CompanyWorkspace;
 use gpui_kit::Context;
@@ -29,6 +31,87 @@ use pg_employee::directory::compat::DirectoryCompany;
 use pg_notify::{Notification, NotificationLevel, NotificationSink};
 
 const LOG_TARGET: &str = "company.message_worker";
+const WORKER_LANES: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobOutcome {
+    Done,
+    Requeue,
+}
+
+struct LeaseHeartbeat {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LeaseHeartbeat {
+    fn start(db_path: PathBuf, effect_id: String, owner: String, lease_secs: i64) -> Self {
+        let interval_secs = u64::try_from(lease_secs.max(3) / 3).unwrap_or(30).max(1);
+        Self::start_with_interval(
+            db_path,
+            effect_id,
+            owner,
+            lease_secs,
+            Duration::from_secs(interval_secs),
+        )
+    }
+
+    fn start_with_interval(
+        db_path: PathBuf,
+        effect_id: String,
+        owner: String,
+        lease_secs: i64,
+        interval: Duration,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let handle = std::thread::Builder::new()
+            .name("company-outbox-heartbeat".into())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    let deadline = std::time::Instant::now() + interval;
+                    while std::time::Instant::now() < deadline {
+                        if thread_stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if thread_stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let Ok(mut orchestrator) = DurableOrchestrator::open(&db_path) else {
+                        return;
+                    };
+                    let now = orchestration::now_secs();
+                    match orchestrator.heartbeat_effect(
+                        &effect_id,
+                        &owner,
+                        std::process::id(),
+                        now,
+                        lease_secs,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(error) => {
+                            log::warn!(target: LOG_TARGET, "outbox heartbeat failed: {error}");
+                            return;
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self { stop, handle }
+    }
+}
+
+impl Drop for LeaseHeartbeat {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct WorkerConfig {
@@ -51,30 +134,43 @@ impl MessageWorker {
     pub(super) fn new(busy: BusyRegistry, context_windows: ContextWindowCache) -> Self {
         let config: Arc<Mutex<Option<WorkerConfig>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
-        let thread_config = config.clone();
-        let thread_stop = stop.clone();
-        let _ = std::thread::Builder::new()
-            .name("company-message-worker".into())
-            .spawn(move || {
-                while !thread_stop.load(Ordering::Relaxed) {
-                    let Some(worker_config) = thread_config
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .clone()
-                    else {
-                        std::thread::sleep(Duration::from_millis(200));
-                        continue;
-                    };
-                    match worker_tick(&worker_config, &busy, &context_windows) {
-                        Ok(true) => {}
-                        Ok(false) => std::thread::sleep(Duration::from_millis(300)),
-                        Err(error) => {
-                            log::warn!(target: LOG_TARGET, "worker tick failed: {error}");
-                            std::thread::sleep(Duration::from_millis(800));
+        let startup_done = Arc::new(AtomicBool::new(false));
+        for slot in 0..WORKER_LANES {
+            let thread_config = config.clone();
+            let thread_stop = stop.clone();
+            let thread_busy = busy.clone();
+            let thread_context_windows = context_windows.clone();
+            let thread_startup_done = startup_done.clone();
+            let owner = format!("{}:{slot}", std::process::id());
+            let _ = std::thread::Builder::new()
+                .name(format!("company-message-worker-{slot}"))
+                .spawn(move || {
+                    while !thread_stop.load(Ordering::Relaxed) {
+                        let Some(worker_config) = thread_config
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .clone()
+                        else {
+                            std::thread::sleep(Duration::from_millis(200));
+                            continue;
+                        };
+                        match worker_tick(
+                            &worker_config,
+                            &thread_busy,
+                            &thread_context_windows,
+                            &owner,
+                            &thread_startup_done,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => std::thread::sleep(Duration::from_millis(150)),
+                            Err(error) => {
+                                log::warn!(target: LOG_TARGET, "worker tick failed: {error}");
+                                std::thread::sleep(Duration::from_millis(800));
+                            }
                         }
                     }
-                }
-            });
+                });
+        }
         Self { config, stop }
     }
 
@@ -103,23 +199,117 @@ fn worker_tick(
     config: &WorkerConfig,
     busy: &BusyRegistry,
     context_windows: &ContextWindowCache,
+    owner: &str,
+    startup_done: &AtomicBool,
 ) -> Result<bool, String> {
     let db_path = config.root.join("agent-company/agent_company.db");
     if !db_path.exists() {
         return Ok(false);
     }
-    let mut bus = MessageBus::open(&db_path).map_err(|error| error.to_string())?;
-    let jobs = bus
-        .queued_deliveries(64)
-        .map_err(|error| error.to_string())?;
-    let Some(job) = jobs
-        .into_iter()
-        .find(|job| !busy.is_busy(&job.recipient_employee_id))
+    let now = orchestration::now_secs();
+    let mut orchestrator =
+        DurableOrchestrator::open(&db_path).map_err(|error| error.to_string())?;
+    if !startup_done.swap(true, Ordering::AcqRel) {
+        let requeued = orchestrator
+            .recover_lost_effects(std::process::id(), now)
+            .map_err(|error| error.to_string())?;
+        if requeued > 0 {
+            log::info!(target: LOG_TARGET, "recovered {requeued} lost outbox effects");
+        }
+        match orchestrator.prune_events_to_keep(orchestration::DEFAULT_EVENT_RETENTION) {
+            Ok(outcome) if outcome.deleted > 0 => {
+                log::info!(
+                    target: LOG_TARGET,
+                    "pruned {} company events through seq {}",
+                    outcome.deleted,
+                    outcome.pruned_through_seq
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                log::warn!(target: LOG_TARGET, "event retention failed: {error}");
+            }
+        }
+        match CanvasTaskRepository::open_in_workspace(&CompanyWorkspace::new(config.root.clone()))
+            .and_then(|repository| TaskLedger::new(repository).reconcile_projection())
+        {
+            Ok(repaired) if repaired > 0 => {
+                log::info!(target: LOG_TARGET, "repaired {repaired} task board entries");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                log::warn!(target: LOG_TARGET, "task board reconciliation failed: {error}");
+            }
+        }
+    }
+    let Some(effect) = orchestrator
+        .claim_next_effect(
+            owner,
+            std::process::id(),
+            now,
+            orchestration::DEFAULT_LEASE_SECS,
+        )
+        .map_err(|error| error.to_string())?
     else {
         return Ok(false);
     };
-    process_job(&mut bus, &job, config, busy, context_windows)?;
-    Ok(true)
+    let message_id = effect
+        .payload
+        .get("message_id")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| "outbox effect missing message_id".to_owned())?;
+    let recipient = effect
+        .payload
+        .get("recipient_employee_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "outbox effect missing recipient_employee_id".to_owned())?;
+    let mut bus = MessageBus::open(&db_path).map_err(|error| error.to_string())?;
+    let Some((job, status)) = bus
+        .delivery_job(message_id, &recipient)
+        .map_err(|error| error.to_string())?
+    else {
+        let _ = orchestrator.complete_effect(&effect.effect_id);
+        return Ok(true);
+    };
+    match status.as_str() {
+        "replied" | "delivered" | "failed" | "cancelled" => {
+            let _ = orchestrator.complete_effect(&effect.effect_id);
+            return Ok(true);
+        }
+        "processing" => {
+            let _ = bus.requeue_processing(message_id, &recipient);
+        }
+        _ => {}
+    }
+    if busy.is_busy(&job.recipient_employee_id) {
+        let _ = orchestrator.release_effect(&effect.effect_id);
+        return Ok(false);
+    }
+    let heartbeat = LeaseHeartbeat::start(
+        db_path.clone(),
+        effect.effect_id.clone(),
+        owner.to_owned(),
+        orchestration::DEFAULT_LEASE_SECS,
+    );
+    let outcome = process_job(&mut bus, &job, config, busy, context_windows);
+    drop(heartbeat);
+    match outcome {
+        Ok(JobOutcome::Done) => {
+            if let Err(error) = orchestrator.complete_effect(&effect.effect_id) {
+                log::warn!(target: LOG_TARGET, "failed to complete outbox effect: {error}");
+            }
+            Ok(true)
+        }
+        Ok(JobOutcome::Requeue) => {
+            let _ = orchestrator.release_effect(&effect.effect_id);
+            Ok(false)
+        }
+        Err(error) => {
+            let _ = orchestrator.fail_effect(&effect.effect_id, &error, true);
+            Err(error)
+        }
+    }
 }
 
 fn process_job(
@@ -128,26 +318,55 @@ fn process_job(
     config: &WorkerConfig,
     busy: &BusyRegistry,
     context_windows: &ContextWindowCache,
-) -> Result<(), String> {
+) -> Result<JobOutcome, String> {
     let (sender_name, recipient_name, active, role_ids) = resolve_names(&config.root, job)?;
     if !active {
         let error = "接收方已离职或不在任";
+        if let Some(task_id) = job.task_id.as_deref() {
+            crate::company_workbench::task_activity::record(
+                task_id,
+                crate::company_workbench::task_activity::TaskActivityStatus::Error,
+                "message",
+                format!("{recipient_name} {error}"),
+            );
+        }
         bus.mark_failed(job.message_id, &job.recipient_employee_id, error)
             .map_err(|error| error.to_string())?;
         report_failure(config, job, &sender_name, &recipient_name, error);
-        return Ok(());
+        return Ok(JobOutcome::Done);
     }
     let cancel = CancellationToken::default();
     let _prepared = busy.prepare_peer_cancel(&job.recipient_employee_id, cancel.clone());
     bus.mark_processing(job.message_id, &job.recipient_employee_id)
         .map_err(|error| error.to_string())?;
+    if let Some(task_id) = job.task_id.as_deref() {
+        crate::company_workbench::task_activity::record(
+            task_id,
+            crate::company_workbench::task_activity::TaskActivityStatus::Running,
+            "message",
+            format!("{recipient_name} 开始处理委派消息"),
+        );
+    }
     let selection = config
         .ai
         .resolve_selection(&job.recipient_employee_id, &role_ids);
+    let backend_kind =
+        crate::company_workbench::employee_backend::resolve_kind(&selection.agent_backend);
     let mut model_config = config.model_config.clone();
     model_config.model = selection.model.clone();
     model_config.reasoning_effort = selection.reasoning_effort;
-    let model_info = context_windows.resolve(&model_config);
+    let model_info = if backend_kind.is_external() {
+        context_windows
+            .peek(&model_config)
+            .unwrap_or_else(|| pg_agent_core::ModelContextInfo {
+                context_window: pg_agent_core::DEFAULT_CONTEXT_WINDOW,
+                max_output_tokens: None,
+                reasoning: None,
+                reasoning_levels: Vec::new(),
+            })
+    } else {
+        context_windows.resolve(&model_config)
+    };
     model_config.reasoning_effort = pg_agent_core::resolve_reasoning_effort(
         &model_info,
         model_config.reasoning_effort.as_deref(),
@@ -167,10 +386,14 @@ fn process_job(
         model_info.context_window,
         model_info.max_output_tokens,
     );
+    let backend = crate::company_workbench::employee_backend::settings(&config.ai, backend_kind);
     let service = WorkerDeliveryService::new(
         config.root.clone(),
         model_config,
         selection.model,
+        backend,
+        config.ai.permission_mode.clone(),
+        config.ai.agent_workdir.clone(),
         config.budget,
         context_spec,
         cancel,
@@ -201,6 +424,14 @@ fn process_job(
                 job.thread_id,
                 reply_id,
             );
+            if let Some(task_id) = job.task_id.as_deref() {
+                crate::company_workbench::task_activity::record(
+                    task_id,
+                    crate::company_workbench::task_activity::TaskActivityStatus::Completed,
+                    "message",
+                    format!("{recipient_name} 已处理委派消息并回复"),
+                );
+            }
             config.notifications.notify(reply_notification(
                 job.thread_id,
                 &sender_name,
@@ -210,18 +441,43 @@ fn process_job(
         }
         Err(error) => {
             if error.contains("正在处理其他回合") {
+                if let Some(task_id) = job.task_id.as_deref() {
+                    crate::company_workbench::task_activity::record(
+                        task_id,
+                        crate::company_workbench::task_activity::TaskActivityStatus::Running,
+                        "message",
+                        "等待其他回合结束后重试",
+                    );
+                }
                 let _ = bus.requeue_processing(job.message_id, &job.recipient_employee_id);
+                return Ok(JobOutcome::Requeue);
             } else if error.contains("已取消") {
+                if let Some(task_id) = job.task_id.as_deref() {
+                    crate::company_workbench::task_activity::record(
+                        task_id,
+                        crate::company_workbench::task_activity::TaskActivityStatus::Error,
+                        "message",
+                        format!("{recipient_name} 已取消处理委派消息"),
+                    );
+                }
                 bus.mark_cancelled(job.message_id, &job.recipient_employee_id)
                     .map_err(|db_error| db_error.to_string())?;
             } else {
+                if let Some(task_id) = job.task_id.as_deref() {
+                    crate::company_workbench::task_activity::record(
+                        task_id,
+                        crate::company_workbench::task_activity::TaskActivityStatus::Error,
+                        "message",
+                        format!("{recipient_name} 处理失败 · {error}"),
+                    );
+                }
                 bus.mark_failed(job.message_id, &job.recipient_employee_id, &error)
                     .map_err(|db_error| db_error.to_string())?;
                 report_failure(config, job, &sender_name, &recipient_name, &error);
             }
         }
     }
-    Ok(())
+    Ok(JobOutcome::Done)
 }
 
 fn resolve_names(
@@ -379,7 +635,8 @@ impl EmployeeView {
         let ai = self.config.ai.clone();
         let context_policy = self.config.context.clone();
         let root = pg_config::FileConfigStore::default_directory();
-        let needs_key = pg_config::ai_requires_api_key(&ai.provider, &ai.base_url);
+        let needs_key = !crate::company_workbench::employee_backend::has_external_backend(&ai)
+            && pg_config::ai_requires_api_key(&ai.provider, &ai.base_url);
         if !needs_key {
             self.set_worker_config(root, ai, None, context_policy);
             return;
@@ -407,7 +664,10 @@ impl EmployeeView {
         api_key: Option<String>,
         context_policy: pg_config::ContextPolicyConfig,
     ) {
-        if pg_config::ai_requires_api_key(&ai.provider, &ai.base_url) && api_key.is_none() {
+        if !crate::company_workbench::employee_backend::has_external_backend(&ai)
+            && pg_config::ai_requires_api_key(&ai.provider, &ai.base_url)
+            && api_key.is_none()
+        {
             self.message_worker.clear();
             return;
         }

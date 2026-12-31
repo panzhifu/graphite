@@ -20,6 +20,7 @@ members = [
     "crates/pg-hooks",
     "crates/pg-github",
     "crates/pg-agent-core",
+    "crates/pg-slash",
     "crates/pg-agent-canvas-host",
     "crates/pg-workflow",
     "crates/pg-canvas-ui",
@@ -67,6 +68,7 @@ pg-log = { path = "crates/pg-log" }
 pg-notify = { path = "crates/pg-notify" }
 pg-config = { path = "crates/pg-config" }
 pg-agent-core = { path = "crates/pg-agent-core" }
+pg-slash = { path = "crates/pg-slash" }
 pg-agent-canvas-host = { path = "crates/pg-agent-canvas-host" }
 pg-tool-api = { path = "crates/pg-tool-api" }
 pg-github = { path = "crates/pg-github" }

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod budget;
 mod compaction;
 mod interjection;
 mod mock;
@@ -12,9 +13,25 @@ mod repeat_guard;
 mod turn;
 mod types;
 
+pub use budget::TurnBudget;
+use budget::{BudgetTracker, apply_resource_check};
 use compaction::is_context_overflow_error;
 pub use mock::MockModelAdapter;
 use repeat_guard::LoopGuards;
+
+struct TurnState {
+    guards: LoopGuards,
+    budget: BudgetTracker,
+}
+
+impl TurnState {
+    fn new(budget: TurnBudget) -> Self {
+        Self {
+            guards: LoopGuards::new(),
+            budget: BudgetTracker::new(budget),
+        }
+    }
+}
 
 use pg_hooks::HookRuntime;
 
@@ -33,8 +50,8 @@ use crate::{
 };
 
 pub use types::{
-    ModelAction, ModelRequest, ModelResponse, PeerMessageInput, StopReason, TokenUsage,
-    TurnEndReason,
+    ModelAction, ModelRequest, ModelResponse, PeerMessageInput, RemoteCompaction,
+    RemoteCompactionKind, RemoteCompactionResponse, StopReason, TokenUsage, TurnEndReason,
 };
 
 const COMPACTION_INSTRUCTION: &str = "You are a compaction engine for an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint so another model can continue the work without missing essential context. If a previous checkpoint summary is provided, merge it with the new conversation and preserve all still-valid details instead of dropping them. Output ONLY Markdown with these sections in order:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nUse terse bullets and preserve exact file paths, line ranges, file hashes, commands, errors, identifiers, conclusions, pending deliverables and user preferences. Do not mention this summarization request and do not call tools. Preserve design decisions, rejected alternatives, constraints and acceptance criteria when present.";
@@ -66,12 +83,31 @@ pub enum Message {
         output: String,
         ok: bool,
     },
+    /// Provider-side opaque compaction checkpoint, replayed verbatim to the
+    /// same Responses backend.
+    RemoteCompaction {
+        kind: RemoteCompactionKind,
+        id: Option<String>,
+        encrypted_content: String,
+    },
 }
 
 pub trait ModelAdapter: Send + Sync {
     fn name(&self) -> &str;
 
     fn complete(&self, request: &ModelRequest) -> AgentResult<ModelResponse>;
+
+    /// Whether this adapter can use provider-side Responses compaction (`compaction_trigger`).
+    fn supports_remote_compaction(&self) -> bool {
+        false
+    }
+
+    /// Run one provider-side compaction request and return its opaque checkpoint.
+    fn remote_compact(&self, _request: &ModelRequest) -> AgentResult<RemoteCompactionResponse> {
+        Err(AgentError::InvalidArguments(
+            "remote compaction is not supported by this model adapter".into(),
+        ))
+    }
 
     fn complete_stream(
         &self,
@@ -104,6 +140,7 @@ pub struct AgentLoop {
     /// collaboration members. `None` (the default) mirrors dsh: a turn keeps
     /// running until the model stops calling tools, cancellation, or an error.
     step_limit: Option<usize>,
+    turn_budget: TurnBudget,
     system_prompt: String,
     permission: PermissionPolicy,
     approval: Option<Arc<dyn ApprovalResolver>>,
@@ -131,6 +168,7 @@ impl Clone for AgentLoop {
             model: self.model.clone(),
             tools: self.tools.clone(),
             step_limit: self.step_limit,
+            turn_budget: self.turn_budget,
             system_prompt: self.system_prompt.clone(),
             permission: self.permission,
             approval: self.approval.clone(),
@@ -164,6 +202,7 @@ impl AgentLoop {
             collaboration: None,
             approval_timeout: Duration::from_secs(300),
             step_limit: None,
+            turn_budget: TurnBudget::interactive(),
             system_prompt: "You are a helpful assistant.".into(),
             permission: PermissionPolicy::new(PermissionMode::Yolo),
             approval: None,
@@ -198,6 +237,16 @@ impl AgentLoop {
     pub fn with_step_limit(mut self, limit: Option<usize>) -> Self {
         self.step_limit = limit.map(|limit| limit.max(1));
         self
+    }
+
+    /// Set the per-turn resource budget. Defaults to [`TurnBudget::interactive`].
+    pub fn with_turn_budget(mut self, budget: TurnBudget) -> Self {
+        self.turn_budget = budget;
+        self
+    }
+
+    pub fn turn_budget(&self) -> TurnBudget {
+        self.turn_budget
     }
 
     pub fn with_approval_timeout(mut self, timeout: Duration) -> Self {
@@ -355,6 +404,29 @@ impl AgentLoop {
         self.finish_turn(session, result, on_event)
     }
 
+    /// Run a turn whose user input (and any explicit command context events)
+    /// has already been appended to `session` by the host.
+    pub fn run_ready_turn_stream_with_cancel(
+        &self,
+        session: &mut Session,
+        on_event: &mut dyn FnMut(AgentStreamEvent) -> AgentResult<()>,
+        cancellation: &CancellationToken,
+    ) -> AgentResult<TurnEndReason> {
+        if cancellation.is_cancelled() {
+            return self.finish_turn(session, Err(AgentError::Cancelled), on_event);
+        }
+        if self.collaboration.is_some() || session.collaboration.is_some() {
+            return Err(AgentError::InvalidEvent(
+                "ready turn requires a plain company session".into(),
+            ));
+        }
+        if let Err(error) = self.fire_lifecycle_hooks(session) {
+            return self.finish_turn(session, Err(error), on_event);
+        }
+        let result = self.run_steps(session, None, on_event, cancellation);
+        self.finish_turn(session, result, on_event)
+    }
+
     pub fn run_turn_stream_with_cancel(
         &self,
         session: &mut Session,
@@ -443,21 +515,38 @@ impl AgentLoop {
             }
         }
         let mut step = 0usize;
-        let mut guards = LoopGuards::new();
+        let mut turn_state = TurnState::new(self.turn_budget);
         let mut overflow_retries = 0usize;
+        let hard_step_limit = match (self.step_limit, self.turn_budget.hard_steps) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (limit, None) | (None, limit) => limit,
+        };
         loop {
-            if self.step_limit.is_some_and(|limit| step >= limit) {
+            if hard_step_limit.is_some_and(|limit| step >= limit) {
                 return Ok(TurnEndReason::MaxSteps);
             }
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
+            }
+            if let Some(text) = turn_state.budget.soft_step_warning(step) {
+                session.append(SessionEvent::System { text });
+            }
+            if let Some(reason) = apply_resource_check(session, turn_state.budget.check_resources())
+            {
+                return Ok(reason);
             }
 
             if let Some(member) = &self.member {
                 member.admit(session);
             }
             if let Some(spec) = self.context_spec {
-                self.compact_if_needed(session, &spec, cancellation, false)?;
+                let summary_tokens = self.compact_if_needed(session, &spec, cancellation, false)?;
+                turn_state.budget.add_tokens(summary_tokens);
+                if let Some(reason) =
+                    apply_resource_check(session, turn_state.budget.check_resources())
+                {
+                    return Ok(reason);
+                }
             }
             interjection::inject(self.interjections.as_ref(), session, on_event)?;
             let request = self.build_request(session)?;
@@ -496,7 +585,9 @@ impl AgentLoop {
                     if overflow_retries == 0
                         && let Some(spec) = self.context_spec
                     {
-                        self.compact_if_needed(session, &spec, cancellation, true)?;
+                        let summary_tokens =
+                            self.compact_if_needed(session, &spec, cancellation, true)?;
+                        turn_state.budget.add_tokens(summary_tokens);
                         overflow_retries += 1;
                         continue;
                     }
@@ -513,6 +604,8 @@ impl AgentLoop {
                 return Err(AgentError::Cancelled);
             }
             self.record_usage(session, &request, &response, decode_ms);
+            let response_tokens = response.usage.as_ref().map_or(0, TokenUsage::total);
+            turn_state.budget.add_tokens(response_tokens);
 
             let used_tool = self.apply_response_with_cancel(
                 session,
@@ -520,14 +613,18 @@ impl AgentLoop {
                 &request.tools,
                 on_event,
                 cancellation,
-                &mut guards,
+                &mut turn_state,
             )?;
+            if let Some(reason) = apply_resource_check(session, turn_state.budget.check_resources())
+            {
+                return Ok(reason);
+            }
             if used_tool {
                 step += 1;
                 continue;
             }
             if let Some(member) = &self.member {
-                let more_steps = self.step_limit.is_none_or(|limit| step + 1 < limit);
+                let more_steps = hard_step_limit.is_none_or(|limit| step + 1 < limit);
                 if !member.settled(more_steps)? {
                     step += 1;
                     continue;
@@ -552,6 +649,10 @@ impl AgentLoop {
 }
 
 #[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
 mod guard_tests;
+#[cfg(test)]
+mod remote_compaction_tests;
 #[cfg(test)]
 mod tests;

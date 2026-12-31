@@ -43,7 +43,13 @@ impl EmployeeView {
         if self.task_panel.is_some() {
             return;
         }
-        self.prepare_side_panel(cx);
+        self.panel = None;
+        self.document_panel = None;
+        self.asset_panel = None;
+        self.skill_market_panel = None;
+        self.plugin_panel = None;
+        self.project_canvas = None;
+        self.project_diff = None;
         self.focus.focus(window, cx);
         let panel = cx.new(|cx| TaskPanel::new(window, cx));
         cx.subscribe_in(
@@ -54,12 +60,18 @@ impl EmployeeView {
                     return;
                 }
                 if matches!(event, TaskPanelEvent::Close) {
-                    view.close_side_panels(None, window, cx);
+                    view.close_task_page(window, cx);
                 }
             },
         )
         .detach();
         self.task_panel = Some(panel);
+        cx.notify();
+    }
+
+    pub(super) fn close_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.task_panel = None;
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -279,6 +291,8 @@ impl EmployeeView {
         self.asset_panel = None;
         self.skill_market_panel = None;
         self.plugin_panel = None;
+        self.project_canvas = None;
+        self.project_diff = None;
         #[cfg(feature = "agent")]
         self.detach_chat(cx);
         self.refresh_id += 1;

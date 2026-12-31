@@ -7,6 +7,7 @@
 //! be tested against in-memory documents.
 
 use std::collections::BTreeSet;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use graphite_company_model::{
     CanvasRef, CanvasResolver, DocumentPinService, PinStatus, PinnedDocState, Priority,
@@ -54,6 +55,10 @@ pub struct Task {
     ai_suggestions: Vec<AiSuggestion>,
     events: Vec<TaskEvent>,
     revision: u64,
+    #[serde(default)]
+    created_at: u64,
+    #[serde(default)]
+    updated_at: u64,
 }
 
 impl Task {
@@ -78,6 +83,7 @@ impl Task {
                 );
             }
         }
+        let now = now_millis();
         Ok(Self {
             id: TaskId::new(),
             title,
@@ -104,8 +110,11 @@ impl Task {
                 to: TaskStatus::Proposed,
                 actor_id: None,
                 note: None,
+                at: Some(now),
             }],
             revision: 0,
+            created_at: now,
+            updated_at: now,
         })
     }
 
@@ -251,6 +260,7 @@ impl Task {
             .revision
             .checked_add(1)
             .ok_or_else(|| invalid("task revision exhausted"))?;
+        self.updated_at = now_millis();
         Ok(())
     }
 
@@ -282,14 +292,19 @@ impl Task {
         self.revision
     }
 
+    pub fn created_at(&self) -> u64 {
+        self.created_at
+    }
+
+    pub fn updated_at(&self) -> u64 {
+        self.updated_at
+    }
+
     pub(super) fn reassign(&mut self, next: Option<EmployeeId>) -> AppResult<()> {
         if self.status.is_terminal() || self.assignee_id == next {
             return Err(self.illegal("reassign"));
         }
-        self.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| invalid("task revision exhausted"))?;
+        self.bump_revision()?;
         self.assignee_id = next;
         Ok(())
     }
@@ -562,7 +577,7 @@ impl Task {
             "record_ai_suggestion",
         )?;
         self.ai_suggestions.push(suggestion);
-        self.revision += 1;
+        self.bump_revision()?;
         Ok(())
     }
 
@@ -630,16 +645,49 @@ impl Task {
         let from = self.status;
         self.status = to;
         self.revision += 1;
+        let now = now_millis();
+        self.updated_at = now;
         self.events.push(TaskEvent {
             sequence: self.events.len() as u64,
             from: Some(from),
             to,
             actor_id,
             note,
+            at: Some(now),
         });
     }
 }
 
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn invalid(message: impl Into<String>) -> AppError {
     AppError::new(ErrorCode::InvalidArgument, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_json_without_timestamps_decodes_and_transitions_refresh_updated_at() {
+        let mut task = Task::new("timestamp task", None, None, Vec::new())
+            .unwrap()
+            .with_project(Some("PRJ-0001".into()));
+        assert!(task.created_at() > 0);
+        assert!(task.updated_at() >= task.created_at());
+        let mut value = serde_json::to_value(&task).unwrap();
+        value.as_object_mut().unwrap().remove("created_at");
+        value.as_object_mut().unwrap().remove("updated_at");
+        let legacy: Task = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.created_at(), 0);
+        assert_eq!(legacy.updated_at(), 0);
+        task.mark_ready().unwrap();
+        assert!(task.events().last().unwrap().at.is_some());
+        assert!(task.updated_at() >= task.created_at());
+    }
 }

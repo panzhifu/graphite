@@ -1,6 +1,7 @@
 //! Core agent runtime inspired by DeepSeek Harness.
 
 mod anthropic;
+mod backend;
 mod cancel;
 mod chat_wire;
 mod collaboration;
@@ -27,6 +28,12 @@ mod tool;
 mod vision;
 
 pub use anthropic::{AnthropicConfig, AnthropicMessagesAdapter};
+pub use backend::{
+    AgentBackend, AgentBackendKind, AgentBackendSettings, BackendChildHandle, BackendEvent,
+    BackendFormField, BackendFormOrigin, BackendFormRequest, BackendFormResponse,
+    BackendInteraction, BackendMcpServer, BackendProcessSpawner, BackendSandboxMode,
+    BackendSpawnedProcess, BackendTurnRequest, CommandWrapper, backend_for, run_external_turn,
+};
 pub use cancel::CancellationToken;
 pub use collaboration::{
     AgentInfo, AgentMessage, AgentMessageKind, AgentStatus, Collaboration, CollaborationEvent,
@@ -46,7 +53,8 @@ pub use knowledge::{
 };
 pub use loop_engine::{
     AgentLoop, Message, MockModelAdapter, ModelAction, ModelAdapter, ModelRequest, ModelResponse,
-    PeerMessageInput, StopReason, TokenUsage, TurnEndReason, format_interjection,
+    PeerMessageInput, RemoteCompaction, RemoteCompactionKind, RemoteCompactionResponse, StopReason,
+    TokenUsage, TurnBudget, TurnEndReason, format_interjection,
 };
 pub use mcp::{
     McpClient, McpConfig, McpRemoteTool, McpServerConfig, McpToolBridge, McpToolDispatcher,

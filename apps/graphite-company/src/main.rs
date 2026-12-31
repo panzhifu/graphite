@@ -155,6 +155,15 @@ fn main() {
         }
         return;
     }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("company-mcp")) {
+        #[cfg(feature = "agent")]
+        std::process::exit(company_workbench::mcp_server::run_cli(args));
+        #[cfg(not(feature = "agent"))]
+        {
+            eprintln!("company-mcp requires the agent feature");
+            std::process::exit(1);
+        }
+    }
     let open_editor = mode.as_deref() == Some(std::ffi::OsStr::new("--editor"));
     let config_store = pg_config::FileConfigStore::with_default_directory();
     let (config, config_failed) = load_settings(&config_store);
@@ -200,6 +209,16 @@ fn launch(
                 KeyBinding::new(
                     "ctrl-n",
                     employee::HistoryNextDirect,
+                    Some("EmployeeChat > Input"),
+                ),
+                KeyBinding::new(
+                    "tab",
+                    employee::SlashMenuAccept,
+                    Some("EmployeeChat > Input"),
+                ),
+                KeyBinding::new(
+                    "escape",
+                    employee::SlashMenuClose,
                     Some("EmployeeChat > Input"),
                 ),
                 KeyBinding::new("ctrl-shift-space", employee::ToggleVoiceInput, None),

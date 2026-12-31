@@ -26,6 +26,7 @@ pub struct TaskNotificationObserver;
 
 impl TaskTransitionObserver for TaskNotificationObserver {
     fn task_transition(&self, before: TaskStatus, after: &Task) {
+        super::task_activity::record_task_transition(before, after);
         let Some(notification) = notification_for(before, after) else {
             return;
         };

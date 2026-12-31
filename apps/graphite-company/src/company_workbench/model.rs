@@ -396,4 +396,7 @@ pub struct TaskEvent {
     pub to: TaskStatus,
     pub actor_id: Option<String>,
     pub note: Option<String>,
+    /// Unix milliseconds when the transition was recorded (absent in legacy tasks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }

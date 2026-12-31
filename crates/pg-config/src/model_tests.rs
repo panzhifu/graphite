@@ -1,6 +1,7 @@
 //! Tests for application configuration model.
 
 use super::*;
+use crate::ai_requires_api_key;
 
 #[test]
 fn default_is_complete() {
@@ -18,6 +19,10 @@ fn default_is_complete() {
     assert_eq!(config.ai.context_keep_recent, 30);
     assert!(config.ai.reasoning_effort.is_empty());
     assert_eq!(config.ai.reasoning_effort_value(), None);
+    assert_eq!(config.ai.agent_backend, AGENT_BACKEND_BUILTIN);
+    assert!(config.ai.agent_command.is_empty());
+    assert!(config.ai.agent_args.is_empty());
+    assert!(config.ai.agent_workdir.is_empty());
     assert_eq!(config.voice.provider, "local");
     assert_eq!(config.voice.language, "zh");
     assert_eq!(config.voice.tts_provider, TTS_PROVIDER_SYSTEM);
@@ -146,6 +151,58 @@ fn employee_overrides_resolve_role_then_employee() {
 }
 
 #[test]
+fn employee_override_selects_agent_backend() {
+    let mut config = AppConfig::default().ai;
+    assert_eq!(config.agent_backend, AGENT_BACKEND_BUILTIN);
+    config.employee_overrides = vec![
+        AiEmployeeOverride {
+            role_id: "engineering".into(),
+            agent_backend: Some(" Codex ".into()),
+            ..AiEmployeeOverride::default()
+        },
+        AiEmployeeOverride {
+            employee_id: "GH-0007".into(),
+            agent_backend: Some("claude-code".into()),
+            ..AiEmployeeOverride::default()
+        },
+    ];
+    assert_eq!(
+        config
+            .resolve_selection("GH-0001", &["engineering".into()])
+            .agent_backend,
+        "codex"
+    );
+    assert_eq!(
+        config
+            .resolve_selection("GH-0007", &["engineering".into()])
+            .agent_backend,
+        "claude-code"
+    );
+    assert_eq!(
+        config.resolve_selection("GH-0001", &[]).agent_backend,
+        AGENT_BACKEND_BUILTIN
+    );
+}
+
+#[test]
+fn agent_backend_fields_round_trip_and_default() {
+    let mut config = AppConfig::default();
+    config.ai.agent_backend = AGENT_BACKEND_ACP.into();
+    config.ai.agent_command = "opencode".into();
+    config.ai.agent_args = vec!["acp".into()];
+    config.ai.agent_workdir = "/work/project".into();
+    let json = serde_json::to_string(&config).unwrap();
+    let decoded: AppConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, config);
+
+    let legacy: AppConfig = serde_json::from_str(r#"{"version":1}"#).unwrap();
+    assert_eq!(legacy.ai.agent_backend, AGENT_BACKEND_BUILTIN);
+    assert!(legacy.ai.agent_command.is_empty());
+    assert!(legacy.ai.agent_args.is_empty());
+    assert!(legacy.ai.agent_workdir.is_empty());
+}
+
+#[test]
 fn employee_override_can_clear_global_effort() {
     let mut config = AppConfig::default().ai;
     config.reasoning_effort = "high".into();
@@ -174,6 +231,7 @@ fn optional_fields_use_defaults_with_explicit_version() {
     assert_eq!(config.ai.context_max_chars, 100_000);
     assert_eq!(config.ai.context_keep_recent, 30);
     assert!(config.ai.reasoning_effort.is_empty());
+    assert_eq!(config.ai.agent_backend, AGENT_BACKEND_BUILTIN);
     assert_eq!(config.version, CONFIG_VERSION);
 }
 
@@ -235,4 +293,32 @@ fn context_policy_merges_exact_model_override_over_defaults() {
     let other = policy.for_model("openai-compatible", "other");
     assert_eq!(other.soft_limit_tokens, 128_000);
     assert_eq!(other.keep_recent_tokens, 20_000);
+}
+
+#[test]
+fn company_ui_task_board_preferences_default_and_round_trip() {
+    let config = AppConfig::default();
+    assert_eq!(config.company_ui.task_view, None);
+    assert_eq!(config.company_ui.task_embedded_view, None);
+    assert_eq!(config.company_ui.task_lane_order, None);
+    assert_eq!(config.company_ui.task_hidden_lanes, None);
+
+    let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
+    legacy["company_ui"] = serde_json::json!({"chat_width": 420, "side_width": 460});
+    let decoded: AppConfig = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.company_ui.chat_width, Some(420));
+    assert_eq!(decoded.company_ui.side_width, Some(460));
+    assert_eq!(decoded.company_ui.task_view, None);
+    assert_eq!(decoded.company_ui.task_embedded_view, None);
+    assert_eq!(decoded.company_ui.task_lane_order, None);
+    assert_eq!(decoded.company_ui.task_hidden_lanes, None);
+
+    let mut updated = AppConfig::default();
+    updated.company_ui.task_view = Some("list".into());
+    updated.company_ui.task_embedded_view = Some("board".into());
+    updated.company_ui.task_lane_order = Some(vec!["review".into(), "todo".into()]);
+    updated.company_ui.task_hidden_lanes = Some(vec!["cancelled".into()]);
+    let json = serde_json::to_string(&updated).unwrap();
+    let restored: AppConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.company_ui, updated.company_ui);
 }

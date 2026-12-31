@@ -54,14 +54,19 @@ impl ModelProviderConfig {
                     )))
                 }
             }
-            "openai-responses" => Ok(Box::new(OpenAiResponsesAdapter::new(
-                OpenAiResponsesConfig {
-                    api_key: self.api_key,
-                    base_url: self.base_url,
-                    model: self.model,
-                    reasoning_effort: self.reasoning_effort,
-                },
-            ))),
+            "openai-responses" => {
+                let remote_compaction =
+                    supports_remote_responses_compaction(&provider, &self.base_url);
+                Ok(Box::new(OpenAiResponsesAdapter::new(
+                    OpenAiResponsesConfig {
+                        api_key: self.api_key,
+                        base_url: self.base_url,
+                        model: self.model,
+                        reasoning_effort: self.reasoning_effort,
+                        remote_compaction,
+                    },
+                )))
+            }
             "anthropic-messages" => Ok(Box::new(AnthropicMessagesAdapter::new(AnthropicConfig {
                 api_key: self.api_key,
                 base_url: self.base_url,
@@ -81,6 +86,31 @@ impl ModelProviderConfig {
             ))),
         }
     }
+}
+
+/// Whether a Responses endpoint belongs to a backend that implements the
+/// provider-side compaction protocol (`compaction_trigger` + opaque checkpoint).
+/// Mirrors Codex's defaults: OpenAI and Azure are enabled; Bedrock and Vertex
+/// Responses endpoints are also recognized by provider name or endpoint host.
+fn supports_remote_responses_compaction(provider: &str, base_url: &str) -> bool {
+    let provider = provider.trim().to_ascii_lowercase();
+    let url = base_url.trim().to_ascii_lowercase();
+    provider == "openai"
+        || provider.contains("azure")
+        || provider.contains("bedrock")
+        || provider.contains("vertex")
+        || provider == "gcp"
+        || provider.contains("google-cloud")
+        || url.contains("api.openai.com")
+        || url.contains("openai.azure.")
+        || url.contains("cognitiveservices.azure.")
+        || url.contains("aoai.azure.")
+        || url.contains("azure-api.")
+        || url.contains("azurefd.")
+        || url.contains("windows.net/openai")
+        || url.contains("bedrock-mantle.")
+        || url.contains("bedrock-runtime.")
+        || url.contains("aiplatform.googleapis.com")
 }
 
 #[cfg(test)]
@@ -131,6 +161,59 @@ mod tests {
         let mut cfg = config("openai");
         cfg.api = "openai-responses".into();
         assert_eq!(cfg.into_adapter().unwrap().name(), "openai-responses");
+    }
+
+    #[test]
+    fn responses_remote_compaction_matches_supported_backends() {
+        assert!(supports_remote_responses_compaction(
+            "openai",
+            "https://api.openai.com/v1"
+        ));
+        assert!(supports_remote_responses_compaction(
+            "openai-compatible",
+            "https://api.openai.com/v1"
+        ));
+        assert!(supports_remote_responses_compaction(
+            "openai-compatible",
+            "https://my-resource.openai.azure.com/openai/v1"
+        ));
+        assert!(supports_remote_responses_compaction(
+            "openai-compatible",
+            "https://bedrock-mantle.us-east-1.api.aws/openai/v1"
+        ));
+        assert!(supports_remote_responses_compaction(
+            "openai-compatible",
+            "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/openai/v1"
+        ));
+        assert!(supports_remote_responses_compaction("bedrock", ""));
+        assert!(supports_remote_responses_compaction("vertex", ""));
+        assert!(supports_remote_responses_compaction("azure", ""));
+        assert!(!supports_remote_responses_compaction(
+            "openrouter",
+            "https://openrouter.ai/api/v1"
+        ));
+
+        let mut responses = config("openai");
+        responses.api = "openai-responses".into();
+        assert!(
+            responses
+                .into_adapter()
+                .unwrap()
+                .supports_remote_compaction()
+        );
+
+        let mut generic = config("openrouter");
+        generic.api = "openai-responses".into();
+        assert!(!generic.into_adapter().unwrap().supports_remote_compaction());
+
+        let mut completions = config("openai");
+        completions.api = "openai-completions".into();
+        assert!(
+            !completions
+                .into_adapter()
+                .unwrap()
+                .supports_remote_compaction()
+        );
     }
 
     #[test]

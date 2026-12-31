@@ -98,6 +98,7 @@ Claude Code 通过 `.claude/skills/` 中的真实目录副本加载同一组 ski
 /pstack-how
 /pstack-why
 /pstack-recall
+/pstack-todo-first
 ```
 
 这些是开发规范工具，不是 Graphite 运行时功能。
@@ -107,6 +108,7 @@ Claude Code 通过 `.claude/skills/` 中的真实目录副本加载同一组 ski
 | 任务 | 必须先使用 |
 | --- | --- |
 | 任何非平凡任务 | `/pstack-poteto-mode` |
+| 任何实现 / 修改 / 重构 / 修复请求 | 先写 TODO 文档：`/pstack-todo-first` |
 | 新增公共 API / 跨 crate 改动 | `/pstack-architect` |
 | 新行为 | `/pstack-feature` |
 | Bug | `/pstack-bug-fix` + `/pstack-fix-root-causes` |
