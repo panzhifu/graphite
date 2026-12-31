@@ -78,7 +78,7 @@ impl EmployeeView {
                             .child(format!("与 {} 对话", target.name)),
                     )
                     .when(
-                        self.chat.streaming || self.chat_busy.is_busy(&target.id),
+                        self.chat.streaming || self.chat_busy.is_peer_busy(&target.id),
                         |row| {
                             row.child(
                                 div()
@@ -102,7 +102,7 @@ impl EmployeeView {
                         },
                     )
                     .when(
-                        !self.chat.streaming && !self.chat_busy.is_busy(&target.id),
+                        !self.chat.streaming && !self.chat_busy.is_peer_busy(&target.id),
                         |row| {
                             row.child(
                                 Button::new("chat-new-session")
@@ -250,7 +250,7 @@ impl EmployeeView {
             .chat
             .target
             .as_ref()
-            .is_some_and(|target| self.chat_busy.is_busy(&target.id));
+            .is_some_and(|target| self.chat_busy.is_peer_busy(&target.id));
         let busy = self.chat.streaming || peer_busy;
         if busy {
             row = row.child(

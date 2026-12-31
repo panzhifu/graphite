@@ -17,10 +17,15 @@ use pg_agent_core::{
 };
 use pg_employee::directory::compat::DirectoryCompany;
 
+#[derive(Default)]
+struct BusyState {
+    active: HashMap<String, ActiveTurn>,
+    preparing: HashMap<String, PendingTurn>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct BusyRegistry {
-    active: Arc<Mutex<HashMap<String, ActiveTurn>>>,
-    preparing: Arc<Mutex<HashMap<String, PendingTurn>>>,
+    state: Arc<Mutex<BusyState>>,
 }
 
 #[derive(Clone)]
@@ -55,16 +60,17 @@ pub(super) struct BusyGuard {
 
 impl Drop for PendingTurnGuard {
     fn drop(&mut self) {
-        let mut preparing = self
+        let mut state = self
             .registry
-            .preparing
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if preparing
+        if state
+            .preparing
             .get(&self.employee_id)
             .is_some_and(|turn| turn.id == self.turn_id)
         {
-            preparing.remove(&self.employee_id);
+            state.preparing.remove(&self.employee_id);
         }
     }
 }
@@ -78,9 +84,10 @@ impl BusyRegistry {
         cancel: CancellationToken,
     ) -> PendingTurnGuard {
         let turn_id = NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.preparing
+        self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .preparing
             .insert(
                 employee_id.to_owned(),
                 PendingTurn {
@@ -109,26 +116,18 @@ impl BusyRegistry {
         employee_id: &str,
         cancel: CancellationToken,
     ) -> Result<BusyGuard, String> {
-        let mut active = self
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(current) = active.get(employee_id) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(current) = state.active.get(employee_id) {
             if current.priority == 0 {
                 return Err(format!("员工 {employee_id} 正在处理其他回合，请稍后重试"));
             }
             current.cancel.cancel();
         }
-        if let Some(pending) = self
-            .preparing
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(employee_id)
-        {
+        if let Some(pending) = state.preparing.get(employee_id) {
             pending.cancel.cancel();
         }
         let turn_id = NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        active.insert(
+        state.active.insert(
             employee_id.to_owned(),
             ActiveTurn {
                 id: turn_id,
@@ -153,15 +152,15 @@ impl BusyRegistry {
         cancel: CancellationToken,
         message_id: Option<i64>,
     ) -> Result<BusyGuard, String> {
-        let mut active = self
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if active.contains_key(employee_id) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if cancel.is_cancelled() {
+            return Err(format!("员工 {employee_id} 的回合已取消"));
+        }
+        if state.active.contains_key(employee_id) {
             return Err(format!("员工 {employee_id} 正在处理其他回合，请稍后重试"));
         }
         let turn_id = NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        active.insert(
+        state.active.insert(
             employee_id.to_owned(),
             ActiveTurn {
                 id: turn_id,
@@ -178,54 +177,57 @@ impl BusyRegistry {
     }
 
     pub(crate) fn is_busy(&self, employee_id: &str) -> bool {
-        self.active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains_key(employee_id)
-            || self
-                .preparing
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .contains_key(employee_id)
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.active.contains_key(employee_id) || state.preparing.contains_key(employee_id)
     }
 
-    /// Cancel the currently active turn for `employee_id`, returning whether a
-    /// turn was active.
-    pub(crate) fn cancel_active(&self, employee_id: &str) -> bool {
-        let active = self
+    /// Whether a background peer turn (active or preparing) owns the employee.
+    /// A lingering cancelled user turn keeps the exclusive slot for session
+    /// safety but must not make the composer look like a background cancel.
+    pub(crate) fn is_peer_busy(&self, employee_id: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state
             .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if active.get(employee_id).is_some_and(|turn| {
+            .get(employee_id)
+            .is_some_and(|turn| turn.priority != 0)
+            || state.preparing.contains_key(employee_id)
+    }
+
+    /// Cancel the currently active or preparing turn for `employee_id`, returning
+    /// whether a turn was active. Peer and preparing entries leave the busy set
+    /// immediately so the composer stops showing the stop button; their thread
+    /// guards still drop safely later. An active user turn keeps the exclusive
+    /// slot until its thread exits, matching the optimistic session save.
+    pub(crate) fn cancel_active(&self, employee_id: &str) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(turn) = state.active.get(employee_id) {
             turn.cancel.cancel();
-            true
-        }) {
+            if turn.priority != 0 {
+                state.active.remove(employee_id);
+            }
             return true;
         }
-        drop(active);
-        let preparing = self
-            .preparing
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        preparing.get(employee_id).is_some_and(|turn| {
+        if let Some(turn) = state.preparing.remove(employee_id) {
             turn.cancel.cancel();
-            true
-        })
+            return true;
+        }
+        false
     }
 }
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        let mut active = self
+        let mut state = self
             .registry
-            .active
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if active
+        if state
+            .active
             .get(&self.employee_id)
             .is_some_and(|turn| turn.id == self.turn_id)
         {
-            active.remove(&self.employee_id);
+            state.active.remove(&self.employee_id);
         }
     }
 }
@@ -285,15 +287,15 @@ impl WorkerDeliveryService {
 
 impl PeerDelivery for WorkerDeliveryService {
     fn deliver(&self, request: PeerTurnRequest) -> Result<String, String> {
+        if self.cancel.is_cancelled() {
+            return Err("接收方回合已取消".into());
+        }
         let _busy = self.busy.try_enter_peer(
             &request.recipient_employee_id,
             self.priority,
             self.cancel.clone(),
             Some(request.message_id),
         )?;
-        if self.cancel.is_cancelled() {
-            return Err("接收方回合已取消".into());
-        }
         let root = &self.root;
         let mut turn_bus = MessageBus::open(&root.join("agent-company/agent_company.db"))
             .map_err(|error| format!("初始化消息自动回合计数失败：{error}"))?;
@@ -533,7 +535,57 @@ mod tests {
         assert!(registry.is_busy("GH-0001"));
         assert!(registry.cancel_active("GH-0001"));
         assert!(cancel.is_cancelled());
+        assert!(!registry.is_busy("GH-0001"));
         drop(guard);
+        assert!(!registry.is_busy("GH-0001"));
+    }
+
+    #[test]
+    fn cancelling_active_peer_clears_busy_state_immediately() {
+        let registry = BusyRegistry::default();
+        let cancel = CancellationToken::default();
+        let guard = registry
+            .try_enter_peer("GH-0001", 1, cancel.clone(), Some(9))
+            .unwrap();
+        assert!(registry.is_busy("GH-0001"));
+        assert!(registry.is_peer_busy("GH-0001"));
+        assert!(registry.cancel_active("GH-0001"));
+        assert!(cancel.is_cancelled());
+        assert!(!registry.is_busy("GH-0001"));
+        assert!(!registry.is_peer_busy("GH-0001"));
+        drop(guard);
+        assert!(!registry.is_busy("GH-0001"));
+    }
+
+    #[test]
+    fn cancelling_user_turn_keeps_slot_until_guard_drops() {
+        let registry = BusyRegistry::default();
+        let cancel = CancellationToken::default();
+        let guard = registry.try_enter_user("GH-0001", cancel.clone()).unwrap();
+        assert!(!registry.is_peer_busy("GH-0001"));
+        assert!(registry.cancel_active("GH-0001"));
+        assert!(cancel.is_cancelled());
+        assert!(registry.is_busy("GH-0001"));
+        assert!(!registry.is_peer_busy("GH-0001"));
+        assert!(
+            registry
+                .try_enter_user("GH-0001", CancellationToken::default())
+                .is_err()
+        );
+        drop(guard);
+        assert!(!registry.is_busy("GH-0001"));
+    }
+
+    #[test]
+    fn pre_cancelled_peer_never_enters_busy_state() {
+        let registry = BusyRegistry::default();
+        let cancel = CancellationToken::default();
+        cancel.cancel();
+        let error = registry
+            .try_enter_peer("GH-0001", 1, cancel, Some(10))
+            .err()
+            .expect("cancelled peer must be rejected");
+        assert!(error.contains("已取消"));
         assert!(!registry.is_busy("GH-0001"));
     }
 
