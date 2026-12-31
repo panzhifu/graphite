@@ -14,10 +14,15 @@ use std::time::Duration;
 use super::EmployeeView;
 use super::chat::{BusyRegistry, ContextWindowCache, WorkerDeliveryService};
 use super::speech::SpeechHub;
+use crate::company_workbench::canvas_task_repository::CanvasTaskRepository;
+use crate::company_workbench::failure_report;
+use crate::company_workbench::ledger::TaskLedger;
 use crate::company_workbench::message_bus::{
     MessageBus, PeerDelivery, PeerTurnRequest, QueuedDelivery,
 };
+use crate::company_workbench::model::{TaskId, TaskStatus};
 use crate::company_workbench::permissions::{CompanyPermissions, capabilities};
+use crate::company_workbench::workspace_store::CompanyWorkspace;
 use gpui_kit::Context;
 use pg_agent_core::{CancellationToken, ContextBudget, ModelProviderConfig};
 use pg_employee::directory::compat::DirectoryCompany;
@@ -126,14 +131,14 @@ fn process_job(
 ) -> Result<(), String> {
     let (sender_name, recipient_name, active, role_ids) = resolve_names(&config.root, job)?;
     if !active {
-        bus.mark_failed(
-            job.message_id,
-            &job.recipient_employee_id,
-            "接收方已离职或不在任",
-        )
-        .map_err(|error| error.to_string())?;
+        let error = "接收方已离职或不在任";
+        bus.mark_failed(job.message_id, &job.recipient_employee_id, error)
+            .map_err(|error| error.to_string())?;
+        report_failure(config, job, &sender_name, &recipient_name, error);
         return Ok(());
     }
+    let cancel = CancellationToken::default();
+    let _prepared = busy.prepare_peer_cancel(&job.recipient_employee_id, cancel.clone());
     bus.mark_processing(job.message_id, &job.recipient_employee_id)
         .map_err(|error| error.to_string())?;
     let selection = config
@@ -162,7 +167,6 @@ fn process_job(
         model_info.context_window,
         model_info.max_output_tokens,
     );
-    let cancel = CancellationToken::default();
     let service = WorkerDeliveryService::new(
         config.root.clone(),
         model_config,
@@ -213,6 +217,7 @@ fn process_job(
             } else {
                 bus.mark_failed(job.message_id, &job.recipient_employee_id, &error)
                     .map_err(|db_error| db_error.to_string())?;
+                report_failure(config, job, &sender_name, &recipient_name, &error);
             }
         }
     }
@@ -268,6 +273,77 @@ fn record_reply_audit(
         Some(&detail),
     ) {
         log::warn!(target: LOG_TARGET, "reply audit failed: {error}");
+    }
+}
+
+fn report_failure(
+    config: &WorkerConfig,
+    job: &QueuedDelivery,
+    sender_name: &str,
+    recipient_name: &str,
+    error: &str,
+) {
+    let report = failure_report::record_failure(
+        &config.root,
+        &job.recipient_employee_id,
+        Some(&job.sender_employee_id),
+        job.task_id.as_deref(),
+        Some(job.message_id),
+        Some(job.thread_id),
+        error,
+    );
+    let report = match report {
+        Ok(report) => report,
+        Err(db_error) => {
+            log::warn!(target: LOG_TARGET, "record failure report failed: {db_error}");
+            return;
+        }
+    };
+    if let Some(task_id) = job.task_id.as_deref() {
+        block_task_on_failure(&config.root, task_id, error);
+    }
+    let compact = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut body: String = compact.chars().take(NOTIFICATION_PREVIEW_CHARS).collect();
+    if compact.chars().count() > NOTIFICATION_PREVIEW_CHARS {
+        body.push('…');
+    }
+    let mut body = format!("{recipient_name} 处理来自 {sender_name} 的消息失败：{body}");
+    if let Some(task_id) = job.task_id.as_deref() {
+        body.push_str(&format!("（task_id={task_id}）"));
+    }
+    let title = if report.l3_employee_id.is_some() {
+        format!("L3 需要关注 · {recipient_name} 处理失败")
+    } else {
+        format!("{recipient_name} 处理失败")
+    };
+    let mut notification = Notification::new(title, body)
+        .with_level(NotificationLevel::Error)
+        .with_tag(format!("company-failure:{}", report.id));
+    if let Some(l3) = report.l3_employee_id.as_deref() {
+        notification = notification.with_action(format!("agent:{l3}"));
+    } else if let Some(task_id) = job.task_id.as_deref() {
+        notification = notification.with_action(format!("task:{task_id}"));
+    }
+    config.notifications.notify(notification);
+}
+
+fn block_task_on_failure(root: &std::path::Path, task_id: &str, error: &str) {
+    let Ok(id) = TaskId::parse(task_id) else {
+        return;
+    };
+    let workspace = CompanyWorkspace::new(root);
+    let Ok(repository) = CanvasTaskRepository::open_in_workspace(&workspace) else {
+        return;
+    };
+    let mut ledger = TaskLedger::new(repository);
+    let Ok(task) = ledger.get(id) else {
+        return;
+    };
+    if task.status().is_terminal() || task.status() == TaskStatus::Blocked {
+        return;
+    }
+    if let Err(block_error) = ledger.block(id, format!("委派消息处理失败：{error}")) {
+        log::warn!(target: LOG_TARGET, "block failed task {task_id} failed: {block_error}");
     }
 }
 
@@ -382,6 +458,31 @@ mod tests {
             NOTIFICATION_PREVIEW_CHARS + 1
         );
         assert!(notification.body.ends_with('…'));
+    }
+
+    #[test]
+    fn failed_task_is_blocked_with_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let _directory = pg_employee::directory::EmployeeDirectory::open_at(dir.path()).unwrap();
+        let workspace = CompanyWorkspace::new(dir.path());
+        let repository = CanvasTaskRepository::open_in_workspace(&workspace).unwrap();
+        let mut ledger = TaskLedger::new(repository);
+        let task = ledger
+            .create(
+                crate::company_workbench::task::Task::new("失败任务", None, None, Vec::new())
+                    .unwrap(),
+            )
+            .unwrap();
+        block_task_on_failure(dir.path(), &task.id().to_string(), "模型调用失败");
+        let ledger = TaskLedger::new(CanvasTaskRepository::open_in_workspace(&workspace).unwrap());
+        let stored = ledger.get(task.id()).unwrap();
+        assert_eq!(stored.status(), TaskStatus::Blocked);
+        assert!(
+            stored
+                .blocked_reason()
+                .unwrap_or_default()
+                .contains("委派消息处理失败")
+        );
     }
 
     #[test]

@@ -20,6 +20,19 @@ use pg_employee::directory::compat::DirectoryCompany;
 #[derive(Clone, Default)]
 pub(crate) struct BusyRegistry {
     active: Arc<Mutex<HashMap<String, ActiveTurn>>>,
+    preparing: Arc<Mutex<HashMap<String, PendingTurn>>>,
+}
+
+#[derive(Clone)]
+struct PendingTurn {
+    id: u64,
+    cancel: CancellationToken,
+}
+
+pub(crate) struct PendingTurnGuard {
+    registry: BusyRegistry,
+    employee_id: String,
+    turn_id: u64,
 }
 
 #[derive(Clone)]
@@ -40,7 +53,48 @@ pub(super) struct BusyGuard {
     turn_id: u64,
 }
 
+impl Drop for PendingTurnGuard {
+    fn drop(&mut self) {
+        let mut preparing = self
+            .registry
+            .preparing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if preparing
+            .get(&self.employee_id)
+            .is_some_and(|turn| turn.id == self.turn_id)
+        {
+            preparing.remove(&self.employee_id);
+        }
+    }
+}
+
 impl BusyRegistry {
+    /// Register a cancellation token before a peer delivery enters the active
+    /// map, closing the window between `processing` and actual turn start.
+    pub(crate) fn prepare_peer_cancel(
+        &self,
+        employee_id: &str,
+        cancel: CancellationToken,
+    ) -> PendingTurnGuard {
+        let turn_id = NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.preparing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                employee_id.to_owned(),
+                PendingTurn {
+                    id: turn_id,
+                    cancel,
+                },
+            );
+        PendingTurnGuard {
+            registry: self.clone(),
+            employee_id: employee_id.to_owned(),
+            turn_id,
+        }
+    }
+
     /// Legacy helper: acquire a generic turn; rejects when any turn is active.
     #[cfg(test)]
     pub(super) fn try_enter(&self, employee_id: &str) -> Result<BusyGuard, String> {
@@ -64,6 +118,14 @@ impl BusyRegistry {
                 return Err(format!("员工 {employee_id} 正在处理其他回合，请稍后重试"));
             }
             current.cancel.cancel();
+        }
+        if let Some(pending) = self
+            .preparing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(employee_id)
+        {
+            pending.cancel.cancel();
         }
         let turn_id = NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         active.insert(
@@ -120,6 +182,11 @@ impl BusyRegistry {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .contains_key(employee_id)
+            || self
+                .preparing
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains_key(employee_id)
     }
 
     /// Cancel the currently active turn for `employee_id`, returning whether a
@@ -129,13 +196,21 @@ impl BusyRegistry {
             .active
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        active
-            .get(employee_id)
-            .map(|turn| {
-                turn.cancel.cancel();
-                true
-            })
-            .unwrap_or(false)
+        if active.get(employee_id).is_some_and(|turn| {
+            turn.cancel.cancel();
+            true
+        }) {
+            return true;
+        }
+        drop(active);
+        let preparing = self
+            .preparing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        preparing.get(employee_id).is_some_and(|turn| {
+            turn.cancel.cancel();
+            true
+        })
     }
 }
 
@@ -216,6 +291,9 @@ impl PeerDelivery for WorkerDeliveryService {
             self.cancel.clone(),
             Some(request.message_id),
         )?;
+        if self.cancel.is_cancelled() {
+            return Err("接收方回合已取消".into());
+        }
         let root = &self.root;
         let mut turn_bus = MessageBus::open(&root.join("agent-company/agent_company.db"))
             .map_err(|error| format!("初始化消息自动回合计数失败：{error}"))?;
@@ -444,6 +522,18 @@ mod tests {
         assert!(registry.cancel_active("GH-0001"));
         assert!(user_cancel.is_cancelled());
         drop(user);
+        assert!(!registry.is_busy("GH-0001"));
+    }
+
+    #[test]
+    fn pending_cancel_is_visible_and_cancelled_before_peer_enters() {
+        let registry = BusyRegistry::default();
+        let cancel = CancellationToken::default();
+        let guard = registry.prepare_peer_cancel("GH-0001", cancel.clone());
+        assert!(registry.is_busy("GH-0001"));
+        assert!(registry.cancel_active("GH-0001"));
+        assert!(cancel.is_cancelled());
+        drop(guard);
         assert!(!registry.is_busy("GH-0001"));
     }
 

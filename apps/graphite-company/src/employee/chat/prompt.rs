@@ -31,6 +31,12 @@ pub(super) fn append_always_load_skills(
         prompt.push_str("\n\n");
         prompt.push_str(&section);
     }
+    if let Some(section) =
+        crate::company_workbench::failure_report::failure_report_prompt(config_root, employee_id)
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(&section);
+    }
 }
 
 pub(super) fn system_prompt(

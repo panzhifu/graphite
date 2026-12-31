@@ -28,6 +28,7 @@ pub mod developer_output;
 pub mod document_adapter;
 #[cfg(feature = "agent")]
 pub mod document_tool;
+pub mod failure_report;
 pub mod github_flow;
 #[cfg(feature = "agent")]
 pub mod github_tool;

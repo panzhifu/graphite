@@ -246,15 +246,26 @@ impl EmployeeView {
             .child(voice.clone());
         let has_content =
             !input.read(cx).value().trim().is_empty() || !self.chat.attachments.is_empty();
-        if self.chat.streaming && !has_content {
+        let peer_busy = self
+            .chat
+            .target
+            .as_ref()
+            .is_some_and(|target| self.chat_busy.is_busy(&target.id));
+        let busy = self.chat.streaming || peer_busy;
+        if busy {
             row = row.child(
                 Button::new("chat-cancel")
                     .small()
                     .icon(IconName::Square)
-                    .tooltip("停止")
+                    .tooltip(if self.chat.streaming {
+                        "停止"
+                    } else {
+                        "取消处理中的消息"
+                    })
                     .on_click(cx.listener(|view, _, window, cx| view.cancel_chat(window, cx))),
             );
-        } else {
+        }
+        if !busy || has_content {
             row = row.child(
                 Button::new("chat-send")
                     .primary()
@@ -262,6 +273,8 @@ impl EmployeeView {
                     .icon(IconName::ArrowUp)
                     .tooltip(if self.chat.streaming {
                         "插话（下一步送达）"
+                    } else if peer_busy {
+                        "发送（打断后台消息处理）"
                     } else {
                         "发送"
                     })

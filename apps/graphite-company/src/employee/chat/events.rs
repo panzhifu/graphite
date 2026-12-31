@@ -5,6 +5,7 @@ use super::approval::{self, ChatEvent, ChatToolCall, PendingApproval, Role, erro
 use gpui_kit::{Context, Window};
 use pg_agent_core::SessionEvent;
 use pg_notify::NotificationSink as _;
+use pg_notify::{Notification, NotificationLevel};
 
 fn tool_changes_people(name: &str) -> bool {
     matches!(
@@ -234,8 +235,30 @@ impl EmployeeView {
     }
 
     pub(super) fn cancel_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.chat.target.as_ref() {
-            self.chat_busy.cancel_active(&target.id);
+        let target_id = self.chat.target.as_ref().map(|target| target.id.clone());
+        let cancelled_active = target_id
+            .as_deref()
+            .is_some_and(|id| self.chat_busy.cancel_active(id));
+        if !self.chat.streaming {
+            if cancelled_active {
+                if let Some(pending) = self.chat.approval.take() {
+                    let _ = pending.reply.send(false);
+                }
+                self.chat.cancel.cancel();
+                self.stop_speech_output();
+                self.refresh_chat_timeline_if_active(cx);
+                self.notifications.notify(
+                    Notification::new("取消处理", "已请求取消后台消息处理")
+                        .with_level(NotificationLevel::Info),
+                );
+            } else {
+                self.notifications.notify(
+                    Notification::new("取消处理", "当前没有正在运行的可取消回合")
+                        .with_level(NotificationLevel::Warning),
+                );
+            }
+            cx.notify();
+            return;
         }
         if let Some(pending) = self.chat.approval.take() {
             let _ = pending.reply.send(false);
@@ -248,8 +271,16 @@ impl EmployeeView {
     }
 
     pub(super) fn cancel_active_turn(&mut self, cx: &mut Context<Self>) {
-        if let Some(target) = self.chat.target.as_ref() {
-            self.chat_busy.cancel_active(&target.id);
+        let cancelled = self
+            .chat
+            .target
+            .as_ref()
+            .is_some_and(|target| self.chat_busy.cancel_active(&target.id));
+        if !cancelled {
+            self.notifications.notify(
+                Notification::new("取消处理", "当前没有正在运行的可取消回合")
+                    .with_level(NotificationLevel::Warning),
+            );
         }
         cx.notify();
     }
